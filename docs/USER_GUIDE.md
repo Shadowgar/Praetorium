@@ -201,6 +201,8 @@ Choose the minimum priority in Settings:
 
 Praetorium stores settings, the galaxy database, saved builds and logs in `praetorium-data` next to the executable or its per-user `Praetorium` profile. Outbound sync remains disabled pending service authorization. Authorized sync would require an explicit opt-in in Accounts & sync and an active source and commander. Pause, disable, key replacement and source changes clear affected pending uploads. A restarted process starts with a fresh queue. Praetorium's updater makes no network requests while [updates are disabled](#updates).
 
+If a settings save fails, Praetorium displays a notice and pauses automatic settings saves. Your edits stay in memory while the app is open. Restore write access to the active profile folder and click **Retry saving settings** before closing. The notice clears once the save succeeds. If Praetorium started with a read-only settings recovery notice, follow that notice and restart.
+
 On Linux, when the folder next to the program can't be written to, data goes to `~/.local/share/Praetorium` (or
 `$XDG_DATA_HOME/Praetorium`). On macOS, `Praetorium.app` keeps its data in `~/Library/Application Support/Praetorium`
 (never inside the app, so replacing the app keeps it).
