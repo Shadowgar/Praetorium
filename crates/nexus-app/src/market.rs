@@ -9,6 +9,7 @@ use crate::jobs::Job;
 use crate::settings::PriceWatch;
 use crossbeam_channel::{Receiver, Sender};
 use nexus_eddn::{EddnHandle, EddnStatsSnapshot, EddnSubscriber};
+
 use nexus_galaxy::{DbStats, GalaxyDb, ImportProgress, ImportSummary, MarketUpdate, StationMarket};
 use nexus_journal::{Companion, Timestamp};
 use nexus_model::{Alert, AlertKind, Model, Priority};
@@ -19,6 +20,40 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EddnReception {
+    Disabled,
+    Isolated,
+    DatabaseUnavailable,
+    SubscriberUnavailable,
+    Connecting,
+    Connected,
+}
+
+impl EddnReception {
+    fn resolve(listen: bool, isolated: bool, has_db: bool, connected: Option<bool>) -> Self {
+        match (isolated, listen, has_db, connected) {
+            (true, _, _, _) => Self::Isolated,
+            (_, false, _, _) => Self::Disabled,
+            (_, _, false, _) => Self::DatabaseUnavailable,
+            (_, _, _, None) => Self::SubscriberUnavailable,
+            (_, _, _, Some(false)) => Self::Connecting,
+            (_, _, _, Some(true)) => Self::Connected,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "EDDN reception is switched off in Accounts & sync.",
+            Self::Isolated => "EDDN reception is unavailable in isolated mode.",
+            Self::DatabaseUnavailable => "EDDN reception is unavailable because the galaxy database couldn't be opened.",
+            Self::SubscriberUnavailable => "The EDDN subscriber is inactive.",
+            Self::Connecting => "Connecting to the EDDN feed...",
+            Self::Connected => "Connected to the EDDN feed.",
+        }
+    }
+}
 
 /// How often the database counters are counted again while a page shows them.
 const STATS_EVERY: Duration = Duration::from_secs(10);
@@ -169,6 +204,11 @@ impl MarketService {
             (false, true, _) => self.eddn = None, // dropping the handle stops it
             _ => {}
         }
+    }
+
+    pub fn eddn_reception(&self, listen: bool, isolated: bool) -> EddnReception {
+        EddnReception::resolve(listen, isolated, self.db.is_some(),
+            self.eddn.as_ref().map(|handle| handle.stats().is_connected()))
     }
 
     /// (connected, messages per minute) while the feed is on; cheap enough for every frame.
@@ -905,5 +945,25 @@ mod tests {
         assert!(sum.stream_error.is_none(), "{sum:?}");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod eddn_reception_tests {
+    use super::EddnReception::{self, *};
+
+    #[test]
+    fn reports_effective_eddn_reception() {
+        for (listen, isolated, has_db, connected, expected) in [
+            (true, true, true, None, Isolated),
+            (false, true, false, None, Isolated),
+            (false, false, true, Some(true), Disabled),
+            (true, false, false, None, DatabaseUnavailable),
+            (true, false, true, None, SubscriberUnavailable),
+            (true, false, true, Some(false), Connecting),
+            (true, false, true, Some(true), Connected),
+        ] {
+            assert_eq!(EddnReception::resolve(listen, isolated, has_db, connected), expected);
+        }
     }
 }

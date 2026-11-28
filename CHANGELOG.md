@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Show effective EDDN reception in Combat and Accounts & sync. The welcome screen identifies EDDN sharing as a saved preference while uploads are disabled.
+
 - Show a persistent notice when settings cannot be saved. Keep pending changes in memory and let the user retry after restoring write access.
 
 - Restore normal-mode Spansh searches and route planners and configured Ask model providers with isolation, credential binding and HTTPS transport safeguards. Restore Spansh's JSON request headers and clear stale search results when the commander or journal source changes. Identify isolated profiles and hide upload toolbar controls while outbound sync is disabled. [PR #15](https://github.com/Shadowgar/Praetorium/pull/15) records verification and remaining gameplay checks.
