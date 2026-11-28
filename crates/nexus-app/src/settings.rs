@@ -467,15 +467,12 @@ impl Settings {
             .unwrap_or(false)
     }
 
-    pub fn save(&self, dir: &Path) {
-        let saved = serde_json::to_string_pretty(self).map_err(std::io::Error::other).and_then(|s| {
-            let tmp = dir.join("settings.json.tmp");
-            write_private(&tmp, s.as_bytes())?;
-            std::fs::rename(&tmp, dir.join("settings.json"))
-        });
-        if let Err(e) = saved {
-            tracing::warn!("settings.json not saved: {e}");
-        }
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let serialized = serde_json::to_string_pretty(self)
+            .map_err(|_| std::io::Error::other("could not serialize settings"))?;
+        let tmp = dir.join("settings.json.tmp");
+        write_private(&tmp, serialized.as_bytes())?;
+        std::fs::rename(&tmp, dir.join("settings.json"))
     }
 }
 
@@ -707,6 +704,26 @@ fn is_writable(dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_failure_preserves_previous_settings_and_allows_retry() {
+        let d = Dir::new("save-retry");
+        assert!(Settings::default().save(&d.0).is_ok());
+        let path = d.0.join("settings.json");
+        let original = std::fs::read(&path).expect("original settings");
+        let temp = d.0.join("settings.json.tmp");
+        std::fs::create_dir(&temp).expect("block temporary write");
+        let changed = Settings { tts_rate: 1.5, ..Default::default() };
+
+        assert!(changed.save(&d.0).is_err());
+        assert_eq!(std::fs::read(&path).expect("preserved settings"), original);
+
+        std::fs::remove_dir(temp).expect("unblock temporary write");
+        assert!(changed.save(&d.0).is_ok());
+        let (loaded, problem) = Settings::load(&d.0);
+        assert!(problem.is_none());
+        assert_eq!(loaded.tts_rate, changed.tts_rate);
+    }
+
     use super::*;
 
     #[test]
@@ -799,7 +816,7 @@ mod tests {
             assert_eq!(std::fs::metadata(&kept[0]).expect("copy").permissions().mode() & 0o777, 0o600);
         }
         assert!(p.what.contains(&*kept[0].file_name().expect("name").to_string_lossy()), "{}", p.what);
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         assert_eq!(std::fs::read_to_string(&kept[0]).expect("copy"), HAND_EDITED);
         assert!(Settings::load(&d.0).1.is_none(), "the saved file reads");
     }
@@ -895,7 +912,7 @@ mod tests {
         let d = Dir::new("round");
         let mut s = Settings { journal_dir: Some(PathBuf::from(r"\\192.168.1.50\Elite Dangerous")), tts_rate: 1.25, ..Default::default() };
         s.accounts.inara_api_key = "dpapi:AAAA".into();
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let (back, problem) = Settings::load(&d.0);
         assert!(problem.is_none());
         #[cfg(unix)]
@@ -919,7 +936,7 @@ mod tests {
         assert!(problem.is_none(), "{:?}", problem.map(|p| p.what));
         assert!(s.accounts.inara_enabled);
         assert_eq!((s.accounts.inara_api_key.as_str(), s.tts_rate), ("dpapi:AAAA", 1.2));
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let text = std::fs::read_to_string(d.0.join("settings.json")).expect("saved");
         assert!(!text.contains("inara_dev_mode"), "dropped on the next save");
     }
@@ -929,7 +946,7 @@ mod tests {
     fn bgs_tick_hour_is_kept() {
         let d = Dir::new("bgs");
         let s = Settings { bgs: crate::pages::bgs::BgsPrefs { period: crate::pages::bgs::Period::Week, tick_hour_utc: 16 }, ..Default::default() };
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let (back, problem) = Settings::load(&d.0);
         assert!(problem.is_none());
         assert_eq!(back.bgs, s.bgs);
@@ -944,7 +961,7 @@ mod tests {
         let d = Dir::new("missions");
         let mut s = Settings::default();
         s.missions.cleared.insert("F1234567".into(), nexus_journal::Timestamp::parse("2026-11-05T14:30:05Z").expect("time"));
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let text = std::fs::read_to_string(d.0.join("settings.json")).expect("saved");
         assert!(text.contains(r#""F1234567": "2026-11-05T14:30:05Z""#), "{text}");
         let (back, problem) = Settings::load(&d.0);
@@ -966,7 +983,7 @@ mod tests {
         // A Clear never goes back to an earlier time; another commander's is their own.
         s.exobio.clear("F1234567", t("2026-11-01T00:00:00Z"));
         s.exobio.clear("Legacy", t("2026-10-01T00:00:00Z"));
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let text = std::fs::read_to_string(d.0.join("settings.json")).expect("saved");
         assert!(text.contains(r#""F1234567": "2026-11-12T13:39:15Z""#), "{text}");
         let (back, problem) = Settings::load(&d.0);
@@ -984,7 +1001,7 @@ mod tests {
         use crate::tts::EngineKind;
         let d = Dir::new("voice");
         let s = Settings { tts_engine: EngineKind::Sapi, tts_voice: r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_EN-US_ZIRA_11.0".into(), ..Default::default() };
-        s.save(&d.0);
+        s.save(&d.0).expect("save settings");
         let text = std::fs::read_to_string(d.0.join("settings.json")).expect("saved");
         assert!(text.contains(r#""tts_engine": "sapi""#), "{text}");
         let (back, problem) = Settings::load(&d.0);

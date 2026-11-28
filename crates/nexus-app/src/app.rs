@@ -80,6 +80,7 @@ pub struct NexusApp {
     speaker: Speaker,
     applied_scale: f32,
     settings_dirty: Option<Instant>,
+    settings_save_failed: bool,
     explo: pages::exploration::ExplorationUi,
     exo: pages::exobio::ExobioUi,
     mining_ui: pages::mining::MiningUi,
@@ -250,6 +251,7 @@ impl NexusApp {
             applied_scale: 0.0,
             // The version that ran last (and a waiting update) is saved soon, so a crash doesn't announce an update twice.
             settings_dirty: live_run.then(Instant::now),
+            settings_save_failed: false,
             explo: pages::exploration::ExplorationUi::new(ov.tab.as_deref(), shot.is_some()),
             exo: pages::exobio::ExobioUi::new(ov.tab.as_deref(), shot.is_some()),
             mining_ui: pages::mining::MiningUi::new(ov.tab.as_deref(), shot.is_some()),
@@ -667,14 +669,32 @@ impl NexusApp {
     }
 
     /// Writes settings.json, unless it couldn't be read at start (then the file stays as the commander left it).
-    fn save_settings(&self) {
-        if !self.settings_read_only {
-            self.settings.save(&self.data_dir);
+    fn save_settings(&mut self) {
+        if self.settings_read_only || self.settings_dirty.is_none() {
+            return;
+        }
+        match self.settings.save(&self.data_dir) {
+            Ok(()) => {
+                self.settings_dirty = None;
+                self.settings_save_failed = false;
+            }
+            Err(error) => {
+                if !self.settings_save_failed {
+                    tracing::warn!(kind = ?error.kind(), "settings.json not saved");
+                }
+                self.settings_save_failed = true;
+            }
         }
     }
 
     /// The notices, above every page until closed.
     fn notices(&mut self, ui: &mut Ui) {
+        if self.settings_save_failed {
+            ui.label("Praetorium couldn't save settings. Changes are still in memory. Check that the profile is writable and retry before closing.");
+            if ui.button("Retry saving settings").clicked() {
+                self.save_settings();
+            }
+        }
         if let Some(found) = self.dimmer_check.as_mut().and_then(crate::jobs::Job::poll) {
             self.dimmer_check = None;
             if found {
@@ -1389,11 +1409,11 @@ impl eframe::App for NexusApp {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;
         }
-        if let Some(t) = self.settings_dirty
-            && t.elapsed() > Duration::from_millis(600) {
-                self.save_settings();
-                self.settings_dirty = None;
-            }
+        if !self.settings_save_failed
+            && self.settings_dirty.is_some_and(|t| t.elapsed() > Duration::from_millis(600))
+        {
+            self.save_settings();
+        }
         // Keep clocks/countdowns ticking even without journal activity.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -1421,7 +1441,9 @@ impl eframe::App for NexusApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "page", &self.page);
-        self.save_settings();
+        if !self.settings_save_failed {
+            self.save_settings();
+        }
     }
 
     fn on_exit(&mut self) {
