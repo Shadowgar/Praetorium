@@ -378,7 +378,7 @@ Windows verification of the review follow-up used `cargo +1.100.0 test --locked 
 
 **Scope:** Ask shows the key status for the current normalized destination and identifies inactive legacy keys. Accounts & sync reports local readability for EDSM and Inara. Unreadable values survive settings saves. Profile isolation, Windows DPAPI, explicit legacy rebinding and service authorization follow the existing paths.
 
-**Verification:** The focused settings fixture writes and reloads synthetic keys for Gemini, Claude, Local, Custom, EDSM and Inara. It covers destination switches, separate settings directories and preservation of unreadable values. Desktop acceptance and remote validity remain open. Upstream can reuse the local status and persistence checks where credential storage has the same shape.
+**Verification:** Windows Rust 1.100.0 passed all six tests in `cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium credential` using `C:\PraetoriumBuild` (code commit `e5b6a23`). The focused settings fixture writes and reloads synthetic keys for Gemini, Claude, Local, Custom, EDSM and Inara. It covers destination switches, separate settings directories and preservation of unreadable values. Desktop acceptance and remote validity remain open. Upstream can reuse the local status and persistence checks where credential storage has the same shape.
 
 ## Upstream review opportunities
 
