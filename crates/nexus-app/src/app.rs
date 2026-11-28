@@ -670,7 +670,7 @@ impl NexusApp {
 
     /// Writes settings.json, unless it couldn't be read at start (then the file stays as the commander left it).
     fn save_settings(&mut self) {
-        if self.settings_read_only || self.settings_dirty.is_none() {
+        if self.settings_read_only {
             return;
         }
         match self.settings.save(&self.data_dir) {
@@ -679,6 +679,7 @@ impl NexusApp {
                 self.settings_save_failed = false;
             }
             Err(error) => {
+                self.settings_dirty.get_or_insert_with(Instant::now);
                 if !self.settings_save_failed {
                     tracing::warn!(kind = ?error.kind(), "settings.json not saved");
                 }
@@ -1441,6 +1442,8 @@ impl eframe::App for NexusApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "page", &self.page);
+        // The framework checkpoint also captures edits without a debounce timestamp,
+        // such as preference changes while the welcome screen is still open.
         if !self.settings_save_failed {
             self.save_settings();
         }

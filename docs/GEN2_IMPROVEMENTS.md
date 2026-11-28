@@ -364,7 +364,9 @@ The recovery follow-up in [PR #15](https://github.com/Shadowgar/Praetorium/pull/
 
 The settings writer returns the outcome of the private temporary write and atomic replacement. The app keeps pending edits in memory after failure and pauses automatic saves until the user retries successfully. The persistent notice uses fixed text and the log records only the error category. Read-only recovery and profile selection retain their existing safeguards.
 
-The focused settings regression blocks the temporary write, checks that the previous file survives, then verifies that retry persists the edits. Closing with the notice still present loses pending edits. The change applies upstream where the settings writer and debounced save share this pattern. Other REC-01 checks remain open.
+The framework save callback also persists edits without a debounce timestamp, including preference changes made before completing the welcome screen. A failure on that path marks the settings pending and requires an explicit retry.
+
+Windows verification of the review follow-up used `cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium settings::tests` with `C:\PraetoriumBuild`. All 17 tests passed, including the regression that blocks the temporary write, checks that the previous file survives, and verifies that retry persists the edits. The framework callback and welcome screen were reviewed in code. Closing with the notice still present loses pending edits. The change applies upstream where the settings writer and debounced save share this pattern. Other REC-01 checks remain open.
 
 ## Upstream review opportunities
 
