@@ -368,6 +368,12 @@ The framework save callback also persists edits without a debounce timestamp, in
 
 Windows verification of the review follow-up used `cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium settings::tests` with `C:\PraetoriumBuild`. All 17 tests passed, including the regression that blocks the temporary write, checks that the previous file survives, and verifies that retry persists the edits. The framework callback and welcome screen were reviewed in code. Closing with the notice still present loses pending edits. The change applies upstream where the settings writer and debounced save share this pattern. Other REC-01 checks remain open.
 
+### ENX-041 — Effective EDDN reception status (REC-01)
+
+**Scope:** Combat and Accounts & sync report isolation, disabled reception, database or subscriber unavailability, connecting, and connected. Combat can still query stored reports whenever the database is open. Welcome labels the EDDN sharing preference and explains when uploads are disabled.
+
+**Verification:** The focused status regression uses synthetic connection states and requires no relay. Live relay and desktop acceptance remain open. Upstream can reuse the status mapping where a saved preference and subscriber availability are tracked separately. Upload authorization and isolation wording reflect Praetorium policy.
+
 ## Upstream review opportunities
 
 The smallest standalone reviews are Windows credential protection failure handling (ENX-003), locked build and minimum-Rust CI policy (ENX-007), byte framing and numeric repair (ENX-010), and coordinate provenance (ENX-014). Credential destination handling (ENX-001 and ENX-002) and assistant and MCP retirement (ENX-004 to ENX-006) benefit from review as related groups. For journal work, the reader and watcher (ENX-008 and ENX-009) underpin source and session ownership (ENX-011), which in turn supports scoped history, qualified companions, background-result retirement and transient uplink retirement (ENX-012, ENX-013, ENX-015 and ENX-016). Each entry identifies the files and fixtures needed to review its behavior in upstream's architecture.

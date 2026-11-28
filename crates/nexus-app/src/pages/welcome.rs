@@ -44,13 +44,20 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
         group(ui, |g| {
             g.switch(&mut settings.tts_enabled, "Speak important alerts", "High-value bodies, sample spacing, fuel, interdictions…");
             g.switch(&mut settings.accounts.eddn_listen, "Receive the live market feed", "Fresh prices from every commander, in real time.");
-            g.switch(&mut settings.accounts.eddn_upload, "Share my station and exploration data", "Like EDMC and EDDiscovery: game data only, no credits, cargo or personal info.");
+            let upload_help = if crate::launch::isolated() {
+                "Saved preference. Uploads are disabled in isolated mode."
+            } else if !crate::sync::OUTBOUND_AUTHORIZED {
+                "Saved preference. Uploads are disabled in this build."
+            } else {
+                "Allow sharing station and exploration data when outbound sync is available."
+            };
+            g.switch(&mut settings.accounts.eddn_upload, "Save my EDDN sharing preference", upload_help);
             g.switch(&mut settings.auto_copy_next_system, "Copy the next system after each jump", "Paste it straight into the galaxy map.");
         });
         widgets::footnote(ui, "You can change any of this later in Settings and Accounts & sync.");
         ui.add_space(18.0);
         ui.horizontal(|ui| {
-            if widgets::button(ui, &format!("{} Connect EDSM or Inara", icon::PLUGS_CONNECTED)).clicked() {
+            if widgets::button(ui, &format!("{} Accounts & sync", icon::PLUGS_CONNECTED)).clicked() {
                 result = WelcomeResult::GoToAccounts;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

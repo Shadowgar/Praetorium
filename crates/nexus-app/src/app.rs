@@ -845,7 +845,7 @@ impl NexusApp {
                 market_goto = goto;
             }
             Page::Combat => {
-                let feed = self.settings.accounts.eddn_listen;
+                let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated());
                 if let Some(pages::combat::CombatAction::PlotTo(s)) = pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
                     map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
                 }
@@ -893,7 +893,11 @@ impl NexusApp {
             }
             Page::Accounts => {
                 let name = gs.cmdr.name.clone();
-                let status = pages::accounts::StatusView { eddn_feed: self.market.feed_summary().map(|(_, line)| line), uplink: self.sync.status() };
+                let status = pages::accounts::StatusView {
+                    eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated()),
+                    eddn_feed: self.market.feed_summary().map(|(_, line)| line),
+                    uplink: self.sync.status(),
+                };
                 settings_changed |= pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, &name, &status);
                 if std::mem::take(&mut self.accounts.check_inara) {
                     self.sync.check_inara();

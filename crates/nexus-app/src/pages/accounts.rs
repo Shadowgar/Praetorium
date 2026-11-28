@@ -10,8 +10,9 @@ use egui_phosphor::regular as icon;
 use nexus_uplink::{ServiceStatus, UplinkStatus};
 
 /// What the services report, refreshed every frame while the page is open.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StatusView {
+    pub eddn_reception: crate::market::EddnReception,
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
     pub uplink: UplinkStatus,
@@ -123,6 +124,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
             section(ui, "EDDN · Elite Dangerous Data Network");
             group(ui, |g| {
                 changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
+                g.content(|ui| footnote(ui, status.eddn_reception.label()));
                 if let Some(f) = &status.eddn_feed {
                     g.content(|ui| {
                         ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::CYAN));

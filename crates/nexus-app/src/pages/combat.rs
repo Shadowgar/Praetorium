@@ -132,8 +132,7 @@ pub enum CombatAction {
 /// How often the list is asked again while the page is open: the live feed keeps adding reports.
 const REFRESH: Duration = Duration::from_secs(60);
 
-/// `feed`: the live EDDN feed is switched on (Accounts & sync), so the database fills while the app runs.
-pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: bool, st: &mut CombatUi) -> Option<CombatAction> {
+pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
     st.scan.tick();
     if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
@@ -148,9 +147,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: bool, st: 
     }
 }
 
-fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: bool, st: &mut CombatUi) -> Option<CombatAction> {
+fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
     let mut action = None;
     here(ui, gs);
+    footnote(ui, feed.label());
 
     let mut prefs = CombatPrefs::load(ui);
     let before = prefs;
@@ -196,7 +196,7 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: bool, st: &m
         }
         Some(Err(e)) => empty(ui, icon::WARNING, "Couldn't look for wars", e),
         Some(Ok(scan)) => {
-            if let Some(a) = list(ui, gs, scan, prefs, feed) {
+            if let Some(a) = list(ui, gs, scan, prefs) {
                 action = Some(a);
             }
         }
@@ -220,7 +220,7 @@ fn filters(ui: &mut Ui, prefs: &mut CombatPrefs) {
 }
 
 /// The list of fights, then what it's based on.
-fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs, feed: bool) -> Option<CombatAction> {
+fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) -> Option<CombatAction> {
     let mut action = None;
     // The current system is shown above, from the journal, unless someone has reported it since you arrived.
     let journal = gs.location.info.updated.0;
@@ -235,14 +235,9 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs, fe
         let what = if prefs.elections { format!("No{other} wars, civil wars or elections") } else { format!("No{other} wars or civil wars") };
         // The current system, at war, is among those reported.
         let reported = scan.systems_reported.saturating_sub(usize::from(here));
-        let hint = if reported == 0 && !feed {
-            "Praetorium fills its galaxy database from the live EDDN feed, which is switched off: turn on \"Receive the live market feed\" in Accounts & sync. \
-             Until then only the systems you visit yourself are reported."
-                .to_string()
-        } else if reported == 0 {
+        let hint = if reported == 0 {
             format!(
-                "No{other} populated system {within} has been reported in {}. Praetorium fills its galaxy database from the live EDDN feed while it runs: \
-                 leave it open for a while (a few hours cover the populated bubble), or look further.",
+                "No{other} populated system {within} has been reported in {}. Try looking further or allowing older reports.",
                 prefs.fresh.words()
             )
         } else {
@@ -280,7 +275,7 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs, fe
         });
     }
     ui.add_space(10.0);
-    let mut note = format!(
+    let note = format!(
         "From the reports of players' game clients that Praetorium receives from EDDN while it runs, and your own journal: {} populated systems {within} reported in {}. \
          A system nobody has visited since a war began, or since it ended, shows its last report, so check the system in the game's galaxy map before a long trip. \
          Days won, sides and stakes come from the game's own list of a system's conflicts; where Praetorium has only the factions' states (reports stored by an \
@@ -288,9 +283,6 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs, fe
         nexus_data::names::group_digits(scan.systems_reported as i64),
         prefs.fresh.words()
     );
-    if !feed {
-        note.push_str(" The live feed is switched off (Accounts & sync › Receive the live market feed), so only the systems you visit yourself are reported.");
-    }
     footnote(ui, &note);
     action
 }
