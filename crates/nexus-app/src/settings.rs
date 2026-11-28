@@ -147,7 +147,7 @@ mod ai_credential_tests {
         assert!(!ai.is_ready());
         ai.rebind_legacy().unwrap();
         assert!(ai.is_ready());
-        assert!(!ai.has_legacy_key());
+        assert_eq!(ai.legacy_credential_status(), crate::secrets::CredentialStatus::Missing);
         ai.provider = nexus_ai::ProviderKind::Gemini;
         assert!(!ai.is_ready());
     }
@@ -183,12 +183,12 @@ impl AiSettings {
         self.credential_generation
     }
 
-    pub fn credential_label(&self) -> Option<&'static str> {
-        self.saved_credential(&self.destination().ok()?).map(|c| crate::secrets::storage_label(&c.sealed))
+    pub fn credential_status(&self, destination: &nexus_ai::Destination) -> crate::secrets::CredentialStatus {
+        crate::secrets::status(self.saved_credential(destination).map_or("", |c| c.sealed.as_str()))
     }
 
-    pub fn has_legacy_key(&self) -> bool {
-        !self.api_key.is_empty()
+    pub fn legacy_credential_status(&self) -> crate::secrets::CredentialStatus {
+        crate::secrets::status(&self.api_key)
     }
 
     pub fn bind(&mut self, input: &str) -> Result<(), String> {
@@ -206,7 +206,7 @@ impl AiSettings {
 
     pub fn rebind_legacy(&mut self) -> Result<(), String> {
         let old = crate::secrets::open(&self.api_key);
-        if old.is_empty() {
+        if old.trim().is_empty() {
             return Err("The previous key could not be read. Enter a new key for this destination.".into());
         }
         self.bind(&old)?;
@@ -767,6 +767,100 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn credential_settings_file_roundtrip_preserves_destination_bindings() {
+        use crate::secrets::{self, CredentialStatus};
+        use nexus_ai::ProviderKind::{Claude, Custom, Gemini, Local};
+
+        let dir = Dir::new("credential-roundtrip");
+        let other_profile = Dir::new("credential-other-profile");
+        let mut settings = Settings::default();
+        let fixtures = [
+            (Gemini, "", "fixture-gemini"),
+            (Claude, "", "fixture-claude"),
+            (Local, "", "fixture-local"),
+            (Custom, "https://models.example.invalid/v1", "fixture-custom-v1"),
+            (Custom, "https://models.example.invalid/v2", "fixture-custom-v2"),
+        ];
+        for (kind, address, key) in fixtures {
+            settings.ai.provider = kind;
+            settings.ai.base_url = address.into();
+            assert_eq!(settings.ai.credential_status(&settings.ai.destination().unwrap()), CredentialStatus::Missing);
+            settings.ai.bind(key).expect("protect synthetic model key");
+        }
+        settings.accounts.edsm_api_key = secrets::seal("fixture-edsm").expect("protect synthetic EDSM key");
+        settings.accounts.inara_api_key = secrets::seal("fixture-inara").expect("protect synthetic Inara key");
+        settings.save(&dir.0).expect("persist fixture");
+        let file = std::fs::read_to_string(dir.0.join("settings.json")).expect("read persisted fixture");
+        assert!(!file.contains("fixture-"));
+
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(secrets::open(&restored.accounts.edsm_api_key) == "fixture-edsm");
+        assert!(secrets::open(&restored.accounts.inara_api_key) == "fixture-inara");
+        #[cfg(windows)]
+        {
+            assert!(restored.accounts.edsm_api_key.starts_with("dpapi:"));
+            assert!(restored.accounts.inara_api_key.starts_with("dpapi:"));
+        }
+
+        // Persist a switch to an unbound address, then revisit the original bindings.
+        restored.ai.base_url = "https://models.example.invalid/v3".into();
+        assert!(!restored.ai.provider().has_credential());
+        restored.save(&dir.0).expect("persist endpoint switch");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(!restored.ai.provider().has_credential());
+        for (kind, address, key) in fixtures {
+            restored.ai.provider = kind;
+            restored.ai.base_url = if kind == Custom { format!("{address}/") } else { address.into() };
+            let destination = restored.ai.destination().unwrap();
+            let saved = restored.ai.saved_credential(&destination).expect("destination retained");
+            assert!(secrets::open(&saved.sealed) == key);
+            assert!(matches!(restored.ai.credential_status(&destination), CredentialStatus::Readable(_)));
+            assert!(restored.ai.provider().has_credential());
+            #[cfg(windows)]
+            assert!(saved.sealed.starts_with("dpapi:"));
+        }
+        let (separate, _) = Settings::load(&other_profile.0);
+        assert!(!separate.ai.provider().has_credential());
+        assert!(separate.accounts.edsm_api_key.is_empty());
+        assert!(separate.accounts.inara_api_key.is_empty());
+    }
+
+    #[test]
+    fn unreadable_credentials_survive_settings_file_reload_and_save() {
+        use crate::secrets::{self, CredentialStatus};
+
+        let dir = Dir::new("credential-unreadable");
+        let mut settings = Settings::default();
+        let destination = settings.ai.destination().unwrap();
+        let invalid = "dpapi:AAAA";
+        settings.ai.credentials.push(SavedCredential { destination: destination.clone(), sealed: invalid.into() });
+        settings.ai.api_key = invalid.into();
+        settings.accounts.edsm_api_key = "b64:!".into();
+        settings.accounts.inara_api_key = invalid.into();
+        settings.save(&dir.0).expect("persist unreadable fixture");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert_eq!(restored.ai.credential_status(&destination), CredentialStatus::Unreadable);
+        assert_eq!(restored.ai.legacy_credential_status(), CredentialStatus::Unreadable);
+        assert!(!restored.ai.provider().has_credential());
+        assert!(restored.ai.rebind_legacy().is_err());
+        assert_eq!(secrets::status(&restored.accounts.edsm_api_key), CredentialStatus::Unreadable);
+        assert_eq!(secrets::status(&restored.accounts.inara_api_key), CredentialStatus::Unreadable);
+        restored.save(&dir.0).expect("resave unreadable fixture");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(restored.ai.saved_credential(&destination).unwrap().sealed == invalid);
+        assert!(restored.ai.api_key == invalid);
+        assert!(restored.accounts.edsm_api_key == "b64:!");
+        assert!(restored.accounts.inara_api_key == invalid);
+        restored.ai.remove_credential();
+        assert_eq!(restored.ai.credential_status(&destination), CredentialStatus::Missing);
+        assert_eq!(restored.ai.legacy_credential_status(), CredentialStatus::Unreadable);
     }
 
     /// The Frontier Forums case: a network folder typed in by hand with single backslashes, which JSON can't read.

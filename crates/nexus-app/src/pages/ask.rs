@@ -107,6 +107,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                 if let Some(url) = kind.key_url() {
                     ui.hyperlink_to(format!("Get a {} key {}", short_name(kind), icon::ARROW_SQUARE_OUT), url);
                 }
+                widgets::footnote(ui, "Credentials belong to the current app profile. Isolated launches normally use a separate temporary profile. Changing providers or addresses can change which key is available. Keys remain stored for their original destinations.");
                 if let Ok(destination) = ai.destination() {
                     widgets::footnote(ui, &format!("{} at {}", kind.label(), destination.base_url()));
                     ui.horizontal(|ui| {
@@ -125,31 +126,31 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                             }
                         }
                     });
-                    if let Some(kept) = ai.credential_label() {
-                        ui.horizontal(|ui| {
-                            widgets::footnote(ui, &format!("Saved key, {kept}."));
-                            if ui.small_button("Remove").clicked() {
-                                ai.remove_credential();
-                                st.key_error = None;
-                                action = AskAction::SettingsChanged;
-                            }
-                        });
-                    }
-                    if ai.has_legacy_key() {
-                        widgets::footnote(ui, "A previously saved key is inactive. Use it here only if it belongs to this model address.");
-                        if widgets::button(ui, "Use previous key for this address").clicked() {
-                            match ai.rebind_legacy() {
-                                Ok(()) => {
-                                    st.key_input.clear();
-                                    st.key_error = None;
-                                    action = AskAction::SettingsChanged;
-                                }
-                                Err(error) => st.key_error = Some(error),
-                            }
-                        }
+                    let status = ai.credential_status(&destination);
+                    widgets::footnote(ui, &status.detail());
+                    if status != secrets::CredentialStatus::Missing && ui.small_button("Remove").clicked() {
+                        ai.remove_credential();
+                        st.key_error = None;
+                        action = AskAction::SettingsChanged;
                     }
                 } else {
                     widgets::footnote(ui, "Set a valid model address below before saving a key. Remote addresses require HTTPS.");
+                }
+                let legacy = ai.legacy_credential_status();
+                if legacy == secrets::CredentialStatus::Unreadable {
+                    widgets::footnote(ui, "A legacy key is inactive and could not be read on this system. Enter a new key for this address.");
+                } else if let secrets::CredentialStatus::Readable(_) = legacy {
+                    widgets::footnote(ui, "A legacy key is readable locally and inactive. Use it here only if it belongs to this model address.");
+                    if ai.destination().is_ok() && widgets::button(ui, "Use previous key for this address").clicked() {
+                        match ai.rebind_legacy() {
+                            Ok(()) => {
+                                st.key_input.clear();
+                                st.key_error = None;
+                                action = AskAction::SettingsChanged;
+                            }
+                            Err(error) => st.key_error = Some(error),
+                        }
+                    }
                 }
                 if let Some(error) = &st.key_error {
                     ui.add(Label::new(RichText::new(error).color(pal::BAD)).wrap());

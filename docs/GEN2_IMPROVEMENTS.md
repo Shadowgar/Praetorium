@@ -372,7 +372,13 @@ Windows verification of the review follow-up used `cargo +1.100.0 test --locked 
 
 **Scope:** Combat and Accounts & sync report isolation, disabled reception, database or subscriber unavailability, connecting, and connected. Combat can still query stored reports whenever the database is open. Welcome labels the EDDN sharing preference and explains when uploads are disabled.
 
-**Verification:** The focused status regression uses synthetic connection states and requires no relay. Live relay and desktop acceptance remain open. Upstream can reuse the status mapping where a saved preference and subscriber availability are tracked separately. Upload authorization and isolation wording reflect Praetorium policy.
+**Verification:** PR #17 integrated at merge commit `26809ff`. The local regression and desktop acceptance are deferred to backlog section 01D-W. The regression uses synthetic connection states and requires no relay. Live relay acceptance remains open. Upstream can reuse the status mapping where a saved preference and subscriber availability are tracked separately. Upload authorization and isolation wording reflect Praetorium policy.
+
+### ENX-042 ? Credential persistence and status (REC-01)
+
+**Scope:** Ask shows the key status for the current normalized destination and identifies inactive legacy keys. Accounts & sync reports local readability for EDSM and Inara. Unreadable values survive settings saves. Profile isolation, Windows DPAPI, explicit legacy rebinding and service authorization follow the existing paths.
+
+**Verification:** The focused settings fixture writes and reloads synthetic keys for Gemini, Claude, Local, Custom, EDSM and Inara. It covers destination switches, separate settings directories and preservation of unreadable values. Desktop acceptance and remote validity remain open. Upstream can reuse the local status and persistence checks where credential storage has the same shape.
 
 ## Upstream review opportunities
 

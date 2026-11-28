@@ -38,6 +38,33 @@ fn protect_windows(plain: &str, protect: impl FnOnce(&[u8]) -> Option<Vec<u8>>) 
     protect(plain.as_bytes()).map(|bytes| format!("dpapi:{}", B64.encode(bytes))).ok_or(SAVE_FAILED)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Missing,
+    Readable(&'static str),
+    Unreadable,
+}
+
+impl CredentialStatus {
+    pub fn detail(self) -> String {
+        match self {
+            Self::Missing => "No key stored.".into(),
+            Self::Readable(storage) => format!("Stored and readable locally ({storage}). Service validity is unverified."),
+            Self::Unreadable => "A key is stored but could not be read on this system. Replace or remove it.".into(),
+        }
+    }
+}
+
+pub fn status(sealed: &str) -> CredentialStatus {
+    if sealed.is_empty() {
+        CredentialStatus::Missing
+    } else if open(sealed).trim().is_empty() {
+        CredentialStatus::Unreadable
+    } else {
+        CredentialStatus::Readable(storage_label(sealed))
+    }
+}
+
 /// Decrypts a stored secret; returns an empty string if it cannot be read.
 pub fn open(sealed: &str) -> String {
     if let Some(rest) = sealed.strip_prefix("dpapi:") {

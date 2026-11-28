@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask and Accounts & sync distinguish missing, locally readable and unreadable API keys. Ask also identifies inactive legacy keys and explains how profiles and model addresses affect which keys are available.
+
 - Show effective EDDN reception in Combat and Accounts & sync. The welcome screen identifies EDDN sharing as a saved preference while uploads are disabled.
 
 - Show a persistent notice when settings cannot be saved. Keep pending changes in memory and let the user retry after restoring write access.
