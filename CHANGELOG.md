@@ -9,6 +9,7 @@ Independent semantic versions. Development milestones are not public releases. T
 - Reject malformed model replies and tool arguments with a readable error.
 - Accounts & sync shows approval and effective status per service. Saved sharing preferences and locally readable keys carry forward. Eligible services require fresh per-run consent before using live journal data, and Inara profile snapshots require their own consent.
 - EDAstro submissions require a current accepting-events list. Replies reporting zero accepted events no longer indicate an active upload connection. EDGalaxyData archive evidence must match the requested body and a production schema. Network archive lookups and all outbound sharing are held for authorization.
+- EDSM sync scopes journal events to the configured in-game commander. An optional separate name supports EDSM accounts registered under a different name. EDAstro shows the minimum number of accepted events confirmed by batch replies.
 
 ## [0.1.0-alpha.2] - 2026-11-29
 

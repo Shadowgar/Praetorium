@@ -192,6 +192,7 @@ pub(super) fn config_with(
         eddn_paused: acc.eddn_paused,
         edsm: allowed(UploadService::Edsm).then(|| EdsmCredentials {
             commander_name: acc.edsm_commander.trim().to_owned(),
+            journal_commander: acc.edsm_journal_commander.trim().to_owned(),
             api_key: secrets::open(&acc.edsm_api_key),
         }),
         edsm_paused: acc.edsm_paused,

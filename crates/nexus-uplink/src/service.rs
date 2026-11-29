@@ -310,14 +310,12 @@ impl Bindings {
         }
     }
 
-    /// May `cmdr` upload with these credentials? The commander whose name equals `preferred`
-    /// (the EDSM account name) always may; otherwise the first commander seen is bound.
-    fn allow(&mut self, key: String, cmdr: &str, preferred: Option<&str>, dir: Option<&Path>) -> Result<(), String> {
-        let preferred_match = preferred.is_some_and(|p| p.trim().eq_ignore_ascii_case(cmdr.trim()));
+    /// Bind credentials without a configured commander to the first commander seen.
+    fn allow(&mut self, key: String, cmdr: &str, dir: Option<&Path>) -> Result<(), String> {
         match self.map.get(&key) {
             Some(bound) if bound.eq_ignore_ascii_case(cmdr) => Ok(()),
-            Some(bound) if !preferred_match => Err(bound.clone()),
-            _ => {
+            Some(bound) => Err(bound.clone()),
+            None => {
                 self.map.insert(key, cmdr.to_string());
                 self.save(dir);
                 Ok(())
@@ -623,9 +621,9 @@ impl Processor {
         }
     }
 
-    /// Commander binding check for EDSM/Inara (see [`Bindings`]).
-    fn bound(&mut self, service: &str, fp: u64, cmdr: &str, preferred: Option<&str>, counters: &Counters) -> bool {
-        match self.bindings.allow(format!("{service}:{fp:016x}"), cmdr, preferred, self.shared.dir.as_deref()) {
+    /// Commander binding check for Inara (see [`Bindings`]).
+    fn bound(&mut self, fp: u64, cmdr: &str, counters: &Counters) -> bool {
+        match self.bindings.allow(format!("inara:{fp:016x}"), cmdr, self.shared.dir.as_deref()) {
             Ok(()) => true,
             Err(owner) => {
                 counters.error(format!("not uploading CMDR {cmdr}: these credentials belong to CMDR {owner}"));
@@ -738,24 +736,27 @@ impl Processor {
         if allowed
             && let (Some(creds), Some(cmdr)) = (self.cfg.edsm_sending().cloned(), cmdr.as_ref())
             && !edsm::is_discarded(&shared.edsm_discard.read().set, name)
-            && self.bound("edsm", fingerprint(&[&creds.commander_name, &creds.api_key]), cmdr, Some(&creds.commander_name), &shared.edsm.counters)
         {
-            let item = EdsmItem {
-                cmdr: cmdr.clone(),
-                game_version: game_version.clone(),
-                game_build: game_build.clone(),
-                cred: fingerprint(&[&creds.commander_name, &creds.api_key]),
-                event: name.to_string(),
-                event_time: raw.ts,
-                queued_at: now,
-                urgent: edsm::URGENT_EVENTS.contains(&name),
-                json: Value::Object(edsm::with_transient_fields(&ev, ctx)).to_string(),
-            };
-            match edsm::stub_companion(name, &ev) {
-                Some(kind) => self.stub = Some(PendingStub { kind, ts: raw.ts, item, ctx: ctx.clone() }),
-                None => {
-                    self.shared.edsm.push(item);
-                    self.shared.edsm.wake();
+            if !creds.journal_commander().eq_ignore_ascii_case(cmdr.trim()) {
+                shared.edsm.counters.error(format!("Cannot sync CMDR {cmdr} to EDSM. The configured in-game commander is {}.", creds.journal_commander()));
+            } else {
+                let item = EdsmItem {
+                    cmdr: cmdr.clone(),
+                    game_version: game_version.clone(),
+                    game_build: game_build.clone(),
+                    cred: fingerprint(&[&creds.commander_name, &creds.api_key]),
+                    event: name.to_string(),
+                    event_time: raw.ts,
+                    queued_at: now,
+                    urgent: edsm::URGENT_EVENTS.contains(&name),
+                    json: Value::Object(edsm::with_transient_fields(&ev, ctx)).to_string(),
+                };
+                match edsm::stub_companion(name, &ev) {
+                    Some(kind) => self.stub = Some(PendingStub { kind, ts: raw.ts, item, ctx: ctx.clone() }),
+                    None => {
+                        self.shared.edsm.push(item);
+                        self.shared.edsm.wake();
+                    }
                 }
             }
         }
@@ -879,7 +880,7 @@ impl Processor {
         let fid = session.fid(ctx).unwrap_or_default().to_string();
         let key = fingerprint(&[&creds.api_key]);
         let shared = self.shared.clone();
-        if !self.bound("inara", key, &cmdr, None, &shared.inara.counters) {
+        if !self.bound(key, &cmdr, &shared.inara.counters) {
             return;
         }
         let cmdr = cmdr.as_str();
@@ -1163,7 +1164,12 @@ async fn run_edsm(shared: Arc<Shared>) {
             let _authority = shared.config.read();
             if !shared.active_epoch(epoch) { continue; }
             let mut q = svc.queue.lock();
-            let removed = q.retain(|it| it.cred == fp && !edsm::is_discarded(&discard, &it.event) && now.0 - it.queued_at.0 < EDSM_TTL_SECS);
+            let removed = q.retain(|it| {
+                it.cred == fp
+                    && creds.journal_commander().eq_ignore_ascii_case(it.cmdr.trim())
+                    && !edsm::is_discarded(&discard, &it.event)
+                    && now.0 - it.queued_at.0 < EDSM_TTL_SECS
+            });
             let expired = removed.iter().filter(|it| it.cred == fp && now.0 - it.queued_at.0 >= EDSM_TTL_SECS).count();
             if expired > 0 {
                 svc.counters.failed(expired as u64, "expired before it could be sent");
@@ -1592,7 +1598,8 @@ async fn run_edastro(shared: Arc<Shared>) {
         match res {
             Ok(edastro::EdastroOutcome::Accepted) => {
                 remove_all(&svc.queue, &ids);
-                svc.counters.sent(ids.len() as u64);
+                // A successful acknowledgment confirms at least one event in the batch.
+                svc.counters.sent(1);
                 gate.success();
                 attempts = 0;
             }

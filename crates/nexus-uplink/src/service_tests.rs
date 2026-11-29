@@ -246,7 +246,7 @@ fn source_retirement_clears_retries_and_rejects_late_observations() {
 
 fn edsm_cfg() -> UplinkConfig {
     UplinkConfig {
-        edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: "edsm-secret-key".into() }),
+        edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: "edsm-secret-key".into(), ..Default::default() }),
         ..UplinkConfig::default()
     }
 }
@@ -410,6 +410,24 @@ fn edastro_sends_accepted_whitelisted_events_only() {
 }
 
 #[test]
+fn edastro_records_batch_acknowledgments_without_assuming_every_event_was_accepted() {
+    let transport = RecordingTransport::simulated();
+    let mut h = Harness::new(UplinkConfig { edastro: true, ..Default::default() }, transport);
+    h.session();
+    h.send(ORGANIC);
+    h.send(ORGANIC);
+    h.uplink().flush();
+    assert!(h.wait_for(|r| r.iter().any(|q| q.url == edastro::JOURNAL_URL)));
+    let posts = h.transport.requests_to(edastro::JOURNAL_URL);
+    let body: Vec<Value> = serde_json::from_str(&posts[0].body_text()).unwrap();
+    assert_eq!(body.len(), 3, "one header and two events");
+    h.settle();
+    let status = h.uplink().status().edastro;
+    assert!(status.last_success.is_some());
+    assert_eq!(status.sent, 1);
+}
+
+#[test]
 fn edastro_needs_a_current_accepting_list() {
     let transport = RecordingTransport::new(|request| {
         if request.url == edastro::ACCEPTING_URL {
@@ -492,6 +510,35 @@ fn multicrew_is_never_uploaded() {
 }
 
 #[test]
+fn edsm_does_not_bind_its_credentials_to_the_first_unrelated_commander() {
+    let mut h = Harness::new(edsm_cfg(), RecordingTransport::simulated());
+    h.send(FILEHEADER);
+    h.send(&LOADGAME.replace("Jameson", "Alt Account"));
+    h.send(FSDJUMP);
+    h.uplink().flush();
+    h.settle();
+    assert!(!h.transport.requests().iter().any(|r| r.url == edsm::JOURNAL_URL));
+    h.session();
+    h.uplink().flush();
+    assert!(h.wait_for(|r| r.iter().any(|q| q.url == edsm::JOURNAL_URL)));
+}
+
+#[test]
+fn edsm_explicit_journal_commander_can_use_a_different_account_name() {
+    let mut cfg = edsm_cfg();
+    let credentials = cfg.edsm.as_mut().unwrap();
+    credentials.commander_name = "Registered Alias".into();
+    credentials.journal_commander = " jameson ".into();
+    let mut h = Harness::new(cfg, RecordingTransport::simulated());
+    h.session();
+    h.uplink().flush();
+    assert!(h.wait_for(|r| r.iter().any(|q| q.url == edsm::JOURNAL_URL)));
+    let post = h.transport.requests().into_iter().find(|r| r.url == edsm::JOURNAL_URL).unwrap();
+    let fields = form_urldecode(&post.body_text());
+    assert!(fields.iter().any(|(key, value)| key == "commanderName" && value == "Registered Alias"));
+}
+
+#[test]
 fn credentials_are_bound_to_one_commander() {
     let mut h = Harness::new(edsm_cfg(), RecordingTransport::simulated());
     h.session();
@@ -533,14 +580,11 @@ fn credentials_are_bound_to_one_commander() {
 #[test]
 fn binding_rules() {
     let mut b = Bindings::default();
-    // First commander seen is bound...
-    assert!(b.allow("edsm:1".into(), "Alt", Some("Main"), None).is_ok());
-    assert_eq!(b.allow("edsm:1".into(), "Other", Some("Main"), None), Err("Alt".to_string()));
-    // ...but the commander named like the EDSM account always takes over.
-    assert!(b.allow("edsm:1".into(), "main", Some("Main"), None).is_ok());
-    assert!(b.allow("edsm:1".into(), "Alt", Some("Main"), None).is_err());
+    assert!(b.allow("inara:1".into(), "Alt", None).is_ok());
+    assert!(b.allow("inara:1".into(), "alt", None).is_ok());
+    assert_eq!(b.allow("inara:1".into(), "Other", None), Err("Alt".to_string()));
     // Different credentials are bound separately.
-    assert!(b.allow("inara:2".into(), "Alt", None, None).is_ok());
+    assert!(b.allow("inara:2".into(), "Other", None).is_ok());
 }
 
 #[test]

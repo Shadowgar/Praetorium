@@ -293,6 +293,7 @@ pub struct Accounts {
     pub eddn_listen: bool,
     pub edsm_enabled: bool,
     pub edsm_commander: String,
+    pub edsm_journal_commander: String,
     pub edsm_api_key: String,
     pub inara_enabled: bool,
     #[serde(skip)]

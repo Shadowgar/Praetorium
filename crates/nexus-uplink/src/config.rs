@@ -14,13 +14,23 @@ pub const DEFAULT_SOFTWARE_NAME: &str = "Elite Nexus";
 pub struct EdsmCredentials {
     /// The commander name *as registered on EDSM* (may differ from the in-game name).
     pub commander_name: String,
+    /// Explicit in-game commander name when it differs from the EDSM account name.
+    pub journal_commander: String,
     pub api_key: String,
+}
+
+impl EdsmCredentials {
+    pub(crate) fn journal_commander(&self) -> &str {
+        let name = self.journal_commander.trim();
+        if name.is_empty() { self.commander_name.trim() } else { name }
+    }
 }
 
 impl fmt::Debug for EdsmCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EdsmCredentials")
             .field("commander_name", &self.commander_name)
+            .field("journal_commander", &self.journal_commander)
             .field("api_key", &redact(&self.api_key))
             .finish()
     }
@@ -202,7 +212,7 @@ mod tests {
     #[test]
     fn credentials_must_be_complete() {
         let c = UplinkConfig {
-            edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: " ".into() }),
+            edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: " ".into(), ..Default::default() }),
             inara: Some(InaraCredentials { api_key: String::new() }),
             ..UplinkConfig::default()
         };
@@ -217,7 +227,7 @@ mod tests {
         let c = UplinkConfig {
             eddn: true,
             eddn_paused: true,
-            edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: "k".into() }),
+            edsm: Some(EdsmCredentials { commander_name: "Jameson".into(), api_key: "k".into(), ..Default::default() }),
             edsm_paused: true,
             inara: Some(InaraCredentials { api_key: "k".into() }),
             inara_paused: true,
@@ -244,7 +254,7 @@ mod tests {
 
     #[test]
     fn debug_redacts_keys() {
-        let e = EdsmCredentials { commander_name: "X".into(), api_key: "secret123".into() };
+        let e = EdsmCredentials { commander_name: "X".into(), api_key: "secret123".into(), ..Default::default() };
         assert!(!format!("{e:?}").contains("secret123"));
         let i = InaraCredentials { api_key: "secret456".into() };
         assert!(!format!("{i:?}").contains("secret456"));
