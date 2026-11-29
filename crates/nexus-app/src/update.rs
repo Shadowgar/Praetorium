@@ -81,7 +81,7 @@ pub fn finish_at_exit(plan: ExitPlan, data_dir: &Path) {
         Ok(()) => {
             tracing::info!(exe = %plan.exe.display(), from = %plan.from, "update put in place");
             if plan.restart
-                && let Err(e) = install::launch(&plan.exe, &["--updated", &plan.from])
+                && let Err(e) = restart_command(&plan.exe, data_dir, Some(&plan.from)).spawn()
             {
                 tracing::warn!("the updated Praetorium didn't start: {e}");
             }
@@ -90,9 +90,32 @@ pub fn finish_at_exit(plan: ExitPlan, data_dir: &Path) {
             tracing::warn!("update not put in place: {e}");
             let _ = std::fs::write(data_dir.join(SWAP_ERROR), format!("The new version couldn't take the old one's place ({e})."));
             if plan.restart {
-                let _ = install::launch(&plan.exe, &[]);
+                if let Err(e) = restart_command(&plan.exe, data_dir, None).spawn() {
+                    tracing::warn!("the existing Praetorium didn't restart: {e}");
+                }
             }
         }
+    }
+}
+
+fn restart_command(exe: &Path, data_dir: &Path, updated_from: Option<&str>) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.env(crate::launch::DATA_HOME, data_dir);
+    if let Some(version) = updated_from {
+        command.args(["--updated", version]);
+    }
+    command
+}
+
+#[test]
+fn ordinary_profile_updater_restart_pins_the_active_profile() {
+    let exe = std::env::temp_dir().join("updated Praetorium.exe");
+    let profile = std::env::temp_dir().join("explicit fixture profile");
+    for (from, args) in [(Some("0.8.3"), &["--updated", "0.8.3"][..]), (None, &[][..])] {
+        let command = restart_command(&exe, &profile, from);
+        assert_eq!(command.get_program(), exe.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), args);
+        assert_eq!(command.get_envs().find(|(key, _)| *key == crate::launch::DATA_HOME).and_then(|(_, value)| value), Some(profile.as_os_str()));
     }
 }
 

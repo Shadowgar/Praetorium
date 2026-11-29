@@ -147,7 +147,7 @@ mod ai_credential_tests {
         assert!(!ai.is_ready());
         ai.rebind_legacy().unwrap();
         assert!(ai.is_ready());
-        assert!(!ai.has_legacy_key());
+        assert_eq!(ai.legacy_credential_status(), crate::secrets::CredentialStatus::Missing);
         ai.provider = nexus_ai::ProviderKind::Gemini;
         assert!(!ai.is_ready());
     }
@@ -183,12 +183,12 @@ impl AiSettings {
         self.credential_generation
     }
 
-    pub fn credential_label(&self) -> Option<&'static str> {
-        self.saved_credential(&self.destination().ok()?).map(|c| crate::secrets::storage_label(&c.sealed))
+    pub fn credential_status(&self, destination: &nexus_ai::Destination) -> crate::secrets::CredentialStatus {
+        crate::secrets::status(self.saved_credential(destination).map_or("", |c| c.sealed.as_str()))
     }
 
-    pub fn has_legacy_key(&self) -> bool {
-        !self.api_key.is_empty()
+    pub fn legacy_credential_status(&self) -> crate::secrets::CredentialStatus {
+        crate::secrets::status(&self.api_key)
     }
 
     pub fn bind(&mut self, input: &str) -> Result<(), String> {
@@ -206,7 +206,7 @@ impl AiSettings {
 
     pub fn rebind_legacy(&mut self) -> Result<(), String> {
         let old = crate::secrets::open(&self.api_key);
-        if old.is_empty() {
+        if old.trim().is_empty() {
             return Err("The previous key could not be read. Enter a new key for this destination.".into());
         }
         self.bind(&old)?;
@@ -605,15 +605,28 @@ pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
         checked_data_dir(parent.join(format!("praetorium-{}-{nonce}", std::process::id())), true)?
     } else {
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        let portable = exe_dir.filter(|dir| !(cfg!(target_os = "macos") && in_app_bundle(dir)))
-            .and_then(|dir| checked_data_dir(dir.join(crate::identity::PORTABLE_DATA), false).ok());
-        match portable {
-            Some(dir) => dir,
-            None => checked_data_dir(user_data_base().unwrap_or_else(|| PathBuf::from(".")).join(crate::identity::NAME), false)?,
-        }
+        ordinary_data_dir(exe_dir.as_deref(), user_data_base())?
     };
     let _ = DATA_DIR.set(dir.clone());
     Ok(dir)
+}
+
+#[cfg(windows)]
+fn ordinary_data_dir(_exe_dir: Option<&Path>, user_base: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    let base = user_base.filter(|path| path.is_absolute()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "LOCALAPPDATA must name an absolute directory, or set PRAETORIUM_HOME explicitly")
+    })?;
+    checked_data_dir(base.join(crate::identity::NAME), false)
+}
+
+#[cfg(not(windows))]
+fn ordinary_data_dir(exe_dir: Option<&Path>, user_base: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    let portable = exe_dir.filter(|dir| !(cfg!(target_os = "macos") && in_app_bundle(dir)))
+        .and_then(|dir| checked_data_dir(dir.join(crate::identity::PORTABLE_DATA), false).ok());
+    match portable {
+        Some(dir) => Ok(dir),
+        None => checked_data_dir(user_base.unwrap_or_else(|| PathBuf::from(".")).join(crate::identity::NAME), false),
+    }
 }
 
 fn checked_data_dir(path: PathBuf, scratch: bool) -> std::io::Result<PathBuf> {
@@ -767,6 +780,143 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_profile_is_shared_across_executable_locations() {
+        let fixture = Dir::new("ordinary-locations");
+        let local = fixture.0.join("Local AppData");
+        let first = fixture.0.join("first install");
+        let second = fixture.0.join("second install");
+        let legacy = first.join(crate::identity::PORTABLE_DATA);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let expected = ordinary_data_dir(Some(&first), Some(local.clone())).unwrap();
+        assert_eq!(expected, local.join("Praetorium").canonicalize().unwrap());
+        assert_eq!(ordinary_data_dir(Some(&second), Some(local)).unwrap(), expected);
+        assert!(!second.join(crate::identity::PORTABLE_DATA).exists());
+        assert!(ordinary_data_dir(Some(&first), None).is_err());
+        assert!(ordinary_data_dir(Some(&first), Some(PathBuf::from("relative"))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_profile_upgrade_preserves_synthetic_edsm_credential() {
+        let fixture = Dir::new("ordinary-upgrade");
+        let old_install = fixture.0.join("old install");
+        let old_profile = old_install.join(crate::identity::PORTABLE_DATA);
+        let local = fixture.0.join("Local");
+        std::fs::create_dir_all(&old_profile).unwrap();
+        let mut old_settings = Settings::default();
+        old_settings.accounts.edsm_api_key = crate::secrets::seal("synthetic-edsm").unwrap();
+        assert!(old_settings.accounts.edsm_api_key.starts_with("dpapi:"));
+        old_settings.save(&old_profile).unwrap();
+
+        // Simulate the owner's approved migration by copying the settings fixture whole.
+        let destination = local.join("Praetorium");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::copy(old_profile.join("settings.json"), destination.join("settings.json")).unwrap();
+        let upgraded = ordinary_data_dir(Some(&fixture.0.join("new install")), Some(local)).unwrap();
+        let (settings, problem) = Settings::load(&upgraded);
+        assert!(problem.is_none());
+        assert!(settings.accounts.edsm_api_key == old_settings.accounts.edsm_api_key);
+        assert!(crate::secrets::open(&settings.accounts.edsm_api_key) == "synthetic-edsm");
+        assert!(old_profile.join("settings.json").is_file());
+    }
+
+    #[test]
+    fn credential_settings_file_roundtrip_preserves_destination_bindings() {
+        use crate::secrets::{self, CredentialStatus};
+        use nexus_ai::ProviderKind::{Claude, Custom, Gemini, Local};
+
+        let dir = Dir::new("credential-roundtrip");
+        let other_profile = Dir::new("credential-other-profile");
+        let mut settings = Settings::default();
+        let fixtures = [
+            (Gemini, "", "fixture-gemini"),
+            (Claude, "", "fixture-claude"),
+            (Local, "", "fixture-local"),
+            (Custom, "https://models.example.invalid/v1", "fixture-custom-v1"),
+            (Custom, "https://models.example.invalid/v2", "fixture-custom-v2"),
+        ];
+        for (kind, address, key) in fixtures {
+            settings.ai.provider = kind;
+            settings.ai.base_url = address.into();
+            assert_eq!(settings.ai.credential_status(&settings.ai.destination().unwrap()), CredentialStatus::Missing);
+            settings.ai.bind(key).expect("protect synthetic model key");
+        }
+        settings.accounts.edsm_api_key = secrets::seal("fixture-edsm").expect("protect synthetic EDSM key");
+        settings.accounts.inara_api_key = secrets::seal("fixture-inara").expect("protect synthetic Inara key");
+        settings.save(&dir.0).expect("persist fixture");
+        let file = std::fs::read_to_string(dir.0.join("settings.json")).expect("read persisted fixture");
+        assert!(!file.contains("fixture-"));
+
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(secrets::open(&restored.accounts.edsm_api_key) == "fixture-edsm");
+        assert!(secrets::open(&restored.accounts.inara_api_key) == "fixture-inara");
+        #[cfg(windows)]
+        {
+            assert!(restored.accounts.edsm_api_key.starts_with("dpapi:"));
+            assert!(restored.accounts.inara_api_key.starts_with("dpapi:"));
+        }
+
+        // Persist a switch to an unbound address, then revisit the original bindings.
+        restored.ai.base_url = "https://models.example.invalid/v3".into();
+        assert!(!restored.ai.provider().has_credential());
+        restored.save(&dir.0).expect("persist endpoint switch");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(!restored.ai.provider().has_credential());
+        for (kind, address, key) in fixtures {
+            restored.ai.provider = kind;
+            restored.ai.base_url = if kind == Custom { format!("{address}/") } else { address.into() };
+            let destination = restored.ai.destination().unwrap();
+            let saved = restored.ai.saved_credential(&destination).expect("destination retained");
+            assert!(secrets::open(&saved.sealed) == key);
+            assert!(matches!(restored.ai.credential_status(&destination), CredentialStatus::Readable(_)));
+            assert!(restored.ai.provider().has_credential());
+            #[cfg(windows)]
+            assert!(saved.sealed.starts_with("dpapi:"));
+        }
+        let (separate, _) = Settings::load(&other_profile.0);
+        assert!(!separate.ai.provider().has_credential());
+        assert!(separate.accounts.edsm_api_key.is_empty());
+        assert!(separate.accounts.inara_api_key.is_empty());
+    }
+
+    #[test]
+    fn unreadable_credentials_survive_settings_file_reload_and_save() {
+        use crate::secrets::{self, CredentialStatus};
+
+        let dir = Dir::new("credential-unreadable");
+        let mut settings = Settings::default();
+        let destination = settings.ai.destination().unwrap();
+        let invalid = "dpapi:AAAA";
+        settings.ai.credentials.push(SavedCredential { destination: destination.clone(), sealed: invalid.into() });
+        settings.ai.api_key = invalid.into();
+        settings.accounts.edsm_api_key = "b64:!".into();
+        settings.accounts.inara_api_key = invalid.into();
+        settings.save(&dir.0).expect("persist unreadable fixture");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert_eq!(restored.ai.credential_status(&destination), CredentialStatus::Unreadable);
+        assert_eq!(restored.ai.legacy_credential_status(), CredentialStatus::Unreadable);
+        assert!(!restored.ai.provider().has_credential());
+        assert!(restored.ai.rebind_legacy().is_err());
+        assert_eq!(secrets::status(&restored.accounts.edsm_api_key), CredentialStatus::Unreadable);
+        assert_eq!(secrets::status(&restored.accounts.inara_api_key), CredentialStatus::Unreadable);
+        restored.save(&dir.0).expect("resave unreadable fixture");
+        let (mut restored, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(restored.ai.saved_credential(&destination).unwrap().sealed == invalid);
+        assert!(restored.ai.api_key == invalid);
+        assert!(restored.accounts.edsm_api_key == "b64:!");
+        assert!(restored.accounts.inara_api_key == invalid);
+        restored.ai.remove_credential();
+        assert_eq!(restored.ai.credential_status(&destination), CredentialStatus::Missing);
+        assert_eq!(restored.ai.legacy_credential_status(), CredentialStatus::Unreadable);
     }
 
     /// The Frontier Forums case: a network folder typed in by hand with single backslashes, which JSON can't read.

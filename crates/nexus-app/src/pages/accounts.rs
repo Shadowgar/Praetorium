@@ -67,7 +67,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus) {
 /// the stored (sealed) value changed.
 fn key_row(g: &mut Group, stored: &mut String, input: &mut String, error: &mut Option<&'static str>, hint: &str) -> bool {
     let mut changed = false;
-    let detail = if stored.is_empty() { "Not set".to_string() } else { format!("Saved, {}", secrets::storage_label(stored)) };
+    let detail = secrets::status(stored).detail();
     g.row("API key", &detail, |ui| {
         // Right to left: the buttons, then the field.
         if !stored.is_empty() && widgets::button(ui, "Remove").clicked() {
@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
     if crate::launch::isolated() {
         footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
     }
-    footnote(ui, &format!("Sync preferences and API keys are local. Keys are {}. Each approved service requires opt-in before it can send data.", secrets::KEPT));
+    footnote(ui, &format!("Sync preferences and API keys belong to the current app profile. Isolated launches normally use a separate temporary profile. New keys are {}. Each approved service requires opt-in before it can send data.", secrets::KEPT));
     ui.add_space(4.0);
     if acc.edsm_commander.is_empty() && !cmdr_name.is_empty() {
         acc.edsm_commander = cmdr_name.to_string();
