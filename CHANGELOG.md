@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Accounts & sync shows approval and effective status per service. Saved sharing preferences and locally readable keys carry forward. Eligible services require fresh per-run consent before using live journal data, and Inara profile snapshots require their own consent.
+- EDAstro submissions require a current accepting-events list. Replies reporting zero accepted events no longer indicate an active upload connection. EDGalaxyData archive evidence must match the requested body and a production schema. Network archive lookups and all outbound sharing are held for authorization.
+
 ## [0.1.0-alpha.2] - 2026-11-29
 
 Development checkpoint, not a public release. Includes the integrated correction tranches through ENX-043; owner verified permanent profile and credential persistence on the preceding executable. Version-specific build and broader gameplay acceptance remain pending.

@@ -14,9 +14,6 @@ use serde_json::Value;
 pub const ACCEPTING_URL: &str = "https://edastro.com/api/accepting";
 pub const JOURNAL_URL: &str = "https://edastro.com/api/journal";
 
-/// What `/api/accepting` returned on 2026-10-12 (used until the live list has been fetched).
-pub const DEFAULT_ACCEPTING: [&str; 4] = ["CarrierJumpRequest", "CarrierStats", "Docked", "ScanOrganic"];
-
 /// Keys sent per event. Events without an entry are never sent.
 pub fn whitelist(event: &str) -> Option<&'static [&'static str]> {
     Some(match event {
@@ -72,6 +69,7 @@ pub fn whitelist(event: &str) -> Option<&'static [&'static str]> {
 
 /// The whitelisted copy of an event, or `None` if it must not be sent.
 pub fn filter_event(name: &str, ev: &Obj) -> Option<Value> {
+    get_str(ev, "timestamp")?;
     let keys = whitelist(name)?;
     let mut out = Obj::new();
     for k in keys {
@@ -84,7 +82,6 @@ pub fn filter_event(name: &str, ev: &Obj) -> Option<Value> {
         strip_localised(&mut v);
         return Some(v);
     }
-    get_str(&out, "timestamp")?;
     Some(Value::Object(out))
 }
 
@@ -100,9 +97,14 @@ pub struct EdastroItem {
     pub queued_at: Timestamp,
 }
 
-/// `{"status":200|401,...}` = accepted (401: nothing new, not an error). EDMC and the old EDAstro
-/// plugin compare `status` as text, so `"200"` counts as well as `200`.
-pub fn classify_response(resp: &HttpResponse) -> Result<(), String> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum EdastroOutcome {
+    Accepted,
+    NoValidEvents,
+}
+
+/// A successful HTTP response can still report that no events were accepted.
+pub fn classify_response(resp: &HttpResponse) -> Result<EdastroOutcome, String> {
     if !resp.is_success() {
         return Err(format!("HTTP {}", resp.status));
     }
@@ -112,7 +114,8 @@ pub fn classify_response(resp: &HttpResponse) -> Result<(), String> {
         .and_then(|v| v.get("status"))
         .and_then(|s| s.as_i64().or_else(|| s.as_str().and_then(|t| t.trim().parse().ok())));
     match status {
-        Some(200) | Some(401) => Ok(()),
+        Some(200) => Ok(EdastroOutcome::Accepted),
+        Some(401) => Ok(EdastroOutcome::NoValidEvents),
         Some(other) => match reply.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str) {
             Some(msg) => Err(format!("EDAstro status {other}: {}", excerpt(msg))),
             None => Err(format!("EDAstro status {other}")),
@@ -161,8 +164,8 @@ mod tests {
 
     #[test]
     fn responses() {
-        assert!(classify_response(&HttpResponse::new(200, r#"{"status":200,"message":"OK"}"#)).is_ok());
-        assert!(classify_response(&HttpResponse::new(200, r#"{"status":401,"message":"nothing"}"#)).is_ok());
+        assert_eq!(classify_response(&HttpResponse::new(200, r#"{"status":200,"message":"OK"}"#)), Ok(EdastroOutcome::Accepted));
+        assert_eq!(classify_response(&HttpResponse::new(200, r#"{"status":401,"message":"nothing"}"#)), Ok(EdastroOutcome::NoValidEvents));
         assert!(classify_response(&HttpResponse::new(200, r#"{"status":500,"message":"x"}"#)).is_err());
         assert!(classify_response(&HttpResponse::new(502, "")).is_err());
         // The status as text, as EDMC accepts it.

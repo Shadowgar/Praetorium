@@ -181,7 +181,7 @@ impl NexusApp {
         // Test runs (CLI journal folder, screenshots) never upload, and never touch the game's screenshots: replayed
         // journals must not reach the services or the Pictures folder.
         let live_run = !isolated && ov.journal_dir.is_none() && shot.is_none();
-        let sync = if live_run && crate::sync::OUTBOUND_AUTHORIZED { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
+        let sync = if live_run { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
         let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &cc.egui_ctx) } else { crate::screenshots::ScreenshotService::disabled() };
         let mut market_ui = pages::market::MarketUi::new(settings.market.clone());
         if let Some(t) = ov.tab.as_deref().and_then(pages::market::Tab::from_name) {
@@ -565,15 +565,11 @@ impl NexusApp {
                 items.push(CapItem::new(text, if trouble { pal::WARN } else { pal::DIM }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
             }
             // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
-            let uploads = if crate::sync::OUTBOUND_AUTHORIZED && !crate::launch::isolated() {
-                self.settings.accounts.uploads()
-            } else {
-                Vec::new()
-            };
+            let uploads = self.sync.uploads();
             if !uploads.is_empty() {
-                let names: Vec<&str> = uploads.iter().map(|u| u.0).collect();
-                let paused: Vec<&str> = uploads.iter().filter(|u| u.1).map(|u| u.0).collect();
-                let what = if let [(one, _)] = uploads.as_slice() { *one } else { "uploads" };
+                let names: Vec<&str> = uploads.iter().map(|(service, _)| service.name()).collect();
+                let paused: Vec<&str> = uploads.iter().filter(|(_, paused)| *paused).map(|(service, _)| service.name()).collect();
+                let what = if let [(one, _)] = uploads.as_slice() { one.name() } else { "uploads" };
                 let item = if paused.is_empty() {
                     let mut tip = format!("Stop sharing with {}, e.g. to keep where you are to yourself. What happens while paused is dropped, not sent later.", crate::settings::and_list(&names));
                     if names.contains(&"EDDN") {
@@ -662,10 +658,7 @@ impl NexusApp {
             Some(CapAction::Accounts) => self.page = Page::Accounts,
             Some(CapAction::TogglePause) => {
                 // Nothing paused: pause them all. Anything paused: resume them all.
-                let acc = &mut self.settings.accounts;
-                let pause = !acc.uploads().iter().any(|u| u.1);
-                acc.pause_uploads(pause);
-                self.sync.apply(&self.settings.accounts);
+                self.sync.toggle_pause(&mut self.settings.accounts);
                 self.settings_dirty = Some(Instant::now());
             }
             None => {}
@@ -901,6 +894,7 @@ impl NexusApp {
                     eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated()),
                     eddn_feed: self.market.feed_summary().map(|(_, line)| line),
                     uplink: self.sync.status(),
+                    live_upload_source: self.overrides.journal_dir.is_none() && self.shot.is_none(),
                 };
                 settings_changed |= pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, &name, &status);
                 if std::mem::take(&mut self.accounts.check_inara) {
@@ -1043,6 +1037,9 @@ impl NexusApp {
             self.speaker.say("Praetorium voice check. All systems nominal, commander.");
         }
         if restart {
+            self.settings.accounts.upload_consent.fill(false);
+            self.settings.accounts.inara_profile_consent = false;
+            self.sync.apply(&self.settings.accounts);
             self.market.set_watch_scope(None);
             self.retire_navigation_results();
             self.assistant.replace_source();

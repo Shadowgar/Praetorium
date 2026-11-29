@@ -10,7 +10,7 @@
 //!        EDAstro sender (accepted events only, batches ≤ 50, ≥ 10 s apart)
 //! ```
 
-use crate::config::{UplinkConfig, fingerprint};
+use crate::config::{UplinkConfig, fingerprint, is_prerelease};
 use crate::context::UploadContext;
 use crate::eddn::{self, EddnBuilder, EddnMessage, EddnOptions, Schema};
 use crate::edastro::{self, EdastroItem};
@@ -176,6 +176,7 @@ impl<T: Serialize + DeserializeOwned> Service<T> {
     fn retire(&self) {
         self.flush.store(false, Ordering::Relaxed);
         self.queue.lock().clear();
+        self.counters.retire();
     }
 }
 
@@ -189,11 +190,15 @@ struct EventList {
 impl EventList {
     fn new(defaults: &[&str], cache: Option<(Timestamp, Vec<String>)>) -> Self {
         match cache {
-            Some((fetched, events)) if !events.is_empty() => {
+            Some((fetched, events)) if !events.is_empty() || defaults.is_empty() => {
                 EventList { set: Arc::new(events.into_iter().collect()), fetched: Some(fetched), last_attempt: None }
             }
             _ => EventList { set: Arc::new(defaults.iter().map(|s| s.to_string()).collect()), fetched: None, last_attempt: None },
         }
+    }
+
+    fn is_fresh(&self) -> bool {
+        self.fetched.is_some_and(|f| (0..LIST_MAX_AGE_SECS).contains(&Timestamp::now().0.saturating_sub(f.0)))
     }
 }
 
@@ -397,7 +402,7 @@ impl Uplink {
             inara: Service::new(d, "inara.jsonl", 5000),
             edastro: Service::new(d, "edastro.jsonl", 2000),
             edsm_discard: RwLock::new(EventList::new(&edsm::DEFAULT_DISCARD, edsm_cache)),
-            edastro_accepting: RwLock::new(EventList::new(&edastro::DEFAULT_ACCEPTING, edastro_cache)),
+            edastro_accepting: RwLock::new(EventList::new(&[], edastro_cache)),
             dir,
             // Confirm the key once per run (once resumed, if Inara starts paused).
             inara_check: AtomicBool::new(cfg.inara_credentials().is_some()),
@@ -759,7 +764,6 @@ impl Processor {
         if allowed
             && self.cfg.edastro_enabled()
             && let Some(cmdr) = cmdr
-            && self.shared.edastro_accepting.read().set.contains(name)
             && let Some(event) = edastro::filter_event(name, &ev)
         {
             let system = self.session.location(ctx).map(|l| l.system_name).unwrap_or_else(|| ctx.system_name.clone());
@@ -996,9 +1000,8 @@ fn short(body: &str) -> String {
 async fn refresh_list(shared: &Shared, epoch: u64, list: &RwLock<EventList>, url: &str, cache_file: &str) {
     {
         let l = list.read();
-        let fresh = l.fetched.is_some_and(|f| Timestamp::now().0 - f.0 < LIST_MAX_AGE_SECS);
         let recently_tried = l.last_attempt.is_some_and(|t| t.elapsed() < timing().list_retry);
-        if fresh || recently_tried {
+        if l.is_fresh() || recently_tried {
             return;
         }
     }
@@ -1007,7 +1010,8 @@ async fn refresh_list(shared: &Shared, epoch: u64, list: &RwLock<EventList>, url
     let _authority = shared.config.read();
     if !shared.active_epoch(epoch) { return; }
     let events: Option<Vec<String>> = match res {
-        Ok(r) if r.is_success() => serde_json::from_str::<Vec<String>>(&r.body).ok().filter(|v| !v.is_empty()),
+        Ok(r) if r.is_success() => serde_json::from_str::<Vec<String>>(&r.body).ok()
+            .filter(|v| url == edastro::ACCEPTING_URL || !v.is_empty()),
         Ok(r) => {
             tracing::debug!(url, status = r.status, "uplink: list fetch failed");
             None
@@ -1275,6 +1279,15 @@ fn remove_all<T: Serialize + DeserializeOwned>(q: &Mutex<DiskQueue<T>>, ids: &[u
 // Inara sender
 // ---------------------------------------------------------------------------------------------
 
+fn inara_header(software: &str, version: &str, key: &str) -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("appName".into(), json!(software)),
+        ("appVersion".into(), json!(version)),
+        ("APIkey".into(), json!(key.trim())),
+        ("isBeingDeveloped".into(), json!(is_prerelease(version))),
+    ])
+}
+
 async fn run_inara(shared: Arc<Shared>) {
     let svc = &shared.inara;
     let mut gate = Gate::new();
@@ -1314,9 +1327,7 @@ async fn run_inara(shared: Arc<Shared>) {
                 tokio::time::sleep(timing().inara_min_gap - t.elapsed()).await;
                 continue;
             }
-            let header = json!({
-                "appName": software, "appVersion": version, "APIkey": creds.api_key.trim(),
-            });
+            let header = inara_header(&software, &version, &creds.api_key);
             let event = json!({ "eventName": "getCommanderProfile", "eventTimestamp": Timestamp::now().to_iso(), "eventData": {} });
             let body = json!({ "header": header, "events": [event] }).to_string();
             let req = HttpRequest::post(inara::API_URL, body.into_bytes(), Duration::from_secs(20)).header("Content-Type", "application/json");
@@ -1326,13 +1337,14 @@ async fn run_inara(shared: Arc<Shared>) {
             let Some(res) = shared.send(epoch, req).await else { continue };
             let _authority = shared.config.read();
             if !shared.active_epoch(epoch) { continue; }
-            shared.inara_check_now.store(false, Ordering::Relaxed);
             match res {
                 Err(e) => gate.retry(&INARA_BACKOFF, &svc.counters, format!("Inara: {e}")),
                 Ok(resp) => match inara::profile_response(&resp) {
                     Ok(account) => {
+                        shared.inara_check_now.store(false, Ordering::Relaxed);
                         shared.inara_check.store(false, Ordering::Relaxed);
                         *shared.inara_account.lock() = Some(account);
+                        svc.counters.sent(0);
                         gate.success();
                     }
                     Err(InaraOutcome::RateLimited(text)) => {
@@ -1342,11 +1354,13 @@ async fn run_inara(shared: Arc<Shared>) {
                         gate.pause(lock, &svc.counters, format!("Inara rate limit: {text}"));
                     }
                     Err(InaraOutcome::Rejected(text)) => {
+                        shared.inara_check_now.store(false, Ordering::Relaxed);
                         shared.inara_check.store(false, Ordering::Relaxed);
                         gate.stop(epoch, &svc.counters, text);
                     }
                     // The key works, but Inara returned no profile for it.
                     Err(InaraOutcome::Done(statuses)) => {
+                        shared.inara_check_now.store(false, Ordering::Relaxed);
                         shared.inara_check.store(false, Ordering::Relaxed);
                         let text = statuses.first().and_then(|(_, t)| t.clone()).unwrap_or_else(|| "no commander profile".into());
                         svc.counters.error(format!("Inara profile: {text}"));
@@ -1398,10 +1412,7 @@ async fn run_inara(shared: Arc<Shared>) {
             tokio::time::sleep(timing().inara_min_gap - t.elapsed()).await;
             continue;
         }
-        let mut header = serde_json::Map::new();
-        header.insert("appName".into(), json!(software));
-        header.insert("appVersion".into(), json!(version));
-        header.insert("APIkey".into(), json!(creds.api_key.trim()));
+        let mut header = inara_header(&software, &version, &creds.api_key);
         header.insert("commanderName".into(), json!(first.cmdr));
         if !first.fid.is_empty() {
             header.insert("commanderFrontierID".into(), json!(first.fid));
@@ -1430,7 +1441,10 @@ async fn run_inara(shared: Arc<Shared>) {
                         shared.inara_check.store(false, Ordering::Relaxed);
                         shared.inara_check_now.store(false, Ordering::Relaxed);
                         match inara::profile_response(&resp) {
-                            Ok(account) => *shared.inara_account.lock() = Some(account),
+                            Ok(account) => {
+                                *shared.inara_account.lock() = Some(account);
+                                svc.counters.sent(0);
+                            }
                             Err(InaraOutcome::Done(st)) => {
                                 let text = st.first().and_then(|(_, t)| t.clone()).unwrap_or_else(|| "no commander profile".into());
                                 svc.counters.error(format!("Inara profile: {text}"));
@@ -1507,7 +1521,18 @@ async fn run_edastro(shared: Arc<Shared>) {
             continue;
         }
         refresh_list(&shared, epoch, &shared.edastro_accepting, edastro::ACCEPTING_URL, "edastro-accepting.json").await;
-        let accepting = shared.edastro_accepting.read().set.clone();
+        let accepting = {
+            let _authority = shared.config.read();
+            if !shared.active_epoch(epoch) { continue; }
+            let list = shared.edastro_accepting.read();
+            list.is_fresh().then(|| list.set.clone())
+        };
+        let Some(accepting) = accepting else {
+            let _authority = shared.config.read();
+            if !shared.active_epoch(epoch) { continue; }
+            gate.pause(timing().list_retry, &svc.counters, "EDAstro: could not verify the accepted events list".into());
+            continue;
+        };
         let now = Timestamp::now();
         let batch: Vec<(u64, EdastroItem)> = {
             let _authority = shared.config.read();
@@ -1565,9 +1590,15 @@ async fn run_edastro(shared: Arc<Shared>) {
         if !shared.active_epoch(epoch) { continue; }
         let res = res.map_err(|e| e.0).and_then(|r| edastro::classify_response(&r));
         match res {
-            Ok(()) => {
+            Ok(edastro::EdastroOutcome::Accepted) => {
                 remove_all(&svc.queue, &ids);
                 svc.counters.sent(ids.len() as u64);
+                gate.success();
+                attempts = 0;
+            }
+            Ok(edastro::EdastroOutcome::NoValidEvents) => {
+                remove_all(&svc.queue, &ids);
+                svc.counters.failed(ids.len() as u64, "EDAstro accepted no events from the batch. Review the supported journal events.");
                 gate.success();
                 attempts = 0;
             }

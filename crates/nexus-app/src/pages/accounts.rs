@@ -3,6 +3,7 @@
 
 use crate::secrets;
 use crate::settings::Accounts;
+use crate::sync::{Approval, UploadService, UploadState};
 use crate::theme::{pal, size};
 use crate::widgets::{self, Group, ago, badge, cards, footnote, group, section};
 use egui::{RichText, Ui};
@@ -16,6 +17,7 @@ pub struct StatusView {
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
     pub uplink: UplinkStatus,
+    pub live_upload_source: bool,
 }
 
 #[derive(Default)]
@@ -30,6 +32,37 @@ pub struct AccountsUi {
 
 fn has_status(s: &ServiceStatus) -> bool {
     s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
+}
+
+fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    let transport = service.transport(&status.uplink);
+    let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
+        UploadState::Isolated => ("Isolated", pal::GRAY),
+        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::GRAY),
+        UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::WARN),
+        UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::WARN),
+        UploadState::Disabled => ("Disabled", pal::GRAY),
+        UploadState::MissingCommander => ("Enter your EDSM commander name", pal::WARN),
+        UploadState::MissingKey => ("Missing API key", pal::WARN),
+        UploadState::UnreadableKey => ("API key unreadable. Replace or remove the stored key.", pal::BAD),
+        UploadState::AwaitingConsent => ("Awaiting your consent for this run", pal::WARN),
+        UploadState::Paused => ("Paused", pal::WARN),
+        UploadState::Ready => ("Ready. Waiting for eligible live game activity.", pal::DIM),
+        UploadState::Connecting => ("Connecting to verify the Inara key", pal::DIM),
+        UploadState::Active => ("Active", pal::GOOD),
+        UploadState::Failed => ("Failed. Review the service message below.", pal::BAD),
+    };
+    g.content(|ui| { badge(ui, label, color); });
+    status_row(g, transport);
+}
+
+fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
+    let consent = service.consent(acc);
+    if preferred && service.approval() == Approval::Approved && status.live_upload_source && !crate::launch::isolated() {
+        g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
+    } else {
+        std::mem::take(consent)
+    }
 }
 
 /// Sent / queued / failed counts, pause reason and last error, as a row of the group.
@@ -107,13 +140,10 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 /// Returns true if settings changed.
 pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &str, status: &StatusView) -> bool {
     let mut changed = false;
-    if !crate::sync::OUTBOUND_AUTHORIZED {
-        footnote(ui, "Outbound sync is disabled in this build. Upload switches and keys below are saved preferences only; no data will be sent. EDDN reception is independent.");
-    }
     if crate::launch::isolated() {
         footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
     }
-    footnote(ui, &format!("Sync preferences and API keys belong to the current app profile. Isolated launches normally use a separate temporary profile. New keys are {}. Each approved service requires opt-in before it can send data.", secrets::KEPT));
+    footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
     ui.add_space(4.0);
     if acc.edsm_commander.is_empty() && !cmdr_name.is_empty() {
         acc.edsm_commander = cmdr_name.to_string();
@@ -132,8 +162,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                 }
                 changed |= g.switch(
                     &mut acc.eddn_upload,
-                    "Share my market, outfitting, shipyard and exploration data",
-                    "The same data EDMC and EDDiscovery send: station prices and services, system and body scans, routes. No credits, cargo or personal data, and no name. It keeps Inara, Spansh, EDSM and everyone else up to date.",
+                    "Prefer to share market and exploration data",
+                    "Includes station prices and services, system and body scans and routes. EDDN receives your commander name as the uploader identifier and publishes a gateway-hashed identifier to listeners.",
                 );
                 if acc.eddn_upload {
                     changed |= g.switch(
@@ -142,17 +172,26 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                         "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
                     );
                 }
-                changed |= g.switch(&mut acc.eddn_test_mode, "Test mode", "Send to EDDN's test schemas only.");
-                status_row(g, &status.uplink.eddn);
+                if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
+                    *UploadService::Eddn.consent(acc) = false;
+                    changed = true;
+                }
+                changed |= sharing_consent(g, UploadService::Eddn, acc.eddn_upload, acc, status);
+                upload_state(g, UploadService::Eddn, acc, status);
             });
             section(ui, "EDAstro");
             group(ui, |g| {
-                changed |= g.switch(&mut acc.edastro_enabled, "Send the events EDAstro asks for", "Carrier jumps and stats, docking and organic scans. Feeds EDAstro's galaxy maps and statistics. No key needed.");
+                changed |= g.switch(&mut acc.edastro_enabled, "Prefer to share with EDAstro", "Carrier jumps and stats, station docking and organic scans requested by EDAstro. No key needed.");
                 if acc.edastro_enabled {
                     changed |= g.switch(&mut acc.edastro_paused, "Pause sharing", "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later.");
                 }
-                status_row(g, &status.uplink.edastro);
+                changed |= sharing_consent(g, UploadService::Edastro, acc.edastro_enabled, acc, status);
+                upload_state(g, UploadService::Edastro, acc, status);
             });
+            section(ui, "EDGalaxyData");
+            group(ui, |g| g.content(|ui| {
+                footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
+            }));
             section(ui, "Frontier Companion API");
             group(ui, |g| {
                 g.row(
@@ -167,7 +206,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
         c.add(|ui| {
             section(ui, "EDSM · flight log and star map");
             group(ui, |g| {
-                changed |= g.switch(&mut acc.edsm_enabled, "Sync my journal to EDSM", "");
+                changed |= g.switch(&mut acc.edsm_enabled, "Prefer to sync my journal to EDSM", "Shares supported live journal events and their current game context with your EDSM account.");
                 if acc.edsm_enabled {
                     changed |= g.switch(
                         &mut acc.edsm_paused,
@@ -176,36 +215,51 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                     );
                 }
                 g.row("Commander name", "", |ui| {
-                    changed |= ui.add(egui::TextEdit::singleline(&mut acc.edsm_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6))).changed();
+                    if ui.add(egui::TextEdit::singleline(&mut acc.edsm_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6))).changed() {
+                        *UploadService::Edsm.consent(acc) = false;
+                        changed = true;
+                    }
                 });
-                changed |= key_row(g, &mut acc.edsm_api_key, &mut st.edsm_key_input, &mut st.edsm_key_error, "EDSM API key");
+                if key_row(g, &mut acc.edsm_api_key, &mut st.edsm_key_input, &mut st.edsm_key_error, "EDSM API key") {
+                    *UploadService::Edsm.consent(acc) = false;
+                    changed = true;
+                }
                 link_row(g, "Get your EDSM API key", "https://www.edsm.net/en/settings/api");
-                status_row(g, &status.uplink.edsm);
+                changed |= sharing_consent(g, UploadService::Edsm, acc.edsm_enabled, acc, status);
+                upload_state(g, UploadService::Edsm, acc, status);
             });
             section(ui, "Inara · commander profile");
             group(ui, |g| {
-                changed |= g.switch(&mut acc.inara_enabled, "Sync my live activity to Inara", "When authorized, sends supported commander and activity events as they occur.");
+                changed |= g.switch(&mut acc.inara_enabled, "Prefer to sync my live activity to Inara", "When authorized, sends supported commander and activity events as they occur.");
                 if !acc.inara_enabled && acc.inara_profile_consent {
                     acc.inara_profile_consent = false;
                     changed = true;
                 }
                 if acc.inara_enabled {
-                    changed |= g.switch(
+                    if g.switch(
                         &mut acc.inara_paused,
                         "Pause sync",
-                        "Pauses synchronization and key checks. A current-session profile can be sent on resume only when you allow it below.",
-                    );
+                        "Pauses live synchronization and key checks. Resume and give fresh snapshot consent to share the current profile.",
+                    ) {
+                        acc.inara_profile_consent = false;
+                        changed = true;
+                    }
                 }
                 if key_row(g, &mut acc.inara_api_key, &mut st.inara_key_input, &mut st.inara_key_error, "Inara API key") {
+                    *UploadService::Inara.consent(acc) = false;
                     acc.inara_profile_consent = false;
                     changed = true;
                 }
-                if acc.inara_enabled && !acc.inara_api_key.is_empty() {
+                changed |= sharing_consent(g, UploadService::Inara, acc.inara_enabled, acc, status);
+                let inara_consent = *UploadService::Inara.consent(acc);
+                if inara_consent && !acc.inara_paused && !acc.inara_api_key.is_empty() {
                     changed |= g.switch(
                         &mut acc.inara_profile_consent,
                         "Allow a current-session profile snapshot",
                         "At startup, enablement or resume, Inara can receive credits, ranks, reputation, ship and loadout, materials, cargo and location from the verified current game session. Some entries can predate startup or consent. This sends state and excludes past activity.",
                     );
+                } else {
+                    changed |= std::mem::take(&mut acc.inara_profile_consent);
                 }
                 g.content(|ui| footnote(ui, "Turn off sync or remove your key to withdraw authorization. Revoke the key at Inara to stop its reuse. Replacing it requires fresh snapshot consent."));
                 link_row(g, "Get your Inara API key", "https://inara.cz/elite/cmdr-settings-api/");
@@ -213,7 +267,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                 let s = &status.uplink.inara;
                 // Paused, nothing goes to Inara: not even the question of who the key belongs to.
                 let paused = acc.inara_paused;
-                if crate::sync::OUTBOUND_AUTHORIZED && acc.inara_enabled && !acc.inara_api_key.is_empty() {
+                if inara_consent && !acc.inara_api_key.is_empty() && !paused {
                     g.content(|ui| {
                         ui.horizontal_wrapped(|ui| {
                             match (&s.account, s.checking) {
@@ -238,14 +292,6 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                                 st.check_inara = true;
                             }
                         });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Your profile (credits, ranks, reputation, ship and loadout, materials, cargo, location) is sent when sync starts, then updated live as you play.")
-                                    .size(size::FOOTNOTE)
-                                    .color(pal::DIM),
-                            )
-                            .wrap(),
-                        );
                     });
                 }
                 // An upstream approval does not authorize the Praetorium software identity.
@@ -265,14 +311,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                         ui.hyperlink_to(format!("Contact Inara {}", icon::ARROW_SQUARE_OUT), "https://inara.cz/elite/cmdr/1/");
                     });
                 }
-                status_row(g, s);
+                upload_state(g, UploadService::Inara, acc, status);
             });
-            if !matches!(status.uplink.inara.last_error.as_deref(), Some(e) if e.to_ascii_lowercase().contains("no access allowed")) {
-                footnote(
-                    ui,
-                    "Inara approval is specific to the application identity. Praetorium is awaiting separate approval.",
-                );
-            }
         });
     });
     changed

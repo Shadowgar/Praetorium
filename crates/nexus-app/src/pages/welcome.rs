@@ -2,6 +2,7 @@
 //! a Mac app shows on first launch.
 
 use crate::settings::Settings;
+use crate::sync::{Approval, UploadService};
 use crate::theme::{bold, pal, size};
 use crate::widgets::{self, group};
 use egui::{Align2, CornerRadius, RichText, Sense, Ui, Vec2};
@@ -46,10 +47,10 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
             g.switch(&mut settings.accounts.eddn_listen, "Receive the live market feed", "Fresh prices from every commander, in real time.");
             let upload_help = if crate::launch::isolated() {
                 "Saved preference. Uploads are disabled in isolated mode."
-            } else if !crate::sync::OUTBOUND_AUTHORIZED {
-                "Saved preference. Uploads are disabled in this build."
+            } else if UploadService::Eddn.approval() != Approval::Approved {
+                "Saved preference. EDDN sharing awaits Praetorium owner approval."
             } else {
-                "Allow sharing station and exploration data when outbound sync is available."
+                "Saved preference. Give consent in Accounts & sync before sharing."
             };
             g.switch(&mut settings.accounts.eddn_upload, "Save my EDDN sharing preference", upload_help);
             g.switch(&mut settings.auto_copy_next_system, "Copy the next system after each jump", "Paste it straight into the galaxy map.");

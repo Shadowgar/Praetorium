@@ -80,6 +80,11 @@ impl Counters {
         self.inner.lock().paused = reason;
     }
 
+    pub fn retire(&self) {
+        let mut s = self.inner.lock();
+        *s = ServiceStatus { sent: s.sent, failed: s.failed, ..ServiceStatus::default() };
+    }
+
     pub fn snapshot(&self, enabled: bool, queued: usize) -> ServiceStatus {
         let mut s = self.inner.lock().clone();
         s.enabled = enabled;

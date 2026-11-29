@@ -22,7 +22,8 @@ use nexus_spansh::{
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -1054,9 +1055,10 @@ impl NexusTools {
         // Footfall, best source first: populated system, our journal / EDDN (galaxy database), archived
         // EDDN messages online (on demand), Spansh having only pre-Odyssey data, else unknown.
         let mut footfall: Vec<Footfall> = shown.iter().map(|p| Footfall::local(p, populated)).collect();
-        let looked_up = self.lookup_footfall(place.id64, &shown, &preds, &mut footfall);
-        for (p, f) in shown.iter().zip(footfall.iter_mut()) {
-            if matches!(f, Footfall::Unknown) {
+        let mut archive_attempted = vec![false; shown.len()];
+        let looked_up = self.lookup_footfall(place.id64, &shown, &preds, &mut footfall, &mut archive_attempted);
+        for ((p, f), attempted) in shown.iter().zip(footfall.iter_mut()).zip(archive_attempted) {
+            if matches!(f, Footfall::Unknown) && !attempted && p.db.and_then(|row| row.checked_online_unix).is_none() {
                 *f = Footfall::pre_odyssey(p);
             }
         }
@@ -1182,9 +1184,9 @@ impl NexusTools {
     /// whose footfall is still unknown, a few per call, one at a time. Every answer is cached in the
     /// galaxy database (also "nothing found"), so a body is not asked about again within a day;
     /// failures leave it unknown. Returns the number of bodies looked up.
-    fn lookup_footfall(&self, system_id64: u64, shown: &[&Planet], preds: &[Vec<Prediction>], footfall: &mut [Footfall]) -> usize {
+    fn lookup_footfall(&self, system_id64: u64, shown: &[&Planet], preds: &[Vec<Prediction>], footfall: &mut [Footfall], attempted: &mut [bool]) -> usize {
         // Without the database there is no cache, and the service would be asked again every time.
-        if !ONLINE_FOOTFALL_LOOKUP.load(Ordering::Relaxed) || self.db.is_none() {
+        if !ARCHIVE_LOOKUP_APPROVED || crate::launch::isolated() || self.db.is_none() {
             return 0;
         }
         let Some(http) = EDGD_HTTP.as_ref() else { return 0 };
@@ -1202,6 +1204,7 @@ impl NexusTools {
                 break;
             }
             let p = shown[i];
+            attempted[i] = true;
             // One request at a time across Ask and AI agents too.
             let one = EDGD_ONE_AT_A_TIME.lock();
             let asked = self.rt.block_on(archive_footfall(http, system_id64, p.id));
@@ -1244,7 +1247,7 @@ const MAX_BODIES: usize = 20;
 const SPANSH_TIMEOUT: Duration = Duration::from_secs(25);
 const SPANSH_CACHE_TTL: Duration = Duration::from_secs(600);
 
-const FOOTFALL_NOTE: &str = "Footfall (has anyone set foot on the body) is in no public database. It comes from the game's WasFootfalled flag in scans since game 4.2.1 (Sept 2025): the commander's own journal (authoritative), scans other commanders shared over EDDN, and archived EDDN scans looked up on demand (EDGalaxyData). Not every program that shares scans keeps the flag, so \"unknown\" is common. It is the state when that scan was made: give its age, and remember that whoever scanned a body often landed right after. \"probably unclaimed\" is a rule of thumb: Spansh has no data on the body since before Odyssey (May 2021). First footfall is impossible in populated systems.";
+const FOOTFALL_NOTE: &str = "Footfall (has anyone set foot on the body) is in no public database. It comes from the game's WasFootfalled flag in scans since game 4.2.1 (Sept 2025): the commander's own journal (authoritative), scans other commanders shared over EDDN, and any available archived EDDN observations (EDGalaxyData). Not every program that shares scans keeps the flag, so \"unknown\" is common. It is the state when that scan was made: give its age, and remember that whoever scanned a body often landed right after. \"probably unclaimed\" is a rule of thumb: Spansh has no data on the body since before Odyssey (May 2021). First footfall is impossible in populated systems.";
 
 /// Recently fetched Spansh dumps (the model often asks about the same system twice).
 static SPANSH_SYSTEMS: Mutex<Vec<(u64, Instant, Arc<SpanshSystem>)>> = Mutex::new(Vec::new());
@@ -1252,8 +1255,16 @@ static SPANSH_SYSTEMS: Mutex<Vec<(u64, Instant, Arc<SpanshSystem>)>> = Mutex::ne
 /// Footfall lookups in EDGalaxyData's EDDN index (archived EDDN messages per body), made on demand by
 /// `system_bodies` for biology bodies whose footfall is unknown locally. It is a Patreon-funded
 /// service without published limits, so: a few bodies per call, one request at a time, a day's
-/// cache. Store `false` to switch the lookups off (e.g. from a setting); off in unit tests.
-pub(crate) static ONLINE_FOOTFALL_LOOKUP: AtomicBool = AtomicBool::new(false);
+/// cache. Automated lookup stays unavailable until the provider's usage terms and limits are confirmed.
+const ARCHIVE_LOOKUP_APPROVED: bool = false;
+
+pub(crate) fn archive_status(isolated: bool) -> &'static str {
+    if isolated {
+        "Archived footfall lookup is isolated."
+    } else {
+        "Archived footfall lookup is unavailable pending confirmation of provider usage terms and limits."
+    }
+}
 /// Held during each EDGalaxyData request: Ask and an AI agent never ask it at the same time.
 static EDGD_ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 const EDGD_URL: &str = "https://edgalaxydata.space/eddn-lookup-v2";
@@ -1273,6 +1284,7 @@ const ODYSSEY_LAUNCH: i64 = 1_621_382_400;
 static EDGD_HTTP: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent(crate::identity::USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(8))
         .build()
@@ -1660,36 +1672,55 @@ fn source_label(source: Source) -> &'static str {
 /// `Scan` that kept `WasFootfalled`, as an observation to merge. `Ok(None)`: nothing usable;
 /// `Err`: the service didn't answer.
 async fn archive_footfall(http: &reqwest::Client, system_id64: u64, body_id: u32) -> Result<Option<BodyUpdate>, String> {
+    archive_footfall_with(system_id64, body_id, |url| get_json(http, url)).await
+}
+
+async fn archive_footfall_with<F, Reply>(system_id64: u64, body_id: u32, mut get: F) -> Result<Option<BodyUpdate>, String>
+where
+    F: FnMut(String) -> Reply,
+    Reply: std::future::Future<Output = Result<Value, String>>,
+{
     let url = format!("{EDGD_URL}/bodies/{system_id64}/{body_id}?minDate={FOOTFALL_KEY_SINCE}&limitMatches=5");
-    let list = get_json(http, &url).await?;
-    let mut matches: Vec<(i64, &Value)> = list
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|b| b.get("Matches").and_then(Value::as_array).into_iter().flatten())
-        .filter_map(|m| Some((nexus_spansh::parse_timestamp(m.get("Timestamp")?.as_str()?)?, m)))
-        .collect();
+    let list = get(url).await?;
+    let bodies = list.as_array().ok_or("archive index did not return a list")?;
+    let mut matches = Vec::new();
+    for body in bodies {
+        let entries = body.get("Matches").and_then(Value::as_array).ok_or("archive index is missing its match list")?;
+        matches.extend(entries.iter().filter_map(|entry| {
+            Some((nexus_spansh::parse_timestamp(entry.get("Timestamp")?.as_str()?)?, entry))
+        }));
+    }
     matches.sort_by_key(|m| std::cmp::Reverse(m.0));
     let mut fetched = 0;
-    for (ts, m) in matches {
+    for (_, m) in matches {
         let text = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
         let event = text("EventType");
-        if event.eq_ignore_ascii_case("ScanOrganic") {
-            return Ok(Some(BodyUpdate { system_id64, body_id, was_footfalled: Some(true), timestamp: ts, source: Source::EddnArchive, ..BodyUpdate::default() }));
-        }
         let software = text("SoftwareName").to_ascii_lowercase();
-        if !event.eq_ignore_ascii_case("Scan") || STRIPS_FOOTFALL.iter().any(|s| software.contains(s)) || !carries_footfall(text("GameVersion")) {
+        let schema = if event.eq_ignore_ascii_case("ScanOrganic") {
+            "https://eddn.edcd.io/schemas/scanorganic/1"
+        } else if event.eq_ignore_ascii_case("Scan") && !STRIPS_FOOTFALL.iter().any(|s| software.contains(s))
+            && carries_footfall(text("GameVersion"))
+        {
+            "https://eddn.edcd.io/schemas/journal/1"
+        } else {
             continue;
-        }
-        let extract = text("Extract");
-        if !extract.starts_with(EDGD_URL) {
+        };
+        let Ok(extract) = reqwest::Url::parse(text("Extract")) else { continue };
+        if extract.scheme() != "https" || extract.host_str() != Some("edgalaxydata.space") || extract.port_or_known_default() != Some(443)
+            || !extract.username().is_empty() || extract.password().is_some() || !extract.path().starts_with("/eddn-lookup-v2/")
+        {
             continue;
         }
         if fetched == EXTRACTS_PER_BODY {
             break;
         }
         fetched += 1;
-        let envelope = get_json(http, extract).await?;
+        let envelope = get(extract.to_string()).await?;
+        if envelope.get("$schemaRef").and_then(Value::as_str) != Some(schema)
+            || envelope.pointer("/message/event").and_then(Value::as_str).is_none_or(|name| !name.eq_ignore_ascii_case(event))
+        {
+            continue;
+        }
         let scan = Ingest::from_eddn(&envelope).into_iter().find_map(|i| match i {
             Ingest::Body(b) if b.system_id64 == system_id64 && b.body_id == body_id && b.was_footfalled.is_some() => Some(b),
             _ => None,
@@ -1702,9 +1733,12 @@ async fn archive_footfall(http: &reqwest::Client, system_id64: u64, body_id: u32
     Ok(None)
 }
 
-async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
+async fn get_json(http: &reqwest::Client, url: String) -> Result<Value, String> {
     let resp = http.get(url).send().await.map_err(|e| e.to_string())?;
-    resp.error_for_status().map_err(|e| e.to_string())?.json::<Value>().await.map_err(|e| e.to_string())
+    if !resp.status().is_success() {
+        return Err(format!("archive response HTTP {}", resp.status().as_u16()));
+    }
+    resp.json::<Value>().await.map_err(|e| e.to_string())
 }
 
 /// A journal game version that writes `WasFootfalled` (4.2.1 or newer); unparsable ones get a try.
@@ -2251,7 +2285,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_bodies",
         title: "A system's planets, footfall and biology",
-        description: "The planets and moons of a star system worth landing on or scanning: type, distance, gravity, atmosphere, biological and geological signals, genera, the most likely species with their values and whether the ×5 first-logged bonus looks likely, plus discovery and footfall status: whether anyone has set foot on a body. No public site tracks footfall; it comes from the game's flag in the commander's own journal, in scans other commanders shared over EDDN, and in archived EDDN scans looked up online for biology bodies (EDGalaxyData), each with its age; \"probably unclaimed\" means Spansh has no data on the body since before Odyssey (a rule of thumb). Use it for any question about a planet, its biology or first footfall.",
+        description: "The planets and moons of a star system worth landing on or scanning: type, distance, gravity, atmosphere, biological and geological signals, genera, the most likely species with their values and whether the ×5 first-logged bonus looks likely, plus discovery and footfall status: whether anyone has set foot on a body. No public site tracks footfall; it comes from the game's flag in the commander's own journal, in scans other commanders shared over EDDN, and in available archived EDDN observations (EDGalaxyData), each with its age; \"probably unclaimed\" means Spansh has no data on the body since before Odyssey (a rule of thumb). Use it for any question about a planet, its biology or first footfall.",
         params: || {
             schema(
                 json!({
@@ -4384,7 +4418,47 @@ mod tests {
         assert!(carries_footfall("4.2.1.0") && carries_footfall("4.3.1.0") && carries_footfall("5.0"));
         assert!(!carries_footfall("4.2.0.0") && !carries_footfall("4.1.0.0") && !carries_footfall("3.8.0.407"));
         assert!(carries_footfall(""), "unknown versions get a try");
-        assert!(!ONLINE_FOOTFALL_LOOKUP.load(Ordering::Relaxed), "no network in unit tests");
+        assert!(!std::hint::black_box(ARCHIVE_LOOKUP_APPROVED), "no network in unit tests");
+    }
+
+    #[tokio::test]
+    async fn archived_footfall_requires_matching_production_evidence() {
+        let extract = format!("{EDGD_URL}/extract/fixture");
+        let index = |url: &str| json!([{ "Matches": [{
+            "Timestamp": "2026-10-01T12:00:00Z", "EventType": "ScanOrganic", "Extract": url
+        }] }]);
+        let observation = json!({
+            "$schemaRef": "https://eddn.edcd.io/schemas/scanorganic/1",
+            "message": { "event": "ScanOrganic", "timestamp": "2026-10-01T12:00:00Z", "SystemAddress": 42, "Body": 7 }
+        });
+        let reply = |list: Value, envelope: Value| {
+            let mut requests = 0;
+            move |url: String| {
+                requests += 1;
+                let value = if requests == 1 {
+                    assert!(url.starts_with(&format!("{EDGD_URL}/bodies/42/7?")));
+                    list.clone()
+                } else {
+                    assert!(url.starts_with(&format!("{EDGD_URL}/extract/")));
+                    envelope.clone()
+                };
+                std::future::ready(Ok(value))
+            }
+        };
+        let found = archive_footfall_with(42, 7, reply(index(&extract), observation.clone())).await.unwrap().unwrap();
+        assert_eq!((found.was_footfalled, found.source), (Some(true), Source::EddnArchive));
+        for (field, value) in [
+            ("/message/Body", json!(8)),
+            ("/$schemaRef", json!("https://eddn.edcd.io/schemas/scanorganic/1/test")),
+        ] {
+            let mut other = observation.clone();
+            *other.pointer_mut(field).unwrap() = value;
+            assert!(archive_footfall_with(42, 7, reply(index(&extract), other)).await.unwrap().is_none());
+        }
+        assert!(archive_footfall_with(42, 7, reply(index("https://other.invalid/extract"), observation)).await.unwrap().is_none());
+        assert!(archive_footfall_with(42, 7, |_| std::future::ready(Ok(json!([])))).await.unwrap().is_none());
+        assert!(archive_footfall_with(42, 7, |_| std::future::ready(Ok(json!({"error": "unavailable"})))).await.is_err());
+        assert!(archive_footfall_with(42, 7, |_| std::future::ready(Err("rate limited".into()))).await.is_err());
     }
 
     #[test]
@@ -4619,22 +4693,12 @@ mod real_data {
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
-        ONLINE_FOOTFALL_LOOKUP.store(true, Ordering::Relaxed);
-        // The archive lookup itself (TLS 1.3 through rustls): Synuefe BR-L c24-23 3 c has an EDMC scan
-        // with the flag (game 4.3.1.0, 2026-03-21) and an EDDiscovery one without it.
-        let started = std::time::Instant::now();
-        let http = EDGD_HTTP.as_ref().expect("client");
-        let found = rt.block_on(archive_footfall(http, 6406446944978, 27));
-        println!("archive lookup Synuefe BR-L c24-23 3 c ({:.0} ms): {found:?}", started.elapsed().as_secs_f64() * 1e3);
-        let found = found.expect("EDGalaxyData answers").expect("a scan with WasFootfalled");
-        assert_eq!((found.was_footfalled, found.source), (Some(true), Source::EddnArchive));
-        assert_eq!(found.name.as_deref(), Some("Synuefe BR-L c24-23 3 c"));
         let mut calls: Vec<Value> = bio_systems.iter().take(2).map(|(s, _)| json!({ "system": s })).collect();
         if let Some((s, _)) = bio_systems.first() {
             calls.push(json!({ "system": s, "body": "A 4" }));
         }
         // Systems the commander hasn't scanned: stops of a small exobiology route out in the black
-        // (footfall from EDDN archive lookups / Spansh's age, not from the journal).
+        // (footfall evidence from the locally available community data or Spansh's age).
         if let Some((near, _)) = bio_systems.get(1) {
             let args = json!({ "kind": "exobiology", "radius_ly": 40, "max_systems": 4, "near_system": near });
             let route = tools.call("money_routes", &args);

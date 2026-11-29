@@ -106,6 +106,7 @@ impl ReqwestTransport {
     pub fn new(user_agent: &str) -> Result<Self, TransportError> {
         let client = reqwest::Client::builder()
             .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(user_agent)
             .connect_timeout(Duration::from_secs(15))
             .build()
