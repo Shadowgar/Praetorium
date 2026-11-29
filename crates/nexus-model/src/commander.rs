@@ -32,6 +32,10 @@ pub fn rank_value(r: &ev::RankSet, k: RankKind) -> Option<u32> {
     }
 }
 
+fn rank_fields(r: &ev::RankSet) -> u8 {
+    RankKind::ALL.iter().enumerate().fold(0, |mask, (i, &kind)| mask | (u8::from(rank_value(r, kind).is_some()) << i))
+}
+
 impl RankLadder {
     pub fn apply(&mut self, r: &ev::RankSet) {
         let set = |slot: &mut u32, v: Option<u32>| {
@@ -114,6 +118,9 @@ pub struct Commander {
     pub game_build: String,
     pub language: String,
     pub ranks: RankLadder,
+    pub(crate) rank_fields: u8,
+    pub(crate) progress_fields: u8,
+    pub(crate) reputation_fields: u8,
     /// Percent towards the next rank, as the game last reported it (`Progress`, written at login): read it through
     /// [`Commander::rank_progress`].
     pub progress: RankLadder,
@@ -121,7 +128,9 @@ pub struct Commander {
     pub promoted: Vec<RankKind>,
     pub reputation: SuperpowerReputation,
     pub powerplay: Option<PowerplayStatus>,
+    pub powerplay_observed: bool,
     pub squadron: Option<Squadron>,
+    pub squadron_observed: bool,
     pub squadron_applications: Vec<String>,
     pub engineers: BTreeMap<u32, EngineerStatus>,
     pub statistics: Option<Arc<ev::Statistics>>,
@@ -195,17 +204,27 @@ impl Commander {
 
     pub fn on_reputation(&mut self, r: &ev::Reputation) {
         if let Some(v) = r.empire {
+            self.reputation_fields |= 1;
             self.reputation.empire = v;
         }
         if let Some(v) = r.federation {
+            self.reputation_fields |= 2;
             self.reputation.federation = v;
         }
         if let Some(v) = r.alliance {
+            self.reputation_fields |= 4;
             self.reputation.alliance = v;
         }
         if let Some(v) = r.independent {
+            self.reputation_fields |= 8;
             self.reputation.independent = v;
         }
+    }
+
+    /// Reported reputation in Empire, Federation, Alliance and Independent order.
+    pub fn reported_reputation(&self) -> [Option<f64>; 4] {
+        let values = [self.reputation.empire, self.reputation.federation, self.reputation.alliance, self.reputation.independent];
+        std::array::from_fn(|i| (self.reputation_fields & (1 << i) != 0).then_some(values[i]))
     }
 
     /// Legacy (Horizons 3.8) clients write 3.x versions; Live is 4.x.
@@ -223,15 +242,30 @@ impl Commander {
         (!self.promoted.contains(&k)).then(|| self.progress.get(k))
     }
 
+    pub fn reported_rank(&self, kind: RankKind) -> Option<u32> {
+        RankKind::ALL.iter().position(|&k| k == kind).filter(|i| self.rank_fields & (1 << i) != 0).map(|_| self.ranks.get(kind))
+    }
+
+    pub fn reported_rank_progress(&self, kind: RankKind) -> Option<u32> {
+        RankKind::ALL.iter().position(|&k| k == kind).filter(|i| self.progress_fields & (1 << i) != 0)?;
+        self.rank_progress(kind)
+    }
+
+    pub fn on_rank(&mut self, r: &ev::RankSet) {
+        self.ranks.apply(r);
+        self.rank_fields |= rank_fields(r);
+    }
+
     /// `Progress`: every ladder it reports is known again.
     pub fn on_progress(&mut self, p: &ev::RankSet) {
         self.progress.apply(p);
+        self.progress_fields |= rank_fields(p);
         self.promoted.retain(|k| rank_value(p, *k).is_none());
     }
 
     /// `Promotion`: the ladders it names have a new rank, and progress on them is no longer known.
     pub fn on_promotion(&mut self, p: &ev::RankSet) {
-        self.ranks.apply(p);
+        self.on_rank(p);
         for k in RankKind::ALL {
             if rank_value(p, k).is_some() && !self.promoted.contains(&k) {
                 self.promoted.push(k);

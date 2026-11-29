@@ -1,14 +1,17 @@
 //! The "Ask" assistant: answers questions on a worker thread with `nexus-ai`, using tools over the
 //! app's own data. The UI only polls for progress.
 
-use crate::ai_tools::{CommanderScope, NexusTools, TOOLS, tool};
+use crate::ai_tools::{CommanderScope, NexusTools};
+use crate::pages::navigation::PlannedRoute;
 use crate::settings::AiSettings;
 use crossbeam_channel::{Receiver, TryRecvError};
 use nexus_ai::{AiError, Answer, Backend, Destination, ProviderConfig, ProviderHttp, ProviderKind, Remote, Reply, Step, ToolHost, ToolSpec, Turn, Usage};
 use nexus_model::Model;
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// One question and its answer.
 pub struct Exchange {
@@ -40,6 +43,52 @@ struct Pending {
     generation: u64,
     stop: Arc<AtomicBool>,
     events: Receiver<Event>,
+    route: Arc<Mutex<Option<PlannedRoute>>>,
+    navigation: Option<RouteContext>,
+    started: Instant,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RouteContext {
+    scope: CommanderScope,
+    system: String,
+    arrival: nexus_journal::Timestamp,
+    jumps: usize,
+    ship: Option<(u64, nexus_journal::Timestamp)>,
+    cargo: i64,
+    game_route: u64,
+    app_route: u64,
+}
+
+impl RouteContext {
+    pub(crate) fn capture(model: &Model, route_revision: u64) -> Option<Self> {
+        model.verified_fid()?;
+        let gs = model.active()?;
+        Some(Self {
+            scope: CommanderScope::capture(model),
+            system: gs.location.system.clone(),
+            arrival: gs.location.last_arrival,
+            jumps: gs.history.jumps.len(),
+            ship: gs.fleet.current().map(|ship| (ship.id, ship.loadout_ts)),
+            cargo: gs.inventory.cargo.total(),
+            game_route: gs.nav_route_revision,
+            app_route: route_revision,
+        })
+    }
+}
+
+const ROUTE_CONFIRMATION_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+struct RouteProposal {
+    route: PlannedRoute,
+    navigation: RouteContext,
+    expires: Instant,
+}
+
+impl RouteProposal {
+    fn valid(&self, current: Option<&RouteContext>, now: Instant) -> bool {
+        now < self.expires && current == Some(&self.navigation)
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +101,7 @@ pub struct AssistantService {
     generation: u64,
     conv: Vec<Turn>,
     pending: Option<Pending>,
+    proposal: Option<RouteProposal>,
     http: ProviderHttp,
 }
 
@@ -69,7 +119,7 @@ impl AssistantService {
         s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
-        s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never() });
+        s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), navigation: None, started: Instant::now() });
         s
     }
 
@@ -102,6 +152,7 @@ impl AssistantService {
     }
 
     pub fn stop(&mut self) {
+        self.proposal = None;
         if let Some(pending) = self.pending.take() {
             pending.stop.store(true, Ordering::Release);
             self.generation = self.generation.wrapping_add(1);
@@ -120,7 +171,7 @@ impl AssistantService {
         self.model = None;
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, ctx: &egui::Context) {
         if !model_service_allowed(crate::launch::isolated(), &cfg) {
             self.status = None;
             self.exchanges.push(Exchange {
@@ -137,12 +188,16 @@ impl AssistantService {
         if self.busy() || question.is_empty() || !cfg.is_ready() || scope.destination != cfg.destination().ok() {
             return;
         }
+        self.proposal = None;
         self.exchanges.push(Exchange { question: question.clone(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         self.generation = self.generation.wrapping_add(1);
-        self.pending = Some(Pending { generation: self.generation, stop: stop.clone(), events });
+        self.pending = Some(Pending {
+            generation: self.generation, stop: stop.clone(), events,
+            route: tools.routes.clone(), navigation, started: Instant::now(),
+        });
         tools.commander_scope = Some(scope.commander.clone());
         let (http, ctx, cached, mut turns) = (self.http.clone(), ctx.clone(), self.model.clone(), self.conv.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
@@ -210,6 +265,14 @@ impl AssistantService {
                     }
                 }
                 Ok(Event::Done(answer, model, turns)) => {
+                    let Some(pending) = self.pending.take() else { return };
+                    if answer.is_ok()
+                        && let (Some(route), Some(navigation)) = (pending.route.lock().take(), pending.navigation)
+                    {
+                        self.proposal = Some(RouteProposal {
+                            route, navigation, expires: pending.started + ROUTE_CONFIRMATION_WINDOW,
+                        });
+                    }
                     self.model = if answer.is_ok() { model } else { None };
                     if let Some(last) = self.exchanges.last_mut() {
                         match answer {
@@ -222,7 +285,6 @@ impl AssistantService {
                             Err(e) => last.answer = Some(Err(friendly(&e))),
                         }
                     }
-                    self.pending = None;
                     self.status = None;
                     return;
                 }
@@ -233,6 +295,19 @@ impl AssistantService {
                 }
             }
         }
+    }
+
+    pub(crate) fn route_proposal(&mut self, current: Option<&RouteContext>, now: Instant) -> Option<&PlannedRoute> {
+        if self.proposal.as_ref().is_some_and(|offer| !offer.valid(current, now)) {
+            self.proposal = None;
+        }
+        self.proposal.as_ref().map(|offer| &offer.route)
+    }
+
+    /// Called only by the desktop button handler. Taking the proposal makes both decisions single-use.
+    pub(crate) fn decide_route(&mut self, accept: bool, current: Option<&RouteContext>, now: Instant) -> Option<PlannedRoute> {
+        let proposal = self.proposal.take()?;
+        (accept && proposal.valid(current, now)).then_some(proposal.route)
     }
 }
 
@@ -258,15 +333,12 @@ impl Guarded<'_> {
 
 impl ToolHost for Guarded<'_> {
     fn tools(&self) -> Vec<ToolSpec> {
-        TOOLS.iter().filter(|t| t.available_to(self.tools.caller)).map(|t| t.spec()).collect()
+        self.tools.tools()
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
         if !self.current() {
             return Err("The conversation scope changed.".into());
-        }
-        if !tool(name).is_some_and(|t| t.available_to(self.tools.caller)) {
-            return Err("This tool is unavailable in the current scope.".into());
         }
         let result = self.tools.call(name, args);
         if self.current() { result } else { Err("The conversation scope changed.".into()) }
@@ -302,12 +374,13 @@ fn friendly(e: &AiError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_tools::tool;
 
     fn pending(svc: &mut AssistantService) -> (crossbeam_channel::Sender<Event>, Arc<AtomicBool>) {
         let (send, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
-        svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events });
+        svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), navigation: None, started: Instant::now() });
         svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
         (send, stop)
     }
@@ -379,12 +452,82 @@ mod tests {
     }
 
     #[test]
-    fn scope_policy_hides_history_and_side_effects_from_ai_interfaces() {
+    fn changed_credential_retires_a_pending_conversation() {
+        let mut svc = AssistantService::default();
+        let mut ai = AiSettings::default();
+        let model = Model::default();
+        svc.sync_scope(&ai, &model);
+        let (send, stopped) = pending(&mut svc);
+        send.send(done("old credential")).unwrap();
+        ai.remove_credential();
+        assert!(svc.sync_scope(&ai, &model));
+        svc.poll();
+        assert!(stopped.load(Ordering::Acquire));
+        assert!(svc.exchanges.is_empty() && svc.conv.is_empty());
+    }
+
+    #[test]
+    fn route_proposals_are_single_use_and_expire_with_the_navigation_context() {
+        let (mut svc, mut model) = (AssistantService::default(), Model::default());
+        let owner = r#"{"timestamp":"2026-10-31T10:00:00Z","event":"Commander","FID":"F1","Name":"Fixture"}"#;
+        let (ts, name) = nexus_journal::raw::scan_line(owner).unwrap();
+        model.apply(
+            &nexus_journal::EventCtx { ts, name, line: owner, live: false },
+            &nexus_journal::Event::parse(name, owner).unwrap(), &mut nexus_model::Alerts::disabled(),
+        );
+        let current = RouteContext::capture(&model, 1).unwrap();
+        let now = Instant::now();
+        let queue = |svc: &mut AssistantService| {
+            let (send, _) = pending(svc);
+            let pending = svc.pending.as_mut().unwrap();
+            pending.navigation = RouteContext::capture(&model, 1);
+            pending.started = now;
+            let previous = PlannedRoute::new("Earlier candidate", String::new(), String::new(), vec![]);
+            *pending.route.lock() = Some(previous);
+            let route = PlannedRoute::new("Proposed", String::new(), String::new(), vec![]);
+            let id = route.id;
+            *pending.route.lock() = Some(route);
+            send.send(done("proposal")).unwrap();
+            id
+        };
+        queue(&mut svc);
+        svc.poll();
+        assert!(svc.route_proposal(Some(&current), now).is_some());
+        assert!(svc.decide_route(false, Some(&current), now).is_none());
+        assert!(svc.decide_route(true, Some(&current), now).is_none());
+        let id = queue(&mut svc);
+        svc.poll();
+        assert_eq!(svc.decide_route(true, Some(&current), now).unwrap().id, id);
+        assert!(svc.decide_route(true, Some(&current), now).is_none());
+        queue(&mut svc);
+        svc.poll();
+        assert!(svc.decide_route(true, Some(&current), now + ROUTE_CONFIRMATION_WINDOW).is_none());
+        queue(&mut svc);
+        svc.poll();
+        let replacement = RouteContext::capture(&model, 2).unwrap();
+        assert!(svc.decide_route(true, Some(&replacement), now).is_none());
+        queue(&mut svc);
+        svc.stop();
+        svc.poll();
+        assert!(svc.decide_route(true, Some(&current), now).is_none());
+        queue(&mut svc);
+        svc.poll();
+        model.set_source_generation(9);
+        let changed_source = RouteContext::capture(&model, 1).unwrap();
+        assert!(svc.decide_route(true, Some(&changed_source), now).is_none());
+    }
+
+    #[test]
+    fn scope_policy_advertises_history_and_keeps_route_confirmation_local() {
         use crate::ai_tools::Caller;
         for caller in [Caller::Ask, Caller::LocalAsk, Caller::Mcp] {
-            for name in ["credit_history", "on_foot", "system_factions", "plan_route", "money_routes"] {
-                assert!(!tool(name).unwrap().available_to(caller), "{name}");
+            for name in ["credit_history", "on_foot", "system_factions", "progress"] {
+                assert!(tool(name).unwrap().available_to(caller), "{name}");
             }
+            for name in ["plan_route", "money_routes"] {
+                assert_eq!(tool(name).unwrap().available_to(caller), caller == Caller::Ask, "{name}");
+            }
+            assert!(tool("accept_route").is_none());
             assert!(tool("knowledge").unwrap().available_to(caller));
             assert!(tool("journal_search").unwrap().available_to(caller));
         }

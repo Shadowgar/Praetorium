@@ -399,6 +399,14 @@ Windows verification of the review follow-up used `cargo +1.100.0 test --locked 
 
 Accounts & sync resolves approval, saved preference, local credential readability, run consent, pause and transport evidence separately. Queue retirement covers pause, disablement, consent withdrawal, changed credentials or journal source and a new process. All automated service checks use synthetic data. Desktop acceptance and other REC-01 gameplay work remain open.
 
+### REC-01D — Assistant functionality recovery
+
+Ask and MCP use the existing journal projection and verified Frontier ID for credit history, progress and on-foot gear. A name-only observation cannot establish private history. Historical ledger entries and gear belong to the selected source and verified commander. Locker categories track which buckets were observed. Current suit and backpack evidence is scoped to the session. Missing rank, progress and reputation values are distinct from reported zeros. Ledger totals cover recorded amounts, and a balance estimate depends on an observed balance.
+
+Faction queries match a recorded visit to an arrival in the current source, using the index’s owner and file verification. An older observation is identified as such. A public fallback can supply faction influence, state and happiness, with personal reputation omitted.
+
+Ask can calculate exact, neutron and exploration routes with Spansh. A successfully completed Ask turn can offer its latest requested proposal, with the destination and waypoints visible in the desktop app. The owner can accept or reject it once. Its five-minute window and commander, source, conversation and navigation scope are checked before application. MCP clients continue to have read-only access and Local keeps online lookup tools disabled. Existing provider destinations and credential binding apply. Owner desktop acceptance and separately authorized live provider checks remain open, alongside the REC-01C service activation follow-through.
+
 **Windows verification.** Rust 1.100.0 with locked dependencies passed 95 uplink tests, then 19 Inara-filtered tests after the development-header and key-check retry change. The app passed nine targeted sync, archive and reception tests plus the footfall wording and provenance fixture.
 
 ## Upstream review opportunities

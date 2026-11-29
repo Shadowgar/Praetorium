@@ -793,32 +793,45 @@ impl NexusApp {
                 }
             }
             Page::Colonisation => settings_changed |= pages::colonisation::show(ui, gs, &self.market, &mut self.colo, &mut self.settings.colonisation),
-            Page::Ask => match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
-                pages::ask::AskAction::Ask(question) => {
-                    self.assistant.sync_scope(&self.settings.ai, &model);
-                    let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
-                    let tools = crate::ai_tools::NexusTools {
-                        model: self.core.model.clone(),
-                        commander_scope: None,
-                        db: self.market.db.clone(),
-                        index: self.core.index.clone(),
-                        spansh: self.spansh.clone(),
-                        rt: self.rt.handle().clone(),
-                        routes: Default::default(),
-                        caller,
-                        budget: caller.budget(),
-                    };
-                    let context = crate::ai_tools::context_line(gs);
-                    self.assistant.ask(question, self.settings.ai.provider(), tools, context, ui.ctx());
-                }
-                pages::ask::AskAction::SettingsChanged => {
-                    if self.assistant.sync_scope(&self.settings.ai, &model) {
-                        self.ask_ui.input.clear();
+            Page::Ask => {
+                let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
+                let now = Instant::now();
+                if let Some(route) = self.assistant.route_proposal(navigation.as_ref(), now) {
+                    if let Some(accept) = pages::ask::confirm_route(ui, route)
+                        && let Some(route) = self.assistant.decide_route(accept, navigation.as_ref(), Instant::now())
+                    {
+                        self.nav.retire_pending_plot();
+                        follow = Some(route);
                     }
-                    settings_changed = true;
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                pages::ask::AskAction::None => {}
-            },
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
+                    pages::ask::AskAction::Ask(question) => {
+                        self.assistant.sync_scope(&self.settings.ai, &model);
+                        let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
+                        let tools = crate::ai_tools::NexusTools {
+                            model: self.core.model.clone(),
+                            commander_scope: None,
+                            db: self.market.db.clone(),
+                            index: self.core.index.clone(),
+                            spansh: self.spansh.clone(),
+                            rt: self.rt.handle().clone(),
+                            routes: Default::default(),
+                            caller,
+                            budget: caller.budget(),
+                        };
+                        let context = crate::ai_tools::context_line(gs);
+                        self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation, ui.ctx());
+                    }
+                    pages::ask::AskAction::SettingsChanged => {
+                        if self.assistant.sync_scope(&self.settings.ai, &model) {
+                            self.ask_ui.input.clear();
+                        }
+                        settings_changed = true;
+                    }
+                    pages::ask::AskAction::None => {}
+                }
+            }
             Page::Carrier => {
                 let (changed, action) = pages::carrier::show(ui, gs, &mut self.settings.carrier);
                 settings_changed |= changed;
@@ -940,9 +953,9 @@ impl NexusApp {
             }
             None => {}
         }
-        // A tour picked on Exploration, Exobiology or Mining becomes the active route.
+        // A route explicitly picked on a page becomes the active Praetorium route.
         if let Some(route) = follow {
-            self.nav.planned = Some(route);
+            self.nav.set_planned(Some(route));
             self.nav.pick(pages::navigation::Planner::InGame);
             self.page = Page::Navigation;
         }

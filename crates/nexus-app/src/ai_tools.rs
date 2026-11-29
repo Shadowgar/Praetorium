@@ -40,7 +40,7 @@ pub struct NexusTools {
     pub index: Arc<RwLock<JournalIndex>>,
     pub spansh: Spansh,
     pub rt: Handle,
-    /// Routes the assistant planned, picked up by the Navigation page.
+    /// Request-local route candidates. Only a successful Ask turn can present one to the owner.
     pub routes: Arc<Mutex<Option<PlannedRoute>>>,
     /// Who calls: decides which tools are offered.
     pub caller: Caller,
@@ -225,6 +225,14 @@ fn schema(props: Value, required: &[&str]) -> Value {
 const NEAR: &str = "Default: the commander's system.";
 
 impl NexusTools {
+    fn require_route_location(&self) -> Result<(), String> {
+        let model = self.model_in_scope()?;
+        if model.verified_fid().is_none() || !model.active().is_some_and(|gs| gs.journal_arrival_in_session) {
+            return Err("Route planning requires a verified commander and a system observation from this session.".into());
+        }
+        Ok(())
+    }
+
     fn model_in_scope(&self) -> Result<parking_lot::RwLockReadGuard<'_, Model>, String> {
         let model = self.model.read();
         if self.commander_scope.as_ref().is_some_and(|scope| !scope.matches(&model)) {
@@ -694,6 +702,7 @@ impl NexusTools {
     }
 
     fn plan_route(&self, a: &Value) -> Result<Value, String> {
+        self.require_route_location()?;
         let me = self.me()?;
         let to = arg_str(a, "to").ok_or("to is required")?;
         let from = arg_str(a, "from").unwrap_or_else(|| me.system.clone());
@@ -721,17 +730,17 @@ impl NexusTools {
             let summary = format!("{} jumps · {:.0} ly · {} refuels · {} neutron boosts", p.route.jump_count(), p.route.distance(), p.route.refuel_stops(), p.route.neutron_boosts());
             PlannedRoute::new("Exact", summary, p.web_url, w)
         };
-        let out = json!({
+        let proposed = self.stage_route(a, &planned)?;
+        Ok(json!({
             "from": from, "to": to, "planner": planned.kind, "summary": planned.summary, "spansh_url": planned.web_url,
             "first_waypoints": planned.waypoints.iter().take(12).map(|w| json!({ "system": w.system, "note": w.note })).collect::<Vec<_>>(),
             "waypoint_count": planned.waypoints.len(),
-            "note": "The route is now shown on the Navigation page and the next system is copied to the clipboard after each jump.",
-        });
-        *self.routes.lock() = Some(planned);
-        Ok(out)
+            "local_confirmation_requested": proposed,
+        }))
     }
 
     fn money_routes(&self, a: &Value) -> Result<Value, String> {
+        self.require_route_location()?;
         let me = self.me()?;
         let from = arg_str(a, "near_system").unwrap_or_else(|| me.system.clone());
         let range = (if me.jump_range > 0.0 { me.jump_range } else { 20.0 }).clamp(*crate::tours::limits::RANGE_LY.start(), *crate::tours::limits::RANGE_LY.end());
@@ -773,9 +782,9 @@ impl NexusTools {
             })
             .collect();
         let mut note = if exo {
-            "These planets are on Spansh because commanders already logged these species there, so the species are certain but the first-logged bonus has most likely been claimed: values are base values. For bonus hunting use untouched_biology. The route is now on the Navigation page.".to_string()
+            "These planets are on Spansh because commanders already logged these species there, so the species are certain but the first-logged bonus has most likely been claimed: values are base values. For bonus hunting use untouched_biology.".to_string()
         } else {
-            "Values are Spansh's estimates for scanning (and mapping) the bodies listed. The route is now on the Navigation page.".to_string()
+            "Values are Spansh's estimates for scanning (and mapping) the bodies listed.".to_string()
         };
         if let Some(asked) = tour.widened_from {
             note.push_str(&format!(" Nothing turned up within {asked} ly (Spansh skips populated systems), so the search was widened to {} ly.", tour.radius));
@@ -783,13 +792,24 @@ impl NexusTools {
         if stops.iter().any(|s| s.get("footfall").is_some()) {
             note.push_str(" Footfall: from scans commanders shared over EDDN and your own journal, as of the age given; it can be out of date, and bodies without it are unknown.");
         }
-        let out = json!({
+        let proposed = self.stage_route(a, &planned)?;
+        Ok(json!({
             "kind": label, "from": from, "radius_ly": tour.radius, "systems": stops.len(), "total_value_cr": total, "total_value_text": compact_credits(total as i64), "spansh_url": tour.web_url,
             "stops": stops,
-            "note": note,
-        });
-        *self.routes.lock() = Some(planned);
-        Ok(out)
+            "note": note, "local_confirmation_requested": proposed,
+        }))
+    }
+
+    fn stage_route(&self, args: &Value, planned: &PlannedRoute) -> Result<bool, String> {
+        if planned.waypoints.is_empty() {
+            return Err("Spansh returned no route waypoints.".into());
+        }
+        let proposed = self.caller == Caller::Ask && arg_bool(args, "propose") == Some(true);
+        if proposed {
+            self.require_route_location()?;
+            *self.routes.lock() = Some(planned.clone());
+        }
+        Ok(proposed)
     }
 
     fn exobiology_here(&self) -> Result<Value, String> {
@@ -1996,11 +2016,8 @@ impl ToolHost for NexusTools {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if self.commander_scope.is_some() && !tool(name).is_some_and(|t| t.available_to(self.caller)) {
-            return Err("This tool is unavailable in the current scope.".into());
-        }
         match tool(name) {
-            Some(t) if t.offered_to(self.caller) => (t.run)(self, args).map(|v| within(v, self.budget)),
+            Some(t) if t.available_to(self.caller) => (t.run)(self, args).map(|v| within(v, self.budget)),
             _ => Err(format!("Unknown tool \"{name}\".")),
         }
     }
@@ -2040,12 +2057,8 @@ impl Tool {
         }
     }
 
-    /// External tool boundary pending verified ownership for historical evidence and route effects.
     pub fn available_to(&self, caller: Caller) -> bool {
-        self.offered_to(caller)
-            && self.read_only
-            && (caller != Caller::LocalAsk || !self.online)
-            && !matches!(self.name, "on_foot" | "credit_history" | "system_factions" | "progress")
+        self.offered_to(caller) && self.read_only && (caller != Caller::LocalAsk || !self.online)
     }
 
     pub fn spec(&self) -> ToolSpec {
@@ -2070,7 +2083,7 @@ pub fn noun(name: &str) -> &'static str {
 
 /// The tools a caller is offered, in the order of [`TOOLS`]. Kept stable: providers cache the list.
 pub fn specs(caller: Caller) -> Vec<ToolSpec> {
-    TOOLS.iter().filter(|t| t.offered_to(caller)).map(Tool::spec).collect()
+    TOOLS.iter().filter(|t| t.available_to(caller)).map(Tool::spec).collect()
 }
 
 /// Every tool, in the order the model sees them.
@@ -2306,21 +2319,21 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "plan_route",
         title: "Plan a route",
-        description: "Plans a route with Spansh: the exact plotter uses the commander's real ship (fuel, scooping, neutron boosts); the neutron plotter only needs the jump range. The route is put on the Navigation page and the next system is copied to the clipboard after every jump.",
+        description: "Calculates an exact or neutron route with Spansh. If asked to follow it in Praetorium, set propose=true. Only the local Accept route button can apply it.",
         params: || {
             schema(
                 json!({
                     "to": { "type": "string", "description": "Destination system." },
                     "from": { "type": "string", "description": "Start system; default: current." },
-                    "kind": { "type": "string", "enum": ["exact", "neutron"] }
+                    "kind": { "type": "string", "enum": ["exact", "neutron"] },
+                    "propose": { "type": "boolean", "description": "Offer the route for local confirmation. Default false." }
                 }),
                 &["to"],
             )
         },
         working: "Plotting a route with Spansh…",
         noun: "Spansh",
-        // It replaces the route on the Navigation page.
-        read_only: false,
+        read_only: true,
         ask: true,
         mcp: false,
         online: true,
@@ -2329,22 +2342,22 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "money_routes",
         title: "Routes that make money",
-        description: "Plans a money-making exploration trip with Spansh near a system: exobiology (planets where commanders already logged valuable species: certain, but base value only; for the first-logged bonus use untouched_biology), or road-to-riches bodies (earth-likes, water/ammonia worlds, terraformables). Spansh skips populated systems, so from the bubble the search widens itself until it finds something. Returns stops with values, the total and, where known, whether anyone has set foot on the listed bodies; the route goes to the Navigation page.",
+        description: "Calculates a Spansh exobiology or road-to-riches tour with estimated values and known footfall. Set propose=true only if asked to follow it in Praetorium. Local confirmation is required.",
         params: || {
             schema(
                 json!({
                     "kind": { "type": "string", "enum": ["exobiology", "road_to_riches", "earth_likes", "ammonia_worlds"] },
                     "near_system": { "type": "string", "description": NEAR },
                     "radius_ly": { "type": "number", "description": "Search radius, 1 to 1,000 ly. Default 30; widened automatically when nothing is found." },
-                    "max_systems": { "type": "integer", "description": "Default 15." }
+                    "max_systems": { "type": "integer", "description": "Default 15." },
+                    "propose": { "type": "boolean", "description": "Offer the route for local confirmation. Default false." }
                 }),
                 &[],
             )
         },
         working: "Planning a money route with Spansh…",
         noun: "Spansh",
-        // It replaces the route on the Navigation page.
-        read_only: false,
+        read_only: true,
         ask: true,
         mcp: false,
         online: true,
@@ -2458,13 +2471,12 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "on_foot",
         title: "Your on-foot gear",
-        description: "On-foot equipment: suit loadouts (suit, modifications, weapons and their modifications), the one in use, and what's in the ship locker and backpack (items, components, consumables, data).",
+        description: "Observed suit loadouts, selected suit, ship locker and backpack. Unknown inventory categories are null.",
         params: || schema(json!({}), &[]),
         working: "Checking your on-foot gear…",
         noun: "your on-foot gear",
         read_only: true,
-        // Rarely asked: not worth its tokens in every Ask request.
-        ask: false,
+        ask: true,
         mcp: true,
         online: false,
         run: |t, _| t.on_foot(),
@@ -2472,7 +2484,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "credit_history",
         title: "Your credit history",
-        description: "Credits earned and spent since the game was last loaded (or in the last since_hours), newest first, with totals per category. Built from the journal: a few game actions record no amount, so the list may not add up to the balance exactly.",
+        description: "Recorded credit transactions and totals since login or since_hours, newest first. Some activity has no journal amount.",
         params: || {
             schema(
                 json!({
@@ -2485,8 +2497,7 @@ pub static TOOLS: &[Tool] = &[
         working: "Reading your credit history…",
         noun: "your credit history",
         read_only: true,
-        // Rarely asked: not worth its tokens in every Ask request.
-        ask: false,
+        ask: true,
         mcp: true,
         online: false,
         run: NexusTools::credit_history,
@@ -2494,13 +2505,12 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_factions",
         title: "The factions you met",
-        description: "Factions in a system as the commander last saw it (default: the current system): influence, state, active, pending and recovering states, happiness and the commander's own reputation with each. Only for systems in the commander's journal; system_info has EDDN faction data for any system, without reputation.",
+        description: "Observed factions in a visited system, including the commander's reputation when verified. Public fallback omits personal fields. Defaults to the current system.",
         params: || schema(json!({ "system": { "type": "string", "description": "System name. Default: the commander's current system." } }), &[]),
         working: "Reading the factions you saw there…",
         noun: "your journal",
         read_only: true,
-        // Rarely asked: not worth its tokens in every Ask request.
-        ask: false,
+        ask: true,
         mcp: true,
         online: false,
         run: NexusTools::system_factions,
@@ -2985,14 +2995,8 @@ mod tests {
         }
         let ask: usize = TOOLS.iter().filter(|t| t.ask).map(size).sum();
         println!("{ask} characters offered to Ask");
-        // Raising this is a decision: a tool offered to Ask has to earn its tokens. Tools few commanders ask about are
-        // offered to agents only (on_foot, credit_history, system_factions). engineering, which commanders asked Ask for
-        // (GitHub issue #4), took it from 13,500; where_to_mine and where_to_buy, the Mining and Fleet pages' searches Ask
-        // couldn't run before, to 17,000; conflicts_near, the Combat page's nearest wars (play-test finding 19, its spec
-        // cut to under 400 characters), to 17,500; shopping_trip, Market's Shopping trip, which a commander asked Ask for
-        // (GitHub issue #4: goods sold in different places, chained from stop to stop instead of each found near them),
-        // and trade_routes' cargo_t, to 17,800, with near_system's words, in most specs, cut by half to make room.
-        assert!(ask <= 17_800, "{ask} characters of tool specs go with every Ask question");
+        // REC-01D adds three historical schemas to Ask and adds the proposal option to both route planners.
+        assert!(ask <= 18_600, "{ask} characters of tool specs go with every Ask question");
     }
 
     /// `fit` finds the most detail that fits in a few tries.
@@ -3520,7 +3524,7 @@ mod tests {
         assert_eq!(v["locker"]["components"]["Graphene"], 9);
         assert_eq!(v["locker"]["consumables"]["Energy Cell"], 5);
         assert_eq!(v["locker"]["data"]["Air Quality Reports"], 2);
-        assert!(v["backpack"]["items"].as_object().unwrap().is_empty());
+        assert!(v["backpack"]["items"].is_null(), "no observed backpack snapshot");
     }
 
     /// The loadouts are the ones the game still has, under their names now (review note 7 on PR #14).
@@ -3548,6 +3552,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let limit = nexus_ai::agent::MAX_RESULT_CHARS;
         let fill = |l: &mut Locker, n: usize| {
+            l.observed = [Some(nexus_journal::Timestamp::now()); 4];
             for (kind, map) in [&mut l.items, &mut l.components, &mut l.consumables, &mut l.data].into_iter().enumerate() {
                 for i in 0..n {
                     map.insert(format!("k{kind}i{i}"), LockerItem { name: format!("Ultra Long Micro-resource Name {kind}-{i}"), count: 100 + i as i64 });
@@ -3574,6 +3579,8 @@ mod tests {
             );
         }
         inv.current_suit_loadout = Some(3);
+        inv.selected_suit_at = nexus_journal::Timestamp::now();
+        inv.suit_loadouts_at = inv.selected_suit_at;
         let tools = agent_tools(m, &rt);
         let v = tools.call("on_foot", &json!({})).unwrap();
         let len = v.to_string().len();
@@ -3767,9 +3774,15 @@ mod tests {
         let mut text = String::new();
         let mut index = JournalIndex::default();
         let file = index.add_file(path.clone());
+        let mut replay = commander();
         for line in indexed {
             let (ts, name) = scan_line(line).expect("line");
-            index.push(ts, file, text.len() as u64, line.len(), name);
+            replay = with_lines(replay, std::slice::from_ref(line));
+            index.push_observation(nexus_journal::index::IndexedObservation {
+                timestamp: ts,
+                source: nexus_journal::raw::LineSource { file, offset: text.len() as u64 },
+                scope: replay.active_generation(), fid: replay.verified_fid(), name, line,
+            });
             text.push_str(line);
             text.push('\n');
         }
@@ -3839,6 +3852,7 @@ mod tests {
         let (mine, alt_visit, back) = (at(10), at(30), at(40));
         let mut lines = vec![gamma_jump(&mine)];
         lines.extend(login(&at(20), "F2", "Alt"));
+        lines.push(gamma_jump(&mine).replace("42.5", "99.0"));
         lines.push(gamma_jump(&alt_visit).replace("42.5", "99.0"));
         lines.extend(login(&back, "F1", "Tester"));
         lines.push(alpha_location(&at(50)));
@@ -3850,15 +3864,92 @@ mod tests {
         assert!(!v["notes"].to_string().contains("another commander"), "{}", v["notes"]);
     }
 
-    /// When the entry of that second isn't in the index, the newest earlier arrival is given, and it says so.
+    /// A public fallback must never disclose another commander's personal fields.
     #[test]
     fn factions_say_when_the_exact_arrival_was_not_found() {
         let (dir, rt) = (JournalDir::new("factions-walk"), runtime());
         let (mine, earlier) = (at(10), at(5));
-        let tools = journal_tools_indexing(&dir, &[gamma_jump(&mine), alpha_location(&at(20))], &[gamma_jump(&earlier), alpha_location(&at(20))], &rt);
+        let mut indexed = login(&at(1), "F2", "Alt");
+        indexed.push(gamma_jump(&earlier));
+        let tools = journal_tools_indexing(&dir, &[gamma_jump(&mine), alpha_location(&at(20))], &indexed, &rt);
         let v = tools.call("system_factions", &json!({ "system": "Gamma" })).unwrap();
         assert_eq!(v["as_of"], earlier, "{v}");
-        assert!(v["notes"].to_string().contains("another commander"), "{}", v["notes"]);
+        assert!(v["source"].to_string().contains("another commander"), "{v}");
+        assert!(v["factions"][0]["my_reputation"].is_null());
+        assert_eq!(v["factions"][0]["happiness"], "Happy");
+        assert_eq!(v["observation_evidence"], "older_than_last_recorded_visit");
+        tools.model.write().set_source_generation(42);
+        assert!(tools.call("system_factions", &json!({ "system": "Gamma" })).unwrap_err().contains("source"));
+    }
+
+    #[test]
+    fn recovery_history_separates_private_state_and_unknown_fields() {
+        let rt = runtime();
+        let events = [
+            r#"{"timestamp":"2026-10-31T10:00:00Z","event":"Commander","Name":"Same Name"}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:01Z","event":"Rank","Combat":7}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:01Z","event":"ShipLocker","Items":[{"Name":"secret","Count":9}]}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:02Z","event":"Commander","FID":"F1","Name":"Same Name"}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:03Z","event":"Rank","Trade":0}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:03Z","event":"Reputation","Empire":0}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:03Z","event":"ShipLocker","Items":[]}"#.to_owned(),
+            r#"{"timestamp":"2026-10-31T10:00:03Z","event":"Backpack","Items":[{"Name":"owned","Count":1}]}"#.to_owned(),
+        ];
+        let m = with_lines(Model::default(), &events);
+        let tools = agent_tools(m, &rt);
+        let p = tools.call("progress", &json!({})).unwrap();
+        let rank = |name| p["ranks"].as_array().unwrap().iter().find(|rank| rank["rank"] == name).unwrap();
+        assert!(rank("Combat")["rank_number"].is_null());
+        assert_eq!(rank("Trade")["rank_number"], 0);
+        assert!(rank("Trade")["progress_pct"].is_null());
+        assert_eq!(p["superpower_reputation"]["empire"], 0.0);
+        assert!(p["superpower_reputation"]["federation"].is_null());
+        assert!(p["game"]["running"].is_null());
+        let c = tools.call("credit_history", &json!({ "since_hours": 100000 })).unwrap();
+        assert_eq!(c["balance_evidence"], "unknown");
+        assert!(tools.call("credit_history", &json!({})).is_err());
+        let kit = tools.call("on_foot", &json!({})).unwrap();
+        assert_eq!(kit["locker"]["items"], json!({}));
+        assert!(kit["locker"]["data"].is_null());
+        assert_eq!(kit["locker"]["status"], "incomplete");
+        assert_eq!(kit["backpack"]["items"]["Owned"], 1);
+        let mut model = tools.model.write();
+        model.begin_journal_session(nexus_journal::Timestamp::parse("2026-10-31T10:00:03Z").unwrap());
+        let mut other = login("2026-10-31T10:00:03Z", "F2", "Other");
+        other.push(r#"{"timestamp":"2026-10-31T10:00:03Z","event":"RefuelAll","Cost":12345,"Amount":3.0}"#.into());
+        *model = with_lines(std::mem::take(&mut *model), &other);
+        drop(model);
+        let credits = tools.call("credit_history", &json!({})).unwrap();
+        assert_eq!(credits["commander"], "Other");
+        assert_eq!(credits["transactions"][0]["amount"], -12345);
+        let mut model = tools.model.write();
+        *model = with_lines(std::mem::take(&mut *model), &login("2026-10-31T10:00:03Z", "F1", "Same Name"));
+        drop(model);
+        let kit = tools.call("on_foot", &json!({})).unwrap();
+        assert!(kit["backpack"]["items"].is_null(), "{kit}");
+        assert_eq!(kit["backpack"]["status"], "stale");
+        let credits = tools.call("credit_history", &json!({ "since_hours": 100000 })).unwrap();
+        assert_eq!(credits["transactions_total"], 0, "{credits}");
+    }
+
+    #[test]
+    fn recovery_route_tool_flags_cannot_accept_or_stage_for_other_callers() {
+        let rt = runtime();
+        let mut tools = model_tools(commander(), &rt);
+        let route = PlannedRoute::new("Test", String::new(), String::new(), vec![
+            crate::pages::navigation::Waypoint { system: "Sol".into(), pos: None, star_class: None, jumps: 1, neutron: false, refuel: false, scoopable: None, value: None, note: String::new() },
+        ]);
+        assert!(!tools.stage_route(&json!({ "confirm": true }), &route).unwrap());
+        assert!(tools.routes.lock().is_none());
+        assert!(tools.stage_route(&json!({ "propose": true, "confirm": true }), &route).unwrap());
+        assert_eq!(tools.routes.lock().take().unwrap().id, route.id);
+        for caller in [Caller::Mcp, Caller::LocalAsk] {
+            tools.caller = caller;
+            assert!(tools.call("plan_route", &json!({ "to": "Sol", "propose": true })).is_err());
+            assert!(tools.call("accept_route", &json!({ "confirmed": true })).is_err());
+            assert!(!tools.stage_route(&json!({ "propose": true }), &route).unwrap());
+            assert!(tools.routes.lock().is_none());
+        }
     }
 
     /// A system the commander never visited is told from their own history: the journal index isn't touched.
@@ -4163,9 +4254,14 @@ mod tests {
         assert_eq!(answer["commander"], "Tester");
         assert_eq!(service.status().answered, 1);
         assert_eq!(service.status().last.map(|(t, _)| t), Some("commander"));
+        let reply = ask(2, "progress");
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let progress: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(progress["commander"], "Tester");
+        assert_eq!(service.status().last.map(|(t, _)| t), Some("progress"));
         // Switched off: the agent hears why.
         service.apply(false, || unreachable!("not started again"), rt.handle());
-        let off = ask(2, "commander");
+        let off = ask(3, "progress");
         assert_eq!(off["result"]["isError"], true, "{off}");
         assert!(off["result"]["content"][0]["text"].as_str().unwrap().contains("Settings › AI agents"), "{off}");
     }

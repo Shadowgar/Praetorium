@@ -32,7 +32,8 @@ pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tool
 
 pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
     let choice = v.pointer("/choices/0").ok_or_else(|| AiError::Parse("no choices".into()))?;
-    let msg = choice.get("message").cloned().ok_or_else(|| AiError::Parse("no message".into()))?;
+    let msg = choice.get("message").filter(|message| message.is_object()).cloned()
+        .ok_or_else(|| AiError::Parse("expected a message object".into()))?;
     let text = match msg.get("content") {
         Some(Value::String(s)) => s.clone(),
         // Some servers return content parts.
@@ -44,8 +45,12 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
         raw["role"] = json!("assistant");
     }
     let mut calls = Vec::new();
-    if let Some(list) = raw.get_mut("tool_calls").and_then(Value::as_array_mut) {
+    if let Some(tool_calls) = raw.get_mut("tool_calls").filter(|value| !value.is_null()) {
+        let list = tool_calls.as_array_mut().ok_or_else(|| AiError::Parse("expected a list of tool calls".into()))?;
         for (i, c) in list.iter_mut().enumerate() {
+            if !c.is_object() {
+                return Err(AiError::Parse("expected a tool call object".into()));
+            }
             // Local servers sometimes omit call IDs: invent one and keep it in the resent message.
             let id = match c.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 Some(id) => id.to_string(),
@@ -55,15 +60,17 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
                     id
                 }
             };
-            let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or_default().to_string();
+            let name = c.pointer("/function/name").and_then(Value::as_str).filter(|name| !name.is_empty())
+                .ok_or_else(|| AiError::Parse("missing tool name".into()))?.to_owned();
             let args = match c.pointer("/function/arguments") {
-                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(Value::String(s)) if s.trim().is_empty() => json!({}),
+                Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok().filter(Value::is_object)
+                    .ok_or_else(|| AiError::Parse("expected tool arguments as a JSON object".into()))?,
                 Some(v @ Value::Object(_)) => v.clone(),
-                _ => json!({}),
+                None | Some(Value::Null) => json!({}),
+                _ => return Err(AiError::Parse("expected tool arguments as a JSON object".into())),
             };
-            if !name.is_empty() {
-                calls.push(ToolCall { id, name, args });
-            }
+            calls.push(ToolCall { id, name, args });
         }
     }
     let usage = Usage {
@@ -85,6 +92,18 @@ pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_reply_or_tool_input_is_rejected() {
+        let bad = [
+            json!({ "choices": [{ "message": "invalid" }] }),
+            json!({ "choices": [{ "message": { "tool_calls": [42] } }] }),
+            json!({ "choices": [{ "message": { "tool_calls": [{ "function": { "name": "progress", "arguments": "broken" } }] } }] }),
+        ];
+        for response in bad {
+            assert!(matches!(parse_reply(&response), Err(AiError::Parse(_))));
+        }
+    }
 
     fn spec() -> ToolSpec {
         ToolSpec { name: "commander", description: "Commander state", parameters: json!({ "type": "object", "properties": {} }) }

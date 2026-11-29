@@ -48,18 +48,23 @@ pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns:
 }
 
 pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
-    let content = v.get("content").cloned().ok_or_else(|| AiError::Parse("no content".into()))?;
-    let blocks = content.as_array().cloned().unwrap_or_default();
+    let content = v.get("content").and_then(Value::as_array).ok_or_else(|| AiError::Parse("expected a list of message blocks".into()))?;
+    let blocks = content;
     let mut text = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("");
     let calls = blocks
         .iter()
         .filter(|b| b["type"] == "tool_use")
-        .map(|b| ToolCall {
-            id: b["id"].as_str().unwrap_or_default().to_string(),
-            name: b["name"].as_str().unwrap_or_default().to_string(),
-            args: b.get("input").cloned().unwrap_or_else(|| json!({})),
+        .map(|b| {
+            let required = |key| b[key].as_str().filter(|value| !value.is_empty()).map(str::to_owned)
+                .ok_or_else(|| AiError::Parse("missing tool name or ID".into()));
+            Ok(ToolCall {
+                id: required("id")?,
+                name: required("name")?,
+                args: b.get("input").filter(|value| value.is_object()).cloned()
+                    .ok_or_else(|| AiError::Parse("expected tool input as a JSON object".into()))?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AiError>>()?;
     let stop = v.get("stop_reason").and_then(Value::as_str).unwrap_or_default();
     if stop == "refusal" && text.is_empty() {
         text = v.pointer("/stop_details/explanation").and_then(Value::as_str).unwrap_or("The model declined to answer.").to_string();
@@ -68,7 +73,7 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
     let cached = u("cache_read_input_tokens");
     let usage = Usage { input_tokens: u("input_tokens") + cached + u("cache_creation_input_tokens"), output_tokens: u("output_tokens"), cached_tokens: cached };
     let truncated = matches!(stop, "max_tokens" | "model_context_window_exceeded");
-    Ok(Reply { text, calls, raw: content, usage, truncated })
+    Ok(Reply { text, calls, raw: Value::Array(content.clone()), usage, truncated })
 }
 
 pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
@@ -80,6 +85,18 @@ pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_reply_or_tool_input_is_rejected() {
+        let bad = [
+            json!({ "content": "invalid" }),
+            json!({ "content": [{ "type": "tool_use", "name": "progress", "input": {} }] }),
+            json!({ "content": [{ "type": "tool_use", "id": "fixture", "name": "progress", "input": [] }] }),
+        ];
+        for response in bad {
+            assert!(matches!(parse_reply(&response), Err(AiError::Parse(_))));
+        }
+    }
 
     #[test]
     fn caches_prefix_and_groups_tool_results() {
