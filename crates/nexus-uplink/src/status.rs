@@ -11,7 +11,7 @@ pub struct ServiceStatus {
     pub enabled: bool,
     /// Messages/events waiting in the persistent queue.
     pub queued: usize,
-    /// Messages/events accepted by the service.
+    /// Messages/events confirmed accepted by the service. EDAstro confirms a minimum of one per successful batch.
     pub sent: u64,
     /// Messages/events rejected by the service or dropped after retries/expiry.
     pub failed: u64,

@@ -53,7 +53,7 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         UploadState::Failed => ("Failed. Review the service message below.", pal::BAD),
     };
     g.content(|ui| { badge(ui, label, color); });
-    status_row(g, transport);
+    status_row(g, transport, service);
 }
 
 fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
@@ -66,14 +66,19 @@ fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: 
 }
 
 /// Sent / queued / failed counts, pause reason and last error, as a row of the group.
-fn status_row(g: &mut Group, s: &ServiceStatus) {
+fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
     if !has_status(s) {
         return;
     }
     g.content(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            badge(ui, &format!("{} sent", s.sent), pal::GOOD);
+            let sent = if service == UploadService::Edastro && s.sent > 0 {
+                format!("At least {} accepted", s.sent)
+            } else {
+                format!("{} sent", s.sent)
+            };
+            badge(ui, &sent, pal::GOOD);
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::CYAN);
             }
@@ -214,8 +219,15 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
                         "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later, so your EDSM flight log has a gap for that time.",
                     );
                 }
-                g.row("Commander name", "", |ui| {
+                g.row("EDSM account name", "", |ui| {
                     if ui.add(egui::TextEdit::singleline(&mut acc.edsm_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6))).changed() {
+                        *UploadService::Edsm.consent(acc) = false;
+                        changed = true;
+                    }
+                });
+                g.row("In-game commander name", "Leave blank if it matches your EDSM account name.", |ui| {
+                    let field = egui::TextEdit::singleline(&mut acc.edsm_journal_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6));
+                    if ui.add(field).changed() {
                         *UploadService::Edsm.consent(acc) = false;
                         changed = true;
                     }

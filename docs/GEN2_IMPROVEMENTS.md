@@ -409,6 +409,66 @@ Ask can calculate exact, neutron and exploration routes with Spansh. A successfu
 
 **Windows verification.** Rust 1.100.0 with locked dependencies passed 95 uplink tests, then 19 Inara-filtered tests after the development-header and key-check retry change. The app passed nine targeted sync, archive and reception tests plus the footfall wording and provenance fixture.
 
+### REC-01E — Recovery closeout
+
+The evidence baseline is integrated main `65b0b11`. The [REC-01C matrix](#rec-01c--community-service-recovery) records the authorization architecture and prior verification. The rows below include evidence recorded since that matrix.
+
+| Requirement | Classification | Evidence or remaining decision |
+| --- | --- | --- |
+| Normal-mode Spansh restoration | Implemented and accepted | PR #15 restored HTTPS and JSON request handling and retired results on source or commander changes. The owner reported preliminary gameplay smoke. Individual workflow evidence is listed below. |
+| Settings persistence, permanent Windows profile and EDSM/Inara key readability | Implemented and accepted | ENX-040 and ENX-042/043 recovery records cover save recovery, restart, profile stability and locally readable credentials. |
+| Community authorization architecture and EDDN reception | Implemented and accepted | PR #19 acceptance covers service controls and holds. At `7c28638`, the owner observed 1083–1140 EDDN messages/min. Detailed relay payload and Combat presentation checks can be deferred. |
+| Ask Custom, historical tools and desktop route action | Implemented and accepted | PR #20 at `7c28638` records live Custom `gpt-5.4-mini`, on-foot gear, credit history, ranks/engineers, factions, Spansh comparison and a desktop proposal. Owner confirmed reject and accept. |
+| EDDN, EDSM and EDAstro transport readiness | Implemented with automated verification | Existing fixtures cover independent consent, queue retirement, EDDN test schemas, EDSM rejection and EDAstro filtering. REC-01E prevents EDSM from adopting an unrelated first commander and reports the minimum confirmed EDAstro event count. |
+| EDDN sharing | Awaiting owner authorization | Approve an EDDN-only validation session. Use `/test` schemas for this prerelease and confirm a gateway acknowledgment and test-schema relay observation. Production sharing remains held. [EDDN developer guide](https://github.com/EDCD/EDDN/blob/live/docs/Developers.md) |
+| EDSM | Awaiting owner authorization | Approve one EDSM-only validation with the intended in-game commander, registered EDSM name and personal key. Confirm the reply and matching flight-log entry. For different names, set the in-game name explicitly. [EDSM Journal v1](https://www.edsm.net/en/api-journal-v1) |
+| EDAstro | Awaiting owner authorization | The public accepting list on Nov 29, 2026 returned `CarrierJumpRequest`, `CarrierStats`, `Docked` and `ScanOrganic`, matching the four supported event types. Before authorized validation, confirm provider expectations for the station-only `Docked` fields, carrier-jump fields and batch replies. Confirm an eligible batch acknowledgment during a separately approved EDAstro-only session. [Provider notes](https://edastro.com/api-info.html) · [Current event list](https://edastro.com/api/accepting) · [EDMC reference](https://github.com/EDCD/EDMarketConnector/blob/main/plugins/edastro_core.py) |
+| Inara | Externally blocked | Retain the existing sealed key and application hold. Obtain allowlisting for `Praetorium`, provider development guidance and separate owner approval before validation. |
+| EDGalaxyData | Externally blocked | Obtain the current index/extract contract, automated-use permission, limits, caching and attribution, then seek owner approval. Archive-backed footfall remains unknown when evidence is unavailable. |
+| Exploration search | Deferred owner verification | Exploration **Find bodies** calls the Spansh Road to Riches family. PR #15 covers the restored transport and result ownership. The accepted Ask comparison establishes a route calculation, with per-mode desktop search still open. |
+| Exact route planner | Implemented with automated verification | Navigation uses the Spansh Galaxy route job and existing request/result fixtures. Independent desktop planner acceptance may be carried forward. |
+| Neutron route planner | Implemented with automated verification | Navigation uses the Spansh neutron route job. Existing tests cover request form, result and polling. Independent desktop planner acceptance may be carried forward. |
+| Fleet carrier route planner | Implemented with automated verification | Navigation uses the Spansh carrier job. Existing fixtures cover waypoints, fuel/restock information and carrier-selection result retirement. Independent desktop planner acceptance may be carried forward. |
+| Outfitting and ship/module procurement | Implemented with automated verification | Fleet uses the shared shopping search. Existing fixtures cover exact hull/module matching, filters and docking eligibility. A specific live procurement journey remains open. |
+| Engineering material searches | Implemented with automated verification | Engineering uses Spansh body searches for raw materials and local galaxy sources where applicable. Existing fixtures cover body query/results and the engineering source panel. A specific desktop material journey remains open. |
+| Local, desktop MCP and further Ask verification | Deferred owner verification | Keep Local capability and desktop MCP explicitly deferred. Carry forward other configured providers, journal-value comparisons, stale route proposals at runtime and independent game-route preservation. |
+
+No further blocking gameplay or assistant defect was demonstrated in the inspected paths. REC-01 remains open for owner review of the changed Windows checkpoint and an explicit decision to carry forward the listed verification and service work. Resume 01D-C after that decision with the holds in place. Provider approval remains a gate for the corresponding integration.
+
+#### Provider request drafts
+
+**Inara application allowlisting**
+
+Recipient: [Inara API discussion](https://inara.cz/elite/board-thread/7049/) via the [developer guide](https://inara.cz/elite/inara-api-devguide/).
+
+> Hello Artie,
+>
+> Could you allowlist the exact API application name `Praetorium`? Praetorium is an independent, open-source Elite Dangerous desktop companion that reads the local game journal to help players with navigation, exploration and commander management.
+>
+> Listing description: “A desktop companion for navigation, exploration and commander management, with optional Inara profile synchronization.”
+>
+> Repository and project homepage: https://github.com/Shadowgar/Praetorium
+>
+> Our optional integration uses the commander's own Inara personal API key. With consent, it batches supported Live journal updates such as location, rank, ship and inventory data. A current-session profile snapshot requires a separate opt-in. Prerelease requests identify the application as being in development. Could you confirm your recommended validation process and any additional steps before production use?
+>
+> Thanks,
+>
+> Praetorium maintainers
+
+**EDGalaxyData archive index and extracts**
+
+CMDR Bravada Cadelanne is named on the [operator's listing](https://edcodex.info/?entry=491&m=tools). The [project homepage](https://edgalaxydata.space/) links to the [operator's Patreon](https://www.patreon.com/EDGalaxyData/about), which describes the archive index. Use the published creator page to request contact with the operator. A direct email and current v2 API reference could not be verified.
+
+> Hello CMDR Bravada Cadelanne,
+>
+> I'm writing on behalf of Praetorium, an open-source Elite Dangerous desktop companion at https://github.com/Shadowgar/Praetorium. We'd like to use your EDDN archive index and narrowly scoped extracts to check for prior body scans when evaluating exploration and exobiology candidates.
+>
+> Is `/eddn-lookup-v2` still supported? Could you share the current lookup and extract documentation and confirm whether this kind of on-demand automated use is permitted? Our design uses one lookup at a time, up to six candidate bodies per operation, at most two extracts per body and a 24-hour cache for successful and empty lookups. What request and concurrency limits, cache lifetimes, retry rules or attribution would you prefer? If there is a supported alternative endpoint or data source, please point us to it.
+>
+> Thanks,
+>
+> Praetorium maintainers
+
 ## Upstream review opportunities
 
 The smallest standalone reviews are Windows credential protection failure handling (ENX-003), locked build and minimum-Rust CI policy (ENX-007), byte framing and numeric repair (ENX-010), and coordinate provenance (ENX-014). Credential destination handling (ENX-001 and ENX-002) and assistant and MCP retirement (ENX-004 to ENX-006) benefit from review as related groups. For journal work, the reader and watcher (ENX-008 and ENX-009) underpin source and session ownership (ENX-011), which in turn supports scoped history, qualified companions, background-result retirement and transient uplink retirement (ENX-012, ENX-013, ENX-015 and ENX-016). Each entry identifies the files and fixtures needed to review its behavior in upstream's architecture.
