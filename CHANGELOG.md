@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- **G2-026:** Search for construction suppliers around the selected depot's verified system. Clear old results when the depot or search inputs change, and show when coordinates or market data are unavailable.
+- **G2-027:** Assign recorded activity to the ship and reporting period at the time of the event. Preserve contributions recorded before the first depot snapshot, distinguish unclassified cargo proceeds, and show recorded cash net alongside the estimate.
+- **G2-028:** Keep route search results tied to their inputs, exclude ring probes and repeated maps from mapping totals, and reconcile Vista Genomics sales using species and variant evidence.
+- **EXO-01:** Show species scores, footfall evidence, base value and conditional first-logged value separately. The journal evaluator uses only the facts available at each prediction point.
 - Restore on-foot gear, credit history, faction observations and commander progress in Ask and MCP. Show which evidence is unknown or incomplete. Faction observations from another commander expose public fields only.
 - Restore Ask’s Spansh route calculations and offer route changes for local acceptance or rejection. Proposals expire and are retired when the commander, journal source, conversation or navigation context changes. Preserve Local’s offline tool restrictions.
 - Reject malformed model replies and tool arguments with a readable error.

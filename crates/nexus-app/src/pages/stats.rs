@@ -888,7 +888,7 @@ fn ledger_colour(c: LedgerCategory) -> Color32 {
         LedgerCategory::Colonisation => pal::MINT,
         LedgerCategory::Materials => pal::GRAY,
         LedgerCategory::Taxi => pal::GRAY,
-        LedgerCategory::Transfer | LedgerCategory::Other => pal::FAINT,
+        LedgerCategory::Transfer | LedgerCategory::CargoSales | LedgerCategory::Other => pal::FAINT,
     }
 }
 
@@ -927,7 +927,8 @@ fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
             widgets::stat(ui, "in", format!("+{}", short_credits(m.income_total())), pal::GOOD);
             widgets::stat(ui, "out", format!("-{}", short_credits(m.spending_total())), pal::BAD);
             let net = m.net();
-            widgets::stat(ui, "net", format!("{}{}", if net > 0 { "+" } else { "" }, short_credits(net)), if net >= 0 { pal::GOOD } else { pal::BAD });
+            widgets::stat(ui, "estimated net", format!("{}{}", if net > 0 { "+" } else { "" }, short_credits(net)), if net >= 0 { pal::GOOD } else { pal::BAD });
+            widgets::stat(ui, "recorded cash net", format!("{}{}", if m.recorded_net > 0 { "+" } else { "" }, short_credits(m.recorded_net)), pal::TEXT);
         });
         ui.add_space(8.0);
         let parts = |flows: &[nexus_model::period::Flow], earned: bool| -> Vec<Part> {
@@ -935,7 +936,7 @@ fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
         };
         let mut out = parts(&m.spending, false);
         if m.unsold_cargo > 0 {
-            out.push(Part { label: "Cargo bought, not sold".into(), amount: m.unsold_cargo, colour: pal::GOLD });
+            out.push(Part { label: "Cargo purchase adjustment (estimate)".into(), amount: m.unsold_cargo, colour: pal::GOLD });
             out.sort_by_key(|p| std::cmp::Reverse(p.amount));
         }
         if m.income.is_empty() && out.is_empty() {
@@ -957,7 +958,7 @@ fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
         }
         footnote(
             ui,
-            "Trade counts by its profit: what a sale fetched over what the cargo cost. Cargo bought and not sold in the period (delivered to a construction or a mission, lost, or still aboard) counts as spent, at cost. From your journal: a mission a wingmate shared and handed in isn't here (the game writes no journal line for it), but its credits are in your balance.",
+            "Recorded cash net adds journal transactions. Estimated net uses recorded trade profit and compares period purchase costs with the basis reported on period sales. Cargo proceeds with unknown origin or cost basis appear at their recorded sale amount. Own-carrier transfers are shown separately.",
         );
     });
 }
@@ -1083,13 +1084,13 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
             a.facts.push(("Profit per tonne".into(), short_credits(s.trade_profit / s.tonnes_sold)));
         }
     } else if s.money.cargo_bought > 0 {
-        a.headline = Some((short_credits(s.money.cargo_bought), "of cargo bought, none of it sold".into()));
+        a.headline = Some((short_credits(s.money.cargo_bought), "recorded cargo purchases".into()));
     }
     if s.sales > 0 && s.money.cargo_bought > 0 {
         a.facts.push(("Cargo bought".into(), short_credits(s.money.cargo_bought)));
     }
     if s.money.unsold_cargo > 0 && s.sales > 0 {
-        a.facts.push(("Bought and not sold".into(), short_credits(s.money.unsold_cargo)));
+        a.facts.push(("Cargo purchase adjustment (estimate)".into(), short_credits(s.money.unsold_cargo)));
     }
     list.push(a);
 
@@ -1135,10 +1136,10 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     if s.organics > 0 || s.organic_sold > 0 {
         a.headline = Some((n(s.organics), "species analysed".into()));
         if s.organic_value > 0 {
-            a.facts.push(("Worth at Vista Genomics".into(), short_credits(s.organic_value)));
+            a.facts.push(("Estimated base value".into(), short_credits(s.organic_value)));
         }
         if s.organic_first > 0 {
-            a.facts.push(("Likely logged first".into(), n(s.organic_first)));
+            a.facts.push(("Samples with a bonus indication".into(), n(s.organic_first)));
         }
         if s.organic_sold > 0 {
             a.facts.push(("Data sold".into(), short_credits(s.organic_sold)));
@@ -1147,7 +1148,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     list.push(a);
 
     let mut a = Activity::new(icon::DIAMONDS_FOUR, "Mining", pal::ACCENT);
-    if s.refined > 0 || s.prospected > 0 || s.mined_sold > 0 {
+    if s.refined > 0 || s.prospected > 0 || s.cracked > 0 || s.mined_sold > 0 {
         a.headline = Some((format!("{} t", group_digits(s.refined)), "refined".into()));
         if s.mining_sessions > 0 {
             a.facts.push(("Mining sessions".into(), n(s.mining_sessions)));
@@ -1159,8 +1160,15 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
             a.facts.push(("Asteroids cracked".into(), group_digits(i64::from(s.cracked))));
         }
         if s.mined_sold > 0 {
-            a.facts.push(("Mined and found cargo sold".into(), format!("{} t", group_digits(s.mined_sold))));
+            a.facts.push(("Journal-supported mined cargo sold".into(), format!("{} t", group_digits(s.mined_sold))));
         }
+    }
+    list.push(a);
+
+    let mut a = Activity::new(icon::BUILDINGS, "Colonisation", pal::ACCENT);
+    if s.colonisation_claims > 0 || s.construction_tonnes > 0 {
+        a.facts.push(("New claims".into(), n(s.colonisation_claims)));
+        a.facts.push(("Delivered to construction".into(), format!("{} t", group_digits(s.construction_tonnes))));
     }
     list.push(a);
 

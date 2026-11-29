@@ -103,15 +103,15 @@ pub fn per_ship(gs: &GameState, w: Window) -> Vec<ShipSummary> {
         slot(&mut by, ship).play_secs += to - t;
     }
     for j in h.jumps.iter().filter(|j| !j.carrier && w.contains(j.ts)) {
-        let s = slot(&mut by, h.aboard_at(j.ts));
+        let s = slot(&mut by, j.ship);
         s.jumps += 1;
         s.ly += j.dist;
     }
     for d in h.deaths.iter().filter(|d| w.contains(d.ts)) {
-        slot(&mut by, h.aboard_at(d.ts)).deaths += 1;
+        slot(&mut by, d.ship).deaths += 1;
     }
     for e in h.ledger.iter().filter(|e| w.contains(e.ts)) {
-        let s = slot(&mut by, h.credit_at(e.ts));
+        let s = slot(&mut by, e.ship);
         match (e.category, e.amount > 0) {
             (LedgerCategory::Exploration, true) => s.exploration += e.amount,
             (LedgerCategory::Exobiology, true) => s.exobiology += e.amount,
@@ -125,9 +125,7 @@ pub fn per_ship(gs: &GameState, w: Window) -> Vec<ShipSummary> {
         }
     }
     for d in h.deeds.iter().filter(|d| w.contains(d.ts)) {
-        // A kill is the ship's only when it made it (on foot beside it, it isn't).
-        let ship = if matches!(d.deed, Deed::Kill { .. }) { h.aboard_at(d.ts) } else { h.credit_at(d.ts) };
-        let s = slot(&mut by, ship);
+        let s = slot(&mut by, d.ship);
         match d.deed {
             Deed::Kill { reward, .. } => {
                 s.kills += 1;
@@ -137,11 +135,9 @@ pub fn per_ship(gs: &GameState, w: Window) -> Vec<ShipSummary> {
             Deed::Map { .. } => s.mapped += 1,
             Deed::Organic { .. } => s.organics += 1,
             Deed::Sale { profit, mined: false, .. } => s.trade += profit,
-            Deed::Sale { .. } => {}
+            Deed::Refined => s.refined += 1,
+            Deed::Sale { .. } | Deed::Prospected | Deed::Cracked | Deed::ColonisationClaim | Deed::ColonisationContribution { .. } => {}
         }
-    }
-    for m in gs.mining.history.iter().chain(gs.mining.session.as_ref()).filter(|m| w.contains(m.start)) {
-        slot(&mut by, h.credit_at(m.start)).refined += i64::from(m.total_refined());
     }
     let mut out: Vec<ShipSummary> = by.into_values().filter(|s| !s.is_empty()).collect();
     out.sort_by(|a, b| b.play_secs.cmp(&a.play_secs).then(b.earned().cmp(&a.earned())));

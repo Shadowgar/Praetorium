@@ -40,9 +40,10 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 
 ## 01D-C — Exploration, exobiology, colonisation and statistics (REL-02)
 
-- [ ] **G2-026 — Remote depot scope.** Tie supplier searches to the selected construction depot and its verified location; suppress old results when the selection changes. Do not substitute the commander's location for an unknown remote depot.
-- [ ] **G2-027 — Accounting and attribution.** Correct chronological claim/contribution, mining, period and ship attribution; include relevant on-foot activity without borrowing unrelated context.
-- [ ] **G2-028 — Exploration and biological accuracy.** Keep missing eligibility data explicit; correct mapping/sale state and stale request labels; evaluate predictions chronologically without future-data leakage.
+- [ ] **G2-026 — Remote depot scope.** Implemented depot-scoped supplier searches, explicit location errors and result retirement. Pending owner acceptance with recorded remote depots.
+- [ ] **G2-027 — Accounting and attribution.** Implemented event-time activity attribution, claim and contribution chronology, conservative mined-cargo provenance and a recorded cash total. Pending comparison with ordinary gameplay journals. Cross-session or mixed cargo provenance remains unclassified.
+- [ ] **G2-028 — Exploration and biological accuracy.** Implemented exploration and biology request scoping, mapping and sale corrections, and chronological evaluation. Pending owner acceptance of the affected workflows and representative sale evidence.
+- [ ] **EXO-01 — Evidence and bonus eligibility.** Implemented separate species scores, footfall evidence and conditional payouts in the existing searches. Pending owner acceptance. EDGalaxyData approval and extract confirmation remain open.
 
 ## 01D-D — Build imports, fitting and remaining interface defects (REL-03)
 

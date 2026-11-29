@@ -85,6 +85,9 @@ pub struct GameState {
     pub journal_login_in_session: bool,
     pub journal_arrival_in_session: bool,
     pub legal_state: Option<String>,
+    // Retain provenance only for commodities whose observed hold consists entirely of refined cargo.
+    refined_cargo: BTreeMap<String, i64>,
+    depot_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
     last_carrier_ride: Timestamp,
@@ -121,6 +124,10 @@ impl GameState {
         if cat != LedgerCategory::Transfer {
             self.session.record_money(amount);
         }
+    }
+
+    fn check_refined_cargo(&mut self) {
+        self.refined_cargo.retain(|symbol, tonnes| self.inventory.cargo.count(symbol) == *tonnes);
     }
 
     /// Available trade capital once an absolute commander balance has been observed.
@@ -184,6 +191,7 @@ impl GameState {
     /// Applies one journal event.
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         let ts = ctx.ts;
+        let old_ship = self.fleet.current_ship_id;
         self.last_event = ts;
         self.events_applied += 1;
         // A session's time runs to each of its lines (not to a new game's first lines: the last session may have ended in
@@ -206,6 +214,11 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
+                self.fleet.current_ship_id = None;
+                self.fleet.left_at = None;
+                self.refined_cargo.clear();
+                self.mining.end_session();
+                self.depot_docking_in_scope = false;
                 self.cmdr.on_load_game(l, ts);
                 self.journal_login_in_session = true;
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
@@ -219,11 +232,10 @@ impl GameState {
                 // anything else aboard that ship; never crewing for another commander. (The Location that follows says
                 // OnFoot only when it's true, and older journals say nothing of taxis or crews, so the last session's
                 // state mustn't linger.)
-                if let Some(ship) = l.ship.as_deref() {
-                    let lower = ship.to_ascii_lowercase();
-                    self.location.on_foot = lower.contains("suit");
-                    self.location.in_taxi = lower.ends_with("_taxi");
-                }
+                let ship = l.ship.as_deref().unwrap_or_default().to_ascii_lowercase();
+                self.location.on_foot = ship.contains("suit");
+                self.location.in_taxi = ship.ends_with("_taxi");
+                self.location.in_srv = false;
                 self.location.multicrew = false;
                 self.game_closed = false;
                 self.at_main_menu = false;
@@ -336,6 +348,7 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
+                self.depot_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
                 self.ship_follows(a, false);
@@ -352,6 +365,7 @@ impl GameState {
                 let dist = a.jump_dist.unwrap_or(0.0);
                 self.history.jump(JumpRecord {
                     ts,
+                    ship: self.aboard(),
                     system: a.star_system.clone(),
                     address: a.system_address,
                     pos: a.star_pos,
@@ -396,6 +410,7 @@ impl GameState {
                     self.ship_follows(a, true);
                     self.history.jump(JumpRecord {
                         ts,
+                        ship: self.aboard(),
                         system: a.star_system.clone(),
                         address: a.system_address,
                         pos: a.star_pos,
@@ -430,6 +445,7 @@ impl GameState {
             }
             Event::SupercruiseExit(s) => self.location.on_supercruise_exit(s),
             Event::Docked(d) => {
+                self.depot_docking_in_scope = true;
                 self.location.on_docked(d);
                 let station = clean_station_name(&d.station_name);
                 self.history.docks.push(DockRecord {
@@ -509,13 +525,17 @@ impl GameState {
                 self.location.multicrew = e.multicrew;
                 // Back aboard their own ship (not an SRV, a taxi or another commander's ship): it's where they are.
                 if !e.srv && !e.taxi && !e.multicrew {
+                    if let Some(id) = e.id.filter(|id| self.fleet.ships.contains_key(id)) {
+                        self.fleet.current_ship_id = Some(id);
+                    }
                     self.fleet.left_at = None;
                 }
             }
             Event::Disembark(d) => {
                 self.location.on_foot = true;
                 self.location.in_srv = false;
-                self.location.in_taxi = false;
+                self.location.in_taxi = d.taxi;
+                self.location.multicrew = d.multicrew;
                 // Out of their own ship: it stays here while they walk, or ride and crew elsewhere.
                 if !d.srv && !d.taxi && !d.multicrew {
                     self.fleet.left_at = Some(ShipLocation {
@@ -586,7 +606,7 @@ impl GameState {
                     d.killers.iter().map(|k| k.name.clone()).collect()
                 };
                 let lost = self.exploration.unsold_value() + self.exobio.unsold_value();
-                self.history.deaths.push(DeathRecord { ts, system: self.location.system.clone(), killers: killers.clone() });
+                self.history.deaths.push(DeathRecord { ts, ship: self.aboard(), system: self.location.system.clone(), killers: killers.clone() });
                 self.exploration.on_death();
                 self.exobio.on_death();
                 self.inventory.cargo.items.clear();
@@ -716,17 +736,13 @@ impl GameState {
             Event::FSSBodySignals(b) => self.on_body_signals(b, false, ts, alerts),
             Event::SAASignalsFound(b) => self.on_body_signals(b, true, ts, alerts),
             Event::SAAScanComplete(s) => {
-                self.exploration.on_saa_complete(s, ts);
-                self.session.bodies_mapped += 1;
-                // Not rings: probing one finds its hotspots, which isn't mapping a body.
-                if let Some(b) = self.exploration.systems.get(&s.system_address).and_then(|sys| sys.bodies.get(&s.body_id))
-                    && b.kind != BodyKind::Ring
-                    && b.kind != BodyKind::BeltCluster
-                {
+                if self.exploration.on_saa_complete(s, ts) {
+                    self.session.bodies_mapped += 1;
+                    let b = &self.exploration.systems[&s.system_address].bodies[&s.body_id];
                     self.history.deed(ts, Deed::Map { first: b.was_mapped == Some(false), efficient: s.probes_used <= s.efficiency_target });
+                    let efficient = s.probes_used <= s.efficiency_target;
+                    self.feed(ts, "SAAScanComplete", format!("Mapped {} with {} probes{}", s.body_name, s.probes_used, if efficient { " (efficient)" } else { "" }));
                 }
-                let efficient = s.probes_used <= s.efficiency_target;
-                self.feed(ts, "SAAScanComplete", format!("Mapped {} with {} probes{}", s.body_name, s.probes_used, if efficient { " (efficient)" } else { "" }));
             }
             Event::FSSSignalDiscovered(f) => {
                 let name = self.location.system.clone();
@@ -790,16 +806,33 @@ impl GameState {
                 self.money(ts, LedgerCategory::Trade, -b.total_cost, format!("Bought {} {}", b.count, name));
             }
             Event::MarketSell(s) => {
+                let symbol = nexus_journal::companion::commodity_symbol(&s.kind);
+                let mined = s.count > 0 && s.avg_price_paid == Some(0)
+                    && s.stolen_goods != Some(true)
+                    && self.aboard().is_some()
+                    && self.refined_cargo.get_mut(&symbol).is_some_and(|tonnes| {
+                        if *tonnes < s.count {
+                            return false;
+                        }
+                        *tonnes -= s.count;
+                        true
+                    });
                 self.inventory.cargo.adjust(&s.kind, s.kind_localised.as_deref(), -s.count, None);
                 {
                     let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: self.location.station.as_ref().and_then(|s| s.faction.as_deref()) };
                     self.bgs.on_market_sell(s, ts, &here);
                 }
                 let name = s.kind_localised.clone().unwrap_or_else(|| s.kind.clone());
-                let cat = if s.avg_price_paid == 0 { LedgerCategory::Mining } else { LedgerCategory::Trade };
-                let profit = s.total_sale - s.avg_price_paid * s.count;
-                self.history.deed(ts, Deed::Sale { tonnes: s.count, cost: s.avg_price_paid * s.count, profit, mined: s.avg_price_paid == 0 });
-                self.money(ts, cat, s.total_sale, format!("Sold {} {} (profit {})", s.count, name, group_digits(profit)));
+                let basis = s.avg_price_paid.filter(|price| *price > 0 || mined).map(|price| price.saturating_mul(s.count));
+                let cat = match basis {
+                    Some(cost) => {
+                        let profit = s.total_sale.saturating_sub(cost);
+                        self.history.deed(ts, Deed::Sale { tonnes: s.count, cost, profit, mined });
+                        if mined { LedgerCategory::Mining } else { LedgerCategory::Trade }
+                    }
+                    None => LedgerCategory::CargoSales,
+                };
+                self.money(ts, cat, s.total_sale, format!("Sold {} {}", s.count, name));
                 self.feed(ts, "MarketSell", format!("Sold {} {} for {} Cr", s.count, name, group_digits(s.total_sale)));
             }
             Event::Cargo(c) => {
@@ -819,6 +852,7 @@ impl GameState {
 
             // ---------------------------------------------------------------- mining
             Event::ProspectedAsteroid(p) => {
+                self.history.deed(ts, Deed::Prospected);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
                 self.mining.on_prospected(p, ts, &sys, body.as_deref());
                 if let Some(m) = p.motherlode_material_localised.as_ref().or(p.motherlode_material.as_ref()) {
@@ -840,6 +874,7 @@ impl GameState {
                     }
             }
             Event::MiningRefined(r) => {
+                self.history.deed(ts, Deed::Refined);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
                 self.mining.on_refined(r, ts, &sys, body.as_deref());
                 // The Rhino's refinery: the tonne goes to the mining location this landing named. Where it came out is
@@ -849,9 +884,19 @@ impl GameState {
                     let place = crate::mining::Place { system: &sys, system_address: self.location.system_address, body: body.as_deref().unwrap_or_default(), body_id };
                     self.mining.on_surface_refined(r, ts, place, fix);
                 }
-                self.inventory.cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                if self.location.in_srv {
+                    self.inventory.srv_cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                } else {
+                    let symbol = nexus_journal::companion::commodity_symbol(&r.kind);
+                    let before = self.inventory.cargo.count(&symbol);
+                    if !symbol.is_empty() && self.aboard().is_some() && self.refined_cargo.get(&symbol).copied().unwrap_or(0) == before {
+                        self.refined_cargo.insert(symbol, before + 1);
+                    }
+                    self.inventory.cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                }
             }
             Event::AsteroidCracked(_) => {
+                self.history.deed(ts, Deed::Cracked);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
                 self.mining.on_cracked(ts, &sys, body.as_deref());
             }
@@ -1131,16 +1176,23 @@ impl GameState {
             Event::ColonisationConstructionDepot(d) => {
                 // Only the station you're docked at says where a depot is: a snapshot is never pinned on wherever
                 // you happen to be.
-                let docked_at = self.location.station.as_ref().filter(|_| self.location.docked);
-                self.colonisation.on_depot(d, ts, docked_at);
+                let docked_at = self.location.station.as_ref().filter(|_| self.location.docked && self.depot_docking_in_scope);
+                self.colonisation.on_depot(d, ts, docked_at, &self.location);
             }
             Event::ColonisationContribution(c) => {
                 self.colonisation.on_contribution(c);
                 let tons: i64 = c.contributions.iter().map(|x| x.amount).sum();
+                if tons > 0 {
+                    self.history.deed(ts, Deed::ColonisationContribution { tonnes: tons });
+                }
                 self.feed(ts, "ColonisationContribution", format!("Delivered {tons} t to construction"));
             }
-            Event::ColonisationSystemClaim(c) => self.colonisation.on_claim(c, ts),
-            Event::ColonisationSystemClaimRelease(c) => self.colonisation.on_claim_release(c),
+            Event::ColonisationSystemClaim(c) => {
+                if self.colonisation.on_claim(c, ts) {
+                    self.history.deed(ts, Deed::ColonisationClaim);
+                }
+            }
+            Event::ColonisationSystemClaimRelease(c) => self.colonisation.on_claim_release(c, ts),
             Event::ColonisationBeaconDeployed(c) => self.colonisation.on_beacon(c, ts),
 
             Event::CommitCrime(c) => {
@@ -1153,6 +1205,12 @@ impl GameState {
             }
             Event::ReceiveText(_) | Event::Friends(_) => {}
             _ => {}
+        }
+        if self.fleet.current_ship_id != old_ship {
+            self.refined_cargo.clear();
+            self.mining.end_session();
+        } else if !self.refined_cargo.is_empty() {
+            self.check_refined_cargo();
         }
         // Which ship what follows belongs to, and what the ships are called now.
         self.history.set_aboard(ts, self.aboard(), self.credited_ship());
@@ -1175,8 +1233,16 @@ impl GameState {
         if let Some(id) = self.aboard() {
             return Some(id);
         }
-        let s = self.fleet.current()?;
-        (self.ship_place(s) == ShipPlace::WithYou).then_some(s.id)
+        let l = &self.location;
+        let left = self.fleet.left_at.as_ref()?;
+        if !l.on_foot || l.in_taxi || l.multicrew || left.system.as_deref() != Some(l.system.as_str()) {
+            return None;
+        }
+        let nearby = match left.market_id {
+            Some(market) => market != 0 && l.station.as_ref().is_some_and(|s| s.market_id == market),
+            None => left.body.as_ref().is_some_and(|b| l.body.as_ref() == Some(b)),
+        };
+        nearby.then_some(self.fleet.current_ship_id).flatten()
     }
 
     /// Writes down what each ship in the fleet is and is called, so a ship sold later keeps its name in the history.
@@ -1295,14 +1361,22 @@ impl GameState {
     }
 
     fn on_scan_organic(&mut self, o: &ev::ScanOrganic, ts: Timestamp, alerts: &mut Alerts) {
-        let pos = self.status.as_ref().and_then(|s| s.lat_lon());
-        let populated = self.location.system_address == o.system_address && self.location.info.population > 0;
+        if o.system_address == 0 || o.species.is_empty() {
+            return;
+        }
+        let here = self.location.system_address == o.system_address;
+        let at_body = here && self.location.body_id == Some(o.body);
+        let pos = self.status.as_ref().filter(|s| {
+            at_body && (0..=5).contains(&ts.secs_since(s.timestamp))
+                && s.body_name.as_ref().is_some_and(|name| self.location.body.as_ref() == Some(name))
+        }).and_then(|s| s.lat_lon());
+        let populated = here && self.location.info.population > 0;
         let (system, body_name, unfootfalled) = {
             let sys = self.exploration.systems.get(&o.system_address);
             let body = sys.and_then(|s| s.bodies.get(&o.body));
             (
-                sys.map(|s| s.name.clone()).unwrap_or_else(|| self.location.system.clone()),
-                body.map(|b| b.name.clone()).or_else(|| self.location.body.clone()).unwrap_or_default(),
+                sys.map(|s| s.name.clone()).or_else(|| here.then(|| self.location.system.clone())).unwrap_or_default(),
+                body.map(|b| b.name.clone()).or_else(|| self.location.body.clone().filter(|_| at_body)).unwrap_or_default(),
                 body.and_then(|b| b.was_footfalled),
             )
         };
@@ -1310,6 +1384,9 @@ impl GameState {
         // ScanOrganic.WasLogged not true. WasLogged false alone is no proof (checked against Vista Genomics sales).
         let bonus = nexus_data::bio_predict::first_logged_bonus_likely(unfootfalled, populated, o.was_logged);
         let outcome = self.exobio.on_scan_organic(o, ts, pos, &system, &body_name, bonus);
+        if matches!(outcome, ScanOutcome::Ignored) {
+            return;
+        }
         let species = o.species_localised.clone().unwrap_or_else(|| o.species.clone());
         // mark on the body
         if let Some(body) = self.exploration.systems.get_mut(&o.system_address).and_then(|s| s.bodies.get_mut(&o.body)) {
@@ -1330,13 +1407,14 @@ impl GameState {
                 }
             };
             entry.samples = match o.scan_type.as_str() {
-                "Log" => 1,
-                "Sample" => 2,
+                "Log" => entry.samples.max(1),
+                "Sample" => entry.samples.max(2),
                 _ => 3,
             };
             entry.analysed = entry.samples >= 3;
         }
         match outcome {
+            ScanOutcome::Ignored => {}
             ScanOutcome::Started => {
                 let range = self.exobio.current.as_ref().and_then(|c| c.colony_range_m);
                 self.feed(ts, "ScanOrganic", format!("Sample 1/3: {species}"));
@@ -1354,17 +1432,17 @@ impl GameState {
             }
             ScanOutcome::Completed(rec) => {
                 self.session.organics_analysed += 1;
-                self.history.deed(ts, Deed::Organic { value: rec.expected_payout(), first: rec.bonus_expected });
+                self.history.deed(ts, Deed::Organic { value: rec.value, first: rec.bonus_expected });
                 let payout = rec.expected_payout();
-                self.feed(ts, "ScanOrganic", format!("Analysed {species}: ~{} Cr", compact_credits(payout)));
+                self.feed(ts, "ScanOrganic", format!("Analysed {species}: {} Cr base", compact_credits(rec.value)));
                 alerts.push_with(|| {
                     Alert::new(ts, AlertKind::Exobiology, Priority::High, format!("Analysis complete: {species}"))
                         .detail(format!(
                             "{} Cr{}",
                             group_digits(rec.value),
-                            if rec.bonus_expected { format!(" (+ first-logged bonus → {})", compact_credits(payout)) } else { String::new() }
+                            if rec.bonus_expected { format!(" base ({} if first logged)", compact_credits(payout)) } else { " base".into() }
                         ))
-                        .speak(format!("Analysis complete. {species}. {}", spoken_credits(payout)))
+                        .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)))
                 });
             }
         }
@@ -1400,6 +1478,7 @@ impl GameState {
                         self.inventory.srv_cargo.snapshot(inv, cf.timestamp);
                     } else {
                         self.inventory.cargo.snapshot(inv, cf.timestamp);
+                        self.check_refined_cargo();
                     }
                 }
             }
@@ -1678,6 +1757,7 @@ impl Model {
             gs.cmdr.squadron_observed = false;
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
+            gs.history.deeds.clear();
             gs.fleet = Default::default();
             gs.inventory.cargo = Default::default();
             gs.inventory.ship_locker = Default::default();
@@ -1727,6 +1807,13 @@ impl Model {
         let new_scope = self.active_generation != generation;
         if let Some(gs) = self.active_mut() {
             if new_scope {
+                gs.history.logout();
+                gs.history.set_aboard(ctx.ts, None, None);
+                gs.fleet.current_ship_id = None;
+                gs.fleet.left_at = None;
+                gs.refined_cargo.clear();
+                gs.depot_docking_in_scope = false;
+                gs.mining.end_session();
                 gs.journal_login_in_session = false;
                 gs.journal_arrival_in_session = false;
                 gs.inventory.selected_suit_at = Timestamp::default();

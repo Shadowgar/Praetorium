@@ -692,9 +692,12 @@ mod tests {
         apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:29Z","event":"Commander","Name":"One"}"#);
         assert!(model.verified_fid().is_none());
         model.active_mut().unwrap().cmdr.credits = 123;
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:29Z","event":"RepairAll","Cost":10}"#);
+        assert_eq!(model.active().unwrap().history.ledger.len(), 1);
         apply(&mut model, &mut snapshots, OWNER_A);
         assert_eq!(model.verified_fid(), Some("F1"));
-        assert_eq!(model.active().unwrap().cmdr.credits, 123);
+        assert_eq!(model.active().unwrap().cmdr.credits, 0);
+        assert!(model.active().unwrap().history.ledger.is_empty());
         assert_eq!(model.commanders.len(), 1);
         let no_fid = r#"{"timestamp":"2026-09-05T00:13:29Z","event":"Commander","Name":"One"}"#;
         apply(&mut model, &mut snapshots, no_fid);

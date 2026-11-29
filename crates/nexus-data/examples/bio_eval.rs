@@ -4,11 +4,11 @@
 //! cargo run -p nexus-data --example bio_eval [-- [journal dir] [--verbose]]
 //! ```
 //!
-//! For every body with biological signals it rebuilds the `Scan` facts (plus parent stars via `Parents`/`BodyID`,
-//! `SAASignalsFound` genera and signal counts, the region from `CodexEntry`), takes the species actually found
-//! there (`ScanOrganic`, biology `CodexEntry`), runs `predict()` before DSS (signal count only) and after DSS
-//! (known genera), and reports per-body results plus recall@1/@3 per genus, genus-level precision/recall,
-//! false-positive rate, colour accuracy and the first-logged-bonus rule against `SellOrganicData`.
+//! Captures facts in journal order at the first usable FSS and DSS prediction points. Later scans, system or
+//! parent-star facts, and Codex observations are unavailable to earlier predictions. Reports rank and colour
+//! agreement on observed species and genus agreement against the first recorded DSS report.
+//! Journals are a convenience sample with incomplete and preferential sampling. Unobserved species are not verified
+//! absences, and score agreement on these journals does not establish calibrated probabilities.
 //! A synthetic pass (one body at the centre of every rule set) checks rule coverage and ambiguity.
 
 use nexus_data::bio_predict::{self, BodyFacts, ParentRef, Prediction, StarFacts, SystemStar};
@@ -31,8 +31,7 @@ struct System {
 struct Organic {
     genus: String,
     variant_colour: Option<String>,
-    was_logged: Option<bool>,
-    analysed: bool,
+    first_observed: usize,
 }
 
 #[derive(Default)]
@@ -43,6 +42,8 @@ struct Body {
     fss_bio: Option<u32>,
     saa_bio: Option<u32>,
     saa_genera: Option<Vec<String>>,
+    pre: Option<(usize, BodyFacts)>,
+    post: Option<(usize, BodyFacts)>,
     /// species name → what we saw
     organics: BTreeMap<String, Organic>,
 }
@@ -51,11 +52,25 @@ struct Body {
 struct Journals {
     systems: BTreeMap<u64, System>,
     bodies: BTreeMap<BodyKey, Body>,
-    /// (species codex, variant codex, value, bonus, matched body)
-    sales: Vec<(String, String, i64, i64, Option<BodyKey>)>,
+    sales: Vec<Sale>,
     files: usize,
     lines: usize,
     bad_lines: usize,
+}
+
+struct PendingSample {
+    species: String,
+    variant: String,
+    body: BodyKey,
+    bonus_indicated: Option<bool>,
+}
+
+struct Sale {
+    species: String,
+    variant: String,
+    value: i64,
+    bonus: i64,
+    sample: Option<PendingSample>,
 }
 
 fn main() {
@@ -101,9 +116,16 @@ fn read_journals(dir: &std::path::Path) -> std::io::Result<Journals> {
         .collect();
     files.sort();
     let mut j = Journals { files: files.len(), ..Journals::default() };
-    // Analysed organics not yet sold: (species codex, variant codex, body).
-    let mut pending: Vec<(String, String, BodyKey)> = Vec::new();
+    let mut pending_by_owner: BTreeMap<String, Vec<PendingSample>> = BTreeMap::new();
+    let mut owner = None;
+    let mut session = None;
+    let mut unowned = Vec::new();
     for path in &files {
+        let stem = path.file_stem().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once('.')).map(|(n, _)| n);
+        if session != stem {
+            owner = None;
+            session = stem;
+        }
         let bytes = std::fs::read(path)?;
         let text = String::from_utf8_lossy(&bytes);
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -112,7 +134,17 @@ fn read_journals(dir: &std::path::Path) -> std::io::Result<Journals> {
                 j.bad_lines += 1;
                 continue;
             };
-            handle(&mut j, &mut pending, &e);
+            if matches!(s(&e, "event"), Some("Commander" | "NewCommander" | "LoadGame")) {
+                owner = s(&e, "FID").filter(|fid| !fid.is_empty()).map(str::to_owned);
+            }
+            let pending = match &owner {
+                Some(fid) => pending_by_owner.entry(fid.clone()).or_default(),
+                None => {
+                    unowned.clear();
+                    &mut unowned
+                }
+            };
+            handle(&mut j, pending, &e);
         }
     }
     Ok(j)
@@ -126,7 +158,7 @@ fn u(e: &Value, k: &str) -> Option<u64> {
     e.get(k).and_then(Value::as_u64)
 }
 
-fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Value) {
+fn handle(j: &mut Journals, pending: &mut Vec<PendingSample>, e: &Value) {
     let Some(event) = s(e, "event") else { return };
     let addr = u(e, "SystemAddress");
     match event {
@@ -161,10 +193,12 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
                     sys.name = n.to_string();
                 }
             }
+            capture_predictions(j, key);
         }
         "FSSBodySignals" | "SAASignalsFound" => {
             let (Some(addr), Some(id)) = (addr, u(e, "BodyID")) else { return };
-            let body = j.bodies.entry((addr, id as u32)).or_default();
+            let key = (addr, id as u32);
+            let body = j.bodies.entry(key).or_default();
             let bio = e.get("Signals").and_then(Value::as_array).and_then(|sigs| {
                 sigs.iter()
                     .find(|sg| s(sg, "Type").is_some_and(|t| t.contains("Biological")))
@@ -173,7 +207,7 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
             });
             if event == "FSSBodySignals" {
                 body.fss_bio = bio.or(body.fss_bio);
-            } else {
+            } else if body.saa_genera.is_none() {
                 body.saa_bio = Some(bio.unwrap_or(0));
                 let genera: Vec<String> = e
                     .get("Genuses")
@@ -182,6 +216,7 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
                     .unwrap_or_default();
                 body.saa_genera = Some(genera);
             }
+            capture_predictions(j, key);
         }
         "ScanOrganic" => {
             let (Some(addr), Some(id)) = (addr, u(e, "Body")) else { return };
@@ -198,17 +233,16 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
             let o = body
                 .organics
                 .entry(sp.name.to_string())
-                .or_insert_with(|| Organic { genus: sp.genus.to_string(), ..Organic::default() });
+                .or_insert_with(|| Organic { genus: sp.genus.to_string(), first_observed: j.lines, ..Organic::default() });
             if o.variant_colour.is_none() {
                 o.variant_colour = colour;
             }
-            // Latest value: it can flip to true while sampling when someone else sells the species first.
-            if let Some(logged) = e.get("WasLogged").and_then(Value::as_bool) {
-                o.was_logged = Some(logged);
-            }
             if s(e, "ScanType") == Some("Analyse") {
-                o.analysed = true;
-                pending.push((sp.codex.to_string(), variant_sym.to_string(), key));
+                let footfall = body.first_scan.as_ref().and_then(|sc| sc.get("WasFootfalled")).and_then(Value::as_bool);
+                let population = j.systems.get(&addr).and_then(|sys| sys.population);
+                let logged = e.get("WasLogged").and_then(Value::as_bool);
+                let bonus_indicated = footfall.zip(population).map(|(footfall, pop)| bio_predict::first_logged_bonus_likely(Some(footfall), pop > 0, logged));
+                pending.push(PendingSample { species: sp.codex.to_owned(), variant: variant_sym.to_owned(), body: key, bonus_indicated });
             }
         }
         "CodexEntry" => {
@@ -233,6 +267,7 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
             let body = j.bodies.entry((addr, id as u32)).or_default();
             let o = body.organics.entry(sp.name.to_string()).or_insert_with(|| Organic {
                 genus: sp.genus.to_string(),
+                first_observed: j.lines,
                 ..Organic::default()
             });
             if o.variant_colour.is_none() {
@@ -240,17 +275,29 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
             }
         }
         "SellOrganicData" => {
-            for b in e.get("BioData").and_then(Value::as_array).into_iter().flatten() {
+            let Some(sold) = e.get("BioData").and_then(Value::as_array).filter(|list| !list.is_empty()) else {
+                // Later sales cannot be safely matched to samples that this unitemised sale may have included.
+                pending.clear();
+                return;
+            };
+            for b in sold {
                 let species = s(b, "Species").unwrap_or_default().to_string();
                 let variant = s(b, "Variant").unwrap_or_default().to_string();
                 let value = b.get("Value").and_then(Value::as_i64).unwrap_or(0);
                 let bonus = b.get("Bonus").and_then(Value::as_i64).unwrap_or(0);
-                let idx = pending
-                    .iter()
-                    .position(|(sp, v, _)| sp.eq_ignore_ascii_case(&species) && v.eq_ignore_ascii_case(&variant))
-                    .or_else(|| pending.iter().position(|(sp, _, _)| sp.eq_ignore_ascii_case(&species)));
-                let body = idx.map(|i| pending.remove(i).2);
-                j.sales.push((species, variant, value, bonus, body));
+                let mut matches = pending.iter().enumerate().filter(|(_, sample)| {
+                    sample.species.eq_ignore_ascii_case(&species) && (variant.is_empty() || sample.variant.eq_ignore_ascii_case(&variant))
+                });
+                let first = matches.next().map(|(i, _)| i);
+                let sample = match (first, matches.next().is_some()) {
+                    (Some(i), false) => Some(pending.remove(i)),
+                    (Some(_), true) => {
+                        pending.retain(|sample| !sample.species.eq_ignore_ascii_case(&species) || !variant.is_empty() && !sample.variant.eq_ignore_ascii_case(&variant));
+                        None
+                    }
+                    _ => None,
+                };
+                j.sales.push(Sale { species, variant, value, bonus, sample });
             }
         }
         "Died" => pending.clear(),
@@ -262,7 +309,53 @@ fn handle(j: &mut Journals, pending: &mut Vec<(String, String, BodyKey)>, e: &Va
 // Facts
 // ------------------------------------------------------------------------------------------------
 
-fn facts_for(j: &Journals, key: BodyKey, with_region: bool) -> Option<BodyFacts> {
+fn capture_predictions(j: &mut Journals, key: BodyKey) {
+    let body = &j.bodies[&key];
+    let pre = body.pre.is_none() && body.saa_genera.is_none() && body.fss_bio.is_some_and(|n| n > 0);
+    let post = body.post.is_none() && body.saa_genera.as_ref().is_some_and(|genera| !genera.is_empty());
+    if (pre || post) && let Some(facts) = facts_for(j, key, post) {
+        let body = j.bodies.get_mut(&key).expect("body from journal");
+        if pre {
+            body.pre = Some((j.lines, facts));
+        } else {
+            body.post = Some((j.lines, facts));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn later_scans_codex_and_signal_counts_cannot_change_a_captured_prediction() {
+        let mut journals = Journals::default();
+        let mut pending = vec![];
+        for event in [
+            json!({"event":"Location", "SystemAddress":100, "StarPos":[1.0,2.0,3.0], "Population":0}),
+            json!({"event":"Scan", "SystemAddress":100, "BodyID":2, "BodyName":"Alpha 2", "PlanetClass":"High metal content body", "SurfaceTemperature":190.0}),
+            json!({"event":"FSSBodySignals", "SystemAddress":100, "BodyID":2, "Signals":[{"Type":"Biological","Count":2}]}),
+            json!({"event":"Scan", "SystemAddress":100, "BodyID":0, "StarType":"K"}),
+            json!({"event":"SAASignalsFound", "SystemAddress":100, "BodyID":2, "Signals":[{"Type":"Biological","Count":3}], "Genuses":[{"Genus":"Stratum"}]}),
+            json!({"event":"CodexEntry", "SystemAddress":100, "Region_Localised":"Inner Orion Spur"}),
+            json!({"event":"Scan", "SystemAddress":100, "BodyID":2, "PlanetClass":"High metal content body", "SurfaceTemperature":350.0}),
+        ] {
+            journals.lines += 1;
+            handle(&mut journals, &mut pending, &event);
+        }
+        let body = &journals.bodies[&(100, 2)];
+        let (pre_line, pre) = body.pre.as_ref().unwrap();
+        let (post_line, post) = body.post.as_ref().unwrap();
+        assert_eq!((*pre_line, *post_line), (3, 5));
+        assert_eq!((pre.bio_signal_count, post.bio_signal_count), (Some(2), Some(3)));
+        assert_eq!((pre.system_stars.len(), post.system_stars.len()), (0, 1));
+        assert_eq!((pre.temperature_k, post.temperature_k), (Some(190.0), Some(190.0)));
+        assert!(pre.region.is_none() && post.region.is_none());
+    }
+}
+
+fn facts_for(j: &Journals, key: BodyKey, post_dss: bool) -> Option<BodyFacts> {
     let body = j.bodies.get(&key)?;
     let scan = body.last_scan.as_ref()?;
     let mut f = BodyFacts::from_journal_scan(scan)?;
@@ -289,11 +382,9 @@ fn facts_for(j: &Journals, key: BodyKey, with_region: bool) -> Option<BodyFacts>
             f.system_name.clone_from(&sys.name);
         }
         f.star_pos = sys.star_pos;
-        if with_region {
-            f.region.clone_from(&sys.region);
-        }
+        f.region.clone_from(&sys.region);
     }
-    f.bio_signal_count = body.saa_bio.or(body.fss_bio);
+    f.bio_signal_count = if post_dss { body.saa_bio } else { body.fss_bio };
     Some(f)
 }
 
@@ -445,29 +536,31 @@ fn evaluate(j: &Journals, verbose: bool) {
 
     for key in &bio_bodies {
         let body = &j.bodies[key];
-        let Some(f) = facts_for(j, *key, true) else {
-            println!("\n== {} (no Scan event — skipped)", body.name);
+        let Some((_, f)) = body.post.as_ref().or(body.pre.as_ref()) else {
+            println!("\n== {} (no usable prediction point — skipped)", body.name);
             continue;
         };
         let known: Vec<String> = body.saa_genera.clone().unwrap_or_default();
         let known_names: BTreeSet<String> =
             known.iter().filter_map(|g| exobio::genus(g).map(|g| g.name.to_string())).collect();
-        let pre_preds = bio_predict::predict(&f, &[]);
-        let post_preds = if known.is_empty() { Vec::new() } else { bio_predict::predict(&f, &known) };
-        let mut f_noregion = f.clone();
-        f_noregion.region = None;
-        let post_noregion_preds = if known.is_empty() { Vec::new() } else { bio_predict::predict(&f_noregion, &known) };
+        let pre_preds = body.pre.as_ref().map_or_else(Vec::new, |(_, facts)| bio_predict::predict(facts, &[]));
+        let post_preds = body.post.as_ref().map_or_else(Vec::new, |(_, facts)| bio_predict::predict(facts, &known));
+        let post_noregion_preds = body.post.as_ref().map_or_else(Vec::new, |(_, facts)| {
+            let mut facts = facts.clone();
+            facts.region = None;
+            bio_predict::predict(&facts, &known)
+        });
 
         cand_pre.0 += pre_preds.len();
-        cand_pre.1 += 1;
+        cand_pre.1 += usize::from(body.pre.is_some());
         let pre_genera = genus_presence(&pre_preds);
         cand_genera_pre += pre_genera.len();
-        if !known.is_empty() {
+        if body.post.is_some() {
             cand_post.0 += post_preds.len();
             cand_post.1 += 1;
         }
 
-        println!("\n== {}  [{}]", body.name, describe(&f));
+        println!("\n== {}  [{}]", body.name, describe(f));
         if !known_names.is_empty() {
             println!("   DSS genera: {}", known_names.iter().cloned().collect::<Vec<_>>().join(", "));
         }
@@ -479,9 +572,9 @@ fn evaluate(j: &Journals, verbose: bool) {
                 .collect();
             println!("   found: {}", list.join(", "));
         }
-        println!("   pre-DSS  ({} predictions, {} genera): {}", pre_preds.len(), pre_genera.len(), short(&pre_preds, 8));
-        let gp: Vec<String> = pre_genera.iter().map(|(g, p)| format!("{g} {p:.2}")).collect();
-        println!("   pre-DSS genus odds: {}", gp.join(", "));
+        if body.pre.is_some() {
+            println!("   pre-DSS  ({} predictions, {} genera): {}", pre_preds.len(), pre_genera.len(), short(&pre_preds, 8));
+        }
         if !post_preds.is_empty() {
             let mut by_genus: BTreeMap<&str, Vec<&Prediction>> = BTreeMap::new();
             for p in &post_preds {
@@ -511,11 +604,13 @@ fn evaluate(j: &Journals, verbose: bool) {
 
         // Species-level recall.
         for (name, o) in &actual {
-            let r_pre = rank_in_genus(&pre_preds, &o.genus, name);
-            pre.add(r_pre);
             let entry = per_genus.entry(o.genus.clone()).or_default();
-            entry.0.add(r_pre);
-            if !known.is_empty() {
+            if body.pre.as_ref().is_some_and(|(line, _)| *line < o.first_observed) {
+                let r_pre = rank_in_genus(&pre_preds, &o.genus, name);
+                pre.add(r_pre);
+                entry.0.add(r_pre);
+            }
+            if body.post.as_ref().is_some_and(|(line, _)| *line < o.first_observed) {
                 let r_post = rank_in_genus(&post_preds, &o.genus, name);
                 post.add(r_post);
                 entry.1.add(r_post);
@@ -532,26 +627,30 @@ fn evaluate(j: &Journals, verbose: bool) {
 
         // Species calibration after DSS: genera with a found species.
         for (name, o) in &actual {
+            if body.post.as_ref().is_none_or(|(line, _)| *line >= o.first_observed) {
+                continue;
+            }
             for p in post_preds.iter().filter(|p| p.genus == o.genus) {
                 calib_species.add(f64::from(p.likelihood), &p.species == *name);
             }
         }
         // Expected vs realised value for fully identified bodies (every DSS genus has a found species).
-        if !known_names.is_empty() && known_names.iter().all(|g| actual.iter().any(|(_, o)| &o.genus == g)) {
-            let footfalled = body.first_scan.as_ref().and_then(|sc| sc.get("WasFootfalled")).and_then(Value::as_bool);
-            let populated = j.systems.get(&key.0).and_then(|s| s.population).is_some_and(|p| p > 0);
-            let bonus = bio_predict::first_logged_bonus_likely(footfalled, populated, None);
-            let expected: i64 = post_preds.iter().map(|p| bio_predict::expected_value(p, bonus)).sum();
+        if let Some((line, _)) = &body.post
+            && !known_names.is_empty()
+            && known_names.iter().all(|g| actual.iter().any(|(_, o)| &o.genus == g && o.first_observed > *line))
+        {
+            let expected: i64 = post_preds.iter().map(|p| bio_predict::expected_value(p, false)).sum();
             let realised: i64 = actual
                 .iter()
+                .filter(|(_, o)| o.first_observed > *line)
                 .filter_map(|(n, _)| exobio::species(n))
-                .map(|s| bio_predict::payout(s.value, bonus))
+                .map(|s| s.value)
                 .sum();
             value_check.push((body.name.clone(), expected, realised));
         }
 
         // Genus-level (pre-DSS) against DSS genera.
-        if body.saa_genera.is_some() && body.saa_bio.unwrap_or(0) > 0 {
+        if body.pre.is_some() && !known_names.is_empty() && body.saa_bio.unwrap_or(0) > 0 {
             for (g, p) in &pre_genera {
                 let present = known_names.contains(g);
                 calib_genus.add(*p, present);
@@ -610,7 +709,7 @@ fn evaluate(j: &Journals, verbose: bool) {
         cand_post.0 as f64 / cand_post.1.max(1) as f64
     );
     // Cost of one prediction (pre-DSS, the most expensive case: every genus is scored).
-    let all_facts: Vec<BodyFacts> = bio_bodies.iter().filter_map(|k| facts_for(j, *k, true)).collect();
+    let all_facts: Vec<&BodyFacts> = bio_bodies.iter().filter_map(|k| j.bodies[k].pre.as_ref().map(|(_, facts)| facts)).collect();
     if !all_facts.is_empty() {
         let rounds = 200;
         let start = std::time::Instant::now();
@@ -623,13 +722,13 @@ fn evaluate(j: &Journals, verbose: bool) {
         let per_call = start.elapsed().as_secs_f64() * 1e6 / (rounds * all_facts.len()) as f64;
         println!("Speed: {per_call:.0} µs per predict() call ({n} predictions over {} calls)", rounds * all_facts.len());
     }
-    println!("Calibration of genus odds before DSS:
+    println!("Genus score diagnostics before DSS (observed labels):
     {}", calib_genus.show());
-    println!("Calibration of species likelihoods after DSS (genera with a found species):
+    println!("Species score diagnostics after DSS (genera with an observed species):
     {}", calib_species.show());
     for (name, expected, realised) in &value_check {
         println!(
-            "Value of fully identified body {name}: expected {:.1} M Cr (after DSS), realised {:.1} M Cr",
+            "Base value of {name}: model {:.1} M Cr (after DSS), catalogue value of subsequent observations {:.1} M Cr",
             *expected as f64 / 1e6,
             *realised as f64 / 1e6
         );
@@ -638,30 +737,28 @@ fn evaluate(j: &Journals, verbose: bool) {
     // First-logged bonus and values against SellOrganicData.
     let (mut bonus_ok, mut bonus_total, mut value_ok) = (0, 0, 0);
     println!("Sales (SellOrganicData) vs predictions:");
-    for (species, variant, value, bonus, body) in &j.sales {
+    for Sale { species, variant, value, bonus, sample } in &j.sales {
         let sp = exobio::species(species);
         if sp.is_some_and(|s| s.value == *value) {
             value_ok += 1;
         }
-        let Some(key) = body else {
-            println!("  {species}: no matching analysed sample in these journals");
+        let Some(sample) = sample else {
+            println!("  {species}: no uniquely matching analysed sample for this commander");
             continue;
         };
-        let b = &j.bodies[key];
-        let footfalled = b.first_scan.as_ref().and_then(|sc| sc.get("WasFootfalled")).and_then(Value::as_bool);
-        let populated = j.systems.get(&key.0).and_then(|s| s.population).is_some_and(|p| p > 0);
+        let b = &j.bodies[&sample.body];
         let name = sp.map_or(species.as_str(), |s| s.name);
-        let was_logged = b.organics.get(name).and_then(|o| o.was_logged);
-        let predicted = bio_predict::first_logged_bonus_likely(footfalled, populated, was_logged);
         let actual = *bonus > 0;
-        bonus_total += 1;
-        bonus_ok += usize::from(predicted == actual);
+        if let Some(predicted) = sample.bonus_indicated {
+            bonus_total += 1;
+            bonus_ok += usize::from(predicted == actual);
+        }
         let colour = exobio::variant_by_codex(variant).map(|(_, v)| v.colour).unwrap_or("?");
         println!(
-            "  {name} ({colour}) on {}: value {value} ({}), bonus {bonus} — predicted bonus {predicted} [WasFootfalled(first scan) {footfalled:?}, populated {populated}, WasLogged {was_logged:?}]{}",
+            "  {name} ({colour}) on {}: value {value} ({}), recorded bonus {bonus}, pre-sale rule indication {:?}",
             b.name,
             if sp.is_some_and(|s| s.value == *value) { "matches dataset" } else { "DIFFERS from dataset" },
-            if predicted == actual { "" } else { "  <-- mismatch" }
+            sample.bonus_indicated,
         );
     }
     println!(

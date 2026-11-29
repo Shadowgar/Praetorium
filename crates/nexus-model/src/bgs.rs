@@ -129,7 +129,8 @@ impl Bgs {
 
     pub fn on_market_sell(&mut self, s: &ev::MarketSell, ts: Timestamp, here: &Here) {
         let Some(f) = here.station_faction else { return };
-        let profit = s.total_sale - s.avg_price_paid * s.count;
+        let Some(price) = s.avg_price_paid else { return };
+        let profit = s.total_sale.saturating_sub(price.saturating_mul(s.count));
         let kind = if s.black_market.unwrap_or(false) { BgsKind::BlackMarket } else { BgsKind::Trade };
         if profit > 0 {
             self.push(ts, here.system_address, here.system, f, kind, profit);
@@ -254,7 +255,7 @@ mod tests {
         let mut b = Bgs::default();
         let at = |system| Here { system, system_address: 1, station_faction: Some("A") };
         let award = |gained| ev::PowerplayMerits { power: "P".into(), merits_gained: gained, ..Default::default() };
-        let sale = ev::MarketSell { total_sale: 1500, avg_price_paid: 100, count: 10, ..Default::default() };
+        let sale = ev::MarketSell { total_sale: 1500, avg_price_paid: Some(100), count: 10, ..Default::default() };
         b.on_market_sell(&sale, Timestamp(10), &at("Beta"));
         b.on_merits(&award(30), Timestamp(10), &at("Beta"));
         b.on_merits(&award(5), Timestamp(20), &at("Alpha"));

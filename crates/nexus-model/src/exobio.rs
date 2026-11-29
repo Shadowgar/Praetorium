@@ -51,6 +51,7 @@ pub struct BioRecord {
     /// The species' codex symbol (`$Codex_Ent_Stratum_07_Name;`): the same in every game language, unlike `species`.
     pub species_symbol: String,
     pub variant: Option<String>,
+    pub variant_symbol: Option<String>,
     pub system_address: u64,
     pub system: String,
     pub body_id: u32,
@@ -81,9 +82,15 @@ pub struct ExoBio {
     /// remembered. It's set before the journals are read, so those samples never enter the list and a later sale takes
     /// the right one off it.
     pub cleared: Option<Timestamp>,
+    /// Hidden by Clear list, retained for reconciliation with later sales.
+    #[doc(hidden)]
+    pub cleared_unsold: Vec<BioRecord>,
+    #[doc(hidden)]
+    pub latest_analysis: std::collections::BTreeMap<(u64, u32, String, Option<String>), Timestamp>,
 }
 
 pub enum ScanOutcome {
+    Ignored,
     Started,
     Progress(u8),
     Completed(BioRecord),
@@ -110,8 +117,16 @@ impl ExoBio {
         let stage = match o.scan_type.as_str() {
             "Log" => 1,
             "Sample" => 2,
-            _ => 3,
+            "Analyse" => 3,
+            _ => return ScanOutcome::Ignored,
         };
+        if stage == 3 {
+            let key = (o.system_address, o.body, o.species.clone(), o.variant.clone());
+            if self.latest_analysis.get(&key).is_some_and(|previous| *previous >= ts) {
+                return ScanOutcome::Ignored;
+            }
+            self.latest_analysis.insert(key, ts);
+        }
         if stage == 1 || !same {
             self.current = Some(SampleInProgress {
                 genus: genus.clone(),
@@ -148,6 +163,7 @@ impl ExoBio {
             species: cur.species,
             species_symbol: cur.species_symbol,
             variant: cur.variant,
+            variant_symbol: o.variant.clone(),
             system_address: o.system_address,
             system: system.to_string(),
             body_id: o.body,
@@ -155,7 +171,9 @@ impl ExoBio {
             value: cur.value.unwrap_or(0),
             bonus_expected: body_unfootfalled,
         };
-        if !self.before_clear(ts) {
+        if self.before_clear(ts) {
+            self.cleared_unsold.push(rec.clone());
+        } else {
             self.unsold.push(rec.clone());
         }
         ScanOutcome::Completed(rec)
@@ -167,30 +185,26 @@ impl ExoBio {
     }
 
     /// Each sold sample takes one matching record off the unsold list. The match is on the species' codex symbol, which
-    /// the game writes the same in every language; the display name can differ between the scan and the sale, and a
-    /// match on it alone left sold samples listed as unsold. The name is only the fallback, for a sale without a symbol.
-    /// Of the records that match, the first whose expected first-logged bonus agrees with the sale's `Bonus` comes off,
-    /// or else the first: a sale of some of a species' samples would otherwise leave a bonus listed that was paid.
+    /// the game writes the same in every language. A recorded variant takes priority, then a matching bonus
+    /// expectation and finally journal order. A sale has no body ID, so ambiguous matches remain estimates.
     ///
     /// The game sometimes logs a sale with no samples in it (an empty `BioData`; seen when a commander sold many pages
     /// of samples at once). That sale is remembered in [`Self::unlisted_sales`] and takes nothing off the list: nothing
     /// says which samples it sold.
     pub fn on_sell(&mut self, s: &ev::SellOrganicData, ts: Timestamp) -> i64 {
-        if s.bio_data.is_empty() && !self.before_clear(ts) {
-            self.unlisted_sales.push(ts);
+        if s.bio_data.is_empty() {
+            if !self.before_clear(ts) {
+                self.unlisted_sales.push(ts);
+            }
+            return 0;
         }
         let total: i64 = s.bio_data.iter().map(|b| b.value + b.bonus).sum();
         for sold in &s.bio_data {
-            let bonus = sold.bonus > 0;
-            let by_symbol = || {
-                (!sold.species.is_empty()).then(|| matching(&self.unsold, bonus, |u| u.species_symbol.eq_ignore_ascii_case(&sold.species))).flatten()
-            };
-            let by_name = || {
-                let name = sold.species_localised.as_deref().unwrap_or(&sold.species);
-                matching(&self.unsold, bonus, |u| u.species.eq_ignore_ascii_case(name))
-            };
-            if let Some(i) = by_symbol().or_else(by_name) {
-                self.unsold.remove(i);
+            match (matching(&self.unsold, sold, ts), matching(&self.cleared_unsold, sold, ts)) {
+                (Some((i, visible)), Some((_, hidden))) if visible < hidden => { self.unsold.remove(i); }
+                (_, Some((i, _))) => { self.cleared_unsold.remove(i); }
+                (Some((i, _)), None) => { self.unsold.remove(i); }
+                (None, None) => {}
             }
         }
         self.sold_total += total;
@@ -208,6 +222,7 @@ impl ExoBio {
     /// Unsold exobiology data is lost on death, and with it any doubt about what an unlisted sale took.
     pub fn on_death(&mut self) {
         self.unsold.clear();
+        self.cleared_unsold.clear();
         self.unlisted_sales.clear();
         self.current = None;
     }
@@ -220,7 +235,7 @@ impl ExoBio {
     /// oldest of them was analysed (a sale can't take a sample analysed after it). Oldest first.
     pub fn doubtful_sales(&self) -> impl Iterator<Item = Timestamp> + '_ {
         let oldest = self.unsold.iter().map(|r| r.ts).min();
-        self.unlisted_sales.iter().copied().filter(move |t| oldest.is_some_and(|o| *t > o))
+        self.unlisted_sales.iter().copied().filter(move |t| oldest.is_some_and(|o| *t >= o))
     }
 
     /// Where Clear list clears the list up to: the newest of the samples listed and of the sales logged without their
@@ -237,14 +252,31 @@ impl ExoBio {
             return;
         }
         self.cleared = Some(upto);
-        self.unsold.retain(|r| r.ts > upto);
+        self.cleared_unsold.extend(self.unsold.extract_if(.., |r| r.ts <= upto));
         self.unlisted_sales.retain(|t| *t > upto);
     }
 }
 
-/// The first record `is` takes whose expected first-logged bonus is `bonus`, or else the first it takes.
-fn matching(unsold: &[BioRecord], bonus: bool, is: impl Fn(&BioRecord) -> bool) -> Option<usize> {
-    unsold.iter().position(|u| is(u) && u.bonus_expected == bonus).or_else(|| unsold.iter().position(is))
+type SaleMatch = (bool, bool, Timestamp);
+
+fn matching(unsold: &[BioRecord], sold: &ev::BioDataSale, at: Timestamp) -> Option<(usize, SaleMatch)> {
+    unsold.iter().enumerate().filter_map(|(i, record)| {
+        let species_matches = if sold.species.is_empty() {
+            sold.species_localised.as_deref().is_some_and(|name| record.species.eq_ignore_ascii_case(name))
+        } else {
+            record.species_symbol.eq_ignore_ascii_case(&sold.species)
+        };
+        if !species_matches || record.ts > at {
+            return None;
+        }
+        let variant = sold.variant.as_deref().filter(|v| !v.is_empty());
+        let exact_variant = match (variant, record.variant_symbol.as_deref()) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => true,
+            (Some(_), Some(_)) => return None,
+            _ => false,
+        };
+        Some((i, (!exact_variant, record.bonus_expected != (sold.bonus > 0), record.ts)))
+    }).min_by_key(|(_, rank)| *rank)
 }
 
 #[cfg(test)]
@@ -261,6 +293,7 @@ mod tests {
             species: "Stratum Tectonicas".into(),
             species_symbol: "$Codex_Ent_Stratum_07_Name;".into(),
             variant: None,
+            variant_symbol: None,
             system_address: 100,
             system: "Alpha".into(),
             body_id,
@@ -304,5 +337,37 @@ mod tests {
         let mut bio = list(false);
         bio.on_sell(&sale(true, true), Timestamp(30));
         assert_eq!(bodies(&bio), [3]);
+    }
+
+    #[test]
+    fn a_sale_matches_variant_before_bonus_and_reconciles_cleared_samples() {
+        let mut first = tectonicas(2, 10, false);
+        first.variant_symbol = Some("Green".into());
+        let mut second = tectonicas(3, 20, true);
+        second.variant_symbol = Some("Gold".into());
+        let mut bio = ExoBio { unsold: vec![first, second], ..Default::default() };
+        bio.clear(Timestamp(10));
+        let mut sold = sale(true, true);
+        sold.bio_data[0].variant = Some("Green".into());
+        assert_eq!(bio.on_sell(&sold, Timestamp(30)), TECTONICAS * 5);
+        assert_eq!(bodies(&bio), [3]);
+        assert!(bio.cleared_unsold.is_empty());
+        assert_eq!(bio.on_sell(&ev::SellOrganicData::default(), Timestamp(31)), 0);
+        assert_eq!(bio.sales, [(Timestamp(30), TECTONICAS * 5)]);
+        assert_eq!(bio.doubtful_sales().collect::<Vec<_>>(), [Timestamp(31)]);
+    }
+
+    #[test]
+    fn unknown_scan_stages_and_duplicate_analyses_do_not_create_samples() {
+        let mut bio = ExoBio::default();
+        let mut event = ev::ScanOrganic {
+            system_address: 100, body: 2, species: "$Codex_Ent_Stratum_07_Name;".into(), scan_type: "Unknown".into(), ..Default::default()
+        };
+        assert!(matches!(bio.on_scan_organic(&event, Timestamp(10), None, "Alpha", "Alpha 2", false), ScanOutcome::Ignored));
+        event.scan_type = "Analyse".into();
+        assert!(matches!(bio.on_scan_organic(&event, Timestamp(20), None, "Alpha", "Alpha 2", false), ScanOutcome::Completed(_)));
+        assert!(matches!(bio.on_scan_organic(&event, Timestamp(20), None, "Alpha", "Alpha 2", false), ScanOutcome::Ignored));
+        assert_eq!(bio.analysed_total, 1);
+        assert_eq!(bio.unsold[0].value, TECTONICAS);
     }
 }

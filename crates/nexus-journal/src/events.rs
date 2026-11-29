@@ -1703,7 +1703,7 @@ pub struct MarketSell {
     #[serde(rename = "TotalSale")]
     pub total_sale: i64,
     #[serde(rename = "AvgPricePaid")]
-    pub avg_price_paid: i64,
+    pub avg_price_paid: Option<i64>,
     #[serde(rename = "IllegalGoods")]
     pub illegal_goods: Option<bool>,
     #[serde(rename = "StolenGoods")]

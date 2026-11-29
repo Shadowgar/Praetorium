@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use crate::jobs::Slot;
 use crate::pages::navigation::PlannedRoute;
 use crate::tours::{self, Tour, limits};
-use crate::untouched::{self, Candidate, Evidence, Stats};
+use crate::untouched::{self, Candidate, Evidence, Footfall, Stats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -71,6 +71,7 @@ struct KnownSpecies {
     min_value: u64,
     show_options: bool,
     job: Slot<Result<Tour, String>>,
+    searched: Option<(String, f64, u32, u32, u64)>,
 }
 
 /// State of the Exobiology page.
@@ -83,8 +84,8 @@ pub struct ExobioUi {
     /// Rows of the bonus hunt shown.
     shown: usize,
     job: Slot<Result<(Vec<Candidate>, Stats), String>>,
-    /// The search the results belong to (species, radius).
-    searched: Option<(&'static str, u32)>,
+    /// The search the results belong to (species, radius, origin).
+    searched: Option<(&'static str, u32, [f64; 3])>,
     known: KnownSpecies,
     /// Start a search on the first frame (screenshot runs: `--tab untouched` / `--tab known`).
     autorun: bool,
@@ -123,7 +124,7 @@ impl Default for ExobioUi {
             shown: ROWS,
             job: Slot::default(),
             searched: None,
-            known: KnownSpecies { radius: 50, systems: 25, min_value: 5_000_000, show_options: false, job: Slot::default() },
+            known: KnownSpecies { radius: 50, systems: 25, min_value: 5_000_000, show_options: false, job: Slot::default(), searched: None },
             autorun: false,
             confirm_clear: false,
         }
@@ -139,6 +140,7 @@ impl ExobioUi {
     pub fn retire_commander_results(&mut self) {
         self.job = Slot::default();
         self.known.job = Slot::default();
+        self.known.searched = None;
         self.searched = None;
         self.shown = ROWS;
         self.autorun = false;
@@ -183,13 +185,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
             clear.map(ExoAction::ClearUnsold)
         }
         Tab::Find => {
-            widgets::segmented(ui, &mut st.strategy, &[(Strategy::Bonus, "Bonus hunt: no one's been"), (Strategy::Known, "Sure value: species on record")]);
+            widgets::segmented(ui, &mut st.strategy, &[(Strategy::Bonus, "Bonus Hunt"), (Strategy::Known, "Sure Value")]);
             ui.add_space(4.0);
             footnote(
                 ui,
                 match st.strategy {
-                    Strategy::Bonus => "Planets where a valuable species should grow and nobody has a record of sampling it. Be the first to log it and it pays 5× (the first-logged bonus), but the species there is predicted, not certain.",
-                    Strategy::Known => "Planets where commanders have already logged valuable species. You know what's there, so the payout is certain, but someone logged it before you: expect the base value, the bonus has most likely been claimed.",
+                    Strategy::Bonus => "Predicted species leads. Missing reports leave first-logged eligibility unknown. Only a sale confirms the bonus.",
+                    Strategy::Known => "Community-reported species and their base values. Sample and sell the species to confirm your payout.",
                 },
             );
             ui.add_space(GAP);
@@ -204,9 +206,6 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
 /// The bonus hunt: where a valuable species should grow and nobody sharing data has mapped or
 /// sampled (see untouched.rs for what that can and cannot prove).
 fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, db: Option<&nexus_galaxy::GalaxyDb>) -> Option<ExoAction> {
-    if st.job.tick() {
-        st.shown = ROWS;
-    }
     let targets = untouched::targets();
     let mut action = None;
     card_tinted(ui, icon::SPARKLE, "Bonus hunt", pal::ACCENT, |ui| {
@@ -226,6 +225,15 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             ui.label(RichText::new("within").color(pal::DIM));
             widgets::segmented(ui, &mut st.radius, &[(250, "250 ly"), (500, "500 ly"), (1000, "1,000 ly"), (2000, "2,000 ly")]);
             let origin = gs.location.star_pos;
+            let cur = targets.get(st.target).or(targets.first()).copied();
+            let key = origin.zip(cur).map(|(origin, species)| (species.name, st.radius, origin));
+            if st.searched != key {
+                st.searched = None;
+                st.job = Slot::default();
+            }
+            if st.job.tick_result() {
+                st.shown = ROWS;
+            }
             let busy = st.job.busy();
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
             let clicked = ui.add_enabled_ui(!busy && origin.is_some(), |ui| widgets::primary_button(ui, &label)).inner.clicked();
@@ -235,12 +243,13 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             {
                 // Collect plenty, so the filters below have something to choose from.
                 let q = untouched::Query { species, origin, radius_ly: f64::from(st.radius), limit: 200 };
-                st.searched = Some((species.name, st.radius));
+                st.searched = key;
+                st.job = Slot::default();
                 let sp = spansh.clone();
                 let db = db.cloned();
                 st.job.run_async(ui.ctx(), rt, async move {
-                    let footfalled = move |name: &str| db.as_ref().and_then(|d| d.body_by_name(name).ok().flatten()).is_some_and(|b| b.was_footfalled.is_some_and(|s| s.value));
-                    untouched::find(&sp, &q, footfalled).await
+                    let now = Timestamp::now().0;
+                    untouched::find(&sp, &q, |body| Footfall::lookup(db.as_ref(), body, now)).await
                 });
             }
             if busy {
@@ -250,14 +259,14 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
         ui.add_space(6.0);
         match &st.job.last {
             None if !st.job.busy() => {
-                footnote(ui, "Pick a species and a range, then Search. Every planet that suits it is checked against everything commanders have shared through EDDN.");
+                footnote(ui, "Pick a species and range. Results use available Spansh records and local footfall reports.");
             }
             None => {}
             Some(Err(e)) => {
                 ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
             }
             Some(Ok((list, stats))) => {
-                let (name, radius) = st.searched.unwrap_or(("", st.radius));
+                let Some((name, radius, _)) = st.searched else { return };
                 let genus = untouched::targets().into_iter().find(|s| s.name == name).map_or("the genus", |s| s.genus);
                 funnel(ui, list, stats, name, genus, radius);
                 ui.add_space(8.0);
@@ -321,11 +330,11 @@ fn funnel(ui: &mut Ui, list: &[Candidate], s: &Stats, name: &str, genus: &str, r
             ui.add(egui::Label::new(RichText::new(text).color(pal::DIM)).wrap());
         });
     };
-    line(ui, icon::CHECK_CIRCLE, pal::GOOD, no_record, "have no record of anyone mapping or sampling them: your best chance at the bonus".into());
-    line(ui, icon::QUESTION, pal::CYAN, mapped, format!("were mapped by someone ({genus} confirmed) but have no samples on record: the bonus may be gone"));
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.sampled, "have samples on record: someone has probably claimed the bonus".into());
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.mapped_without, format!("were mapped and {genus} isn't there"));
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.populated, "are in populated systems, where there's no bonus".into());
+    line(ui, icon::QUESTION, pal::DIM, no_record, "have no mapping genera or sample landmarks in Spansh".into());
+    line(ui, icon::QUESTION, pal::CYAN, mapped, format!("have mapped {genus} signals and no sample landmarks in Spansh"));
+    line(ui, icon::X_CIRCLE, pal::FAINT, s.sampled, "have reported biological landmarks and are excluded from this search".into());
+    line(ui, icon::X_CIRCLE, pal::FAINT, s.mapped_without, format!("have reported genera that omit {genus}"));
+    line(ui, icon::X_CIRCLE, pal::FAINT, s.populated, "are in reported populated systems and are excluded from this search".into());
     if s.footfalled > 0 {
         line(ui, icon::X_CIRCLE, pal::FAINT, s.footfalled, "were landed on, according to your journal or EDDN".into());
     }
@@ -335,7 +344,7 @@ fn funnel(ui: &mut Ui, list: &[Candidate], s: &Stats, name: &str, genus: &str, r
     ui.add_space(4.0);
     footnote(
         ui,
-        "This is only what commanders share through EDDN (EDMC, EDDiscovery…), collected by Spansh. Anyone who sampled without such a tool, or who already had the species in their codex for this region, left no record, so nothing here is guaranteed.",
+        "Ranking favors stronger species scores, larger conditional payouts and shorter travel. The species score is a rule-based estimate. Bonus eligibility stays unknown until a sale.",
     );
 }
 
@@ -352,9 +361,9 @@ fn bonus_filters(ui: &mut Ui, f: &mut Filters, list: &[Candidate]) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Chance").color(pal::DIM));
+        ui.label(RichText::new("Species score").color(pal::DIM));
         let mut pct = (f.min_chance * 100.0).round() as u32;
-        if widgets::segmented(ui, &mut pct, &[(0, "Any"), (50, "50 %+"), (80, "80 %+")]) {
+        if widgets::segmented(ui, &mut pct, &[(0, "Any"), (50, "50+"), (80, "80+")]) {
             f.min_chance = pct as f32 / 100.0;
         }
         ui.label(RichText::new("From the star").color(pal::DIM));
@@ -368,8 +377,8 @@ fn bonus_filters(ui: &mut Ui, f: &mut Filters, list: &[Candidate]) {
 }
 
 fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAction>) {
-    Grid::new("untouched").max_col_width(ui.available_width()).num_columns(9).striped(true).spacing([14.0, 10.0]).show(ui, |ui| {
-        for t in ["Planet", "Distance", "From star", "Gravity", "Evidence", "Chance", "If first logged", "Last data", ""] {
+    Grid::new("untouched").max_col_width(ui.available_width()).num_columns(10).striped(true).spacing([12.0, 10.0]).show(ui, |ui| {
+        for t in ["Planet", "Distance", "From star", "Gravity", "Evidence", "Species score", "Base", "If first logged", "Last data", ""] {
             th(ui, t);
         }
         ui.end_row();
@@ -391,9 +400,15 @@ fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAct
             ui.label(RichText::new(format!("{:.0} ly", c.distance_ly)).color(pal::TEXT));
             ui.label(RichText::new(c.distance_ls.map(|d| format!("{} ls", nexus_data::names::group_digits(d.round() as i64))).unwrap_or_else(|| "?".into())).color(pal::DIM));
             ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::DIM));
-            let col = if c.evidence == Evidence::NoTrace { pal::GOOD } else { pal::CYAN };
-            badge(ui, c.evidence.label(), col).on_hover_text(c.evidence.explain());
-            ui.label(RichText::new(format!("{:.0}%", c.chance * 100.0)).color(pal::TEXT));
+            ui.vertical(|ui| {
+                badge(ui, c.evidence.label(), pal::CYAN).on_hover_text(c.evidence.explain());
+                ui.label(RichText::new(c.footfall.label()).size(size::FOOTNOTE).color(pal::DIM));
+                if !c.population_known {
+                    ui.label(RichText::new("Population unverified").size(size::FOOTNOTE).color(pal::DIM));
+                }
+            });
+            ui.label(RichText::new(format!("{:.0}/100", c.chance * 100.0)).color(pal::TEXT)).on_hover_text("Rule-based species likelihood");
+            ui.label(RichText::new(short_credits(c.value_base)).color(pal::DIM));
             ui.label(RichText::new(short_credits(c.value_first_logged)).font(display(size::CALLOUT)).color(pal::GOLD));
             ui.label(RichText::new(c.last_data.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::DIM))
                 .on_hover_text("Newest data Spansh has about this planet");
@@ -419,7 +434,7 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
             system: c.system.clone(),
             pos: c.system_pos,
             note: format!(
-                "{} · {:.0}% · {}",
+                "{} · species score {:.0}/100 · {}",
                 c.body.strip_prefix(&c.system).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&c.body),
                 c.chance * 100.0,
                 c.evidence.label()
@@ -434,9 +449,9 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
 /// "Sure value": Spansh's exobiology planner, planets with species already on record.
 fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<ExoAction> {
     let k = &mut st.known;
-    k.job.tick();
     let mut action = None;
     card_tinted(ui, icon::PLANT, "Sure value", pal::GOOD, |ui| {
+        let mut clicked = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             ui.label(RichText::new("Within").color(pal::DIM));
@@ -447,12 +462,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
             widgets::segmented(ui, &mut k.min_value, &[(1_000_000, "1 M+"), (5_000_000, "5 M+"), (10_000_000, "10 M+"), (20_000_000, "20 M+")]);
             let busy = k.job.busy();
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
-            let clicked = ui.add_enabled_ui(!busy, |ui| widgets::primary_button(ui, &label)).inner.clicked();
-            if (clicked || std::mem::take(&mut st.autorun)) && !busy {
-                let req = nexus_spansh::ExobiologyRouteRequest::new(gs.location.system.clone(), tours::jump_range(gs)).radius(k.radius).max_results(k.systems).min_value(k.min_value);
-                let sp = spansh.clone();
-                k.job.run_async(ui.ctx(), rt, async move { tours::known_species(&sp, req).await });
-            }
+            clicked = ui.add_enabled_ui(!busy && !gs.location.system.is_empty(), |ui| widgets::primary_button(ui, &label)).inner.clicked();
             if busy {
                 ui.spinner();
             }
@@ -471,6 +481,19 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                     k.min_value = (m * 1e6).round() as u64;
                 }
             });
+        }
+        let key = (gs.location.system.clone(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
+        if k.searched.as_ref() != Some(&key) {
+            k.searched = None;
+            k.job = Slot::default();
+        }
+        k.job.tick_result();
+        if (clicked || std::mem::take(&mut st.autorun)) && !k.job.busy() && !key.0.is_empty() {
+            let req = nexus_spansh::ExobiologyRouteRequest::new(key.0.clone(), key.1).radius(k.radius).max_results(k.systems).min_value(k.min_value);
+            let sp = spansh.clone();
+            k.searched = Some(key);
+            k.job = Slot::default();
+            k.job.run_async(ui.ctx(), rt, async move { tours::known_species(&sp, req).await });
         }
         ui.add_space(6.0);
         match &k.job.last {
@@ -584,17 +607,21 @@ fn clear_question(n: usize) -> String {
 fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
         let mut clear = None;
         card_tinted(ui, icon::FLASK, "Unsold Vista Genomics data", pal::GOLD, |ui| {
-            let total = bio.unsold_value();
+            let base: i64 = bio.unsold.iter().map(|r| r.value).sum();
+            let conditional = bio.unsold_value();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 22.0;
-                crate::widgets::stat(ui, "estimated payout", short_credits(total), pal::GOLD);
+                crate::widgets::stat(ui, "estimated base payout", short_credits(base), pal::GOLD);
+                if conditional > base {
+                    crate::widgets::stat(ui, "if indicated bonuses pay", short_credits(conditional), pal::WARN);
+                }
                 crate::widgets::stat(ui, "samples", bio.unsold.len().to_string(), pal::TEXT);
-                crate::widgets::stat(ui, "sold so far", short_credits(bio.sold_total), pal::DIM);
+                crate::widgets::stat(ui, "recorded sale proceeds", short_credits(bio.sold_total), pal::DIM);
             });
             ui.add_space(4.0);
             if bio.unsold.is_empty() {
                 *confirm = false;
-                let text = if bio.cleared.is_some() { "Nothing unsold since you cleared this list." } else { "Everything sold." };
+                let text = if bio.cleared.is_some() { "No samples listed since you cleared this list." } else { "No unsold samples in your journals." };
                 ui.label(RichText::new(text).color(pal::DIM));
             } else {
                 let doubtful: Vec<Timestamp> = bio.doubtful_sales().collect();
@@ -628,11 +655,11 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
                         for r in bio.unsold.iter().rev() {
                             ui.label(RichText::new(&r.species).color(pal::TEXT));
                             ui.label(RichText::new(&r.body_name).color(pal::DIM));
-                            let mut t = RichText::new(short_credits(r.expected_payout())).color(pal::GOLD);
-                            if r.bonus_expected {
-                                t = t.strong();
-                            }
-                            ui.label(t).on_hover_text(if r.bonus_expected { "Includes the first-logged bonus (5× total)" } else { "Base value" });
+                            ui.label(RichText::new(
+                                if r.value == 0 { "Base value unknown".into() }
+                                else if r.bonus_expected { format!("{} base · {} if first logged", short_credits(r.value), short_credits(r.expected_payout())) }
+                                else { format!("{} base", short_credits(r.value)) }
+                            ).color(pal::GOLD));
                             ui.end_row();
                         }
                     });
@@ -801,7 +828,7 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
                                     ui.label(RichText::new("Map with the DSS to reveal the genera").color(pal::DIM));
                                 }
                                 for p in likely.iter().take(4) {
-                                    badge(ui, &format!("{} {:.0}%", p.species, p.likelihood * 100.0), pal::FAINT).on_hover_text(format!("{} Cr · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
+                                    badge(ui, &format!("{} {:.0}/100", p.species, p.likelihood * 100.0), pal::FAINT).on_hover_text(format!("Species score · {} Cr base · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
                                 }
                             }
                             for (i, g) in b.genuses.iter().enumerate() {
@@ -854,6 +881,7 @@ mod tests {
             species: species.into(),
             species_symbol: String::new(),
             variant: None,
+            variant_symbol: None,
             system_address: 100,
             system: "Alpha".into(),
             body_id: 2,
@@ -960,12 +988,12 @@ mod tests {
         card.bio.clear(Timestamp(300));
         card.draw(Vec::new());
         assert!(card.buttons().is_empty());
-        assert!(card.shows("Nothing unsold since you cleared this list."), "{:?}", card.texts);
+        assert!(card.shows("No samples listed since you cleared this list."), "{:?}", card.texts);
 
         // No unlisted sale: Clear list is there all the same, without the note.
         let card = Card::new(ExoBio { unsold: vec![record("Stratum Tectonicas", 100)], ..Default::default() });
         assert_eq!(card.buttons(), ["Clear list"]);
         assert!(!card.shows("The game logged"));
-        assert!(Card::new(ExoBio::default()).shows("Everything sold."));
+        assert!(Card::new(ExoBio::default()).shows("No unsold samples in your journals."));
     }
 }
