@@ -55,6 +55,7 @@ pub fn reveal(dir: &std::path::Path) {
 #[derive(Default)]
 pub struct Picker {
     job: Option<Job<Option<PathBuf>>>,
+    error: Option<String>,
 }
 
 impl Picker {
@@ -63,6 +64,7 @@ impl Picker {
         if self.job.is_some() {
             return;
         }
+        self.error = None;
         let title = title.to_owned();
         self.job = Some(Job::spawn(ctx, move || {
             let dialog = rfd::FileDialog::new().set_title(title);
@@ -81,9 +83,15 @@ impl Picker {
 
     /// The folder picked, in the frame the picker closes with one.
     pub fn poll(&mut self) -> Option<PathBuf> {
-        let picked = self.job.as_mut()?.poll()?;
+        let outcome = self.job.as_mut()?.poll_outcome()?;
         self.job = None;
-        picked
+        match outcome {
+            Ok(picked) => picked,
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
     }
 }
 
@@ -130,7 +138,11 @@ impl FolderField {
             let start = parse_folder(&self.text).or_else(|| value.clone());
             self.picker.open(ui.ctx(), title, start);
         }
-        let dir = self.picker.poll()?;
+        let dir = self.picker.poll();
+        if let Some(e) = &self.picker.error {
+            widgets::footnote(ui, &format!("{e} Select Browse to retry."));
+        }
+        let dir = dir?;
         self.text = dir.display().to_string();
         self.shown = Some(Some(dir.clone()));
         (value.as_ref() != Some(&dir)).then_some(Some(dir))
@@ -167,6 +179,9 @@ pub fn choose_game_folder(ui: &mut Ui, picker: &mut Picker, game_dir: &mut Optio
     if let Some(dir) = picker.poll() {
         set_game_dir(game_dir, Some(dir));
         changed = true;
+    }
+    if let Some(e) = &picker.error {
+        widgets::footnote(ui, &format!("{e} Choose the game folder again to retry."));
     }
     widgets::footnote(ui, GAME_FOLDER_HINT);
     changed

@@ -426,6 +426,23 @@ Journal replay uses the existing file identity and cursor checks. Claim, mapping
 2. **Accounting.** In Statistics, compare Activity and Ships with one known construction delivery and one mining sale. Check the journal date and ship on each side of a ship change or reporting boundary. Look for actual sales and restock costs in **Money in and out**, and check that zero-basis cargo with no mining evidence appears as unclassified proceeds. Own-carrier transfers, where present, are listed separately.
 3. **Exploration and exobiology.** Start Bonus Hunt and change the species or range before it completes. Verify that only the replacement search can produce route actions, and that the results show a species score, evidence, a base value and a conditional first-logged value. Try **Sure Value** or **Find valuable bodies** and send one current result to Navigation. At the next mapping and Vista Genomics sale, compare the recorded map and itemised sale with the journal, including any recorded bonus.
 
+### Phase 01D-D — Ship fitting, imports and application reliability
+
+| Requirement | Implementation and focused evidence |
+| --- | --- |
+| G2-020 | EDSY and Coriolis import links accept bounded gzip or zlib journal/SLEF data. The importer limits encoded links, compressed bytes, decoded bytes and module count. It validates required ship and module fields and distinct slots before creating a plan. Imports cannot replace another saved build by name. Synthetic fixtures exercise legitimate formats, malformed and truncated data, unsupported exports, input limits and oversized expansion. |
+| G2-032 | The fitting service computes unladen, selected and fully laden masses. Selected jump range, thruster support, speed, boost and turning share the selected mass, including reserve fuel. Game-reference ranges keep the game's convention. Missing inputs suppress dependent figures. Fitting fixtures exercise fuel and cargo changes, engineered thruster limits and the exact mass boundary. |
+| G2-033 | Ship plotting, fleet shopping, mining site searches, combat scans, Engineering and Missions sourcing, Journal search, journal folder validation, native folder picking, cockpit download and cleanup, startup dimmer detection and updater result consumers handle worker termination. Request identities retire superseded actionable results. Explicit ship-plot cancellation aborts the local task. Synthetic fixtures exercise disconnect/retry, cancellation and request replacement. Running synchronous workers can finish after retirement. Live responses, native folder-picker failures, updater and cockpit operations still need applicable owner verification. |
+| G2-036 | Next-system clipboard controls indicate unavailability in isolation. Route progression stays available and respects the protected-copy guard. A headless widget fixture checks both saved preference values and manual-copy availability in ordinary mode. |
+| G2-028 follow-up | Bonus Hunt empty results describe the limits of the records and filters. Travel-time ranking and unknown scoopability remain on their existing milestones. |
+
+Windows Rust 1.100.0 (0ef1bc386), `C:/PraetoriumBuild`, locked dependencies:
+
+- `cargo +1.100.0 test --locked -p nexus-app --bin Praetorium -j 4 -- phase01dd export::tests jobs::tests pages::navigation::tests shopping::tests` - 36 passed, 2 live Spansh tests ignored.
+- `cargo +1.100.0 test --locked -p nexus-data --lib -j 4 fitting::tests` - 17 passed.
+
+Owner acceptance and 01D-W remain open. Service approval holds carry forward.
+
 ### REC-01E — Recovery closeout
 
 The evidence baseline is integrated main `65b0b11`. The [REC-01C matrix](#rec-01c--community-service-recovery) records the authorization architecture and prior verification. The rows below include evidence recorded since that matrix.

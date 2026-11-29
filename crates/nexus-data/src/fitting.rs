@@ -674,6 +674,7 @@ impl Plan {
         let mut plan = Plan { hull, hatch: true, hatch_priority: 2, ..Plan::default() };
         for m in l.get("Modules").and_then(Value::as_array).into_iter().flatten() {
             let (Some(slot), Some(item)) = (m.get("Slot").and_then(Value::as_str), m.get("Item").and_then(Value::as_str)) else { continue };
+            let slot = slot.trim();
             let on = m.get("On").and_then(Value::as_bool).unwrap_or(true);
             let item = item.trim().to_ascii_lowercase();
             if slot.eq_ignore_ascii_case("Armour") {
@@ -1089,6 +1090,13 @@ pub struct Figures {
     /// The hull alone, and with modules but no fuel or cargo: the game's "unladen mass", t.
     pub hull_mass: f64,
     pub unladen_mass: f64,
+    /// Selected and full payload masses include the hull's reserve fuel.
+    pub selected_mass: f64,
+    pub full_payload_mass: f64,
+    pub selected_fuel: f64,
+    pub selected_cargo: f64,
+    pub jump_available: bool,
+    pub thruster_limit: Option<f64>,
     /// Main tank and any internal tanks, t.
     pub fuel: f64,
     pub cargo: f64,
@@ -1122,6 +1130,7 @@ pub struct Figures {
     /// What a boost takes from the engines capacitor, and what the power distributor's holds, MJ.
     pub boost_energy: f64,
     pub engines_capacity: f64,
+    pub boost_available: bool,
     /// Seconds between boosts at `setup`'s engine pips: what the engines capacitor takes to refill one, but never
     /// less than the hull allows; None: it doesn't refill.
     pub boost_interval: Option<f64>,
@@ -1333,12 +1342,25 @@ pub fn figures_with(plan: &Plan, setup: &Setup) -> Option<Figures> {
     out.fuel = sum("fuel");
     out.cargo = lives.iter().map(|l| l.get("cargo").round()).sum();
     out.passengers = sum("passengers");
-    let fuel = setup.fuel.map_or(out.fuel, |f| f.clamp(0.0, out.fuel));
-    let cargo = setup.cargo.clamp(0.0, out.cargo);
+    let fuel = setup.fuel.map_or(out.fuel, |f| f.clamp(0.0, out.fuel.max(0.0)));
+    let cargo = setup.cargo.clamp(0.0, out.cargo.max(0.0));
+
+    out.selected_fuel = fuel;
+    out.selected_cargo = cargo;
+    out.selected_mass = out.unladen_mass + fuel + cargo + hull.reserve_fuel;
+    out.full_payload_mass = out.unladen_mass + out.fuel + out.cargo + hull.reserve_fuel;
+    let mass_known = out.unknown.is_empty()
+        && [out.fuel, out.cargo, out.unladen_mass].into_iter().all(|v| v.is_finite() && v >= 0.0)
+        && lives.iter().all(|l| ["mass", "fuel", "cargo"].into_iter().all(|key| {
+            let value = l.get(key);
+            value.is_finite() && value >= 0.0
+        }))
+        && (plan.bulkheads.is_empty() || bulkheads.is_some_and(|b| b.symbol == plan.bulkheads))
+        && out.selected_mass.is_finite() && out.selected_mass > 0.0;
 
     // Jump range: one jump's fuel moves optmass × (fuel / fuelmul)^(1 / fuelpower) / mass light years; a Guardian FSD
     // booster (a ship takes one) adds its own distance. The game's own "max jump range" leaves the reserve tank out.
-    if let Some(l) = in_slot("FrameShiftDrive") {
+    if let Some(l) = in_slot("FrameShiftDrive").filter(|l| l.f.on && mass_known) {
         let (opt, maxfuel, mul, power) = (l.get("optmass"), l.get("maxfuel"), l.get("fuelmul"), l.get("fuelpower"));
         let booster = on().filter(|l| l.m.grp == "gfsb").map(|l| l.get("jumpboost")).fold(0.0, f64::max);
         out.max_fuel_per_jump = maxfuel;
@@ -1346,13 +1368,14 @@ pub fn figures_with(plan: &Plan, setup: &Setup) -> Option<Figures> {
         // The Caspian's FSD Mk II supercharges further; how far a white dwarf takes it isn't known.
         let mk2 = l.f.item.contains("overchargebooster_mkii");
         (out.neutron_boost, out.white_dwarf_boost) = if mk2 { (6.0, None) } else { (4.0, Some(1.5)) };
-        if opt > 0.0 && mul > 0.0 && power > 0.0 && maxfuel > 0.0 {
+        if [opt, maxfuel, mul, power].into_iter().all(|v| v.is_finite() && v > 0.0) {
+            out.jump_available = true;
             let range = |mass: f64, fuel: f64| if fuel > 0.0 { (fuel.min(maxfuel) / mul).powf(1.0 / power) * opt / mass + booster } else { 0.0 };
             let one = maxfuel.min(out.fuel);
             out.max_range = range(out.unladen_mass + one, one);
             out.full_tank_range = range(out.unladen_mass + out.fuel, one);
             out.laden_range = range(out.unladen_mass + out.fuel + out.cargo, one);
-            out.range_carrying = range(out.unladen_mass + fuel + cargo, maxfuel.min(fuel));
+            out.range_carrying = range(out.selected_mass, maxfuel.min(fuel));
             // Jump by jump until the tank is dry; a build with odd figures (a drive that burns next to nothing, a
             // tank of billions of tonnes) stops at a thousand jumps.
             let (mut left, mut mass) = (out.fuel, out.unladen_mass + out.fuel);
@@ -1375,11 +1398,18 @@ pub fn figures_with(plan: &Plan, setup: &Setup) -> Option<Figures> {
     let pd = in_slot("PowerDistributor");
     out.engines_capacity = pd.map_or(0.0, |l| l.get("engcap"));
     let pip = |eng: f64| hull.minthrust + (1.0 - hull.minthrust) * eng.clamp(0.0, 4.0) / 4.0;
-    let can_boost = out.boost_energy <= 0.0 || out.engines_capacity <= 0.0 || out.engines_capacity >= out.boost_energy;
-    if let Some(l) = in_slot("MainEngines") {
+    out.boost_available = pd.is_some_and(|l| l.f.on) && out.engines_capacity.is_finite() && out.engines_capacity > 0.0
+        && out.boost_energy.is_finite() && out.boost_energy > 0.0 && hull.boost > 0.0;
+    let can_boost = out.boost_available && out.engines_capacity >= out.boost_energy;
+    if let Some(l) = in_slot("MainEngines").filter(|l| l.f.on && mass_known) {
+        let (min_mass, opt_mass, max_mass) = (l.get("minmass"), l.get("optmass"), l.get("maxmass"));
+        let valid = [min_mass, opt_mass, max_mass].into_iter().all(|v| v.is_finite() && v > 0.0)
+            && min_mass <= opt_mass && opt_mass <= max_mass;
+        out.thruster_limit = valid.then_some(max_mass);
         let pick = |a: &str, b: &str| if l.m.figures.contains_key(a) { l.get(a) } else { l.get(b) };
         // The thrusters' multiplier at a mass; None past their maximum.
-        let curve = |mass: f64, min: f64, opt: f64, max: f64| (mass <= l.get("maxmass")).then(|| mass_curve(l.get("minmass"), l.get("optmass"), l.get("maxmass"), min, opt, max, mass));
+        let curve = |mass: f64, min: f64, opt: f64, max: f64| (valid && mass <= max_mass && [min, opt, max].into_iter().all(|v| v.is_finite() && v > 0.0))
+            .then(|| mass_curve(min_mass, opt_mass, max_mass, min, opt, max, mass));
         let speed_at = |mass: f64| curve(mass, pick("minmulspeed", "minmul"), pick("optmulspeed", "optmul"), pick("maxmulspeed", "maxmul"));
         // The usual figures: a full tank and the reserve, an empty hold.
         if let Some(mul) = speed_at(out.unladen_mass + out.fuel + hull.reserve_fuel) {
@@ -1387,7 +1417,7 @@ pub fn figures_with(plan: &Plan, setup: &Setup) -> Option<Figures> {
             out.boost = if can_boost { mul * hull.boost } else { 0.0 };
         }
         // With what's carried.
-        let mass = out.unladen_mass + fuel + cargo + hull.reserve_fuel;
+        let mass = out.selected_mass;
         if let Some(mul) = speed_at(mass) {
             for (i, s) in out.speed_by_pips.iter_mut().enumerate() {
                 *s = mul * hull.speed * pip(i as f64);
@@ -1400,7 +1430,7 @@ pub fn figures_with(plan: &Plan, setup: &Setup) -> Option<Figures> {
         }
     }
     let eng_rate = pd.map_or(0.0, |l| l.get("engrate")) * Pips::recharge_share(pips.eng);
-    out.boost_interval = (out.boost > 0.0 && hull.boost_energy > 0.0 && eng_rate > 0.0).then(|| (hull.boost_energy / eng_rate).max(hull.boost_cooldown));
+    out.boost_interval = (out.boost_carrying > 0.0 && hull.boost_energy > 0.0 && eng_rate > 0.0).then(|| (hull.boost_energy / eng_rate).max(hull.boost_cooldown));
 
     // Power: the power plant's output against what's switched on; hardpoints draw only when deployed, except the
     // utilities that run all the time. Each priority group counts what it and the groups before it draw.
@@ -1554,6 +1584,47 @@ mod tests {
         // The plan goes back out as a Loadout with the same modules.
         let back = Plan::from_loadout(&plan.to_loadout()).expect("again");
         assert_eq!((back.hull.as_str(), back.fitted.len(), back.bulkheads.as_str()), ("smallcombat01_nx", 24, "smallcombat01_nx_armour_grade1"));
+    }
+
+    #[test]
+    fn phase01dd_engineered_thruster_and_selected_payload_share_a_mass() {
+        let hull = hull("python").unwrap();
+        let mut plan = Plan::stock(hull);
+        let baseline = figures(&plan).unwrap();
+        assert!(baseline.thruster_limit.is_some());
+        let selected = Setup { cargo: 10.0, fuel: Some(10.0), ..Setup::default() };
+        let expected_mass = baseline.unladen_mass + 20.0 + hull.reserve_fuel;
+        let engines = plan.fitted.iter_mut().find(|m| m.slot == "MainEngines").unwrap();
+        engines.engineered.insert("minmass".into(), expected_mass * 0.6);
+        engines.engineered.insert("optmass".into(), expected_mass * 0.8);
+        engines.engineered.insert("maxmass".into(), expected_mass);
+
+        let exact = figures_with(&plan, &selected).unwrap();
+        assert_eq!(exact.selected_mass, expected_mass);
+        assert_eq!(exact.thruster_limit, Some(expected_mass));
+        assert!(exact.speed_by_pips[4] > 0.0 && exact.pitch > 0.0);
+        assert_eq!(exact.speed, 0.0, "full tank reference exceeds the limit");
+        let fsd = Live::of(plan.module_in("FrameShiftDrive").unwrap()).unwrap();
+        let burn = selected.fuel.unwrap().min(fsd.get("maxfuel"));
+        let range = (burn / fsd.get("fuelmul")).powf(1.0 / fsd.get("fuelpower")) * fsd.get("optmass") / exact.selected_mass;
+        assert!((exact.range_carrying - range).abs() < 1e-9);
+
+        for setup in [Setup { cargo: 11.0, ..selected }, Setup { fuel: Some(11.0), ..selected }] {
+            let over = figures_with(&plan, &setup).unwrap();
+            assert!(over.selected_mass > over.thruster_limit.unwrap());
+            assert_eq!(over.speed_by_pips, [0.0; 5]);
+            assert!(over.range_carrying < exact.range_carrying);
+        }
+        let lighter = figures_with(&plan, &Setup { cargo: 9.0, ..selected }).unwrap();
+        assert!(lighter.speed_by_pips[4] > exact.speed_by_pips[4]);
+        assert_eq!(exact.full_payload_mass, baseline.unladen_mass + baseline.fuel + baseline.cargo + hull.reserve_fuel);
+
+        plan.set("MainEngines", None);
+        let missing = figures_with(&plan, &selected).unwrap();
+        assert!(missing.thruster_limit.is_none() && missing.jump_available);
+        plan.set("MainEngines", Some("int_unknown_future_module"));
+        let unknown = figures_with(&plan, &selected).unwrap();
+        assert!(unknown.thruster_limit.is_none() && !unknown.jump_available);
     }
 
     #[test]
@@ -1712,7 +1783,8 @@ mod tests {
         let laden = figures_with(&plan, &Setup { cargo: 4.0, ..Setup::default() }).expect("figures");
         assert!(laden.range_carrying < f.range_carrying && laden.speed_by_pips[4] <= f.speed_by_pips[4] && laden.boost_carrying <= f.boost);
         assert!(laden.speed == f.speed && laden.boost == f.boost);
-        assert!((f.range_carrying - f.full_tank_range).abs() < 1e-9);
+        let expected = f.full_tank_range * (f.unladen_mass + f.fuel) / f.selected_mass;
+        assert!((f.range_carrying - expected).abs() < 1e-9);
         assert!(f.ammo_cost > 0.0, "the multi-cannons and chaff restock");
         // Never more boosts than the hull allows, however fast the capacitor refills.
         let fast = figures_with(&plan, &Setup { pips: Pips { sys: 1.0, eng: 4.0, wep: 1.0 }, ..Setup::default() }).expect("figures");

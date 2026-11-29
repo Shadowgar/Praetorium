@@ -108,7 +108,7 @@ enum Mode {
 }
 
 /// A search's answer with what it searched for and from where, so results always go with their own query.
-type Found = (Search, String, Result<Outcome, String>);
+type Found = Result<Outcome, String>;
 
 /// Where to buy: one ship or module, or a build and its shopping list; the searches and what they found.
 struct BuyUi {
@@ -118,8 +118,8 @@ struct BuyUi {
     item: Option<shopping::Item>,
     item_error: Option<String>,
     one_job: Slot<Found>,
-    /// A setting changed while a search ran: search again once it's done.
-    one_pending: bool,
+    /// The submitted query and origin, if still current.
+    one_request: Option<(Search, String)>,
     paste: String,
     error: Option<String>,
     build: Option<Build>,
@@ -131,7 +131,7 @@ struct BuyUi {
     carriers: bool,
     max_age: Option<u32>,
     job: Slot<Found>,
-    pending: bool,
+    request: Option<(Search, String)>,
     autorun: bool,
     /// Search for the build just loaded on the next frame (the planner's Find stations).
     search: bool,
@@ -145,7 +145,7 @@ impl Default for BuyUi {
             item: None,
             item_error: None,
             one_job: Slot::default(),
-            one_pending: false,
+            one_request: None,
             paste: String::new(),
             error: None,
             build: None,
@@ -155,7 +155,7 @@ impl Default for BuyUi {
             carriers: true,
             max_age: None,
             job: Slot::default(),
-            pending: false,
+            request: None,
             autorun: false,
             search: false,
         }
@@ -170,7 +170,7 @@ impl BuyUi {
         self.error = None;
         self.paste.clear();
         self.job = Slot::default();
-        self.pending = false;
+        self.request = None;
         self.mode = Mode::Build;
     }
 
@@ -181,7 +181,7 @@ impl BuyUi {
         self.item_error = None;
         self.mode = Mode::One;
         self.one_job = Slot::default();
-        self.one_pending = false;
+        self.one_request = None;
     }
 
     /// What's typed names nothing: say so, and drop the last pick and its results rather than show them beside it.
@@ -189,7 +189,7 @@ impl BuyUi {
         self.item = None;
         self.item_error = Some(error);
         self.one_job = Slot::default();
-        self.one_pending = false;
+        self.one_request = None;
     }
 
     fn load_ship(&mut self, s: &Ship, gs: &GameState) {
@@ -207,30 +207,34 @@ impl BuyUi {
     }
 }
 
-/// Starts a search for `q` from `from` in `slot`.
-fn start_search(ui: &Ui, slot: &mut Slot<Found>, spansh: &Spansh, rt: &tokio::runtime::Handle, q: Search, from: String) {
-    let sp = spansh.clone();
-    slot.run_async(ui.ctx(), rt, async move {
-        let out = shopping::find(&sp, &q).await;
-        (q, from, out)
-    });
+/// Bind the displayed outcome to the exact query and origin.
+fn sync_search(slot: &mut Slot<Found>, request: &mut Option<(Search, String)>, current: Option<&(Search, String)>) {
+    if request.is_some() && request.as_ref() != current {
+        *slot = Slot::default();
+        *request = None;
+    }
 }
 
-/// A search's answer under the search, or its error.
-fn found(ui: &mut Ui, slot: &Slot<Found>) -> Option<FleetAction> {
-    match &slot.last {
-        Some((_, _, Err(e))) => {
-            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+fn start_search(ui: &Ui, slot: &mut Slot<Found>, spansh: &Spansh, rt: &tokio::runtime::Handle, q: Search) {
+    let sp = spansh.clone();
+    slot.last = None;
+    slot.run_async(ui.ctx(), rt, async move { shopping::find(&sp, &q).await });
+}
+
+fn found(ui: &mut Ui, slot: &Slot<Found>, request: Option<&(Search, String)>) -> Option<FleetAction> {
+    match (&slot.last, request) {
+        (Some(Err(e)), _) => {
+            ui.add(Label::new(RichText::new(format!("{} {e} Select Find stations to retry.", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
             None
         }
-        Some((q, from, Ok(out))) => outcome(ui, out, q, from),
-        None => None,
+        (Some(Ok(out)), Some((q, from))) => outcome(ui, out, q, from),
+        _ => None,
     }
 }
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, spansh: &Spansh, rt: &tokio::runtime::Handle) -> Option<FleetAction> {
-    st.buy.job.tick();
-    st.buy.one_job.tick();
+    st.buy.job.tick_result();
+    st.buy.one_job.tick_result();
     if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Ships, "Ships"), (Tab::Plan, "Plan a loadout"), (Tab::Buy, "Where to buy")]) {
         st.tab = t;
     }
@@ -686,11 +690,6 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
                 ui.add_space(widgets::GAP - ui.spacing().item_spacing.x);
                 ui.vertical(|ui| action = search_card(ui, gs, st, spansh, rt, search_now));
             });
-        } else if st.build.is_some() {
-            // Stacked, the results come first and the list to edit under them.
-            action = search_card(ui, gs, st, spansh, rt, search_now);
-            ui.add_space(widgets::GAP);
-            build_card(ui, gs, st);
         } else {
             build_card(ui, gs, st);
             ui.add_space(widgets::GAP);
@@ -751,7 +750,7 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
     if change {
         // Another build: the search settings and the one-item search stay.
         let old = std::mem::take(st);
-        *st = BuyUi { mode: Mode::Build, near: old.near, carriers: old.carriers, max_age: old.max_age, item_text: old.item_text, item: old.item, item_error: old.item_error, one_job: old.one_job, one_pending: old.one_pending, ..BuyUi::default() };
+        *st = BuyUi { mode: Mode::Build, near: old.near, carriers: old.carriers, max_age: old.max_age, item_text: old.item_text, item: old.item, item_error: old.item_error, one_job: old.one_job, one_request: old.one_request, ..BuyUi::default() };
     }
 }
 
@@ -788,9 +787,12 @@ fn paste_box(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
         .wrap(),
     );
     ui.add_space(8.0);
-    let edit = ui.add(TextEdit::multiline(&mut st.paste).hint_text("Paste the build here").desired_rows(4).desired_width(f32::INFINITY));
+    let (edit, too_large) = shopping::build_editor(ui, &mut st.paste, "Paste the build here", 4);
     // A pasted build reads at once, and a paste it can't read says why.
-    if edit.changed() {
+    if too_large || st.paste.len() > crate::export::MAX_BUILD_TEXT {
+        st.paste.clear();
+        st.error = Some(shopping::PASTE_TOO_LARGE.into());
+    } else if edit.changed() {
         match shopping::parse_build(&st.paste) {
             Ok(b) => {
                 st.load(b, "pasted".into(), gs);
@@ -875,8 +877,10 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
         };
         let ship = build.ship.clone();
         let name = nexus_data::ships::ship_name(&ship);
-        // A changed setting searches again once there are results to change, after the search running now if one is.
-        st.pending |= search_settings(ui, gs, st, &ship, &format!("{} {name}", a_or_an(&name)));
+        search_settings(ui, gs, st, &ship, &format!("{} {name}", a_or_an(&name)));
+        let (near, from) = near_ref(gs, &st.near);
+        let current = (Search::new(&st.needs, &ship, near, st.carriers, st.max_age), from);
+        sync_search(&mut st.job, &mut st.request, Some(&current));
         ui.add_space(4.0);
         let busy = st.job.busy();
         let wanted = st.needs.iter().filter(|n| n.buy).count();
@@ -884,10 +888,9 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Find stations", icon::MAGNIFYING_GLASS) };
             let clicked = ui.add_enabled_ui(!busy && wanted > 0, |ui| widgets::primary_button(ui, &label)).inner.clicked();
-            if (clicked || search_now || (st.pending && st.job.last.is_some())) && !busy && wanted > 0 {
-                let (near, from) = near_ref(gs, &st.near);
-                start_search(ui, &mut st.job, spansh, rt, Search::new(&st.needs, &ship, near, st.carriers, st.max_age), from);
-                st.pending = false;
+            if (clicked || search_now) && !busy && wanted > 0 {
+                start_search(ui, &mut st.job, spansh, rt, current.0.clone());
+                st.request = Some(current);
             }
             if busy {
                 ui.spinner();
@@ -897,7 +900,7 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
             }
         });
         ui.add_space(8.0);
-        action = found(ui, &st.job);
+        action = found(ui, &st.job, st.request.as_ref());
         ui.add_space(6.0);
         footnote(
             ui,
@@ -941,7 +944,13 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
             Some(shopping::Item::Hull(s)) => format!("{} {}", a_or_an(&s.name), s.name),
             _ => flying.map_or_else(|| "Your ship".into(), |s| format!("Your {}", s.type_name)),
         };
-        st.one_pending |= search_settings(ui, gs, st, &hull, &who);
+        search_settings(ui, gs, st, &hull, &who);
+        let current = |st: &BuyUi| st.item.filter(|i| i.name().eq_ignore_ascii_case(st.item_text.trim())).map(|item| {
+            let (near, from) = near_ref(gs, &st.near);
+            (Search::new(&[item.need()], &item.pad_hull(&flying_type), near, st.carriers, st.max_age), from)
+        });
+        let query = current(st);
+        sync_search(&mut st.one_job, &mut st.one_request, query.as_ref());
         ui.add_space(4.0);
         let busy = st.one_job.busy();
         ui.horizontal_wrapped(|ui| {
@@ -956,13 +965,9 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
                     Err(e) => st.unpick(e),
                 }
             }
-            if let Some(item) = st.item
-                && !busy
-                && (clicked || run || (st.one_pending && st.one_job.last.is_some()))
-            {
-                let (near, from) = near_ref(gs, &st.near);
-                start_search(ui, &mut st.one_job, spansh, rt, Search::new(&[item.need()], &item.pad_hull(&flying_type), near, st.carriers, st.max_age), from);
-                st.one_pending = false;
+            if !busy && (clicked || run) && let Some(query) = current(st) {
+                start_search(ui, &mut st.one_job, spansh, rt, query.0.clone());
+                st.one_request = Some(query);
             }
             if busy {
                 ui.spinner();
@@ -977,7 +982,7 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
             }
         });
         ui.add_space(8.0);
-        action = found(ui, &st.one_job);
+        action = found(ui, &st.one_job, st.one_request.as_ref());
         ui.add_space(6.0);
         footnote(
             ui,
@@ -999,25 +1004,21 @@ fn pick_by_name(name: &str) -> Result<shopping::Item, String> {
 
 /// Where to search from and which stations count, all in view: near which system, the landing pad `hull` needs
 /// (`who` lands there: "An Anaconda", "Your Kestrel Mk II"), fleet carriers, and how old a station's list may be.
-/// Returns true when a setting changed (the system: once Enter is pressed).
-fn search_settings(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, hull: &str, who: &str) -> bool {
-    let mut changed = false;
+fn search_settings(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, hull: &str, who: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         ui.label(RichText::new("Near").color(pal::DIM));
-        let near = ui.add(TextEdit::singleline(&mut st.near).hint_text(gs.location.system.as_str()).desired_width(190.0).margin(egui::Margin::symmetric(10, 6)));
-        changed |= near.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add(TextEdit::singleline(&mut st.near).hint_text(gs.location.system.as_str()).desired_width(190.0).margin(egui::Margin::symmetric(10, 6)));
         // A hull newer than this build's ship list is searched with any pad (Search::new), and says so.
         match nexus_data::ships::known_pad_size(hull) {
             Some(pad) => badge(ui, &format!("{pad} pad"), pal::GRAY).on_hover_text(format!("{who} lands on {} pads: stations without one are left out.", pad_word(pad))),
             None if hull.is_empty() => badge(ui, "Any pad", pal::GRAY).on_hover_text("Praetorium doesn't know which ship you fly yet, so stations with any pad are listed: check a station's pads before you fly there."),
             None => badge(ui, "Pad unknown", pal::WARN).on_hover_text(format!("This version of Praetorium doesn't know which landing pad the {} needs (a ship newer than it), so stations with any pad are listed: check a station's pads before you fly there.", nexus_data::ships::ship_name(hull))),
         };
-        changed |= widgets::toggle(ui, &mut st.carriers, "Fleet carriers").on_hover_text("Carriers sell what their owner stocks, and they move. Those that let only the owner's friends or squadron dock are left out.").changed();
+        widgets::toggle(ui, &mut st.carriers, "Fleet carriers").on_hover_text("Carriers sell what their owner stocks, and they move. Those that let only the owner's friends or squadron dock are left out.");
         ui.label(RichText::new("Outfitting data no older than").color(pal::DIM));
-        changed |= widgets::segmented(ui, &mut st.max_age, &[(None, "Any age"), (Some(30), "30 days"), (Some(7), "7 days")]);
+        widgets::segmented(ui, &mut st.max_age, &[(None, "Any age"), (Some(30), "30 days"), (Some(7), "7 days")]);
     });
-    changed
 }
 
 /// Where a search starts: the system typed, else where the commander is (their coordinates when known), and its name.
@@ -1274,5 +1275,28 @@ mod tests {
         assert_eq!(data_age(None).0, "unknown");
         assert_eq!(data_age(Some(nexus_journal::Timestamp::now().0 - 3 * 86_400)).0, "3 d ago");
         assert_eq!(data_age(Some(nexus_journal::Timestamp::now().0 - 200 * 86_400)).0, "6 mo ago");
+    }
+}
+
+
+#[cfg(test)]
+mod phase01dd_worker_tests {
+    use super::*;
+
+    #[test]
+    fn phase01dd_changed_shopping_query_retires_running_and_completed_results() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut slot = Slot::<Found>::default();
+        let a = (Search::new(&[], "python", Reference::System("Sol".into()), false, None), "Sol".into());
+        let b = (Search::new(&[], "python", Reference::System("Sol".into()), true, None), "Sol".into());
+        let mut request = Some(a.clone());
+        slot.last = Some(Err("previous result".into()));
+        slot.run_async(&egui::Context::default(), rt.handle(), std::future::pending());
+        sync_search(&mut slot, &mut request, Some(&a));
+        assert!(slot.busy());
+        sync_search(&mut slot, &mut request, Some(&b));
+        assert!(!slot.busy());
+        assert!(slot.last.is_none());
+        assert!(request.is_none());
     }
 }

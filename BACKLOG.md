@@ -49,15 +49,17 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 
 - [ ] **01D-C — Deferred gameplay verification.** Remote depot supplier distances and cancellation; construction/mining accounting across ship/period boundaries; stale search retirement; Sure Value Navigation handoff; mapping and itemised Vista Genomics sales; independent prediction/payout validation. Test during applicable gameplay; no blanket gate on 01D-D. Retain evidence limitations and all research acceptance obligations.
 
-- [ ] **G2-028 follow-up — Bonus Hunt empty-state wording.** Empty results do not establish that every candidate has been mapped or sampled. Correct unsupported claims when next touching this interface; retain explicit unknown evidence. The 30-day negative-footfall staleness threshold is a heuristic, not bonus eligibility.
+- [x] **G2-028 follow-up — Bonus Hunt empty-state wording.** Empty results refer to available records, search limits and filters. The 30-day negative-footfall threshold remains a heuristic. Travel-time ranking and unknown scoopability remain deferred.
 
 ## 01D-D — Build imports, fitting and remaining interface defects (REL-03)
 
-- [ ] **G2-020 — Bounded ship-build imports.** Limit compressed and decoded inputs with clear errors while retaining supported EDSY/Coriolis/SLEF formats.
-- [ ] **G2-032 — Fitting and payload.** Use the same selected mass for thruster support warnings and travel performance; verify the boundary cases.
-- [ ] **G2-033 (remaining scope) — Worker outcomes.** Extend terminal failure, cancellation, retry and input-generation handling to the remaining affected desktop workers.
+- [x] **G2-020 — Bounded ship-build imports.** Pasted and inflated builds are limited to 1 MiB and compressed link payloads to 256 KiB. The parser validates loadout fields and rejects malformed compression and unsupported share formats. Imports stay detached from saved builds.
+- [x] **G2-032 — Fitting and payload.** Selected fuel, cargo and reserve produce one mass for thruster support and selected jump range, speed, boost and turning. Unladen, selected and full-load mass are separate. Game-reference ranges retain the documented convention.
+- [x] **G2-033 (remaining scope) — Worker outcomes.** Ship plotting, fleet shopping, mining sites, combat, Engineering and Missions sourcing, Journal search, journal folder checks, folder picking, cockpit maintenance and updater work handle terminal outcomes. Superseded async jobs are aborted locally. Running synchronous work can finish after its result is retired.
 - [x] **G2-035 — Sidebar identity.** Praetorium branding visible in the owner Windows dashboard screenshot; attribution retained.
-- [ ] **G2-036 — Isolated clipboard UI.** Make the unavailable next-system clipboard action explicit without overwriting the ordinary saved preference.
+- [x] **G2-036 — Isolated clipboard UI.** Navigation identifies clipboard protection during isolation. Route advancement stays available. Ordinary auto-copy retains its saved setting, and explicit copy remains available with auto-copy off.
+
+- [ ] **01D-D owner acceptance.** Check valid and rejected imports, selected payload, plot cancellation and retry, and ordinary and isolated clipboard controls on the Windows checkpoint. Defer jump-driven copy and broader live worker outcomes to applicable gameplay.
 
 ## 01D-W — Comprehensive gameplay regression testing
 

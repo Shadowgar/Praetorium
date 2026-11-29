@@ -87,17 +87,24 @@ pub struct WhereToGet {
     /// The symbol whose panel is open.
     open: Option<String>,
     /// What the answers were found for: the symbol and the system you were in (a jump looks again).
-    key: Option<(String, u64)>,
+    key: Option<(String, String, u64, [f64; 3], Option<char>)>,
     local: Slot<Result<Local, String>>,
     planets: Slot<Result<Planets, String>>,
 }
 
 impl WhereToGet {
+    pub fn retire_results(&mut self) {
+        self.key = None;
+        self.local = Slot::default();
+        self.planets = Slot::default();
+    }
+
     /// The button at the end of a row: opens its panel, or closes it.
     pub fn button(&mut self, ui: &mut Ui, symbol: &str) {
         let open = self.open.as_deref() == Some(symbol);
         let (glyph, tip) = if open { (icon::X, "Close") } else { (icon::MAP_PIN, "Where to get it") };
         if crate::widgets::icon_button(ui, glyph, tip).clicked() {
+            self.retire_results();
             self.open = if open { None } else { Some(symbol.to_string()) };
         }
     }
@@ -112,15 +119,17 @@ impl WhereToGet {
         if !self.is_open(symbol) {
             return None;
         }
-        self.local.tick();
-        self.planets.tick();
+        self.local.tick_result();
+        self.planets.tick_result();
         let wanted = Wanted::of(symbol);
         let Some(origin) = gs.location.star_pos else {
+            self.retire_results();
             crate::widgets::footnote(ui, "Praetorium doesn't know where you are yet: jump or relog once.");
             return None;
         };
-        let key = (symbol.to_string(), gs.location.system_address);
-        if self.key.as_ref() != Some(&key) {
+        let key = (symbol.to_string(), gs.cmdr.fid.clone(), gs.location.system_address, origin, crate::finder::ship_pad(gs));
+        let failed = matches!(&self.local.last, Some(Err(_))) || matches!(&self.planets.last, Some(Err(_)));
+        if self.key.as_ref() != Some(&key) || (failed && !self.local.busy() && !self.planets.busy() && crate::widgets::button(ui, "Retry search").clicked()) {
             self.key = Some(key);
             self.search(ui.ctx(), gs, src, &wanted, origin);
         }

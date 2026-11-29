@@ -143,29 +143,26 @@ fn diff(now: f64, was: Option<f64>, decimals: usize, more_is_better: bool, unit:
 
 /// The main figures as tiles: how each changed against `before` (the commander's ship when `owned`, else the hull as a
 /// shipyard sells it), and the game's own figures for their ship (`game`) while it's unchanged.
-pub fn overview(ui: &mut Ui, hull: &Hull, plan: &Plan, f: &Figures, before: Option<&Figures>, owned: bool, game: Option<Reported>) {
+pub fn overview(ui: &mut Ui, hull: &Hull, f: &Figures, before: Option<&Figures>, owned: bool, game: Option<Reported>) {
     let says = |what: f64, unit: &str, decimals: usize| if what > 0.0 { format!("The game reports {what:.decimals$}{unit} for this ship") } else { String::new() };
-    let missing = |slot: &str, none: &str, newer: &str| match plan.module_in(slot) {
-        None => Some(none.to_string()),
-        Some(m) if fitting::module(&m.item).is_none() => Some(newer.to_string()),
-        Some(_) => None,
-    };
     let compared = if owned { "Compared with the ship as it is" } else { "Compared with the hull as a shipyard sells it" };
     widgets::cards(ui, 2, 200.0, |c| {
-        c.add(|ui| match missing("FrameShiftDrive", "No frame shift drive fitted", "This frame shift drive is newer than this version's data") {
-            Some(why) => tile(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, "No figures", None, compared, &[why]),
-            None => tile(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, &format!("{:.2} ly", f.max_range), diff(f.max_range, before.map(|b| b.max_range), 2, true, " ly"), compared, &[
-                format!("Full tank {:.2} ly · laden {:.2} ly", f.full_tank_range, f.laden_range),
-                format!("{:.0} ly on one tank", f.total_range),
-                game.map(|g| says(g.range, " ly", 2)).unwrap_or_default(),
-            ]),
+        c.add(|ui| {
+            let (range, lines) = if f.jump_available {
+                (format!("{:.2} ly", f.range_carrying), vec![
+                    format!("Selected fuel and cargo at {:.1} t", f.selected_mass),
+                    format!("Game-reference maximum {:.2} ly", f.max_range),
+                    game.map(|g| says(g.range, " ly", 2)).unwrap_or_default(),
+                ])
+            } else {
+                ("Unavailable".into(), vec!["Requires a supported, powered frame shift drive and known ship mass.".into()])
+            };
+            tile(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, &range, None, compared, &lines);
         });
-        c.add(|ui| match missing("MainEngines", "No thrusters fitted", "These thrusters are newer than this version's data") {
-            Some(why) => tile(ui, icon::GAUGE, "Speed", pal::CYAN, "No figures", None, compared, &[why]),
-            None => {
-                let speed = if f.speed > 0.0 { format!("{:.0} m/s", f.speed) } else { "Too heavy".into() };
-                tile(ui, icon::GAUGE, "Speed", pal::CYAN, &speed, diff(f.speed, before.map(|b| b.speed), 0, true, " m/s"), compared, &[boost_line(f, f.speed, f.boost), "Four pips to engines, full tank, empty hold".into()]);
-            }
+        c.add(|ui| {
+            let (speed, warning) = selected_speed(f, f.speed_by_pips[4]);
+            let detail = if warning.is_empty() { boost_line(f, f.speed_by_pips[4], f.boost_carrying) } else { warning };
+            tile(ui, icon::GAUGE, "Speed", pal::CYAN, &speed, None, compared, &[detail, "Four engine pips at the selected payload".into()]);
         });
         c.add(|ui| match f.shield {
             Some(s) => tile(ui, icon::SHIELD, "Shields", pal::BLUE, &format!("{:.0} MJ", s.strength), diff(s.strength, before.and_then(|b| b.shield).map(|b| b.strength), 0, true, " MJ"), compared, &[
@@ -183,7 +180,7 @@ pub fn overview(ui: &mut Ui, hull: &Hull, plan: &Plan, f: &Figures, before: Opti
         c.add(|ui| power_tile(ui, f));
         c.add(|ui| {
             tile(ui, icon::SCALES, "Mass", pal::MINT, &format!("{:.1} t", f.unladen_mass), diff(f.unladen_mass, before.map(|b| b.unladen_mass), 1, false, " t"), compared, &[
-                format!("Laden {:.1} t", f.unladen_mass + f.fuel + f.cargo),
+                format!("Selected {:.1} t · full tanks and hold {:.1} t", f.selected_mass, f.full_payload_mass),
                 format!("Cargo {:.0} t · fuel {:.0} t{}", f.cargo, f.fuel, if f.passengers > 0.0 { format!(" · {:.0} passengers", f.passengers) } else { String::new() }),
                 game.map(|g| says(g.mass, " t", 1)).unwrap_or_default(),
             ]);
@@ -213,6 +210,9 @@ pub fn overview(ui: &mut Ui, hull: &Hull, plan: &Plan, f: &Figures, before: Opti
 fn boost_line(f: &Figures, speed: f64, boost: f64) -> String {
     if speed <= 0.0 {
         return "More than these thrusters can move".into();
+    }
+    if !f.boost_available {
+        return "Boost unavailable: requires known hull and powered distributor figures.".into();
     }
     if boost <= 0.0 {
         return format!("Can't boost: the power distributor's engines capacitor holds {:.0} MJ, a boost takes {:.0} MJ", f.engines_capacity, f.boost_energy);
@@ -721,13 +721,28 @@ fn heat_card(ui: &mut Ui, f: &Figures) {
 // ---------------------------------------------------------------------------------------------
 // Travel
 
+fn selected_speed(f: &Figures, speed: f64) -> (String, String) {
+    match f.thruster_limit {
+        Some(limit) if f.selected_mass > limit => (
+            "Too heavy".into(),
+            format!("Selected mass {:.1} t exceeds the thrusters' {:.1} t limit.", f.selected_mass, limit),
+        ),
+        Some(_) if speed > 0.0 => (format!("{speed:.0} m/s"), String::new()),
+        _ => ("Unavailable".into(), "Requires supported, powered thrusters, a valid mass curve and known ship mass.".into()),
+    }
+}
+
 /// Jump range with what's carried, speed and turning by pips, mass.
 pub fn travel(ui: &mut Ui, f: &Figures) {
     widgets::cards(ui, 2, 240.0, |c| {
         c.add(|ui| {
             card_tinted(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, |ui| {
+                if !f.jump_available {
+                    ui.label("Requires a supported, powered frame shift drive and known ship mass.");
+                    return;
+                }
                 ui.label(RichText::new(format!("{:.2} ly", f.range_carrying)).font(display(24.0)));
-                ui.add(Label::new(RichText::new(format!("With {:.0} t of cargo and {:.1} t of fuel", f.setup.cargo.min(f.cargo), f.setup.fuel.unwrap_or(f.fuel).min(f.fuel))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(format!("With {:.0} t of cargo and {:.1} t of fuel", f.selected_cargo, f.selected_fuel)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
                 ui.add_space(6.0);
                 facts(ui, "plan-jump", &[
                     ("The game's maximum", format!("{:.2} ly", f.max_range)),
@@ -774,7 +789,13 @@ pub fn travel(ui: &mut Ui, f: &Figures) {
                     let hi = f.speed_by_pips[p.ceil().clamp(0.0, 4.0) as usize];
                     lo + (hi - lo) * p.fract()
                 };
-                ui.label(RichText::new(if f.speed > 0.0 { format!("{:.0} m/s", at(eng)) } else { "Too heavy".into() }).font(display(24.0)));
+                let speed = at(eng);
+                let (headline, warning) = selected_speed(f, speed);
+                ui.label(RichText::new(headline).font(display(24.0)));
+                if !warning.is_empty() {
+                    footnote(ui, &warning);
+                    return;
+                }
                 ui.add(Label::new(RichText::new(format!("At {} engine pips, with what's carried", pips_text(eng))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
                 ui.add_space(6.0);
                 // Narrow columns: a grid's default least width would push six of them past the card.
@@ -802,7 +823,8 @@ pub fn travel(ui: &mut Ui, f: &Figures) {
                 ui.add_space(6.0);
                 facts(ui, "plan-mass", &[
                     ("The hull alone", format!("{:.1} t", f.hull_mass)),
-                    ("Laden, full tank and hold", format!("{:.1} t", f.unladen_mass + f.fuel + f.cargo)),
+                    ("Selected mass with fuel and cargo", format!("{:.1} t", f.selected_mass)),
+                    ("Laden, full tanks and hold", format!("{:.1} t", f.full_payload_mass)),
                     ("Cargo", format!("{:.0} t", f.cargo)),
                     ("Fuel", format!("{:.0} t", f.fuel)),
                     ("Passengers", format!("{:.0}", f.passengers)),

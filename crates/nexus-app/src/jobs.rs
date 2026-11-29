@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub struct Job<T> {
     rx: Receiver<Result<T, String>>,
     started: Instant,
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 struct Completion<T> {
@@ -38,12 +39,7 @@ impl<T: Send + 'static> Job<T> {
             let _ = tx.send(Err(format!("Could not start the background worker: {e}")));
             ctx.request_repaint();
         }
-        Job { rx, started: Instant::now() }
-    }
-
-    /// The result once finished; afterwards the job is spent (keep the value yourself).
-    pub fn poll(&mut self) -> Option<T> {
-        self.poll_outcome()?.ok()
+        Job { rx, started: Instant::now(), abort: None }
     }
 
     /// A terminal outcome, including a worker that exited without returning a value.
@@ -68,10 +64,10 @@ impl<T: Send + 'static> Job<T> {
     {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let completion = Completion { tx: Some(tx), ctx: ctx.clone() };
-        rt.spawn(async move {
+        let task = rt.spawn(async move {
             completion.send(fut.await);
         });
-        Job { rx, started: Instant::now() }
+        Job { rx, started: Instant::now(), abort: Some(task.abort_handle()) }
     }
 }
 
@@ -118,16 +114,13 @@ impl<T: Send + 'static> Slot<T> {
         self.job = Some(Job::spawn_async(ctx, rt, fut));
     }
 
-    /// Call every frame; returns true when a new result just arrived.
-    pub fn tick(&mut self) -> bool {
-        if let Some(job) = self.job.as_mut()
-            && let Some(v) = job.poll() {
-                self.took = Some(job.elapsed());
-                self.last = Some(v);
-                self.job = None;
-                return true;
-            }
-        false
+}
+
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        if let Some(abort) = &self.abort {
+            abort.abort();
+        }
     }
 }
 
@@ -136,9 +129,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn phase01dd_retiring_an_async_request_cancels_its_future() {
+        struct NotifyOnDrop(Sender<()>);
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let marker = NotifyOnDrop(tx);
+        let job = Job::<()>::spawn_async(&egui::Context::default(), rt.handle(), async move {
+            std::future::pending::<()>().await;
+            drop(marker);
+        });
+        drop(job);
+        rt.block_on(async { tokio::task::yield_now().await });
+        assert_eq!(rx.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn phase01dd_disconnected_request_reaches_failure_then_can_retry() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut slot = Slot::<Result<Vec<u8>, String>> {
+            job: Some(Job { rx, started: Instant::now(), abort: None }),
+            ..Default::default()
+        };
+        assert!(!slot.tick_result());
+        drop(tx);
+        assert!(slot.tick_result());
+        assert!(matches!(slot.last, Some(Err(_))));
+        assert!(!slot.busy());
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        slot.job = Some(Job { rx, started: Instant::now(), abort: None });
+        tx.send(Ok(Ok(vec![]))).unwrap();
+        assert!(slot.tick_result());
+        assert_eq!(slot.last, Some(Ok(vec![])));
+    }
+
+    #[test]
     fn disconnected_worker_is_terminal_and_the_slot_can_retry() {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let mut slot = Slot { job: Some(Job { rx, started: Instant::now() }), ..Default::default() };
+        let mut slot = Slot { job: Some(Job { rx, started: Instant::now(), abort: None }), ..Default::default() };
         assert!(!slot.tick_result());
         assert!(slot.busy());
         drop(tx);
@@ -148,14 +180,14 @@ mod tests {
         assert!(!slot.tick_result());
 
         let (tx, rx) = crossbeam_channel::bounded(1);
-        slot.job = Some(Job { rx, started: Instant::now() });
+        slot.job = Some(Job { rx, started: Instant::now(), abort: None });
         tx.send(Ok(Err("query failed".into()))).unwrap();
         assert!(slot.tick_result());
         assert_eq!(slot.last.as_ref().and_then(|r| r.as_ref().err()).map(String::as_str), Some("query failed"));
         assert!(!slot.busy());
 
         let (tx, rx) = crossbeam_channel::bounded(1);
-        slot.job = Some(Job { rx, started: Instant::now() });
+        slot.job = Some(Job { rx, started: Instant::now(), abort: None });
         tx.send(Ok(Ok(42))).unwrap();
         assert!(slot.tick_result());
         assert_eq!(slot.last, Some(Ok(42)));

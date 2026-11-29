@@ -133,7 +133,7 @@ pub enum CombatAction {
 const REFRESH: Duration = Duration::from_secs(60);
 
 pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
-    st.scan.tick();
+    st.scan.tick_result();
     if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
     }
@@ -167,9 +167,12 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
     if st.asked.as_ref().is_some_and(|(a, _)| *a != asked) {
         st.retire_commander_results();
     }
-    let stale = st.asked.as_ref().is_none_or(|(_, at)| at.elapsed() >= REFRESH);
+    let failed = matches!(&st.scan.last, Some(Err(_)));
+    let retry = failed && widgets::button(ui, "Retry search").clicked();
+    let stale = st.asked.is_none() || retry || (!failed && st.asked.as_ref().is_some_and(|(_, at)| at.elapsed() >= REFRESH));
     if stale && !st.scan.busy() && !asked.system.is_empty() {
         let (db, system, address, pos) = (db.clone(), asked.system.clone(), asked.address, asked.pos);
+        if retry { st.scan.last = None; }
         st.scan.run(ui.ctx(), move || {
             let origin = match pos {
                 Some(p) => Some(p),

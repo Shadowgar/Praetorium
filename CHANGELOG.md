@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- **G2-020:** Bound EDSY, Coriolis and SLEF imports, explain malformed or unsupported builds, and require a unique name when saving an imported build.
+- **G2-032:** Use the selected payload mass for the thruster limit and travel performance, and show unavailable figures when required inputs are missing.
+- **G2-033:** End disconnected desktop requests with a failure outcome, retire outdated search results, and let users cancel and retry ship plots.
+- **G2-036:** Show that next-system clipboard actions are unavailable in isolation and keep the ordinary auto-copy preference.
+- **G2-028:** Explain empty Bonus Hunt results in terms of available search evidence.
+
 - **G2-026:** Search for construction suppliers around the selected depot's verified system. Clear old results when the depot or search inputs change, and show when coordinates or market data are unavailable.
 - **G2-027:** Assign recorded activity to the ship and reporting period at the time of the event. Preserve contributions recorded before the first depot snapshot, distinguish unclassified cargo proceeds, and show recorded cash net alongside the estimate.
 - **G2-028:** Keep route search results tied to their inputs, exclude ring probes and repeated maps from mapping totals, and reconcile Vista Genomics sales using species and variant evidence.

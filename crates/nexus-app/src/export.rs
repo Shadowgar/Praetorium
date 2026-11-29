@@ -47,26 +47,95 @@ pub fn slef(loadout: &str) -> Option<String> {
     serde_json::to_string(&serde_json::json!([{ "header": header, "data": data }])).ok()
 }
 
+/// Maximum accepted size of the pasted or inflated build JSON.
+pub const MAX_BUILD_TEXT: usize = 1024 * 1024;
+const MAX_COMPRESSED: usize = 256 * 1024;
+// Allow for URL-escaped padding and the surrounding URL.
+const MAX_LINK: usize = MAX_COMPRESSED.div_ceil(3) * 4 + 1024;
+const BAD_COMPRESSION: &str = "The build link contains an invalid or incomplete compressed build. Copy the complete link or export it as SLEF.";
+
 /// The build JSON inside an EDSY or Coriolis *import* link (`edsy.org/#/I=…`,
 /// `coriolis.io/import?data=…`, beta sites too), as EDMC, EDDiscovery and Elite Nexus write them.
 /// The sites' own share links (`edsy.org/#/L=…`, `coriolis.io/outfit/…?code=…`) are coded with
 /// their module tables and can't be read here.
-pub fn decode_link(url: &str) -> Option<String> {
-    let url = url.trim();
-    if !(url.contains("edsy.org") || url.contains("coriolis.io")) {
-        return None;
+pub fn decode_link(link: &str) -> Result<Option<String>, &'static str> {
+    if link.len() > MAX_LINK {
+        return Err("The build link is too large. Export one build as SLEF instead.");
     }
-    let data = ["#/I=", "import?data=", "/import/"].iter().find_map(|m| url.split_once(m).map(|(_, d)| d))?;
-    let data: String = data.split(['&', '#', ' ']).next()?.replace("%3D", "=").replace("%3d", "=");
-    let engines = [&base64::engine::general_purpose::URL_SAFE, &base64::engine::general_purpose::URL_SAFE_NO_PAD, &base64::engine::general_purpose::STANDARD];
-    let bytes = engines.iter().find_map(|e| e.decode(&data).or_else(|_| e.decode(data.trim_end_matches('='))).ok())?;
-    let mut text = String::new();
-    // EDMC gzips; Coriolis inflates zlib or gzip alike.
-    if flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text).is_ok() && !text.is_empty() {
-        return Some(text);
+    let Ok(url) = reqwest::Url::parse(link) else { return Ok(None) };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Ok(None);
     }
-    text.clear();
-    (flate2::read::ZlibDecoder::new(&bytes[..]).read_to_string(&mut text).is_ok() && !text.is_empty()).then_some(text)
+    let data = match url.host_str() {
+        Some(host) if host == "edsy.org" || host.ends_with(".edsy.org") => {
+            url.fragment().and_then(|fragment| fragment.strip_prefix("/I="))
+        }
+        Some(host) if host == "coriolis.io" || host.ends_with(".coriolis.io") => {
+            if url.path().trim_end_matches('/') == "/import" {
+                url.query().and_then(|query| query.split('&').find_map(|part| part.strip_prefix("data=")))
+            } else {
+                url.path().strip_prefix("/import/")
+            }
+        }
+        _ => None,
+    };
+    let Some(data) = data else { return Ok(None) };
+    let data = data.split('&').next().unwrap_or_default().replace("%3D", "=").replace("%3d", "=");
+    let encoded = data.trim_end_matches('=');
+    if encoded.len() > MAX_COMPRESSED * 4 / 3 + 1 {
+        return Err("The compressed build is too large. Export one build as SLEF instead.");
+    }
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let bytes = [&URL_SAFE, &URL_SAFE_NO_PAD, &STANDARD, &STANDARD_NO_PAD].into_iter().find_map(|engine| engine.decode(&data).ok())
+        .ok_or("The build link has invalid encoding. Copy the complete link or export it as SLEF.")?;
+    if bytes.len() > MAX_COMPRESSED {
+        return Err("The compressed build is too large. Export one build as SLEF instead.");
+    }
+    let decoded = decompress_build(&bytes)?;
+    String::from_utf8(decoded).map(Some).map_err(|_| "The build link does not contain UTF-8 text. Export it as SLEF instead.")
+}
+
+fn decompress_build(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    const TOO_LARGE: &str = "The decoded build exceeds 1 MiB. Export one build as SLEF instead.";
+    let mut decoded = Vec::new();
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let decoder = flate2::bufread::GzDecoder::new(bytes);
+        let mut bounded = decoder.take((MAX_BUILD_TEXT + 1) as u64);
+        bounded.read_to_end(&mut decoded).map_err(|_| BAD_COMPRESSION)?;
+        if decoded.len() > MAX_BUILD_TEXT {
+            return Err(TOO_LARGE);
+        }
+        if !bounded.into_inner().into_inner().is_empty() {
+            return Err(BAD_COMPRESSION);
+        }
+    } else {
+        // Check StreamEnd explicitly. A truncated zlib stream can otherwise look like EOF.
+        let mut decoder = flate2::Decompress::new(true);
+        let mut chunk = [0; 8192];
+        loop {
+            let (input, output) = (decoder.total_in() as usize, decoder.total_out() as usize);
+            let room = chunk.len().min(MAX_BUILD_TEXT + 1 - output);
+            let status = decoder.decompress(&bytes[input..], &mut chunk[..room], flate2::FlushDecompress::None).map_err(|_| BAD_COMPRESSION)?;
+            let (used, written) = (decoder.total_in() as usize, decoder.total_out() as usize - output);
+            if output + written > MAX_BUILD_TEXT {
+                return Err(TOO_LARGE);
+            }
+            decoded.extend_from_slice(&chunk[..written]);
+            if status == flate2::Status::StreamEnd {
+                if used != bytes.len() {
+                    return Err(BAD_COMPRESSION);
+                }
+                break;
+            }
+            if used == input && written == 0 {
+                return Err(BAD_COMPRESSION);
+            }
+        }
+    }
+    if decoded.is_empty() {
+        return Err(BAD_COMPRESSION);
+    }
+    Ok(decoded)
 }
 
 #[cfg(test)]
@@ -91,7 +160,7 @@ pub(crate) mod tests {
 
     /// The JSON an import link carries.
     pub(crate) fn link_json(url: &str) -> Value {
-        serde_json::from_str(&decode_link(url).expect("decodes")).expect("JSON")
+        serde_json::from_str(&decode_link(url).expect("valid link").expect("decodes")).expect("JSON")
     }
 
     /// Both sites import the build behind both links.
@@ -127,7 +196,7 @@ pub(crate) mod tests {
         let v: Value = serde_json::from_str(&text).expect("json");
         assert!(edsy_imports(&v) && coriolis_imports(&v), "{text}");
         assert_eq!(v[0]["header"]["appName"], "Praetorium");
-        assert_eq!(v[0]["header"]["appURL"], "https://github.com/Shadowgar/EliteNexus-Gen2");
+        assert_eq!(v[0]["header"]["appURL"], crate::identity::REPOSITORY);
         let back = crate::shopping::parse_build(&text).expect("read back");
         assert_eq!((back.ship.as_str(), back.modules.len()), ("python", 1));
         both_sites_import(&text);
@@ -153,18 +222,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn phase01dd_compressed_build_limits_and_errors() {
+        use flate2::{Compression, write::{GzEncoder, ZlibEncoder}};
+        let link = |bytes: &[u8]| format!("https://coriolis.io/import?data={}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes));
+        for (size, over) in [(MAX_BUILD_TEXT, false), (MAX_BUILD_TEXT + 1, true)] {
+            let text = vec![b' '; size];
+            let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+            gz.write_all(&text).unwrap();
+            let mut zlib = ZlibEncoder::new(Vec::new(), Compression::fast());
+            zlib.write_all(&text).unwrap();
+            for bytes in [gz.finish().unwrap(), zlib.finish().unwrap()] {
+                let decoded = decode_link(&link(&bytes));
+                if over {
+                    assert!(decoded.unwrap_err().contains("1 MiB"));
+                } else {
+                    assert_eq!(decoded.unwrap().unwrap().len(), size);
+                    assert_eq!(decode_link(&link(&bytes[..bytes.len() - 2])), Err(BAD_COMPRESSION));
+                    let mut extra = bytes;
+                    extra.extend_from_slice(b"junk");
+                    assert_eq!(decode_link(&link(&extra)), Err(BAD_COMPRESSION));
+                }
+            }
+        }
+        assert!(decode_link(&link(&vec![0; MAX_COMPRESSED])).unwrap_err().contains("invalid"));
+        assert!(decode_link(&link(&vec![0; MAX_COMPRESSED + 1])).unwrap_err().contains("too large"));
+        assert!(decode_link("https://edsy.org/#/I=***").unwrap_err().contains("encoding"));
+        assert_eq!(decode_link("https://example.test/edsy.org/#/I=***"), Ok(None));
+        assert!(decode_link(&"x".repeat(MAX_LINK + 1)).unwrap_err().contains("too large"));
+    }
+
+    #[test]
     fn import_links_decode() {
         let line = r#"{"event":"Loadout","Ship":"anaconda","Modules":[{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size6_class5"}]}"#;
         for url in [edsy_url(line).unwrap(), coriolis_url(line).unwrap(), coriolis_url(line).unwrap().replace("coriolis.io", "beta.coriolis.io")] {
-            let json = decode_link(&url).expect("decodes");
+            let json = decode_link(&url).expect("valid link").expect("decodes");
             assert!(json.contains("int_hyperdrive_size6_class5"), "{url}");
         }
         // The example link in docs/research/websites.md §2.1 (EDMC's encoding).
         let edmc = "https://edsy.org/#/I=H4sIABarzGoC_yXLwQqCQBSF4Xc56wnGWbSYtQRCUWCrIkSaG15QR2auhonv3lhwVufnW3Dybmwpwt4XFEIdLLiXqpkHCi7wRFXkD5nq2dYxGiice1gJIylcAvvAMsNqhbL1kuwh1B2VDb8k3zDWR0oNDylFdvTm3lHA_yty2EyBJuo3evS186OkKNxRlLrblNFmv8v0LjNXre1vN6xfxamCobgAAAA%3D";
-        assert!(decode_link(edmc).is_some_and(|j| j.contains("Loadout")));
+        assert!(decode_link(edmc).unwrap().is_some_and(|j| j.contains("Loadout")));
         // Share links need the sites' own tables; other text isn't a link.
-        assert_eq!(decode_link("https://coriolis.io/outfit/anaconda?code=A0p0tdFfldddsdf5"), None);
-        assert_eq!(decode_link("https://edsy.org/#/L=Aw18ZlAB"), None);
-        assert_eq!(decode_link("{\"event\":\"Loadout\"}"), None);
+        assert_eq!(decode_link("https://coriolis.io/outfit/anaconda?code=A0p0tdFfldddsdf5"), Ok(None));
+        assert_eq!(decode_link("https://edsy.org/#/L=Aw18ZlAB"), Ok(None));
+        assert_eq!(decode_link("{\"event\":\"Loadout\"}"), Ok(None));
     }
 }

@@ -28,7 +28,8 @@ pub struct LogbookUi {
     pub detail: Option<(usize, String)>,
     pub search: String,
     /// Entry indices matching the full-text search.
-    pub search_hits: Slot<Vec<usize>>,
+    search_hits: Slot<Result<Vec<usize>, String>>,
+    searched: String,
     source_generation: Option<u64>,
 }
 
@@ -130,9 +131,10 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         st.detail = None;
         st.event = None;
         st.search.clear();
+        st.searched.clear();
         st.search_hits = Slot::default();
     }
-    st.search_hits.tick();
+    st.search_hits.tick_result();
     let idx = index.read();
     ui.horizontal(|ui| {
         let current = st.event.map(|id| idx.name(id).to_string()).unwrap_or_else(|| "All events".into());
@@ -149,24 +151,31 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             }
         });
         let resp = crate::widgets::search_field(ui, &mut st.search, "Search every event: a system, station, CMDR…", 380.0);
-        let go = crate::widgets::primary_button(ui, "Search").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if go {
+        let needle = st.search.trim().to_ascii_lowercase();
+        if needle != st.searched {
             st.selected = None;
-            if st.search.trim().is_empty() {
-                st.search_hits = Slot::default();
-            } else {
-                let needle = st.search.trim().to_ascii_lowercase();
-                let index = index.clone();
-                st.search_hits.run(ui.ctx(), move || full_text_search(&index, &needle));
-            }
+            st.search_hits = Slot::default();
+            st.searched.clear();
+        }
+        let go = crate::widgets::primary_button(ui, "Search").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if go && !needle.is_empty() && !st.search_hits.busy() {
+            st.selected = None;
+            st.searched.clone_from(&needle);
+            st.search_hits.last = None;
+            let index = index.clone();
+            st.search_hits.run(ui.ctx(), move || Ok(full_text_search(&index, &needle)));
         }
         if st.search_hits.busy() {
             ui.spinner();
         }
     });
+    if let Some(Err(e)) = &st.search_hits.last {
+        ui.label(format!("{e} Select Search to retry."));
+    }
     // Rows: newest first, optionally filtered by event type and/or search hits.
     let mut rows: Vec<usize> = match &st.search_hits.last {
-        Some(hits) if !st.search.trim().is_empty() => hits.iter().rev().copied().collect(),
+        Some(Ok(hits)) => hits.iter().rev().copied().collect(),
+        _ if !st.search.trim().is_empty() => Vec::new(),
         _ => (0..idx.len()).rev().collect(),
     };
     rows.retain(|&i| idx.entries.get(i).is_some_and(|e| st.event.is_none_or(|id| e.name == id)));

@@ -437,6 +437,7 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         }
         if widgets::button(ui, "Reload journals").on_hover_text("Reads every journal again, from the folder set here").clicked() {
             cx.restart_core = true;
+            st.journal_check = None;
             st.journal_msg = None;
         }
     });
@@ -454,8 +455,15 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             Some(dir) => st.journal_check = Some(Job::spawn(ui.ctx(), move || (dir.clone(), nexus_journal::paths::check_journal_folder(&dir)))),
         }
     }
-    if let Some((dir, check)) = st.journal_check.as_mut().and_then(Job::poll) {
+    if let Some(outcome) = st.journal_check.as_mut().and_then(Job::poll_outcome) {
         st.journal_check = None;
+        let (dir, check) = match outcome {
+            Ok(result) => result,
+            Err(e) => {
+                st.journal_msg = Some((pal::BAD, format!("Could not check the journal folder: {e} Select the folder again to retry.")));
+                return;
+            }
+        };
         // Only if the folder is still the one entered.
         if cx.settings.journal_dir.as_ref() == Some(&dir) {
             let reading = cx.status.journal_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "no folder".into());

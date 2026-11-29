@@ -350,7 +350,7 @@ fn arrival_option(ui: &mut Ui, st: &mut WhereUi) {
 }
 
 fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, own: &[sf::GroundYield], action: &mut Option<Action>) {
-    if st.near.tick() {
+    if st.near.tick_result() {
         st.shown = ROWS;
     }
     let origin = gs.location.star_pos;
@@ -363,32 +363,34 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
         locations_control(ui, st);
     });
     material_grounds(ui, st);
+    if widgets::disclosure(ui, &mut st.show_options, "Options") {
+        controls_row(ui, |ui| arrival_option(ui, st));
+    }
     controls_row(ui, |ui| {
         label(ui, "Within");
         widgets::segmented(ui, &mut st.radius, &[(25, "25 ly"), (50, "50 ly"), (100, "100 ly"), (250, "250 ly"), (500, "500 ly"), (1000, "1,000 ly")]);
+        let query = origin.map(|origin| Query {
+            around: Around::Here(origin),
+            radius_ly: f64::from(st.radius),
+            class: st.class,
+            volcanism: st.volcanism,
+            min_locations: st.min_locations,
+            max_ls: st.max_ls,
+            material: st.material,
+        });
+        if st.near_query.is_some() && st.near_query != query {
+            st.near = Slot::default();
+            st.near_query = None;
+        }
         let busy = st.near.busy();
-        let clicked = search_button(ui, busy, origin.is_some());
-        if !busy
-            && (clicked || std::mem::take(&mut st.autorun))
-            && let Some(origin) = origin
-        {
-            let q = Query {
-                around: Around::Here(origin),
-                radius_ly: f64::from(st.radius),
-                class: st.class,
-                volcanism: st.volcanism,
-                min_locations: st.min_locations,
-                max_ls: st.max_ls,
-                material: st.material,
-            };
+        let clicked = search_button(ui, busy, query.is_some());
+        if !busy && (clicked || std::mem::take(&mut st.autorun)) && let Some(q) = query {
+            st.near.last = None;
             st.near_query = Some(q.clone());
             let sp = spansh.clone();
             st.near.run_async(ui.ctx(), rt, async move { sf::near(&sp, &q).await });
         }
     });
-    if widgets::disclosure(ui, &mut st.show_options, "Options") {
-        controls_row(ui, |ui| arrival_option(ui, st));
-    }
     if origin.is_none() {
         footnote(ui, "Your position isn't known yet: jump or relog and Praetorium reads it from the journal.");
     }
@@ -598,10 +600,8 @@ fn along_route(
     own: &[sf::GroundYield],
     action: &mut Option<Action>,
 ) {
-    st.route.tick();
+    st.route.tick_result();
     let from = gs.location.system.trim().to_string();
-    let typed = st.to.trim().to_string();
-    let to = if typed.is_empty() { route_end.map(str::to_string) } else { Some(typed) };
     controls_row(ui, |ui| {
         let hint = route_end.map_or_else(|| "Destination system".to_string(), |e| format!("{e} (your route's end)"));
         label(ui, "To");
@@ -614,33 +614,8 @@ fn along_route(
     });
     controls_row(ui, |ui| locations_control(ui, st));
     material_grounds(ui, st);
-    controls_row(ui, |ui| {
-        label(ui, "Off the line");
-        widgets::segmented(ui, &mut st.corridor, &[(10, "10 ly"), (25, "25 ly"), (50, "50 ly"), (100, "100 ly")]);
-        label(ui, "Stops");
-        widgets::segmented(ui, &mut st.stops, &[(5, "5"), (10, "10"), (25, "25"), (50, "50")]);
-        let busy = st.route.busy();
-        let ready = !from.is_empty() && to.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case(&from));
-        let clicked = search_button(ui, busy, ready);
-        if !busy
-            && (clicked || std::mem::take(&mut st.autorun))
-            && ready
-            && let Some(to) = to.clone()
-        {
-            let q = Query {
-                around: Around::Route { from: from.clone(), to },
-                radius_ly: f64::from(st.corridor),
-                class: st.class,
-                volcanism: st.volcanism,
-                min_locations: st.min_locations,
-                max_ls: st.max_ls,
-                material: st.material,
-            };
-            st.route_query = Some((q.clone(), st.stops));
-            let (sp, stops) = (spansh.clone(), st.stops as usize);
-            st.route.run_async(ui.ctx(), rt, async move { sf::along(&sp, &q, stops).await });
-        }
-    });
+    let typed = st.to.trim().to_string();
+    let to = if typed.is_empty() { route_end.map(str::to_string) } else { Some(typed) };
     if widgets::disclosure(ui, &mut st.show_options, "Options") {
         controls_row(ui, |ui| {
             arrival_option(ui, st);
@@ -650,6 +625,33 @@ fn along_route(
             ui.add(egui::DragValue::new(&mut st.stops).range(limits::SYSTEMS)).on_hover_text("Up to 2,000, as Spansh's own planners.");
         });
     }
+    controls_row(ui, |ui| {
+        label(ui, "Off the line");
+        widgets::segmented(ui, &mut st.corridor, &[(10, "10 ly"), (25, "25 ly"), (50, "50 ly"), (100, "100 ly")]);
+        label(ui, "Stops");
+        widgets::segmented(ui, &mut st.stops, &[(5, "5"), (10, "10"), (25, "25"), (50, "50")]);
+        let query = to.as_ref().filter(|t| !from.is_empty() && !t.eq_ignore_ascii_case(&from)).map(|to| (Query {
+            around: Around::Route { from: from.clone(), to: to.clone() },
+            radius_ly: f64::from(st.corridor),
+            class: st.class,
+            volcanism: st.volcanism,
+            min_locations: st.min_locations,
+            max_ls: st.max_ls,
+            material: st.material,
+        }, st.stops));
+        if st.route_query.is_some() && st.route_query != query {
+            st.route = Slot::default();
+            st.route_query = None;
+        }
+        let busy = st.route.busy();
+        let clicked = search_button(ui, busy, query.is_some());
+        if !busy && (clicked || std::mem::take(&mut st.autorun)) && let Some((q, stops)) = query {
+            st.route.last = None;
+            st.route_query = Some((q.clone(), stops));
+            let (sp, stops) = (spansh.clone(), stops as usize);
+            st.route.run_async(ui.ctx(), rt, async move { sf::along(&sp, &q, stops).await });
+        }
+    });
     if to.is_none() {
         footnote(ui, "Type a destination, or plot a route in the game's galaxy map or on the Navigation page: its end is used.");
     }
