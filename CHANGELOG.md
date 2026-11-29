@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.3] - 2026-11-29
+
+Owner-approved foundation development checkpoint, not a public release. Includes integrated REC-01C–E and 01D-C/D corrections through PR #23. Owner accepted all eight 01D-D checks on the preceding 0.1.0-alpha.2 executable. Compilation of the new version and outstanding 01D-W verification remain pending. External service approvals and deferred gameplay verification remain tracked.
+
 - **G2-020:** Bound EDSY, Coriolis and SLEF imports, explain malformed or unsupported builds, and require a unique name when saving an imported build.
 - **G2-032:** Use the selected payload mass for the thruster limit and travel performance, and show unavailable figures when required inputs are missing.
 - **G2-033:** End disconnected desktop requests with a failure outcome, retire outdated search results, and let users cancel and retry ship plots.

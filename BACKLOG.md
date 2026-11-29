@@ -59,7 +59,9 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 - [x] **G2-035 — Sidebar identity.** Praetorium branding visible in the owner Windows dashboard screenshot; attribution retained.
 - [x] **G2-036 — Isolated clipboard UI.** Navigation identifies clipboard protection during isolation. Route advancement stays available. Ordinary auto-copy retains its saved setting, and explicit copy remains available with auto-copy off.
 
-- [ ] **01D-D owner acceptance.** Check valid and rejected imports, selected payload, plot cancellation and retry, and ordinary and isolated clipboard controls on the Windows checkpoint. Defer jump-driven copy and broader live worker outcomes to applicable gameplay.
+- [x] **01D-D owner acceptance.** Integrated PR #23 at `aa70c66`, merge `0759f7b`. Owner reported 8/8 passed Nov 29, 2026: valid SLEF import, malformed build rejection, saved builds preserved, fuel/cargo mass and jump-range consistency, Navigation error and retry, cancellation and stale-result retirement, isolated clipboard behavior, and Bonus Hunt empty-results wording. Reported locked Windows Release `0.1.0-alpha.2` succeeded; 36 desktop and 17 fitting tests passed, two live Spansh tests ignored. Hosted CI and Codex review passed. See [implementation notes](docs/GEN2_IMPROVEMENTS.md#phase-01d-d--ship-fitting-imports-and-application-reliability).
+
+- [ ] **01D-D — Deferred verification.** Live jump-driven auto-copy, broader worker outcomes, native folder-picker/cockpit/updater operations and remaining applicable live provider responses. Reuse focused acceptance; no blanket retest. Existing 01D-W and REC-01 follow-through remain open.
 
 ## 01D-W — Comprehensive gameplay regression testing
 
