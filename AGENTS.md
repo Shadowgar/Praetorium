@@ -23,7 +23,7 @@ Development toolchain: exact Rust **1.100.0**. Retained compatibility target: **
 | Small bug fix | One relevant regression test or module filter in the affected crate. |
 | Feature or interface change | Affected tests; use `cargo check --locked -p nexus-app` if application integration needs checking. |
 | Security, data integrity, migration, protected writes or cross-crate contract | Relevant boundary and failure-path regressions; expand scope when justified by risk. |
-| Local gameplay acceptance | Build once and run the affected workflow in an isolated profile. |
+| Local gameplay acceptance | Use the current verified Release checkpoint; test only changed behavior and directly affected workflows. Use disposable isolated profiles for fixtures and protected-operation tests; ordinary gameplay for authorized live behavior. |
 | Broader milestone / release candidate | Owner-authorized manual verification workflow at the appropriate scope. |
 
 Use `tools/dev/Dev.ps1` for ordinary local Check, Test, Build, Run or Usage operations; see the resource budget for examples. Run only the relevant command. Direct Cargo examples (select one):
@@ -39,6 +39,20 @@ cargo +1.100.0 build --locked -p nexus-app
 Do not add tests to hit a quota or remove existing coverage to lower a count. Add meaningful regressions for changed behavior; retain safety tests. Do not automatically run workspace-wide tests, Clippy, a release build, or multiple toolchains after every change. Use focused linting when relevant. Do not treat a compile check as runtime acceptance.
 
 Hosted routine CI is one Windows compile-only job on a ready code PR, with superseded runs cancelled. Draft PRs do not start the build job; pushes to `main` do not trigger Rust CI. Website checks are separate. Use the manual verification workflow only with owner authorization: one Windows workspace job, three-platform pinned-toolchain verification, or the full nine-job compatibility matrix. No automatic live-service tests, publishing or signing.
+
+## Playable local Release checkpoints
+
+- Keep the owner supplied with a usable Windows Release executable between coding sessions. A local Release-profile build is not a public release, version bump, tag, signing or publishing approval.
+- Build once at the end of each coherent user-facing implementation assignment that requires local acceptance, when executable changes are stable and focused checks pass. Batch small internal corrections into a checkpoint after two or three completed slices, or at the end of a coding session with stable executable changes, whichever comes first. Also build when the owner explicitly requests a playable checkpoint. Do not rebuild identical code, build after documentation-only work, or replace the playable executable with known-broken or unfinished code.
+- On the owner's Windows machine, use Rust 1.100.0, locked dependencies and the existing `C:\PraetoriumBuild` Cargo target. Prefer `tools/dev/Dev.ps1 Build -Release` with `CARGO_TARGET_DIR` set to that target. Preserve the last known-good executable before replacement; if the game companion is running, do not terminate it or overwrite a locked executable. Report a blocked or failed build and retain the playable fallback. Never claim a new build is ready until Cargo succeeds and the executable identity is verified.
+- The normal playable artifact is `C:\PraetoriumBuild\release\Praetorium.exe`. Preserve `%LOCALAPPDATA%\Praetorium`, existing credentials and service consent; do not migrate, reset or copy real profiles as part of routine builds. Ordinary gameplay launches must not use isolation flags or unintended profile overrides. Keep automated tests isolated. If the session cannot build on the owner's Windows machine, provide the exact local command and report that the checkpoint is not yet built.
+- Handoff: record exact source commit, executable path, version, build result and a simple ordinary launch command. Identify whether it is an integrated build or an unmerged acceptance candidate; distinguish unverified workflows from known failures. Do not use the AI to poll a build.
+
+## Focused owner acceptance
+
+- For ordinary assignments, give exact steps, expected results and failure criteria for only the changed or newly added behavior and its directly affected workflows. Aim for 5–15 minutes of manual testing; gameplay-dependent checks may span sessions. Reuse previously accepted evidence unless affected by the change. Automated checks are preferred where meaningful.
+- Keep broader REC-01 and 01D-W verification visible in the backlog, scheduling it with relevant future work or a separately approved milestone/release candidate. Do not require the entire application regression checklist after each build or as a blanket prerequisite for all development. Critical data integrity, security or blocking gameplay failures must still be addressed before relying on affected behavior.
+- Do not interpret an integrated build or a successful compile as full runtime acceptance. Public release acceptance is a separate owner-approved milestone; incomplete optional features must be disclosed, disabled where necessary, and not represented as accepted.
 
 ## Non-negotiable safety and quality
 

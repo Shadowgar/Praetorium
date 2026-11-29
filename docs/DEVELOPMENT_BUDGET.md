@@ -25,6 +25,12 @@ Run from the active repository; the toolchain must already be installed. Keep th
 
 Choose only the command needed. Run never builds automatically and always uses an isolated muted launch. Test requires an explicit filter or the explicit all-package option. Usage reads local JSONL counters using Python 3.10+, defaults to the latest modified session, or accepts explicit paths via `-SessionLog`. It does not export messages or infer billed quota. For comparison use the exact fresh session(s), and track quota snapshots separately when an account/window changes. Do not commit logs or private data.
 
+## Playable checkpoints and focused acceptance
+
+Budget for one local Release build at the end of a coherent gameplay-facing assignment, or batch two or three small internal changes into one stable checkpoint (no later than the end of a coding session with stable executable changes). Reserve the existing Windows target, avoid repeated builds of identical code, and keep the previous usable executable and permanent gameplay profile intact. Documentation-only changes do not require compilation. The owner can request a playable checkpoint at any time.
+
+Use ordinary shell operations for compilation; do not spend model turns polling. Report build success and the exact artifact path/revision, or report the blocker and identify the previous usable build. An ordinary gameplay checkpoint is not a public release. Local owner tests should normally take 5–15 minutes, cover the changed behavior only and include instructions and expected outcomes. Broader release verification is separately authorized and may span multiple gameplay sessions.
+
 ## First measurement
 
 Record actual model/effort, starting and ending allowance, elapsed duration, counter advances, total processed and cached/uncached input for DEV-01. Compare like-for-like work, not merely aggregate token counters. If the client does not apply the project settings, inspect the effective configuration without running another broad task. Preserve current data and release gates. No savings claim until measured.
