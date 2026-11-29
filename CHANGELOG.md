@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Restore on-foot gear, credit history, faction observations and commander progress in Ask and MCP. Show which evidence is unknown or incomplete. Faction observations from another commander expose public fields only.
+- Restore Ask’s Spansh route calculations and offer route changes for local acceptance or rejection. Proposals expire and are retired when the commander, journal source, conversation or navigation context changes. Preserve Local’s offline tool restrictions.
+- Reject malformed model replies and tool arguments with a readable error.
 - Accounts & sync shows approval and effective status per service. Saved sharing preferences and locally readable keys carry forward. Eligible services require fresh per-run consent before using live journal data, and Inara profile snapshots require their own consent.
 - EDAstro submissions require a current accepting-events list. Replies reporting zero accepted events no longer indicate an active upload connection. EDGalaxyData archive evidence must match the requested body and a production schema. Network archive lookups and all outbound sharing are held for authorization.
 

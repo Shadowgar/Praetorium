@@ -66,6 +66,7 @@ pub struct GameState {
     pub bgs: Bgs,
     pub session: Session,
     pub nav_route: Vec<RouteHop>,
+    pub nav_route_revision: u64,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
     pub shipyard: Option<Arc<ShipyardFile>>,
@@ -81,6 +82,8 @@ pub struct GameState {
     pub game_gone: Option<GameGone>,
     /// The main menu's music is playing (the `Music` event), until the next `LoadGame`.
     pub at_main_menu: bool,
+    pub journal_login_in_session: bool,
+    pub journal_arrival_in_session: bool,
     pub legal_state: Option<String>,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
@@ -204,6 +207,7 @@ impl GameState {
             }
             Event::LoadGame(l) => {
                 self.cmdr.on_load_game(l, ts);
+                self.journal_login_in_session = true;
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
                 self.fleet.on_load_game(l);
                 self.session = Session::start(ts, self.cmdr.credits);
@@ -242,7 +246,7 @@ impl GameState {
                     self.history.logout();
                 }
             }
-            Event::Rank(r) => self.cmdr.ranks.apply(r),
+            Event::Rank(r) => self.cmdr.on_rank(r),
             Event::Progress(p) => self.cmdr.on_progress(p),
             Event::Promotion(p) => {
                 self.cmdr.on_promotion(p);
@@ -261,6 +265,7 @@ impl GameState {
             Event::Reputation(r) => self.cmdr.on_reputation(r),
             Event::EngineerProgress(e) => self.cmdr.on_engineer_progress(e),
             Event::Powerplay(p) => {
+                self.cmdr.powerplay_observed = true;
                 let session = self.cmdr.powerplay.as_ref().map(|x| x.session_merits).unwrap_or(0);
                 self.cmdr.powerplay = Some(PowerplayStatus {
                     power: p.power.clone(),
@@ -271,11 +276,16 @@ impl GameState {
                 });
             }
             Event::PowerplayJoin(p) => {
+                self.cmdr.powerplay_observed = true;
                 self.cmdr.powerplay =
                     Some(PowerplayStatus { power: p.power.clone().unwrap_or_default(), ..Default::default() });
             }
-            Event::PowerplayLeave(_) => self.cmdr.powerplay = None,
+            Event::PowerplayLeave(_) => {
+                self.cmdr.powerplay_observed = true;
+                self.cmdr.powerplay = None;
+            }
             Event::PowerplayDefect(p) => {
+                self.cmdr.powerplay_observed = true;
                 self.cmdr.powerplay =
                     Some(PowerplayStatus { power: p.to_power.clone().unwrap_or_default(), ..Default::default() });
             }
@@ -285,6 +295,7 @@ impl GameState {
                 }
             }
             Event::PowerplayMerits(m) => {
+                self.cmdr.powerplay_observed = true;
                 let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: None };
                 self.bgs.on_merits(m, ts, &here);
                 let pp = self.cmdr.powerplay.get_or_insert_with(Default::default);
@@ -293,6 +304,7 @@ impl GameState {
                 pp.session_merits += m.merits_gained;
             }
             Event::SquadronStartup(s) => {
+                self.cmdr.squadron_observed = true;
                 self.cmdr.squadron = Some(Squadron {
                     name: s.squadron_name.clone(),
                     id: s.squadron_id,
@@ -301,10 +313,12 @@ impl GameState {
                 });
             }
             Event::JoinedSquadron(s) | Event::SquadronCreated(s) => {
+                self.cmdr.squadron_observed = true;
                 self.cmdr.squadron = Some(Squadron { name: s.squadron_name.clone(), id: s.squadron_id, ..Default::default() });
                 self.cmdr.squadron_applications.clear();
             }
             Event::LeftSquadron(_) | Event::KickedFromSquadron(_) | Event::DisbandedSquadron(_) => {
+                self.cmdr.squadron_observed = true;
                 self.cmdr.squadron = None;
                 // Its carrier isn't the commander's any more.
                 self.squadron_carrier = Carrier::default();
@@ -322,6 +336,7 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
+                self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
                 self.ship_follows(a, false);
                 self.history.visit(a.system_address, &a.star_system, a.star_pos, ts);
@@ -331,6 +346,7 @@ impl GameState {
                 self.feed(ts, "Location", format!("In {} — {}", a.star_system, self.location.situation()));
             }
             Event::FSDJump(a) => {
+                self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Jump);
                 self.ship_follows(a, false);
                 let dist = a.jump_dist.unwrap_or(0.0);
@@ -374,6 +390,7 @@ impl GameState {
                 self.carrier.on_carrier_jump(a, ts);
                 self.squadron_carrier.on_carrier_jump(a, ts);
                 if ts > self.last_carrier_ride && ts >= self.location.last_arrival && a.docked != Some(false) && !a.star_system.is_empty() {
+                    self.journal_arrival_in_session = true;
                     self.last_carrier_ride = ts;
                     self.location.on_arrival(a, ts, ArrivalKind::CarrierJump);
                     self.ship_follows(a, true);
@@ -550,7 +567,10 @@ impl GameState {
             }
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
-            Event::NavRouteClear(_) => self.nav_route.clear(),
+            Event::NavRouteClear(_) => {
+                self.nav_route.clear();
+                self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
+            }
             Event::FuelScoop(f) => self.fleet.fuel_main = f.total,
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
@@ -914,8 +934,15 @@ impl GameState {
             Event::SellMicroResources(m) => {
                 self.money(ts, LedgerCategory::Materials, m.price.unwrap_or(0), "Micro-resources sold")
             }
-            Event::SuitLoadout(s) | Event::SwitchSuitLoadout(s) => self.inventory.on_suit_loadout(s, true),
-            Event::CreateSuitLoadout(s) => self.inventory.on_suit_loadout(s, false),
+            Event::SuitLoadout(s) | Event::SwitchSuitLoadout(s) => {
+                self.inventory.on_suit_loadout(s, true);
+                self.inventory.selected_suit_at = ts;
+                self.inventory.suit_loadouts_at = ts;
+            }
+            Event::CreateSuitLoadout(s) => {
+                self.inventory.on_suit_loadout(s, false);
+                self.inventory.suit_loadouts_at = ts;
+            }
             Event::DeleteSuitLoadout(d) => self.inventory.on_delete_suit_loadout(d),
             Event::RenameSuitLoadout(r) => self.inventory.on_rename_suit_loadout(r),
             Event::LoadoutEquipModule(m) => self.inventory.on_loadout_module(m, true),
@@ -1355,6 +1382,7 @@ impl GameState {
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
             Companion::NavRoute(r, _) => {
+                self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
                 if r.route.is_empty() || r.event == "NavRouteClear" {
                     self.nav_route.clear();
                 } else {
@@ -1630,8 +1658,34 @@ impl Model {
             && self.active.as_deref() == Some(&provisional)
             && self.commanders.get(&provisional).is_some_and(|gs| gs.cmdr.name.eq_ignore_ascii_case(name))
             && !self.commanders.contains_key(fid)
-            && let Some(gs) = self.commanders.remove(&provisional)
+            && let Some(mut gs) = self.commanders.remove(&provisional)
         {
+            // A matching name can carry forward gameplay context but cannot attest private history.
+            gs.cmdr.credits = 0;
+            gs.cmdr.last_login = Timestamp::default();
+            gs.cmdr.game_mode.clear();
+            gs.cmdr.ranks = Default::default();
+            gs.cmdr.progress = Default::default();
+            gs.cmdr.promoted.clear();
+            gs.cmdr.reputation = Default::default();
+            gs.cmdr.rank_fields = 0;
+            gs.cmdr.progress_fields = 0;
+            gs.cmdr.reputation_fields = 0;
+            gs.cmdr.engineers.clear();
+            gs.cmdr.powerplay = None;
+            gs.cmdr.powerplay_observed = false;
+            gs.cmdr.squadron = None;
+            gs.cmdr.squadron_observed = false;
+            gs.history.ledger.clear();
+            gs.history.credit_samples.clear();
+            gs.fleet = Default::default();
+            gs.inventory.cargo = Default::default();
+            gs.inventory.ship_locker = Default::default();
+            gs.inventory.backpack = Default::default();
+            gs.inventory.suit_loadouts.clear();
+            gs.inventory.current_suit_loadout = None;
+            gs.inventory.suit_loadouts_at = Timestamp::default();
+            gs.inventory.selected_suit_at = Timestamp::default();
             self.commanders.insert(key.clone(), gs);
         }
         self.tentative_owner = fid.is_empty().then(|| key.clone());
@@ -1654,6 +1708,7 @@ impl Model {
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         self.events_applied += 1;
         self.last_event = ctx.ts;
+        let generation = self.active_generation;
         match event {
             Event::Fileheader(h) => {
                 self.pending_header = Some((**h).clone());
@@ -1669,7 +1724,14 @@ impl Model {
             }
             _ => {}
         }
+        let new_scope = self.active_generation != generation;
         if let Some(gs) = self.active_mut() {
+            if new_scope {
+                gs.journal_login_in_session = false;
+                gs.journal_arrival_in_session = false;
+                gs.inventory.selected_suit_at = Timestamp::default();
+                gs.inventory.backpack.observed = [None; 4];
+            }
             gs.apply(ctx, event, alerts);
         }
     }

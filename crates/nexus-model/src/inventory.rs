@@ -190,6 +190,8 @@ pub struct Locker {
     pub consumables: BTreeMap<String, LockerItem>,
     pub data: BTreeMap<String, LockerItem>,
     pub updated: Timestamp,
+    /// The buckets for which a snapshot has established a baseline.
+    pub observed: [Option<Timestamp>; 4],
 }
 
 impl Locker {
@@ -210,6 +212,9 @@ impl Locker {
         fill(&mut self.components, &inv.components);
         fill(&mut self.consumables, &inv.consumables);
         fill(&mut self.data, &inv.data);
+        for (at, present) in self.observed.iter_mut().zip([inv.items.is_some(), inv.components.is_some(), inv.consumables.is_some(), inv.data.is_some()]) {
+            if present { *at = Some(ts); }
+        }
         self.updated = ts;
     }
 
@@ -270,6 +275,8 @@ pub struct Inventory {
     pub backpack: Locker,
     pub suit_loadouts: BTreeMap<u64, SuitLoadoutInfo>,
     pub current_suit_loadout: Option<u64>,
+    pub suit_loadouts_at: Timestamp,
+    pub selected_suit_at: Timestamp,
 }
 
 /// A suit's or weapon's name: the journal's localised one, unless the game wrote its placeholder there

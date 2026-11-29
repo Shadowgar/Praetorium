@@ -18,6 +18,7 @@ use nexus_model::carrier::{Carrier, CarrierKind};
 use nexus_model::location::distance;
 use nexus_model::GameState;
 use nexus_spansh::{CarrierRouteRequest, GalaxyAlgorithm, GalaxyRouteRequest, NeutronRouteRequest, RouteWaypoints, ServiceQuery, ShipProfile, Spansh};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A route waypoint, whichever planner produced it.
 #[derive(Debug, Clone)]
@@ -35,6 +36,7 @@ pub struct Waypoint {
 
 #[derive(Debug, Clone)]
 pub struct PlannedRoute {
+    pub(crate) id: u64,
     pub kind: &'static str,
     pub summary: String,
     /// The route on Spansh's website; empty for tours planned here.
@@ -50,7 +52,8 @@ pub struct PlannedRoute {
 
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
-        PlannedRoute { kind, summary, web_url, waypoints, done: 0, at: String::new(), carrier_progress: None }
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, at: String::new(), carrier_progress: None }
     }
 
     /// Follows the commander along the route: arriving at a waypoint (or one further on) marks it
@@ -198,6 +201,7 @@ pub struct NavUi {
     carrier_plot: Option<CarrierPlot>,
     ship_to_carrier: bool,
     pub planned: Option<PlannedRoute>,
+    pub(crate) route_revision: u64,
     /// A link to another page was clicked.
     pub goto: Option<Goto>,
     /// A route asked for with one click ("Route my ship here"), for this planner: plotted as soon as no other plot
@@ -240,6 +244,17 @@ impl Default for ExactOptions {
 }
 
 impl NavUi {
+    pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
+        self.planned = route;
+        self.route_revision = self.route_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn retire_pending_plot(&mut self) {
+        self.job = Slot::default();
+        self.carrier_plot = None;
+        self.autoplot = None;
+    }
+
     /// `--tab carrier` (or `exact`, `neutron`) opens that planner (for screenshots); `route-carrier` presses Route my
     /// ship here on the first frame.
     pub fn new(tab: Option<&str>) -> Self {
@@ -328,6 +343,7 @@ impl Default for NavUi {
             carrier_plot: None,
             ship_to_carrier: false,
             planned: None,
+            route_revision: 0,
             goto: None,
             autoplot: None,
             fell_back: false,
@@ -434,7 +450,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
     if st.carrier_plot.is_none() && st.job.tick()
         && let Some(Ok(route)) = &st.job.last
     {
-        st.planned = Some(route.clone());
+        st.set_planned(Some(route.clone()));
     }
     // Ship routes start where you are, carrier routes where the carrier is, until something else is typed.
     follow(&mut st.from, &mut st.auto_from, &gs.location.system);
@@ -520,7 +536,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
             ui.ctx().copy_text(next.system.clone());
         }
         if st.planned.is_some() && widgets::button(ui, &format!("{} Back to the in-game route", icon::ARROW_U_UP_LEFT)).clicked() {
-            st.planned = None;
+            st.set_planned(None);
         }
     });
     ui.add_space(GAP);
@@ -571,7 +587,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             if st.carrier_plot.is_some() && st.job.tick_result()
                 && let Some(Ok(route)) = &st.job.last
             {
-                st.planned = Some(route.clone());
+                st.set_planned(Some(route.clone()));
             }
             let busy = st.job.busy() && (request.is_none() || st.carrier_plot.is_some());
             let label = if busy { format!("{} Plotting…", icon::HOURGLASS) } else { "Plot route".to_string() };
@@ -587,7 +603,10 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                 }
                 st.carrier_plot = request;
                 match make_request(gs, st, carrier, spansh) {
-                    Some(fut) => st.job.run_async(ui.ctx(), rt, fut),
+                    Some(fut) => {
+                        st.route_revision = st.route_revision.wrapping_add(1);
+                        st.job.run_async(ui.ctx(), rt, fut);
+                    }
                     None => {
                         let why = if st.planner == Planner::Exact && !loadout {
                             "The exact plotter needs your ship's loadout, which the game writes to its journal when you fly the ship. Until then, use Neutron."

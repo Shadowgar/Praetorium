@@ -389,11 +389,29 @@ fn lower_first(s: &str) -> String {
 
 /// What Ask can see and do, from the tool registry (`ai_tools::TOOLS`), so it is always the list the model gets: what
 /// it reads, what it asks online services, what it changes, and what AI agents may read besides. True when closed.
+pub(crate) fn confirm_route(ui: &mut Ui, route: &crate::pages::navigation::PlannedRoute) -> Option<bool> {
+    widgets::card_frame().show(ui, |ui| {
+        let destination = route.waypoints.last().map_or("", |stop| stop.system.as_str());
+        ui.heading(format!("Proposed route to {destination}"));
+        ui.label(format!("{} · {}", route.kind, route.summary));
+        egui::ScrollArea::vertical().id_salt(("assistant_route_waypoints", route.id)).max_height(96.0).show(ui, |ui| {
+            for stop in &route.waypoints {
+                ui.label(&stop.system);
+            }
+        });
+        ui.horizontal(|ui| {
+            let accept = ui.button("Accept route").clicked();
+            let reject = ui.button("Reject route").clicked();
+            (accept || reject).then_some(accept)
+        }).inner
+    }).inner
+}
+
 fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller) -> bool {
     use crate::ai_tools::{Caller, TOOLS, Tool};
     let groups: [(&str, Pick, &str); 2] = [
         ("Reads your game and Praetorium's own database", |t| t.read_only && !t.online, "Searches cover available local observations."),
-        ("Asks Spansh and EDGalaxyData", |t| t.read_only && t.online, ""),
+        ("Uses online lookups", |t| t.read_only && t.online, "Route planners use Spansh. A proposal requires your approval here."),
     ];
     let mut closed = false;
     widgets::card_frame().show(ui, |ui| {

@@ -119,21 +119,12 @@ impl JournalIndex {
 
     /// Reads the raw JSON line of an entry from disk.
     pub fn read_line(&self, e: &IndexEntry) -> Option<String> {
-        let path = self.files.get(e.file as usize)?;
-        let mut f = std::fs::File::open(path).ok()?;
-        if let Some(identity) = self.identities.get(e.file as usize).copied().flatten()
-            && crate::watcher::file_identity(&f).ok()? != identity
-        {
-            return None;
-        }
-        f.seek(SeekFrom::Start(e.offset)).ok()?;
-        let mut buf = vec![0u8; e.len as usize];
-        f.read_exact(&mut buf).ok()?;
-        let text = String::from_utf8(buf).ok()?;
-        if e.fingerprint.is_some_and(|expected| fingerprint(&text) != expected) {
-            return None;
-        }
-        Some(text)
+        read_indexed_line(&self.files, &self.identities, e, &mut None)
+    }
+
+    /// Capture the backing files of a set of entries so they can be read outside the index lock.
+    pub fn line_reader(&self) -> JournalLineReader {
+        JournalLineReader { files: self.files.clone(), identities: self.identities.clone(), open: None }
     }
 
     pub fn len(&self) -> usize {
@@ -143,6 +134,39 @@ impl JournalIndex {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+pub struct JournalLineReader {
+    files: Vec<PathBuf>,
+    identities: Vec<Option<crate::watcher::FileIdentity>>,
+    open: Option<(u32, std::fs::File)>,
+}
+
+impl JournalLineReader {
+    pub fn read_line(&mut self, entry: &IndexEntry) -> Option<String> {
+        read_indexed_line(&self.files, &self.identities, entry, &mut self.open)
+    }
+}
+
+fn read_indexed_line(
+    files: &[PathBuf], identities: &[Option<crate::watcher::FileIdentity>], e: &IndexEntry,
+    open: &mut Option<(u32, std::fs::File)>,
+) -> Option<String> {
+    if open.as_ref().is_none_or(|(file, _)| *file != e.file) {
+        let f = std::fs::File::open(files.get(e.file as usize)?).ok()?;
+        if let Some(identity) = identities.get(e.file as usize).copied().flatten()
+            && crate::watcher::file_identity(&f).ok()? != identity
+        {
+            return None;
+        }
+        *open = Some((e.file, f));
+    }
+    let (_, f) = open.as_mut()?;
+    f.seek(SeekFrom::Start(e.offset)).ok()?;
+    let mut buf = vec![0u8; e.len as usize];
+    f.read_exact(&mut buf).ok()?;
+    let line = String::from_utf8(buf).ok()?;
+    e.fingerprint.is_none_or(|expected| fingerprint(&line) == expected).then_some(line)
 }
 
 pub struct IndexedObservation<'a> {

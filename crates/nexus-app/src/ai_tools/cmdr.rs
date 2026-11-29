@@ -7,15 +7,13 @@ use nexus_data::materials::{self, Material};
 use nexus_data::outfitting::{SlotKind, display_name, slot_display, slot_kind};
 use nexus_data::ranks::RankKind;
 use nexus_journal::events::SystemArrival;
-use nexus_journal::{IndexEntry, Timestamp};
+use nexus_journal::Timestamp;
 use nexus_model::GameState;
 use nexus_model::fleet::{Ship, ShipLocation, ShipModule, ShipPlace};
 use nexus_model::history::LedgerCategory;
 use nexus_model::inventory::{Locker, MaterialCategory, SuitLoadoutInfo};
 use nexus_model::location::{FactionSummary, SystemInfo};
 use serde_json::{Value, json};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
 
 fn pct(x: f64) -> i64 {
     (x * 100.0).round() as i64
@@ -204,7 +202,7 @@ fn locker_counts(m: &std::collections::BTreeMap<String, nexus_model::inventory::
 
 /// A locker or backpack: `{ name: count }` for each kind, or only how many there are of each when the lists would
 /// not fit.
-fn locker(l: &Locker, counts_only: bool) -> Value {
+fn locker(l: &Locker, counts_only: bool, session_start: Timestamp) -> Value {
     let mut v = if counts_only {
         json!({ "counts": { "items": locker_counts(&l.items), "components": locker_counts(&l.components), "consumables": locker_counts(&l.consumables), "data": locker_counts(&l.data) } })
     } else {
@@ -218,8 +216,27 @@ fn locker(l: &Locker, counts_only: bool) -> Value {
         };
         json!({ "items": list(&l.items), "components": list(&l.components), "consumables": list(&l.consumables), "data": list(&l.data) })
     };
-    v["as_of"] = (!l.updated.is_zero()).then(|| l.updated.to_iso()).into();
-    strip_nulls(&mut v);
+    let mut evidence = serde_json::Map::new();
+    for (key, at) in ["items", "components", "consumables", "data"].into_iter().zip(l.observed) {
+        evidence.insert(key.into(), json!(match at {
+            Some(at) if at < session_start => "stale",
+            Some(_) => "observed",
+            None => "unknown",
+        }));
+        if at.is_none() {
+            if counts_only { v["counts"][key] = Value::Null; } else { v[key] = Value::Null; }
+        }
+    }
+    let known = l.observed.iter().flatten().count();
+    v["status"] = json!(match known {
+        0 if l.updated.is_zero() => "unknown",
+        0 => "stale",
+        1..=3 => "incomplete",
+        _ if l.observed.iter().flatten().any(|at| *at < session_start) => "stale",
+        _ => "observed",
+    });
+    v["evidence"] = Value::Object(evidence);
+    v["as_of"] = l.observed.iter().flatten().max().map(|at| at.to_iso()).into();
     v
 }
 
@@ -233,7 +250,7 @@ fn mod_name(symbol: &str) -> String {
 }
 
 /// A suit loadout: `detail` 0 = everything, 1 = no weapon modifications, 2 = only which suit and weapons.
-fn loadout(l: &SuitLoadoutInfo, current: bool, detail: u8) -> Value {
+fn loadout(l: &SuitLoadoutInfo, current: Option<bool>, detail: u8) -> Value {
     let mut v = json!({ "name": text(&l.name), "suit": l.suit_name, "current": current });
     if detail >= 2 {
         v["weapons"] = l.weapons.iter().map(|w| w.1.clone()).collect();
@@ -254,6 +271,7 @@ fn loadout(l: &SuitLoadoutInfo, current: bool, detail: u8) -> Value {
             .collect();
     }
     strip_nulls(&mut v);
+    v["current"] = json!(current);
     v
 }
 
@@ -310,19 +328,6 @@ fn system_reply(system: &str, info: &SystemInfo, source: &str, form: u8) -> Valu
     }
     strip_nulls(&mut v);
     v
-}
-
-/// The raw line of an index entry, read from disk. The last file opened stays open in `open`: a walk through the
-/// journal newest first reads one file's lines together.
-fn read_entry(files: &[PathBuf], e: &IndexEntry, open: &mut Option<(u32, std::fs::File)>) -> Option<String> {
-    if open.as_ref().is_none_or(|(file, _)| *file != e.file) {
-        *open = Some((e.file, std::fs::File::open(files.get(e.file as usize)?).ok()?));
-    }
-    let (_, f) = open.as_mut()?;
-    f.seek(SeekFrom::Start(e.offset)).ok()?;
-    let mut buf = vec![0u8; e.len as usize];
-    f.read_exact(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 impl NexusTools {
@@ -385,13 +390,15 @@ impl NexusTools {
 
     pub(super) fn on_foot(&self) -> Result<Value, String> {
         // Copied under one short read; the shrinking below happens without the lock.
-        let (loadouts, current, ship_locker, backpack) = {
+        let (loadouts, current, loadouts_at, selected_at, ship_locker, backpack, session_start) = {
             let model = self.model_in_scope()?;
+            model.verified_fid().ok_or("No verified commander is loaded.")?;
             let gs: &GameState = model.active().ok_or("No commander loaded yet.")?;
             let inv = &gs.inventory;
             let mut loadouts: Vec<SuitLoadoutInfo> = inv.suit_loadouts.values().cloned().collect();
             loadouts.sort_by_key(|l| (inv.current_suit_loadout != Some(l.loadout_id), l.loadout_id));
-            (loadouts, inv.current_suit_loadout, inv.ship_locker.clone(), inv.backpack.clone())
+            (loadouts, inv.current_suit_loadout, inv.suit_loadouts_at, inv.selected_suit_at,
+                inv.ship_locker.clone(), inv.backpack.clone(), model.journal_session_start())
         };
         // What gives way when the reply is too long for the caller: the ship locker's lists, then the backpack's, then
         // the weapon modifications, then everything about a loadout but its suit and weapons.
@@ -403,9 +410,11 @@ impl NexusTools {
         ];
         let (out, _) = fit(self.budget, NOTES.len() + 1, |level| {
             let mut out = json!({
-                "loadouts": loadouts.iter().map(|l| loadout(l, current == Some(l.loadout_id), level.saturating_sub(2) as u8)).collect::<Vec<_>>(),
-                "locker": locker(&ship_locker, level >= 1),
-                "backpack": locker(&backpack, level >= 2),
+                "loadouts": loadouts.iter().map(|l| loadout(l, (!selected_at.is_zero()).then_some(current == Some(l.loadout_id)), level.saturating_sub(2) as u8)).collect::<Vec<_>>(),
+                "loadouts_evidence": if loadouts_at.is_zero() { "unknown" } else { "observed_loadouts_only" },
+                "loadouts_as_of": (!loadouts_at.is_zero()).then(|| loadouts_at.to_iso()),
+                "locker": locker(&ship_locker, level >= 1, session_start),
+                "backpack": locker(&backpack, level >= 2, session_start),
             });
             if level > 0 {
                 out["notes"] = json!(NOTES[..level]);
@@ -419,10 +428,12 @@ impl NexusTools {
         let limit = arg_f64(a, "limit").map_or(25, |l| l.clamp(1.0, 100.0) as usize);
         let now = Timestamp::now();
         let model = self.model_in_scope()?;
+        model.verified_fid().ok_or("No verified commander is loaded.")?;
         let gs: &GameState = model.active().ok_or("No commander loaded yet.")?;
         let since = match arg_f64(a, "since_hours").filter(|h| *h > 0.0) {
             Some(h) => Timestamp(now.0 - (h.min(1.0e6) * 3600.0) as i64),
-            None => gs.cmdr.last_login,
+            None if gs.journal_login_in_session => gs.cmdr.last_login,
+            None => return Err("The current session's login is unknown. Use since_hours to query available verified history.".into()),
         };
         let mut entries: Vec<&nexus_model::history::LedgerEntry> = gs.history.ledger.iter().rev().filter(|e| e.ts >= since).collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.ts));
@@ -431,7 +442,7 @@ impl NexusTools {
         let totals: Vec<Value> = gs.history.totals_since(since).into_iter().map(|(c, income, expense)| json!({ "category": c.label(), "income": income, "expense": expense })).collect();
         entries.truncate(limit);
         let rows: Vec<(Timestamp, &'static str, i64, String)> = entries.iter().map(|e| (e.ts, e.category.label(), e.amount, e.note.clone())).collect();
-        let (balance, commander) = (gs.cmdr.credits, gs.cmdr.name.clone());
+        let (balance, commander) = (gs.history.credit_samples.last().map(|_| gs.cmdr.credits), gs.cmdr.name.clone());
         drop(model);
         // What gives way when the reply is too long for the caller: long notes are cut, then dropped, then the oldest
         // transactions go, one by one, down to the newest.
@@ -448,7 +459,7 @@ impl NexusTools {
                     v
                 })
                 .collect();
-            let mut notes: Vec<&str> = Vec::new();
+            let mut notes = Vec::new();
             if transfers {
                 notes.push("Carrier transfers move credits between you and your carrier: they are not income or spending.");
             }
@@ -462,6 +473,8 @@ impl NexusTools {
             }
             let mut out = json!({
                 "commander": commander, "balance": balance, "since": (!since.is_zero()).then(|| since.to_iso()),
+                "balance_evidence": if balance.is_some() { "journal_estimate" } else { "unknown" },
+                "coverage": "recorded_amounts_only",
                 "transactions_total": total, "transactions": tx, "totals": totals,
             });
             strip_nulls(&mut out);
@@ -544,20 +557,24 @@ impl NexusTools {
 
     pub(super) fn progress(&self) -> Result<Value, String> {
         let model = self.model_in_scope()?;
+        model.verified_fid().ok_or("No verified commander is loaded.")?;
         let gs: &GameState = model.active().ok_or("No commander loaded yet.")?;
         let c = &gs.cmdr;
+        let [empire, federation, alliance, independent] = c.reported_reputation().map(|value| value.map(r1));
         let mut engineers: Vec<_> = c.engineers.values().collect();
         engineers.sort_by(|a, b| (engineer_order(&a.progress), &a.name).cmp(&(engineer_order(&b.progress), &b.name)));
         let mut game = json!({
-            "running": gs.game_running(), "at_main_menu": gs.at_main_menu,
-            "mode": text(&c.game_mode), "version": text(&c.game_version),
-            "last_login": (!c.last_login.is_zero()).then(|| c.last_login.to_iso()),
+            "running": gs.journal_login_in_session.then(|| gs.game_running()),
+            "at_main_menu": gs.journal_login_in_session.then_some(gs.at_main_menu),
+            "mode": gs.journal_login_in_session.then(|| text(&c.game_mode)).flatten(), "version": text(&c.game_version),
+            "last_login": gs.journal_login_in_session.then(|| c.last_login.to_iso()),
         });
         strip_nulls(&mut game);
         let mut out = json!({
             "commander": c.name,
             "ranks": RankKind::ALL.iter().map(|k| json!({
-                "rank": format!("{k:?}"), "name": c.rank_name(*k), "rank_number": c.ranks.get(*k), "progress_pct": c.rank_progress(*k),
+                "rank": format!("{k:?}"), "name": c.reported_rank(*k).map(|v| k.name_of(v)), "rank_number": c.reported_rank(*k),
+                "progress_pct": c.reported_rank_progress(*k),
             })).collect::<Vec<_>>(),
             "engineers": engineers.into_iter().map(|e| {
                 let mut v = json!({ "name": e.name, "status": e.progress, "rank": e.rank, "rank_progress_pct": e.rank_progress });
@@ -565,98 +582,114 @@ impl NexusTools {
                 v
             }).collect::<Vec<_>>(),
             "superpower_reputation": {
-                "empire": r1(c.reputation.empire), "federation": r1(c.reputation.federation),
-                "alliance": r1(c.reputation.alliance), "independent": r1(c.reputation.independent),
+                "empire": empire, "federation": federation, "alliance": alliance, "independent": independent,
             },
             "powerplay": c.powerplay.as_ref().map(|p| json!({
-                "power": p.power, "rank": p.rank, "merits": p.merits, "session_merits": p.session_merits,
+                "power": p.power, "rank": p.rank, "merits": p.merits,
+                "session_merits": gs.journal_login_in_session.then_some(p.session_merits),
                 "pledged_days": (p.time_pledged_secs.max(0) as f64 / 86_400.0).round() as i64,
             })),
+            "powerplay_membership": c.powerplay_observed.then_some(c.powerplay.is_some()),
             "squadron": c.squadron.as_ref().map(|s| json!({ "name": s.name, "rank": s.rank_name.clone().or_else(|| s.rank.map(|r| r.to_string())) })),
+            "squadron_membership": c.squadron_observed.then_some(c.squadron.is_some()),
             "game": game,
+            "evidence": "last_available_commander_observations",
         });
         if !c.promoted.is_empty() {
-            out["notes"] = json!(["progress_pct is null for a rank promoted since the game last reported progress: it does at login, so it isn't known until the next one."]);
+            out["notes"] = json!(["A promoted rank has no progress percentage until a later Progress event reports it."]);
         }
         Ok(out)
     }
 
-    /// The index entries of arrivals (FSDJump, Location, CarrierJump) up to `last`, newest first: only those of that
-    /// very second, or all of them. Copied under one short read of the index, with the journal files' paths.
-    fn arrival_entries(&self, last: Timestamp, exact_only: bool) -> (Vec<IndexEntry>, Vec<PathBuf>) {
-        let index = self.index.read();
-        let ids: Vec<u16> = ["FSDJump", "Location", "CarrierJump"].iter().filter_map(|n| index.id_of(n)).collect();
-        let upto = index.entries.partition_point(|e| e.ts <= last.0);
-        let arrivals = index.entries[..upto].iter().rev().filter(|e| ids.contains(&e.name));
-        let entries = if exact_only { arrivals.take_while(|e| e.ts == last.0).copied().collect() } else { arrivals.copied().collect() };
-        (entries, index.files.clone())
-    }
-
-    /// The arrival in `system` the commander made at `last`, the time their own history says they were there last.
-    /// The journal index covers every commander's journals, so the entries of that second are looked at first; only
-    /// if none matches does it walk back from there, which can then land on another commander's arrival (the bool
-    /// says so). The lines are read from disk without any lock.
-    fn arrival_in(&self, system: &str, last: Timestamp) -> Option<(SystemArrival, Timestamp, bool)> {
-        let needle = system.to_ascii_lowercase();
-        let find = |(entries, files): (Vec<IndexEntry>, Vec<PathBuf>)| {
-            let mut open = None;
-            for e in entries {
-                let Some(line) = read_entry(&files, &e, &mut open) else { continue };
-                if !line.to_ascii_lowercase().contains(&needle) {
-                    continue;
-                }
-                if let Ok(a) = serde_json::from_str::<SystemArrival>(&line)
-                    && a.star_system.eq_ignore_ascii_case(system)
-                {
-                    return Some((a, Timestamp(e.ts)));
-                }
-            }
-            None
-        };
-        if let Some((a, ts)) = find(self.arrival_entries(last, true)) {
-            return Some((a, ts, false));
-        }
-        find(self.arrival_entries(last, false)).map(|(a, ts)| (a, ts, true))
-    }
-
     pub(super) fn system_factions(&self, a: &Value) -> Result<Value, String> {
-        let asked = arg_str(a, "system");
-        // The system being flown comes from the model, and so does when the commander was last in any other: from
-        // their own history, not the journal index, which also holds their alts' journals.
-        let (here, last) = {
+        let (scope, fid, name, address, last) = {
             let model = self.model_in_scope()?;
-            let gs: &GameState = model.active().ok_or("No commander loaded yet.")?;
-            let loc = &gs.location;
-            match &asked {
-                Some(s) if !loc.system.eq_ignore_ascii_case(s) => (None, gs.history.visited.values().filter(|v| v.name.eq_ignore_ascii_case(s)).map(|v| v.last).max()),
-                _ if text(&loc.system).is_none() => return Err("The commander's current system isn't known yet: name a system with system=.".into()),
-                _ => (Some((loc.system.clone(), loc.info.clone())), None),
-            }
+            let fid = model.verified_fid().ok_or("No verified commander is loaded.")?.to_owned();
+            let gs = model.active().ok_or("No commander loaded yet.")?;
+            let name = arg_str(a, "system").or_else(|| text(&gs.location.system).map(str::to_owned))
+                .ok_or("The current system is unknown. Name a system with system=.")?;
+            let (&address, visit) = gs.history.visited.iter().filter(|(_, v)| v.name.eq_ignore_ascii_case(&name)).max_by_key(|(_, v)| v.last)
+                .ok_or_else(|| format!("No recorded visit to \"{}\". system_info may have public faction observations.", clip(&name, 60)))?;
+            (super::CommanderScope::capture(&model), fid, name, address, visit.last)
         };
-        let mut notes: Vec<&str> = vec!["my_reputation runs from -100 to 100; influence_pct is the faction's share of the system's influence."];
-        let (system, info, source) = match here {
-            Some((system, info)) => (system, info, "Commander's journal: what the game reported at the last arrival in this system. Influence and states may have moved since."),
-            None => {
-                let name = asked.unwrap_or_default();
-                let unknown = || {
-                    format!("\"{}\" isn't in the commander's journal, so there is nothing to say about its factions or the commander's reputation there. system_info has EDDN faction data for any system, without reputation.", clip(&name, 60))
-                };
-                let (arrival, ts, walked) = self.arrival_in(&name, last.ok_or_else(unknown)?).ok_or_else(unknown)?;
-                if walked {
-                    notes.push("The commander's own arrival wasn't found in the journal index: this is the newest earlier arrival there, which may be another commander's, so my_reputation may not be theirs.");
-                }
-                let info = SystemInfo::from_arrival(&arrival, ts);
-                (arrival.star_system, info, "Commander's journal: what the game reported when the commander last arrived in this system. Influence and states may have moved since.")
+        let (entries, mut reader) = {
+            let index = self.index.read();
+            if index.source_generation != scope.source_generation {
+                return Err("The active journal index is unavailable for this source.".into());
             }
+            let arrivals: Vec<_> = ["FSDJump", "Location", "CarrierJump"].iter().filter_map(|event| index.id_of(event)).collect();
+            let carrier_jump = index.id_of("CarrierJump");
+            // The index follows journal ingestion order, which may have out-of-order timestamps.
+            let mut entries = index.entries.iter().rev()
+                .filter(|e| e.ts <= last.0 && arrivals.contains(&e.name) && index.owner(e).is_some())
+                .take(4096)
+                .map(|e| (*e, index.belongs_to(e, &fid), Some(e.name) == carrier_jump))
+                .collect::<Vec<_>>();
+            entries.sort_by_key(|(entry, _, _)| std::cmp::Reverse(entry.ts));
+            (entries, index.line_reader())
         };
-        if info.factions.is_empty() {
-            notes.push("The journal lists no factions for this system (uninhabited, or it was not reported).");
+        let mut own = None;
+        let mut public = None;
+        let needle = name.to_ascii_lowercase();
+        for (entry, owned, carrier_jump) in entries {
+            if (!owned && public.is_some()) || entry.len > 512 * 1024 {
+                continue;
+            }
+            let Some(line) = reader.read_line(&entry) else { continue };
+            if !line.to_ascii_lowercase().contains(&needle) {
+                continue;
+            }
+            let Ok(arrival) = serde_json::from_str::<SystemArrival>(&line) else { continue };
+            if !arrival.star_system.eq_ignore_ascii_case(&name)
+                || address != 0 && arrival.system_address != address
+                || carrier_jump && arrival.docked == Some(false)
+            {
+                continue;
+            }
+            let Ok(fields) = serde_json::from_str::<Value>(&line) else { continue };
+            let observation = (arrival, Timestamp(entry.ts), fields);
+            if owned {
+                own = Some(observation);
+                break;
+            }
+            public = Some(observation);
         }
-        // What gives way when the reply is too long for the caller: government, allegiance and happiness, then the
-        // pending, active and recovering states.
+
+        if !scope.matches(&*self.model_in_scope()?) {
+            return Err("The commander or journal source changed while reading factions.".into());
+        }
+        let owned = own.is_some();
+        let (arrival, ts, fields) = own.or(public).ok_or_else(|| {
+            format!("No readable arrival observation for \"{}\" in the available journal window. system_info may have public faction observations.", clip(&name, 60))
+        })?;
+        let mut info = SystemInfo::from_arrival(&arrival, ts);
+        if !owned {
+            for faction in &mut info.factions {
+                faction.my_reputation = None;
+            }
+        }
+        let source = if owned { "Verified commander's journal observation" } else { "Public fields from another commander's journal observation in this source" };
+        let factions_reported = fields["Factions"].as_array();
+        let mut notes = vec!["Influence and faction states may have changed since this observation."];
+        if !owned {
+            notes.push("Personal faction fields are unavailable for this observation.");
+        }
+        if factions_reported.is_none() {
+            notes.push("The journal did not report factions in this arrival.");
+        }
         const CUT: [&str; 2] = ["Government, allegiance and happiness left out to fit.", "Active, pending and recovering states left out to fit."];
         let (out, _) = fit(self.budget, CUT.len() + 1, |form| {
-            let mut out = system_reply(&system, &info, source, form as u8);
+            let mut out = system_reply(&arrival.star_system, &info, source, form as u8);
+            if fields["Population"].as_u64().is_none() {
+                out["population"] = Value::Null;
+            }
+            out["factions_evidence"] = json!(if factions_reported.is_some() { "observed" } else { "unknown" });
+            if let Some(rows) = out["factions"].as_array_mut() {
+                for (row, input) in rows.iter_mut().zip(factions_reported.into_iter().flatten()) {
+                    if input["Influence"].as_f64().is_none() { row["influence_pct"] = Value::Null; }
+                }
+            }
+            out["observation_evidence"] = json!(if ts < last { "older_than_last_recorded_visit" } else { "observed" });
             out["notes"] = json!(notes.iter().chain(&CUT[..form]).collect::<Vec<_>>());
             out
         });

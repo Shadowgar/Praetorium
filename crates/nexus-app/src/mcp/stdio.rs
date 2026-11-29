@@ -457,7 +457,12 @@ mod tests {
         let tools = list[0]["result"]["tools"].as_array().unwrap();
         assert!(tools.len() >= 20 && list[0]["result"].get("resultType").is_none(), "older shape: {list:?}");
         assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true && t["inputSchema"]["type"] == "object"));
-        assert!(!tools.iter().any(|t| t["name"] == "plan_route"), "tools that change something aren't offered");
+        for name in ["on_foot", "credit_history", "system_factions", "progress"] {
+            assert!(tools.iter().any(|t| t["name"] == name), "{name}");
+        }
+        for name in ["plan_route", "money_routes", "accept_route"] {
+            assert!(!tools.iter().any(|t| t["name"] == name), "{name}");
+        }
         assert!(tools.iter().any(|t| t["name"] == "system_bodies" && t["annotations"]["openWorldHint"] == true));
         assert!(tools.iter().any(|t| t["name"] == "fleet" && t["annotations"]["openWorldHint"] == false));
         assert_eq!(h.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }))[0]["result"], json!({}));

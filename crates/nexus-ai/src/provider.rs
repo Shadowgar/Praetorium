@@ -458,6 +458,69 @@ mod tests {
     }
 
     #[test]
+    fn loopback_completions_preserve_local_and_custom_wire_behavior() {
+        use crate::{Backend, Remote, Turn};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let http = ProviderHttp::default();
+        for (kind, status, body) in [
+            (ProviderKind::Local, "200 OK", r#"{"choices":[{"message":{"content":"Fixture answer"}}]}"#),
+            (ProviderKind::Custom, "401 Unauthorized", r#"{"error":"synthetic credential rejected"}"#),
+            (ProviderKind::Custom, "200 OK", r#"{"choices":[{"message":"wrong shape"}]}"#),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                        Err(e) => panic!("fixture request failed: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut header = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    header.push_str(&line);
+                }
+                let length = header.lines().find_map(|line| line.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                (header, serde_json::from_slice::<Value>(&request).unwrap())
+            });
+            let mut cfg = ProviderConfig::new(kind, format!("http://{address}/v1"), "fixture".into());
+            if kind == ProviderKind::Custom {
+                let destination = cfg.destination().unwrap();
+                cfg = cfg.with_credential(destination, "synthetic-token".into());
+            }
+            let remote = Remote { http: &http, rt: rt.handle(), cfg: &cfg, model: "fixture".into(), stop: None };
+            let result = remote.complete("fixture instructions", &[], &[Turn::User("fixture question".into())]);
+            let (request, body) = server.join().unwrap();
+            assert!(request.starts_with("POST /v1/chat/completions "));
+            assert_eq!(request.contains("authorization: Bearer synthetic-token"), kind == ProviderKind::Custom);
+            assert_eq!(body["messages"][1]["content"], "fixture question");
+            if kind == ProviderKind::Local {
+                assert_eq!(result.unwrap().text, "Fixture answer");
+            } else if status.starts_with("401") {
+                let error = result.unwrap_err();
+                assert!(error.is_auth());
+                assert!(!error.to_string().contains("synthetic credential"));
+            } else {
+                assert!(matches!(result, Err(AiError::Parse(_))));
+            }
+        }
+    }
+
+    #[test]
     fn stop_ends_a_request_that_hangs() {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         // A server that takes the connection and never answers.
