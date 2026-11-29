@@ -101,12 +101,27 @@ pub fn clean_exit(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join(RUNNING_MARKER));
 }
 
-/// Started from inside its zip: Explorer unpacks it to a new temporary folder every time, data folder included.
+#[cfg(windows)]
+pub fn legacy_windows_profile(data_dir: &Path) -> Option<Notice> {
+    let exe = std::env::current_exe().ok()?;
+    let legacy = exe.parent()?.join(crate::identity::PORTABLE_DATA).canonicalize().ok()?;
+    if legacy == data_dir || !legacy.is_dir() {
+        return None;
+    }
+    Some(Notice {
+        title: "Praetorium found an earlier data folder",
+        text: format!("This launch is using {}. An earlier profile is still at {}. See Windows profile migration in the User Guide before switching or copying data.", data_dir.display(), legacy.display()),
+        closable: true,
+        action: Some(Action::DataFolder),
+    })
+}
+
+/// Started from inside its zip: Explorer unpacks the program to a temporary folder.
 pub fn running_from_zip() -> Option<Notice> {
     let exe = std::env::current_exe().ok()?;
     crate::settings::inside_zip(&exe).then(|| Notice {
         title: "Praetorium is running from inside its zip file",
-        text: "Windows unpacks it to a temporary folder each time it starts, so your settings and the market database don't last, and a second copy can start alongside this one. Unzip it into a folder of its own (Extract All…) and start it from there.".into(),
+        text: "Windows unpacks the program to a temporary folder each time it starts. Extract All into a folder of its own and start Praetorium from there.".into(),
         closable: true,
         action: None,
     })

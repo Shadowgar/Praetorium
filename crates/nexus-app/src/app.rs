@@ -165,6 +165,10 @@ impl NexusApp {
             notices.extend(crate::notices::running_from_zip());
         }
         let isolated = crate::launch::isolated();
+        #[cfg(windows)]
+        if !isolated && std::env::var_os(crate::launch::DATA_HOME).is_none() {
+            notices.extend(crate::notices::legacy_windows_profile(&data_dir));
+        }
         if !isolated { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
         let page = start_page.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("nexus-net").enable_all().build().expect("tokio runtime");

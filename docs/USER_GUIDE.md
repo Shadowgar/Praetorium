@@ -8,6 +8,20 @@ Ask's Local provider keeps online lookup tools disabled. Historical tools for on
 
 The support card links to the original project's sponsorship pages and acknowledges its contributors. Settings › About shows the application version, origin, repository and data folder. See [profile migration](PROFILE_MIGRATION.md) for copying compatible local data from a previous development profile.
 
+### Windows profile migration
+
+Ordinary Windows launches use `%LOCALAPPDATA%\Praetorium` wherever you unpack the executable. An explicit `PRAETORIUM_HOME` still selects a different profile. The updater restarts with the profile that was active when you closed the app. Check **Settings › About › Data folder** to confirm which one is open. Review shortcuts, scripts and persistent environment settings for older overrides.
+
+If you used two Praetorium profiles, arrange migration before changing launchers or starting the upgraded app. This procedure applies to existing Praetorium profiles. The development-profile import tool linked above excludes credentials.
+
+1. Record both actual profile paths, including any directory selected by an earlier launch override. Include the default destination in the review if it already exists separately. Close all Praetorium copies and companion processes holding the executable or files.
+2. Back up both complete directories into separate, new, private local folders. Keep settings, databases and their sidecars together. Verify each backup against its source while the app is closed. Restrict access to the backups because they contain protected credentials and may contain personal data.
+3. Compare the backups locally by relative path, size and modification date. Identify settings, saved routes and builds, databases and any other records unique to either profile. Keep settings contents and credential values out of the inventory. The profile with the readable EDSM key is a candidate. Recommend a source only after reviewing both inventories and accounting for unique data.
+4. Get owner approval for the source, destination and any conflicting data. Use the approved source in place if it is already the default. Otherwise, stage a complete copy in a new sibling directory on the same disk and verify it against the backup. Publish it at the default path only while that path is absent. If a different profile occupies the default path, stop until the owner approves moving that directory intact to a separate preserved location. Keep both data sets and backups. Selective reconciliation requires owner approval.
+5. Copy `settings.json` byte for byte to keep DPAPI values sealed. Use the same Windows account and PC. Confirm **Data folder** and the local EDSM credential status in **Accounts & sync**. For a no-network check, start with `--isolated` and point `PRAETORIUM_HOME` to a disposable copy of the staged profile.
+
+For rollback, close the upgraded app. In the PowerShell session used to start the older executable, set `$env:PRAETORIUM_HOME = 'C:\path\to\approved-profile'` to the absolute directory you intend to open. Use the preserved pre-upgrade profile if you also need its earlier data state. Launch the older executable from that session under the same Windows account and verify **Data folder**. An older executable launched directly can select its own adjacent `praetorium-data` folder.
+
 ## The window
 
 The **sidebar** on the left lists every page; on narrow windows it shrinks to icons (hover for names). At its foot
@@ -201,7 +215,7 @@ Choose the minimum priority in Settings:
 
 ## Data & privacy
 
-Praetorium stores settings, the galaxy database, saved builds and logs in `praetorium-data` next to the executable or its per-user `Praetorium` profile. Outbound sync remains disabled pending service authorization. Authorized sync would require an explicit opt-in in Accounts & sync and an active source and commander. Pause, disable, key replacement and source changes clear affected pending uploads. A restarted process starts with a fresh queue. Praetorium's updater makes no network requests while [updates are disabled](#updates).
+Praetorium stores settings, the galaxy database, saved builds and logs in its active profile. The ordinary Windows default is `%LOCALAPPDATA%\Praetorium`. Linux and macOS can use `praetorium-data` next to the executable or the per-user `Praetorium` profile. Outbound sync remains disabled pending service authorization. Authorized sync would require an explicit opt-in in Accounts & sync and an active source and commander. Pause, disable, key replacement and source changes clear affected pending uploads. A restarted process starts with a fresh queue. Praetorium's updater makes no network requests while [updates are disabled](#updates).
 
 If a settings save fails, Praetorium displays a notice and pauses automatic settings saves. Your edits stay in memory while the app is open. Restore write access to the active profile folder and click **Retry saving settings** before closing. The notice clears once the save succeeds. If Praetorium started with a read-only settings recovery notice, follow that notice and restart.
 

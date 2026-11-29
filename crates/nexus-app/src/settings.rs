@@ -605,15 +605,28 @@ pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
         checked_data_dir(parent.join(format!("praetorium-{}-{nonce}", std::process::id())), true)?
     } else {
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        let portable = exe_dir.filter(|dir| !(cfg!(target_os = "macos") && in_app_bundle(dir)))
-            .and_then(|dir| checked_data_dir(dir.join(crate::identity::PORTABLE_DATA), false).ok());
-        match portable {
-            Some(dir) => dir,
-            None => checked_data_dir(user_data_base().unwrap_or_else(|| PathBuf::from(".")).join(crate::identity::NAME), false)?,
-        }
+        ordinary_data_dir(exe_dir.as_deref(), user_data_base())?
     };
     let _ = DATA_DIR.set(dir.clone());
     Ok(dir)
+}
+
+#[cfg(windows)]
+fn ordinary_data_dir(_exe_dir: Option<&Path>, user_base: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    let base = user_base.filter(|path| path.is_absolute()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "LOCALAPPDATA must name an absolute directory, or set PRAETORIUM_HOME explicitly")
+    })?;
+    checked_data_dir(base.join(crate::identity::NAME), false)
+}
+
+#[cfg(not(windows))]
+fn ordinary_data_dir(exe_dir: Option<&Path>, user_base: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    let portable = exe_dir.filter(|dir| !(cfg!(target_os = "macos") && in_app_bundle(dir)))
+        .and_then(|dir| checked_data_dir(dir.join(crate::identity::PORTABLE_DATA), false).ok());
+    match portable {
+        Some(dir) => Ok(dir),
+        None => checked_data_dir(user_base.unwrap_or_else(|| PathBuf::from(".")).join(crate::identity::NAME), false),
+    }
 }
 
 fn checked_data_dir(path: PathBuf, scratch: bool) -> std::io::Result<PathBuf> {
@@ -767,6 +780,49 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_profile_is_shared_across_executable_locations() {
+        let fixture = Dir::new("ordinary-locations");
+        let local = fixture.0.join("Local AppData");
+        let first = fixture.0.join("first install");
+        let second = fixture.0.join("second install");
+        let legacy = first.join(crate::identity::PORTABLE_DATA);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let expected = ordinary_data_dir(Some(&first), Some(local.clone())).unwrap();
+        assert_eq!(expected, local.join("Praetorium").canonicalize().unwrap());
+        assert_eq!(ordinary_data_dir(Some(&second), Some(local)).unwrap(), expected);
+        assert!(!second.join(crate::identity::PORTABLE_DATA).exists());
+        assert!(ordinary_data_dir(Some(&first), None).is_err());
+        assert!(ordinary_data_dir(Some(&first), Some(PathBuf::from("relative"))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_profile_upgrade_preserves_synthetic_edsm_credential() {
+        let fixture = Dir::new("ordinary-upgrade");
+        let old_install = fixture.0.join("old install");
+        let old_profile = old_install.join(crate::identity::PORTABLE_DATA);
+        let local = fixture.0.join("Local");
+        std::fs::create_dir_all(&old_profile).unwrap();
+        let mut old_settings = Settings::default();
+        old_settings.accounts.edsm_api_key = crate::secrets::seal("synthetic-edsm").unwrap();
+        assert!(old_settings.accounts.edsm_api_key.starts_with("dpapi:"));
+        old_settings.save(&old_profile).unwrap();
+
+        // Simulate the owner's approved migration by copying the settings fixture whole.
+        let destination = local.join("Praetorium");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::copy(old_profile.join("settings.json"), destination.join("settings.json")).unwrap();
+        let upgraded = ordinary_data_dir(Some(&fixture.0.join("new install")), Some(local)).unwrap();
+        let (settings, problem) = Settings::load(&upgraded);
+        assert!(problem.is_none());
+        assert!(settings.accounts.edsm_api_key == old_settings.accounts.edsm_api_key);
+        assert!(crate::secrets::open(&settings.accounts.edsm_api_key) == "synthetic-edsm");
+        assert!(old_profile.join("settings.json").is_file());
     }
 
     #[test]

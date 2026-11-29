@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ordinary Windows launches use `%LOCALAPPDATA%\Praetorium`. Explicit overrides and isolated test profiles remain available. Updater restarts carry the active profile forward. The user guide describes owner-approved migration and rollback.
+
 - Ask and Accounts & sync distinguish missing, locally readable and unreadable API keys. Ask also identifies inactive legacy keys and explains how profiles and model addresses affect which keys are available.
 
 - Show effective EDDN reception in Combat and Accounts & sync. The welcome screen identifies EDDN sharing as a saved preference while uploads are disabled.
