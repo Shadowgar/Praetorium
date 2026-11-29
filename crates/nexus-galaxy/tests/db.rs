@@ -50,6 +50,75 @@ fn now() -> i64 {
 }
 
 #[test]
+fn schema_2_market_copy_migrates_with_legacy_data_intact() {
+    use rusqlite::{Connection, OpenFlags};
+
+    let mut fixture = TempDb::new("schema2-migration");
+    let original = fixture.db().path().to_path_buf();
+    fixture.db = None;
+    let copy = fixture.dir.join("migration-copy.db");
+    {
+        let conn = Connection::open(&original).unwrap();
+        // Schema 3 added only the observation table to the schema-2 layout.
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             DROP TABLE market_observations;
+             PRAGMA user_version = 2;
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 5000)
+             INSERT INTO stations (market_id, system_name, system_name_lower, name, type, is_carrier,
+                 carrier_access, updated, market_updated, history_since, history_at)
+             SELECT n, 'Sol', 'sol', 'Test station ' || n,
+                 CASE WHEN n % 5 = 0 THEN 'FleetCarrier' ELSE 'Coriolis' END, n % 5 = 0,
+                 CASE WHEN n % 10 = 0 THEN 'all' END, unixepoch() - 300, unixepoch() - 100,
+                 CASE WHEN n % 5 = 0 THEN unixepoch() - 120 END,
+                 CASE WHEN n % 5 = 0 THEN unixepoch() - 100 END FROM ids;
+             INSERT INTO market (market_id, commodity_id, buy, sell, mean, stock, demand, updated)
+             SELECT market_id, id, 500, 450, 475, 100, 80, market_updated FROM stations
+             CROSS JOIN (SELECT id FROM commodities ORDER BY id LIMIT 20);
+             INSERT INTO price_history
+             SELECT market_id, commodity_id, updated - offset, buy, sell FROM market
+             CROSS JOIN (SELECT 20 AS offset UNION ALL SELECT 10 UNION ALL SELECT 0)
+             WHERE market_id % 5 = 0;
+             VACUUM;",
+        ).unwrap();
+    }
+    let before = std::fs::read(&original).unwrap();
+    std::fs::copy(&original, &copy).unwrap();
+
+    let started = std::time::Instant::now();
+    let migrated = GalaxyDb::open(&copy).unwrap();
+    let elapsed = started.elapsed();
+    drop(migrated);
+
+    let conn = Connection::open(&copy).unwrap();
+    conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+    let scalar = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(scalar("PRAGMA user_version"), 3);
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    conn.execute("ATTACH DATABASE ?1 AS legacy", [original.to_str().unwrap()]).unwrap();
+    for (table, expected) in [("stations", 5_000), ("market", 100_000), ("price_history", 60_000)] {
+        assert_eq!(scalar(&format!("SELECT count(*) FROM main.{table}")), expected);
+        for (left, right) in [("main", "legacy"), ("legacy", "main")] {
+            assert_eq!(scalar(&format!(
+                "SELECT count(*) FROM (SELECT * FROM {left}.{table} EXCEPT SELECT * FROM {right}.{table})"
+            )), 0, "{table}: {left} differs from {right}");
+        }
+    }
+    assert_eq!(scalar("SELECT count(*) FROM market_observations"), 20_500);
+    assert_eq!(scalar("SELECT count(*) FROM market_observations JOIN stations USING (market_id)
+        WHERE source IS NOT NULL OR observed <> market_updated"), 0);
+    assert_eq!(scalar("SELECT count(*) FROM market_observations WHERE field = 'access'"), 500);
+    conn.execute_batch("DETACH DATABASE legacy").unwrap();
+    drop(conn);
+    let rollback = Connection::open_with_flags(&original, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(rollback.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(std::fs::read(&original).unwrap(), before);
+    let after = std::fs::metadata(&copy).unwrap().len();
+    println!("schema 2 -> 3 in {elapsed:?}; database {} -> {after} bytes; 20,500 new provenance rows; 60,000 history rows retained", before.len());
+}
+
+#[test]
 fn flush_reports_a_rolled_back_batch_and_reopen_keeps_committed_rows() {
     let mut temp = TempDb::new("failed-commit");
     let path = temp.db().path().to_path_buf();

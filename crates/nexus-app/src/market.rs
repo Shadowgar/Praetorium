@@ -834,6 +834,47 @@ mod tests {
     }
 
     #[test]
+    fn price_alert_access_change_retires_a_queued_carrier_match() {
+        let fixture = TempDb::new("alert-carrier-access");
+        let db = fixture.db();
+        let mut state = alert_state();
+        state.set_rules([PriceWatch { carriers: true, ..sell_gold() }]);
+        let request = state.request(db);
+        let report = |market_id, timestamp, access: Option<&str>, with_prices: bool| {
+            let Ingest::Market(mut market) = gold_report(timestamp, 60_000, Source::Journal) else {
+                unreachable!();
+            };
+            market.market_id = market_id;
+            market.station_type = Some("FleetCarrier".into());
+            market.carrier_docking_access = access.map(str::to_owned);
+            if !with_prices {
+                market.items.clear();
+                market.incomplete = true;
+            }
+            db.ingest(Ingest::Market(market));
+            db.flush().unwrap();
+        };
+
+        for (id, access) in [(5002, None), (5003, Some("Future Rule")), (5004, Some("Squadron"))] {
+            report(id, 100, access, true);
+            let update = request.updates.try_recv().unwrap();
+            assert_eq!(update.market_id, id);
+            assert!(request.evaluate(db, update).is_none(), "{access:?}");
+        }
+        report(5001, 100, Some("All"), true);
+        let pending = request.evaluate(db, request.updates.try_recv().unwrap()).unwrap();
+        report(5001, 101, Some("Squadron"), false);
+        let mut alerts = Vec::new();
+        state.deliver(pending, &mut alerts);
+        assert!(alerts.is_empty());
+
+        report(5001, 102, Some("All"), true);
+        let reopened = request.updates.try_iter().filter_map(|update| request.evaluate(db, update)).next().unwrap();
+        state.deliver(reopened, &mut alerts);
+        assert_eq!(alerts.len(), 1);
+    }
+
+    #[test]
     fn price_alert_superseded_and_duplicate_observations_stay_quiet() {
         let t = TempDb::new("alert-observations");
         let db = t.db();

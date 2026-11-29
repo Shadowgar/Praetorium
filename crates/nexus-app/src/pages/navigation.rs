@@ -1463,6 +1463,75 @@ mod tests {
     }
 
     #[test]
+    fn carrier_routes_advance_only_on_matching_verified_journal_movement() {
+        use nexus_journal::{EventCtx, raw::parse_event_lenient};
+        use nexus_model::{Alerts, carrier::JumpTimer};
+
+        let mut gs = GameState::default();
+        let replay = |gs: &mut GameState, offset: i64, mut event: serde_json::Value| {
+            let ts = Timestamp(1_800_000_000 + offset);
+            event["timestamp"] = ts.to_iso().into();
+            let name = event["event"].as_str().unwrap();
+            let line = event.to_string();
+            let parsed = parse_event_lenient(name, &line).unwrap();
+            gs.apply(&EventCtx { ts, name, line: &line, live: false }, &parsed, &mut Alerts::disabled());
+            ts
+        };
+        let location = |kind, id, system, address| serde_json::json!({
+            "event": "CarrierLocation", "CarrierType": kind, "CarrierID": id,
+            "StarSystem": system, "SystemAddress": address,
+        });
+        let request = |kind, id, system, address| serde_json::json!({
+            "event": "CarrierJumpRequest", "CarrierType": kind, "CarrierID": id,
+            "SystemName": system, "SystemAddress": address,
+            "DepartureTime": Timestamp(1_800_000_020).to_iso(),
+        });
+        let route = |kind, id, seen| {
+            let waypoint = |system: &str| Waypoint {
+                system: system.into(), pos: None, star_class: None, jumps: 1,
+                neutron: false, refuel: false, scoopable: None, value: None, note: String::new(),
+            };
+            let mut planned = PlannedRoute::new(kind, String::new(), String::new(), vec![waypoint("Beta"), waypoint("Gamma")]);
+            planned.carrier_progress = Some((id, seen));
+            planned
+        };
+
+        gs.carrier.id = Some(1);
+        gs.squadron_carrier.id = Some(2);
+        let seen = replay(&mut gs, 1, location("FleetCarrier", 1, "Alpha", 100));
+        replay(&mut gs, 2, location("SquadronCarrier", 2, "Alpha", 100));
+        let mut personal = route("Carrier", 1, seen);
+        let mut squadron = route("Squadron carrier", 2, seen);
+        replay(&mut gs, 3, request("FleetCarrier", 1, "Beta", 200));
+        replay(&mut gs, 4, serde_json::json!({
+            "event": "CarrierJumpCancelled", "CarrierType": "FleetCarrier", "CarrierID": 1,
+        }));
+        assert!(gs.carrier.pending_jump.is_none());
+        let rescheduled = replay(&mut gs, 5, request("FleetCarrier", 1, "Beta", 200));
+        assert!(matches!(gs.carrier.jump_timer(rescheduled), Some(JumpTimer::Countdown { .. })));
+        let elapsed = replay(&mut gs, 21, location("FleetCarrier", 3, "Beta", 200));
+        assert!(matches!(gs.carrier.jump_timer(elapsed), Some(JumpTimer::AwaitingConfirmation { .. })));
+        assert_eq!(gs.carrier.system.as_deref(), Some("Alpha"));
+        personal.advance_for(&gs);
+        assert_eq!(personal.remaining().len(), 2);
+
+        for _ in 0..2 {
+            replay(&mut gs, 22, location("FleetCarrier", 1, "Beta", 200));
+            personal.advance_for(&gs);
+            squadron.advance_for(&gs);
+        }
+        assert_eq!(gs.carrier.jumps.len(), 1);
+        assert_eq!(personal.remaining()[0].system, "Gamma");
+        assert_eq!(squadron.remaining().len(), 2);
+
+        replay(&mut gs, 23, request("SquadronCarrier", 2, "Beta", 200));
+        replay(&mut gs, 24, location("SquadronCarrier", 2, "Beta", 200));
+        squadron.advance_for(&gs);
+        assert_eq!(gs.squadron_carrier.jumps.len(), 1);
+        assert_eq!(squadron.remaining()[0].system, "Gamma");
+    }
+
+    #[test]
     fn carrier_selection_retires_pending_plots_and_admin_searches() {
         let mut gs = GameState::default();
         gs.carrier.id = Some(1);

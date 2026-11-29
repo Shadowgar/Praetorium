@@ -5313,6 +5313,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn commodity_page_refresh_filters_stale_quotes_and_preserves_unknown_age() {
+        use nexus_galaxy::{Ingest, MarketItem, MarketSnapshot, Source};
+
+        let fixture = crate::testutil::TempDb::new("commodity-page-freshness");
+        let db = fixture.db();
+        let now = nexus_journal::Timestamp::now().0;
+        let quote = |timestamp, buy| {
+            db.ingest(Ingest::Market(MarketSnapshot {
+                market_id: 6100, system_name: "Sol".into(), station_name: "Test Port".into(),
+                station_type: Some("Coriolis".into()), station_timestamp: Some(now),
+                timestamp, source: Source::Spansh,
+                items: vec![MarketItem { symbol: "gold".into(), buy, stock: 20, ..Default::default() }],
+                ..Default::default()
+            }));
+            db.flush().unwrap();
+        };
+        let unbounded = CommodityQuery { commodity: "gold".into(), max_age_hours: None, ..Default::default() };
+        let bounded = CommodityQuery { max_age_hours: Some(1.0), ..unbounded.clone() };
+        quote(0, 200);
+        let page = load_page(db, false, &unbounded).unwrap().unwrap();
+        assert_eq!(page.latest.len(), 1);
+        assert_eq!(reported_age(page.latest[0].updated_unix).0, "Age unknown");
+        assert!(load_page(db, false, &bounded).unwrap().unwrap().latest.is_empty());
+
+        quote(now - 7200, 300);
+        assert!(load_page(db, false, &bounded).unwrap().unwrap().latest.is_empty());
+
+        quote(now - 60, 400);
+        let updated = load_page(db, false, &bounded).unwrap().unwrap();
+        assert_eq!((updated.latest[0].buy, updated.latest[0].updated_unix), (400, now - 60));
+        assert_ne!(reported_age(updated.latest[0].updated_unix).0, "Age unknown");
+    }
+
+    #[test]
     fn deals_request_tracks_location_capacity_and_search_payload() {
         let mut gs = GameState::default();
         gs.cmdr.fid = "F123".into();

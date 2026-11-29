@@ -63,28 +63,38 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 
 - [ ] **01D-D — Deferred verification.** Live jump-driven auto-copy, broader worker outcomes, native folder-picker/cockpit/updater operations and remaining applicable live provider responses. Reuse focused acceptance; no blanket retest. Existing 01D-W and REC-01 follow-through remain open.
 
-## 01D-W — Comprehensive gameplay regression testing
+## 01D-W — Consolidated foundation verification
 
 - [x] Owner reports Windows release build at `4d4b484`, Rust 1.100.0, `C:/PraetoriumBuild`, 5m 41s, three nonblocking manifest warnings. Initial normal-mode smoke showed EDDN reception and journal state; blocked Spansh Bonus hunt exposed service parity regression. Recovery revision `88372c7` subsequently compiled successfully with 82 focused tests passed and one ignored; owner reported a preliminary gameplay pass. Remaining desktop regressions and consolidated gameplay acceptance are outstanding.
 
 - [x] ENX-041: deferred local regression `cargo +1.100.0 test --locked -p nexus-app --bin Praetorium reports_effective_eddn_reception` reported passed (1/1) on Windows Rust 1.100.0 at `3f5db52` with `C:\PraetoriumBuild`.
-- [ ] ENX-041: verify Combat and Accounts & sync effective reception status and Welcome sharing preference in the desktop app. Owner screenshots at `7c28638` demonstrate nonzero live EDDN reception rates; remaining detailed desktop/relay checks are open.
+- [x] ENX-041: reuse accepted effective reception and sharing-preference evidence from REC-01C/E and the live rate screenshots at `7c28638`. No additional automated status gap identified.
+- [ ] ENX-041: carry detailed Combat/relay payload checks into service acceptance. Outbound sharing remains held.
 
-- [ ] G2-033 (market/carrier scope): compile Praetorium and run the Deals and Navigation worker regressions. Verify terminal errors and retry in Market and Fleet Carrier Navigation, and change commander, journal source and selected carrier during requests.
+- [x] G2-033 (market/carrier scope): Deals and Navigation worker regressions passed. Reuse 01D-D's accepted Navigation error, retry, cancellation and stale-result handling.
+- [ ] G2-033: carry desktop Deals and carrier-specific worker acceptance into related Phase 02 work, including source, commander and carrier changes during requests.
 
-- [ ] G2-025: compile Praetorium and exercise Fleet carrier, Navigation, Dashboard, overlay, Ask and MCP with personal and squadron journal fixtures. Replay a cancellation, reschedule, unrelated location and duplicate arrival. Check that elapsed estimates preserve the last confirmed system and that only a matching carrier's verified movement advances its route, including in isolated mode.
+- [x] G2-025: synthetic replay passed for personal and squadron Navigation, including cancellation, rescheduling, elapsed estimates, unrelated identity, last confirmed location and duplicate observations.
+- [ ] G2-025: carry Fleet Carrier, Dashboard, overlay, Ask and MCP journal-driven acceptance and isolated route progress into the next carrier gameplay or release-candidate check.
 
-- [ ] G2-024D: compile the application and verify Market quotes, Deals, routes, shopping trips, price alerts, Ask and MCP using synthetic carriers with open, restricted, missing and unrecognized access. Confirm public recommendations require reported open access and that a route can start at the commander's current docked market. Check that changing access during a pending alert retires the earlier result.
+- [x] G2-024D: synthetic carrier quotes, Shopping Trip and pending alert retirement passed. Reuse the accepted PR #12 evidence for public routes and the current docked-origin exception.
+- [ ] G2-024D: carry interactive carrier access and destination checks in Market, Deals, Ask and MCP into related Phase 02 or release-candidate verification.
 
-- [ ] G2-024C: run `cargo +1.100.0 test --locked -p nexus-app --bin Praetorium price_alert_` using `C:\PraetoriumBuild`. With controlled market updates, modify or remove a watch, jump, and switch commanders while evaluations are pending. Verify that only current observations produce notifications, including speech and overlays, and that overlapping watches produce one notification per commodity and trade direction.
+- [x] G2-024C: all five focused application `price_alert_` regressions passed with controlled events, including generation changes, overlapping watches, duplicate observations and access-change retirement.
+- [ ] G2-024C: carry desktop notification, speech and overlay acceptance into a market gameplay or release-candidate check.
 
-- [ ] G2-024B: complete the pending application check and run `cargo +1.100.0 test --locked -p nexus-app --bin Praetorium deals_` using `C:\PraetoriumBuild`. In Abnormal prices, change system, ship capacity and filters during a scan, refresh while busy, and lose and regain origin for a radius scan. Verify only the current results can be opened or pinned.
+- [x] G2-024B: both application `deals_` regressions passed for request identity, refresh, terminal outcomes, retries and superseded-result retirement.
+- [ ] G2-024B: carry interactive Abnormal prices acceptance into related Phase 02 work, including radius origin loss and recovery and opening or pinning only current results.
 
-- [ ] G2-024A: compile the application tests and exercise Find commodity refresh, quote expiry and unknown-age presentation in the desktop and Ask workflows.
+- [x] G2-024A: controlled desktop commodity-page refresh passed for expiry and unknown age.
+- [ ] G2-024A: carry interactive Find commodity and Ask acceptance into related Phase 02 work.
 
-- [ ] G2-022: test schema-3 migration on a disposable production-size schema-2 database copy, preserve rollback backup (older builds reject schema 3), exercise live market/carrier history, and measure added provenance/history storage.
+- [x] G2-022: migrated a disposable synthetic schema-2 copy and verified data integrity, provenance growth and preservation of legacy history. The schema-2 source file survived byte for byte.
+- [ ] G2-022: before release acceptance, test a disposable production-size schema-2 copy, preserve the rollback database, exercise live market/carrier history and measure provenance/history storage growth. Older builds reject schema 3.
 
-- [ ] Complete the deferred G2-004 Ask regression `shopping_trip_chains_the_stops_from_one_to_the_next` on the consolidated revision; verify the corrected test compiles and runs.
+- [x] G2-004: `shopping_trip_chains_the_stops_from_one_to_the_next` passed, including chained legs, known-zero credit budget and explicit hypothetical budget.
+
+See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) for commands, results and carry-forward gates.
 
 - [ ] Exercise representative affected Windows gameplay journeys after the correction tranches: commander and journal updates, Market/Ask, navigation/carrier, exploration/exobiology, colonisation, fleet/fitting and interface recovery. Preserve isolated profiles, safe copies and existing service gates. Record the tested revision, observed results and outstanding limitations. Reuse valid prior evidence; do not repeat unrelated automated suites by default. Broader verification requires a concrete reason and owner authorization.
 
