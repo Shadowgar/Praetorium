@@ -41,25 +41,52 @@ pub struct Fitted {
 
 const HOW_TO_EXPORT: &str = "EDSY: OPS › Export… › SLEF. Coriolis: name the build, then the Export button › SLEF.";
 
+/// Insert bounds apply before egui lays out pasted text. The parser also validates callers
+/// that provide a build without using the editor.
+pub fn build_editor(ui: &mut egui::Ui, text: &mut String, hint: &str, rows: usize) -> (egui::Response, bool) {
+    let id = ui.make_persistent_id("pasted-ship-build");
+    let mut too_large = false;
+    if ui.memory(|mem| mem.has_focus(id)) {
+        ui.input_mut(|input| input.events.retain(|event| {
+            if matches!(event, egui::Event::Paste(paste) if paste.len() > crate::export::MAX_BUILD_TEXT) {
+                too_large = true;
+                false
+            } else {
+                true
+            }
+        }));
+    }
+    let edit = ui.add(egui::TextEdit::multiline(text).id(id).hint_text(hint).desired_rows(rows)
+        .char_limit(crate::export::MAX_BUILD_TEXT).desired_width(f32::INFINITY));
+    (edit, too_large)
+}
+
+pub const PASTE_TOO_LARGE: &str = "The pasted build exceeds 1 MiB. Export one build as SLEF instead.";
+
 /// Reads a build from pasted text: a SLEF export (EDSY, Coriolis, EDOMH, EDDiscovery), a journal
 /// `Loadout` event (what Copy build on the Ships tab copies), or an EDSY or Coriolis import link
 /// (the kind EDMC and Praetorium open).
 pub fn parse_build(text: &str) -> Result<Build, String> {
+    if text.len() > crate::export::MAX_BUILD_TEXT {
+        return Err(PASTE_TOO_LARGE.into());
+    }
     let text = text.trim();
     if text.is_empty() {
         return Err("Paste a build first.".into());
     }
     let not_a_build = || format!("That isn't a ship build Praetorium can read. Paste one exported from EDSY or Coriolis as SLEF ({HOW_TO_EXPORT}), a link from EDSY or Coriolis that opens a build, or a ship's build copied on the Ships tab.");
+    let decoded;
     let json = if text.starts_with('{') || text.starts_with('[') {
-        text.to_string()
-    } else if let Some(json) = crate::export::decode_link(text) {
-        json
+        text
+    } else if let Some(json) = crate::export::decode_link(text)? {
+        decoded = json;
+        &decoded
     } else if ["edsy.org", "coriolis.io", "orbis.zone"].iter().any(|site| text.contains(site)) {
         return Err(format!("That's a share link, which only the site itself can read. Open it there and export the build as SLEF instead ({HOW_TO_EXPORT})."));
     } else {
         return Err(not_a_build());
     };
-    let value: Value = serde_json::from_str(&json).map_err(|_| not_a_build())?;
+    let value: Value = serde_json::from_str(json).map_err(|e| format!("The build JSON is incomplete or invalid ({e}). Copy the complete build or export it again as SLEF."))?;
     match loadout_of(&value) {
         Some(loadout) => from_loadout(loadout),
         None if is_coriolis_json(&value) => Err("That's Coriolis's own JSON, which has no game symbols: in Coriolis's Export dialog, choose SLEF instead.".into()),
@@ -71,10 +98,17 @@ pub fn parse_build(text: &str) -> Result<Build, String> {
 /// `event` field, so it's recognised by its `Ship` and `Modules`.
 fn loadout_of(v: &Value) -> Option<&Value> {
     match v {
-        Value::Array(items) => items.iter().find_map(loadout_of),
+        Value::Array(items) => {
+            let mut entries = items.iter().filter_map(loadout_of);
+            let first = entries.next()?;
+            std::iter::once(first).chain(entries).find(|entry| entry["Ship"].is_string() && entry["Modules"].is_array()).or(Some(first))
+        },
         Value::Object(o) => match o.get("data") {
             Some(data) => loadout_of(data),
-            None => (o.get("Ship").is_some_and(Value::is_string) && o.get("Modules").is_some_and(Value::is_array)).then_some(v),
+            None => match o.get("event") {
+                Some(event) if event != "Loadout" => None,
+                _ => (o.contains_key("Ship") || o.contains_key("Modules") || o.contains_key("event")).then_some(v),
+            },
         },
         _ => None,
     }
@@ -93,17 +127,25 @@ fn from_loadout(l: &Value) -> Result<Build, String> {
     let ship = l.get("Ship").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).ok_or("The build doesn't say which ship it's for.")?;
     let name = l.get("ShipName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut modules = Vec::new();
-    for m in l.get("Modules").and_then(Value::as_array).into_iter().flatten() {
-        let (Some(slot), Some(item)) = (m.get("Slot").and_then(Value::as_str), m.get("Item").and_then(Value::as_str)) else { continue };
+    let entries = l.get("Modules").and_then(Value::as_array).ok_or("The build needs a Modules array. Export the whole build as SLEF.")?;
+    if entries.len() > 256 {
+        return Err("The build lists more than 256 modules. Export one ship as SLEF.".into());
+    }
+    let mut slots = std::collections::HashSet::new();
+    for (index, m) in entries.iter().enumerate() {
+        let field = |key| m.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let (Some(slot), Some(item)) = (field("Slot"), field("Item")) else {
+            return Err(format!("Module {} needs a non-empty Slot and Item. Export the build again as SLEF.", index + 1));
+        };
+        if !slots.insert(slot.to_ascii_lowercase()) {
+            return Err(format!("The build repeats the {} slot. Export one complete build as SLEF.", slot));
+        }
         // Paint, the cockpit, the cargo hatch and the built-in scanners aren't bought.
         if matches!(outfitting::slot_kind(slot), SlotKind::Cosmetic | SlotKind::Other) {
             continue;
         }
         let item = item.trim().to_ascii_lowercase();
-        if item.is_empty() {
-            continue;
-        }
-        modules.push(Fitted { slot: slot.trim().to_string(), engineering: engineering(&item, m.get("Engineering")), item });
+        modules.push(Fitted { slot: slot.to_string(), engineering: engineering(&item, m.get("Engineering")), item });
     }
     if modules.is_empty() {
         return Err("That build has no modules in it.".into());
@@ -1112,5 +1154,47 @@ mod tests {
             println!("{:>6.1} ly  {:<32} {:<28} sells {} of {}, hull price {:?}", o.distance_ly, o.station, o.system, o.sells.len(), q.wanted.len(), o.sells.iter().find(|(i, _)| *i == hull).map(|(_, p)| p));
         }
         assert!(!offers.is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod phase01dd_import_tests {
+    use super::*;
+
+    const BUILD: &str = r#"{"event":"Loadout","Ship":"python","Modules":[{"Slot":"MainEngines","Item":"int_engine_size6_class5"}]}"#;
+
+    #[test]
+    fn phase01dd_supported_builds_and_raw_boundary() {
+        let mut boundary = BUILD.to_string();
+        boundary.push_str(&" ".repeat(crate::export::MAX_BUILD_TEXT - BUILD.len()));
+        let expected = parse_build(BUILD).unwrap();
+        for input in [
+            crate::export::edsy_url(BUILD).unwrap(),
+            crate::export::coriolis_url(BUILD).unwrap(),
+            crate::export::slef(BUILD).unwrap(),
+            format!(r#"[{{"event":"Cargo"}},{BUILD}]"#),
+            boundary.clone(),
+        ] {
+            assert_eq!(parse_build(&input).unwrap(), expected);
+        }
+        boundary.push(' ');
+        assert_eq!(parse_build(&boundary).unwrap_err(), PASTE_TOO_LARGE);
+    }
+
+    #[test]
+    fn phase01dd_import_rejects_bad_structures_with_recovery_messages() {
+        for (input, hint) in [
+            ("{", "JSON"),
+            (r#"{"event":"Loadout","Modules":[]}"#, "which ship"),
+            (r#"{"Ship":"python","Modules":{}}"#, "Modules array"),
+            (r#"{"Ship":"python","Modules":[{"Slot":"MainEngines"}]}"#, "Module 1"),
+            (r#"{"Ship":"python","Modules":[{"Slot":"MainEngines","Item":"x"},{"Slot":"mainengines","Item":"y"}]}"#, "repeats"),
+            (r#"{"components":{}}"#, "own JSON"),
+            ("https://edsy.org/#/L=some-code", "share link"),
+            ("https://edsy.org/#/I=*", "invalid encoding"),
+        ] {
+            assert!(parse_build(input).unwrap_err().contains(hint), "{input}");
+        }
     }
 }

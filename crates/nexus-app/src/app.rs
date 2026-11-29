@@ -693,10 +693,12 @@ impl NexusApp {
                 self.save_settings();
             }
         }
-        if let Some(found) = self.dimmer_check.as_mut().and_then(crate::jobs::Job::poll) {
+        if let Some(found) = self.dimmer_check.as_mut().and_then(crate::jobs::Job::poll_outcome) {
             self.dimmer_check = None;
-            if found {
-                self.notices.push(crate::notices::old_dimmer());
+            match found {
+                Ok(true) => self.notices.push(crate::notices::old_dimmer()),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("Could not check for the old dimmer: {e}"),
             }
         }
         if crate::notices::show(ui, &mut self.notices, &self.data_dir) == Some(crate::notices::Action::CockpitLights) {
@@ -1082,6 +1084,9 @@ impl NexusApp {
         self.mining_ui.find = Default::default();
         self.fleet.retire_commander_results();
         self.combat.retire_commander_results();
+        self.eng.get_blueprint.retire_results();
+        self.eng.get_list.retire_results();
+        self.missions.get.retire_results();
         self.market_ui.retire_requests();
     }
 
@@ -1496,7 +1501,7 @@ impl NexusApp {
                 route: self.nav.planned.as_ref().filter(|p| !p.complete()),
                 pins: &self.settings.market.pins,
                 mining: &self.settings.mining,
-                auto_copy: self.settings.auto_copy_next_system,
+                auto_copy: !crate::launch::isolated() && self.settings.auto_copy_next_system,
                 high_value: self.settings.high_value_threshold,
                 now: nexus_journal::Timestamp::now().0,
             };

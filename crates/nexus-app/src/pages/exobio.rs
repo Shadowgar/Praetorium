@@ -275,7 +275,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                 let shown: Vec<&Candidate> = list.iter().filter(|c| st.filters.keep(c)).collect();
                 if shown.is_empty() {
                     let hint = if list.is_empty() {
-                        "Every planet with these conditions in range has a record of someone mapping or sampling it. Try a larger range: the further from the bubble, the more untouched planets."
+                        "No candidates came back from the available records and search limits. Try a wider radius, another starting system or a different species."
                     } else {
                         "The filters hide every planet found. Loosen them above."
                     };

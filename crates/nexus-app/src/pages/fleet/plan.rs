@@ -308,7 +308,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
                     Panel::Overview => {
                         // The game's own figures beside the sums, while the plan is still the ship as it is.
                         let as_now = owned && base.as_ref() == Some(&plan);
-                        panels::overview(ui, hull, &plan, &figures, before.as_ref(), owned, game.filter(|_| as_now));
+                        panels::overview(ui, hull, &figures, before.as_ref(), owned, game.filter(|_| as_now));
                         ui.add_space(widgets::GAP);
                         from_list = whats_new(ui, hull, reference.as_ref(), owned, &source, &plan, setup.discount);
                         materials_card(ui, gs, &plan);
@@ -553,10 +553,14 @@ fn start_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
         ui.add_space(12.0);
         ui.label(RichText::new("Or paste a build").font(display(size::CALLOUT)));
         ui.add_space(4.0);
-        let edit = ui.add(egui::TextEdit::multiline(&mut st.paste).hint_text("A SLEF export from EDSY or Coriolis, a link from either that opens a build, or a build copied on the Ships tab").desired_rows(2).desired_width(f32::INFINITY));
-        if edit.changed() && !st.paste.trim().is_empty() {
-            let text = st.paste.clone();
+        let (edit, too_large) = crate::shopping::build_editor(ui, &mut st.paste, "A SLEF export from EDSY or Coriolis, a link from either that opens a build, or a build copied on the Ships tab", 2);
+        if too_large || st.paste.len() > crate::export::MAX_BUILD_TEXT {
+            st.paste.clear();
+            st.error = Some(crate::shopping::PASTE_TOO_LARGE.into());
+        } else if edit.changed() && !st.paste.trim().is_empty() {
+            let text = std::mem::take(&mut st.paste);
             if let Err(e) = st.start_pasted(&text) {
+                st.paste = text;
                 st.error = Some(e);
             }
         }
@@ -750,11 +754,13 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
     }
     let Some(name) = st.save_name.clone() else { return };
     let taken = st.builds.find(&name).is_some();
-    if taken {
+    if taken && st.saved_as.as_ref().is_some_and(|current| current.eq_ignore_ascii_case(name.trim())) {
         ui.label(RichText::new(format!("{} Saving replaces your saved build \u{201c}{}\u{201d}.", icon::INFO, name.trim())).size(size::FOOTNOTE).color(pal::WARN));
     }
     let mut failed = None;
-    if save && !name.trim().is_empty() {
+    if save && taken && st.saved_as.as_ref().is_none_or(|current| !current.eq_ignore_ascii_case(name.trim())) {
+        failed = Some("That name belongs to another saved build. Choose a different name.".into());
+    } else if save && !name.trim().is_empty() {
         match st.builds.save(SavedBuild::from_plan(&name, plan, st.ship)) {
             Ok(()) => {
                 let name = name.trim().to_string();
@@ -1446,4 +1452,25 @@ fn whats_new(ui: &mut Ui, hull: &Hull, reference: Option<&Plan>, owned: bool, so
         },
     );
     out
+}
+
+
+#[cfg(test)]
+mod phase01dd_plan_tests {
+    use super::*;
+
+    #[test]
+    fn phase01dd_failed_import_keeps_the_selected_build_and_setup() {
+        let plan = Plan::stock(fitting::hull("python").unwrap());
+        let mut ui = PlanUi::default();
+        ui.begin(plan.clone(), None, None, Some("Existing build".into()));
+        ui.setup.cargo = 5.0;
+        assert!(ui.start_pasted(r#"{"Ship":"anaconda","Modules":[{}]}"#).is_err());
+        assert_eq!(ui.plan.as_ref(), Some(&plan));
+        assert_eq!(ui.saved_as.as_deref(), Some("Existing build"));
+        assert_eq!(ui.setup.cargo, 5.0);
+        ui.start_pasted(&plan.to_loadout().to_string()).unwrap();
+        assert!(ui.saved_as.is_none());
+        assert_eq!(ui.setup.cargo, 5.0);
+    }
 }

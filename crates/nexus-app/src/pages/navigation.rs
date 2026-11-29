@@ -176,6 +176,19 @@ struct CarrierPlot {
     load: Option<(i64, i64)>,
 }
 
+#[derive(Debug, PartialEq)]
+struct ShipPlot {
+    from: String,
+    to: String,
+    inputs: ShipPlotInputs,
+}
+
+#[derive(Debug, PartialEq)]
+enum ShipPlotInputs {
+    Neutron { range: f64, efficiency: u8, overcharge: bool },
+    Exact { ship: Option<u64>, loadout: Option<String>, cargo: u32, options: ExactOptions },
+}
+
 pub struct NavUi {
     pub planner: Planner,
     /// Where a ship route starts: the current system, until something else is typed.
@@ -199,6 +212,8 @@ pub struct NavUi {
     job: Slot<Result<PlannedRoute, String>>,
     carrier_selection: Option<(CarrierKind, Option<u64>)>,
     carrier_plot: Option<CarrierPlot>,
+    ship_plot: Option<ShipPlot>,
+    ship_plot_cancelled: bool,
     ship_to_carrier: bool,
     pub planned: Option<PlannedRoute>,
     pub(crate) route_revision: u64,
@@ -217,7 +232,7 @@ pub struct NavUi {
     route_to_carrier: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExactOptions {
     pub algorithm: GalaxyAlgorithm,
     pub use_supercharge: bool,
@@ -252,7 +267,17 @@ impl NavUi {
     pub(crate) fn retire_pending_plot(&mut self) {
         self.job = Slot::default();
         self.carrier_plot = None;
+        self.ship_plot = None;
+        self.ship_plot_cancelled = false;
         self.autoplot = None;
+    }
+
+    fn sync_ship_plot(&mut self, current: Option<&ShipPlot>) {
+        if self.ship_plot.is_some() && self.ship_plot.as_ref() != current {
+            self.job = Slot::default();
+            self.ship_plot = None;
+            self.ship_plot_cancelled = false;
+        }
     }
 
     /// `--tab carrier` (or `exact`, `neutron`) opens that planner (for screenshots); `route-carrier` presses Route my
@@ -270,7 +295,7 @@ impl NavUi {
     /// Plots a route for the current ship from where it is to `system` at once: the exact plotter, or the neutron
     /// planner when the ship's loadout isn't known yet.
     pub fn route_ship_to(&mut self, system: &str) {
-        self.retire_carrier_plot();
+        self.retire_pending_plot();
         self.ship_to_carrier = false;
         self.pick(Planner::Exact);
         self.to = system.to_string();
@@ -314,8 +339,7 @@ impl NavUi {
     /// Shows another planner: a one-click route still waiting for it is dropped.
     pub fn pick(&mut self, planner: Planner) {
         if planner != self.planner {
-            self.retire_carrier_plot();
-            self.autoplot = None;
+            self.retire_pending_plot();
             self.ship_to_carrier = false;
             self.fell_back = false;
         }
@@ -341,6 +365,8 @@ impl Default for NavUi {
             job: Slot::default(),
             carrier_selection: None,
             carrier_plot: None,
+            ship_plot: None,
+            ship_plot_cancelled: false,
             ship_to_carrier: false,
             planned: None,
             route_revision: 0,
@@ -447,11 +473,6 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let now = Timestamp::now();
     st.sync_carrier_selection(gs, *carrier, now);
-    if st.carrier_plot.is_none() && st.job.tick()
-        && let Some(Ok(route)) = &st.job.last
-    {
-        st.set_planned(Some(route.clone()));
-    }
     // Ship routes start where you are, carrier routes where the carrier is, until something else is typed.
     follow(&mut st.from, &mut st.auto_from, &gs.location.system);
     let picked = crate::pages::carrier::pick(gs, *carrier, now);
@@ -527,14 +548,8 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
         }
     }
     ui.horizontal_wrapped(|ui| {
-        changed |= toggle(ui, auto_copy, "Copy the next system to the clipboard after every jump").changed();
-        ui.add_space(12.0);
         let route = active_route(gs, st.planned.as_ref());
-        if let Some(next) = route.first()
-            && widgets::button(ui, &format!("{} Copy {}", icon::COPY, next.system)).clicked()
-        {
-            ui.ctx().copy_text(next.system.clone());
-        }
+        changed |= next_system_clipboard(ui, auto_copy, route.first(), crate::launch::isolated());
         if st.planned.is_some() && widgets::button(ui, &format!("{} Back to the in-game route", icon::ARROW_U_UP_LEFT)).clicked() {
             st.set_planned(None);
         }
@@ -542,6 +557,29 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     ui.add_space(GAP);
     route_view(ui, gs, st);
     changed
+}
+
+fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypoint>, isolated: bool) -> bool {
+    if isolated {
+        ui.label("Next-system clipboard actions are unavailable in isolated mode.");
+        return false;
+    }
+    let changed = toggle(ui, preference, "Copy the next system to the clipboard after every jump").changed();
+    if let Some(next) = next
+        && widgets::button(ui, &format!("{} Copy {}", icon::COPY, next.system)).clicked()
+    {
+        ui.ctx().copy_text(next.system.clone());
+    }
+    changed
+}
+
+fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
+    let label = RichText::new(system).color(color);
+    if crate::launch::isolated() {
+        ui.label(label).on_hover_text("Clipboard copying is unavailable in isolated mode.");
+    } else if ui.link(label).on_hover_text("Click to copy").clicked() {
+        ui.ctx().copy_text(system.to_string());
+    }
 }
 
 /// The ship planners' and the carrier planner's form: from, to, plot, and every setting in view.
@@ -561,6 +599,8 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
     let tank = gs.fleet.current().map(|s| s.fuel_main_capacity).filter(|t| *t > 0.0).unwrap_or(32.0);
     let title = if for_carrier { "Plan the carrier's jumps" } else { "" };
     card(ui, title, |ui| {
+        let mut submit = false;
+        let mut cancel = false;
         // The simple surface: where from, where to, go.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
@@ -591,34 +631,12 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             }
             let busy = st.job.busy() && (request.is_none() || st.carrier_plot.is_some());
             let label = if busy { format!("{} Plotting…", icon::HOURGLASS) } else { "Plot route".to_string() };
-            let clicked = ui.add_enabled_ui(!busy, |ui| widgets::primary_button(ui, &label)).inner.clicked();
-            // A one-click route waits for a plot still running, and is for its own planner only.
-            let auto = !busy && st.autoplot == Some(st.planner);
-            if auto {
-                st.autoplot = None;
-            }
-            if (clicked || auto) && !busy {
-                if request.is_some() {
-                    st.job = Slot::default();
-                }
-                st.carrier_plot = request;
-                match make_request(gs, st, carrier, spansh) {
-                    Some(fut) => {
-                        st.route_revision = st.route_revision.wrapping_add(1);
-                        st.job.run_async(ui.ctx(), rt, fut);
-                    }
-                    None => {
-                        let why = if st.planner == Planner::Exact && !loadout {
-                            "The exact plotter needs your ship's loadout, which the game writes to its journal when you fly the ship. Until then, use Neutron."
-                        } else {
-                            "Type a destination system first."
-                        };
-                        st.job.last = Some(Err(why.into()));
-                    }
-                }
-            }
+            submit = ui.add_enabled_ui(!busy, |ui| widgets::primary_button(ui, &label)).inner.clicked();
             if busy {
                 ui.spinner();
+                if request.is_none() {
+                    cancel = widgets::button(ui, "Cancel plot").clicked();
+                }
             }
         });
         // When to use this planner, and what it plans with.
@@ -686,6 +704,55 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                 });
             }
             Planner::Carrier | Planner::InGame => {}
+        }
+        let auto = st.autoplot == Some(st.planner);
+        let ship_request = (!for_carrier && !st.ship_to_carrier && (st.ship_plot.is_some() || submit || auto))
+            .then(|| ship_plot(gs, st));
+        st.sync_ship_plot(ship_request.as_ref());
+        if cancel {
+            st.retire_pending_plot();
+            st.ship_plot = ship_request;
+            st.ship_plot_cancelled = true;
+        } else {
+            if st.ship_plot.is_some() && st.job.tick_result()
+                && let Some(Ok(route)) = &st.job.last
+            {
+                if route.remaining().is_empty() {
+                    st.job.last = Some(Err("The plotter returned no waypoints. Check your endpoints and plot again.".into()));
+                } else {
+                    st.set_planned(Some(route.clone()));
+                    st.job = Slot::default();
+                    st.ship_plot = None;
+                }
+            }
+            if !st.job.busy() && (submit || auto) {
+                st.autoplot = None;
+                st.ship_plot_cancelled = false;
+                st.ship_plot = ship_request;
+                st.carrier_plot = (for_carrier || st.ship_to_carrier).then(|| {
+                    let (from, to) = route_endpoints(gs, st, carrier);
+                    let load = carrier.filter(|_| for_carrier).map(|kind| {
+                        let c = gs.carrier_of(kind);
+                        (c.fuel, c.space.cargo)
+                    });
+                    CarrierPlot { from, to, load }
+                });
+                st.job = Slot::default();
+                if let Some(fut) = make_request(gs, st, carrier, spansh) {
+                    st.route_revision = st.route_revision.wrapping_add(1);
+                    st.job.run_async(ui.ctx(), rt, fut);
+                } else {
+                    let why = if st.planner == Planner::Exact && !loadout {
+                        "The exact plotter needs your ship's loadout, which the game writes to its journal when you fly the ship. Until then, use Neutron."
+                    } else {
+                        "Enter a starting system and destination."
+                    };
+                    st.job.last = Some(Err(why.into()));
+                }
+            }
+        }
+        if st.ship_plot_cancelled {
+            widgets::footnote(ui, "Plot cancelled. Select Plot route to start again.");
         }
         if (!for_carrier || st.carrier_plot.is_some())
             && let Some(Err(e)) = &st.job.last
@@ -1004,9 +1071,7 @@ fn carrier_timer(ui: &mut Ui, gs: &GameState, kind: CarrierKind, st: &NavUi) {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Next leg").color(pal::DIM));
-                    if ui.link(RichText::new(&next.system).color(pal::ACCENT)).on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(next.system.clone());
-                    }
+                    copy_route_system(ui, &next.system, pal::ACCENT);
                 });
                 if let Some(p) = c.pending_jump.as_ref().filter(|p| !p.system.eq_ignore_ascii_case(&next.system)) {
                     ui.add(egui::Label::new(RichText::new(format!("{} The scheduled jump goes to {}, not the route's next stop.", icon::WARNING, p.system)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
@@ -1054,6 +1119,21 @@ fn route_endpoints(gs: &GameState, st: &NavUi, carrier: Option<CarrierKind>) -> 
         f => f.to_string(),
     };
     (from, to.trim().to_string())
+}
+
+fn ship_plot(gs: &GameState, st: &NavUi) -> ShipPlot {
+    let (from, to) = route_endpoints(gs, st, None);
+    let inputs = if st.planner == Planner::Exact {
+        ShipPlotInputs::Exact {
+            ship: gs.fleet.current_ship_id,
+            loadout: gs.fleet.current().and_then(|ship| ship.loadout_json.clone()),
+            cargo: gs.inventory.cargo.total().max(0) as u32,
+            options: st.exact,
+        }
+    } else {
+        ShipPlotInputs::Neutron { range: st.range, efficiency: st.efficiency, overcharge: st.overcharge }
+    };
+    ShipPlot { from, to, inputs }
 }
 
 /// `carrier` is the carrier the fleet carrier planner plans for, if the commander has one.
@@ -1257,9 +1337,7 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                     ui.label(RichText::new((i + 1).to_string()).color(pal::FAINT));
                 });
                 row.col(|ui| {
-                    if ui.link(RichText::new(&w.system).color(if i == 0 { pal::ACCENT } else { pal::TEXT })).on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(w.system.clone());
-                    }
+                    copy_route_system(ui, &w.system, if i == 0 { pal::ACCENT } else { pal::TEXT });
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
@@ -1300,6 +1378,56 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase01dd_ship_plot_options_and_endpoints_retire_pending_results() {
+        let gs = GameState::default();
+        let mut nav = NavUi { planner: Planner::Neutron, from: "Sol".into(), to: "Achenar".into(), ..Default::default() };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ctx = egui::Context::default();
+        nav.ship_plot = Some(ship_plot(&gs, &nav));
+        nav.job.run_async(&ctx, rt.handle(), std::future::pending());
+        nav.range = 20.0;
+        nav.sync_ship_plot(Some(&ship_plot(&gs, &nav)));
+        assert!(!nav.job.busy() && nav.ship_plot.is_none());
+
+        nav.ship_plot = Some(ship_plot(&gs, &nav));
+        nav.job.last = Some(Err("old plot failed".into()));
+        nav.to = "Shinrarta Dezhra".into();
+        nav.sync_ship_plot(Some(&ship_plot(&gs, &nav)));
+        assert!(nav.job.last.is_none() && nav.ship_plot.is_none());
+    }
+
+    #[test]
+    fn phase01dd_clipboard_controls_preserve_the_ordinary_preference() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let next = Waypoint {
+            system: "Sol".into(), pos: None, star_class: None, jumps: 1, neutron: false,
+            refuel: false, scoopable: None, value: None, note: String::new(),
+        };
+        for saved in [false, true] {
+            let mut preference = saved;
+            let mut isolated = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(!next_system_clipboard(ui, &mut preference, Some(&next), true));
+            });
+            isolated.textures_delta.clear();
+            let nodes = isolated.platform_output.accesskit_update.unwrap().nodes;
+            assert!(nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()).is_some_and(|s| s.contains("unavailable in isolated mode"))));
+            assert!(!nodes.iter().any(|(_, n)| n.label().is_some_and(|s| s.contains("Copy Sol"))));
+            assert!(isolated.platform_output.commands.is_empty());
+            assert_eq!(preference, saved);
+
+            let mut ordinary = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(!next_system_clipboard(ui, &mut preference, Some(&next), false));
+            });
+            ordinary.textures_delta.clear();
+            let nodes = ordinary.platform_output.accesskit_update.unwrap().nodes;
+            assert!(nodes.iter().any(|(_, n)| n.label().is_some_and(|s| s.contains("Copy Sol"))));
+            assert_eq!(preference, saved);
+        }
+    }
 
     #[test]
     fn a_field_follows_until_something_else_is_typed() {

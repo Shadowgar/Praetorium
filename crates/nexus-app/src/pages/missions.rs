@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// made.
 #[derive(Default)]
 pub struct MissionsUi {
-    get: WhereToGet,
+    pub(crate) get: WhereToGet,
     undo: Option<Undo>,
 }
 

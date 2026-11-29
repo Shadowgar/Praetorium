@@ -299,9 +299,9 @@ impl Updater {
         self.playing = playing;
         let now = Instant::now();
         let mut changed = false;
-        if let Some(result) = self.check.as_mut().and_then(Job::poll) {
+        if let Some(result) = self.check.as_mut().and_then(Job::poll_outcome) {
             self.check = None;
-            match result {
+            match result.and_then(|result| result) {
                 Ok(found) => {
                     self.checked = Some((now, None));
                     self.next_check = self.auto.then(|| now + EVERY);
@@ -332,11 +332,11 @@ impl Updater {
             self.start_check(ctx);
         }
         if let Some(d) = self.download.as_mut() {
-            if let Some(result) = d.job.poll() {
+            if let Some(result) = d.job.poll_outcome() {
                 let version = d.version.clone();
                 let cancelled = d.cancel.load(Ordering::Relaxed);
                 self.download = None;
-                match result {
+                match result.and_then(|result| result) {
                     Ok(staged) => {
                         for k in &staged.kept {
                             tracing::warn!("update: a document wasn't replaced: {k}");
@@ -360,9 +360,9 @@ impl Updater {
             }
         }
         if let Notes::Loading(job) = &mut self.notes
-            && let Some(r) = job.poll()
+            && let Some(r) = job.poll_outcome()
         {
-            self.notes = match r {
+            self.notes = match r.and_then(|result| result) {
                 Ok(s) => Notes::Ready(s),
                 Err(e) => Notes::Failed(e),
             };
@@ -377,6 +377,9 @@ impl Updater {
     }
 
     fn start_check(&mut self, ctx: &egui::Context) {
+        if self.check.is_some() {
+            return;
+        }
         let Some(key) = PRODUCTION_PUBLIC_KEY.filter(|_| self.enabled) else { return };
         let Some(http) = self.http.clone() else {
             self.checked = Some((Instant::now(), Some("Praetorium couldn't set up its connection.".into())));

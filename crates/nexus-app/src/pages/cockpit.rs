@@ -34,7 +34,7 @@ pub struct CockpitUi {
     download: Slot<Result<Files, String>>,
     download_target: Option<dimmer::InstallTarget>,
     /// Bytes of capture files left in the game folder, measured in the background.
-    leftovers: Slot<u64>,
+    leftovers: Slot<Result<u64, String>>,
     cleanup: Slot<Result<Removed, String>>,
     /// The dimmer's keys in the installed config, with what each does (the current ones until it's read).
     keys: Vec<(String, &'static str)>,
@@ -98,7 +98,7 @@ impl CockpitUi {
             self.recorded = dimmer::recorded_shaders(&folder);
             self.old_patterns = dimmer::uses_patterns(&folder);
             self.hook_missing = dimmer::hook_missing(&folder);
-            self.leftovers.run(ctx, move || dimmer::leftovers(&folder));
+            self.leftovers.run(ctx, move || Ok(dimmer::leftovers(&folder)));
         }
     }
 
@@ -196,7 +196,7 @@ pub fn show(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
     if !st.loaded {
         st.refresh(ui.ctx(), installs);
     }
-    if st.download.tick() {
+    if st.download.tick_result() {
         match (st.download.last.take(), st.download_target.take(), game_folder(installs)) {
             (Some(Ok(files)), Some(target), Some(folder)) => {
                 let config = HookConfig { dimmer: st.edit, recording: true, ..HookConfig::default() };
@@ -221,9 +221,11 @@ pub fn show(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
         }
     }
     st.was_playing = playing;
-    st.leftovers.tick();
-    if st.cleanup.tick() {
-        let bytes = st.leftovers.last.unwrap_or(0);
+    if st.leftovers.tick_result() && let Some(Err(e)) = &st.leftovers.last {
+        st.message = Some((false, format!("Could not check capture files: {e} Reopen or refresh the game folder to retry.")));
+    }
+    if st.cleanup.tick_result() {
+        let bytes = st.leftovers.last.as_ref().and_then(|r| r.as_ref().ok()).copied().unwrap_or(0);
         st.message = match st.cleanup.last.take() {
             Some(Ok(done)) => Some((true, format!("Deleted {} of capture files: {}.", megabytes(bytes), done.removed.join(", ")))),
             Some(Err(e)) => Some((false, format!("Not all capture files could be deleted: {e}"))),
@@ -558,7 +560,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
     if !urgent {
         calibration(ui, st, folder, installs, playing, game);
     }
-    let leftover = st.leftovers.last.unwrap_or(0);
+    let leftover = st.leftovers.last.as_ref().and_then(|r| r.as_ref().ok()).copied().unwrap_or(0);
     if leftover > 0 && !st.cleanup.busy() && !st.recording() {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {

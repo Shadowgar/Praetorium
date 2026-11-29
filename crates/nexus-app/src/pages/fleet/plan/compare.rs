@@ -126,12 +126,14 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
     let shields = |f: &Figures| f.shield.map_or(0.0, |s| s.strength);
     let spare = |f: &Figures| f.power_generated - f.power_deployed;
     let ly = |d| Unit::Of("\u{a0}ly", d);
+    let jump = |f: &Figures| f.jump_available;
+    let flight = |f: &Figures| f.thruster_limit.is_some_and(|limit| f.selected_mass <= limit) && f.speed_by_pips[4] > 0.0;
     let rows = [
         Row { name: "Jump range (max)", ours: ours.max_range, theirs: theirs.max_range, unit: ly(2), more_is_better: Some(true) },
         Row { name: "Jump range, laden", ours: ours.laden_range, theirs: theirs.laden_range, unit: ly(2), more_is_better: Some(true) },
         Row { name: "On one tank", ours: ours.total_range, theirs: theirs.total_range, unit: ly(0), more_is_better: Some(true) },
-        Row { name: "Top speed", ours: ours.speed, theirs: theirs.speed, unit: Unit::Of("\u{a0}m/s", 0), more_is_better: Some(true) },
-        Row { name: "Boost", ours: ours.boost, theirs: theirs.boost, unit: Unit::Of("\u{a0}m/s", 0), more_is_better: Some(true) },
+        Row { name: "Top speed", ours: ours.speed_by_pips[4], theirs: theirs.speed_by_pips[4], unit: Unit::Of("\u{a0}m/s", 0), more_is_better: Some(true) },
+        Row { name: "Boost", ours: ours.boost_carrying, theirs: theirs.boost_carrying, unit: Unit::Of("\u{a0}m/s", 0), more_is_better: Some(true) },
         Row { name: "Shields", ours: shields(ours), theirs: shields(theirs), unit: Unit::Of("\u{a0}MJ", 0), more_is_better: Some(true) },
         Row { name: "Armour", ours: ours.armour, theirs: theirs.armour, unit: Unit::Of("", 0), more_is_better: Some(true) },
         Row { name: "Firepower", ours: sdps(ours), theirs: sdps(theirs), unit: Unit::Of("\u{a0}DPS", 1), more_is_better: Some(true) },
@@ -146,8 +148,8 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
         "The game's own maximum: no cargo, fuel for one jump",
         "A full tank and a full hold",
         "Jumping on one full tank until it runs dry",
-        "Four pips to engines, full tank, empty hold",
-        "Four pips to engines, full tank, empty hold",
+        "Four engine pips at the selected fuel and cargo",
+        "Four engine pips at the selected fuel and cargo",
         "Generator, boosters and Guardian reinforcement",
         "Hull points",
         "Damage a second over time, reloads included",
@@ -186,13 +188,22 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
                             name.on_hover_text(*tip);
                         }
                     });
+                    let available = |f: &Figures| match i {
+                        0..=2 => jump(f),
+                        3 => flight(f),
+                        4 => flight(f) && f.boost_available,
+                        _ => true,
+                    };
                     row.col(|ui| {
-                        ui.label(r.unit.write(r.ours));
+                        ui.label(if available(ours) { r.unit.write(r.ours) } else { "Unavailable".into() });
                     });
                     row.col(|ui| {
-                        ui.label(r.unit.write(r.theirs));
+                        ui.label(if available(theirs) { r.unit.write(r.theirs) } else { "Unavailable".into() });
                     });
                     row.col(|ui| {
+                        if !available(ours) || !available(theirs) {
+                            return;
+                        }
                         let d = r.ours - r.theirs;
                         if !d.is_finite() || r.unit.same(d) {
                             ui.label(RichText::new("Same").color(pal::FAINT));
