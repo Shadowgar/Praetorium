@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.2] - 2026-11-29
+
+Development checkpoint, not a public release. Includes the integrated correction tranches through ENX-043; owner verified permanent profile and credential persistence on the preceding executable. Version-specific build and broader gameplay acceptance remain pending.
+
 - Ordinary Windows launches use `%LOCALAPPDATA%\Praetorium`. Explicit overrides and isolated test profiles remain available. Updater restarts carry the active profile forward. The user guide describes owner-approved migration and rollback.
 
 - Ask and Accounts & sync distinguish missing, locally readable and unreadable API keys. Ask also identifies inactive legacy keys and explains how profiles and model addresses affect which keys are available.

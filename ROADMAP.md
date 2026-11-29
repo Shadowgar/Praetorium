@@ -2,7 +2,13 @@
 
 All systems. One command.
 
-Current development baseline: 0.1.0-alpha.1. The independent source is integrated and its initial Windows build and dashboard acceptance are recorded. Full consolidated runtime and release acceptance remain open.
+Current development baseline: 0.1.0-alpha.2. The independent source is integrated and its initial Windows build and dashboard acceptance are recorded. Full consolidated runtime and release acceptance remain open.
+
+## Version milestones
+
+The complete 181-item research scope is the gate for 1.0, not the first public build. Foundation work belongs to the 0.1.x series. A first public Windows alpha may be considered after critical foundation and distribution gates pass, independently of specialist completion. Subsequent 0.x minor milestones can track the twelve sequential specialist packages, in the owner-approved order: exobiology, exploration/navigation, outfitting/engineering, trading/carriers, mining, colonisation, combat/missions, Odyssey, Guardian/Thargoid, Powerplay/BGS, passenger/rescue/tourism and intelligent training. Minor numbers can exceed 9; there is no automatic promotion to 1.0. Additional 0.x milestones are permitted for shared architecture, performance, integration and beta stabilization.
+
+All 181 research IDs must be individually accounted for with verified acceptance or an explicit owner-approved final disposition for evidence-dependent proposals. Deferred or unverified requirements remain open, including any currently deferred specialist expansion. The full research register stays private; this public roadmap records the completion rule only. Version numbers and public release dates remain owner-approved, not preassigned promises.
 
 ## Original phase sequence
 
