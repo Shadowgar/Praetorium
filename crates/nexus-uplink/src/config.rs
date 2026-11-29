@@ -28,8 +28,8 @@ impl fmt::Debug for EdsmCredentials {
 
 /// Inara personal API key (https://inara.cz/elite/cmdr-settings-api/).
 ///
-/// No `isBeingDeveloped` is sent: Inara whitelisted "Elite Nexus" on 2026-10-13, and test runs
-/// never upload, so everything sent is a real commander's live play (community goals included).
+/// Provider approval is tied to the exact application name. The desktop app checks it separately
+/// from possession of a personal key. Prerelease builds identify themselves as in development.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InaraCredentials {

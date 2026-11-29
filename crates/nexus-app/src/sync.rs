@@ -12,8 +12,9 @@ use nexus_journal::{LineSource, RawEvent};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Praetorium needs separate application authorization before a real outbound transport starts.
-pub const OUTBOUND_AUTHORIZED: bool = false;
+mod policy;
+use policy::config_with;
+pub(crate) use policy::{Approval, UploadService, UploadState};
 
 pub struct SyncService {
     /// None for test runs: the uplink is never started, so its persisted queues are not touched.
@@ -33,7 +34,9 @@ struct Attachment {
 
 impl SyncService {
     pub fn start(core: &Core, acc: &Accounts, data_dir: &Path, rt: &tokio::runtime::Handle) -> SyncService {
-        if !OUTBOUND_AUTHORIZED || crate::launch::isolated() { return Self::disabled(); }
+        if crate::launch::isolated() || !UploadService::ALL.iter().any(|service| service.approval() == Approval::Approved) {
+            return Self::disabled();
+        }
         let cfg = config(acc);
         let uplink = Arc::new(Uplink::new(cfg.clone(), data_dir, rt));
         let inara_due = inara_snapshot_due(&UplinkConfig::default(), &cfg);
@@ -120,6 +123,22 @@ impl SyncService {
         self.applied.any_enabled()
     }
 
+    pub(crate) fn uploads(&self) -> Vec<(UploadService, bool)> {
+        UploadService::ALL.into_iter().filter_map(|service| service.configured(&self.applied).map(|paused| (service, paused))).collect()
+    }
+
+    pub(crate) fn toggle_pause(&mut self, acc: &mut Accounts) {
+        let uploads = self.uploads();
+        let pause = !uploads.iter().any(|(_, paused)| *paused);
+        for (service, _) in uploads {
+            *service.pause(acc) = pause;
+            if service == UploadService::Inara {
+                acc.inara_profile_consent = false;
+            }
+        }
+        self.apply(acc);
+    }
+
     /// Sends what is batched now (rate limits still apply; the rest stays queued on disk).
     pub fn flush(&self) {
         if let Some(u) = &self.uplink {
@@ -199,29 +218,52 @@ fn inara_snapshot_due(previous: &UplinkConfig, next: &UplinkConfig) -> bool {
 }
 
 /// The uplink configuration for the user's choices (keys decrypted here, never logged).
-pub fn config(acc: &Accounts) -> UplinkConfig {
-    UplinkConfig {
-        software_name: crate::identity::NAME.to_owned(),
-        eddn: acc.eddn_upload,
-        eddn_test_mode: acc.eddn_test_mode,
-        eddn_paused: acc.eddn_paused,
-        edsm: acc.edsm_enabled.then(|| EdsmCredentials {
-            commander_name: acc.edsm_commander.trim().to_string(),
-            api_key: secrets::open(&acc.edsm_api_key),
-        }),
-        edsm_paused: acc.edsm_paused,
-        inara: acc.inara_enabled.then(|| InaraCredentials { api_key: secrets::open(&acc.inara_api_key) }),
-        inara_paused: acc.inara_paused,
-        inara_profile_consent: acc.inara_profile_consent,
-        edastro: acc.edastro_enabled,
-        edastro_paused: acc.edastro_paused,
-        ..UplinkConfig::default()
-    }
+fn config(acc: &Accounts) -> UplinkConfig {
+    config_with(acc, UploadService::approval)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_services_require_fresh_independent_consent() {
+        let mut acc: Accounts = serde_json::from_str(r#"{"eddn_upload":true,"edastro_enabled":true,"eddn_consent":true,"inara_profile_consent":true}"#).unwrap();
+        let authorization = |service| if service == UploadService::Eddn { Approval::Approved } else { Approval::OwnerHold };
+        assert!(!config_with(&acc, authorization).any_enabled());
+        assert!(!acc.inara_profile_consent);
+        *UploadService::Eddn.consent(&mut acc) = true;
+        *UploadService::Edastro.consent(&mut acc) = true;
+        let cfg = config_with(&acc, authorization);
+        assert!(cfg.eddn_enabled());
+        assert!(!cfg.edastro_enabled());
+        let saved = serde_json::to_string(&acc).unwrap();
+        assert!(!config_with(&serde_json::from_str(&saved).unwrap(), authorization).any_enabled());
+    }
+
+    #[test]
+    fn effective_status_requires_runtime_evidence() {
+        use nexus_uplink::ServiceStatus;
+        let mut acc = Accounts { edsm_enabled: true, edsm_commander: "Fixture".into(), ..Default::default() };
+        let mut transport = ServiceStatus::default();
+        let service = UploadService::Edsm;
+        let state = |acc: &Accounts, transport: &ServiceStatus| service.state_with(acc, true, false, Approval::Approved, transport);
+        assert_eq!(state(&acc, &transport), UploadState::MissingKey);
+        acc.edsm_api_key = "b64:!".into();
+        assert_eq!(state(&acc, &transport), UploadState::UnreadableKey);
+        acc.edsm_api_key = secrets::seal("fixture-key").unwrap();
+        assert_eq!(state(&acc, &transport), UploadState::AwaitingConsent);
+        *service.consent(&mut acc) = true;
+        assert_eq!(state(&acc, &transport), UploadState::Ready);
+        transport.last_error = Some("rejected".into());
+        assert_eq!(state(&acc, &transport), UploadState::Failed);
+        transport.last_success = Some(nexus_journal::Timestamp::now());
+        transport.recovered = true;
+        assert_eq!(state(&acc, &transport), UploadState::Active);
+        acc.edsm_paused = true;
+        assert_eq!(state(&acc, &transport), UploadState::Paused);
+        assert_eq!(service.state_with(&acc, true, true, Approval::Approved, &transport), UploadState::Isolated);
+    }
 
     #[test]
     fn defaults_upload_nothing() {
@@ -262,9 +304,13 @@ mod tests {
 
     #[test]
     fn edsm_needs_name_and_key() {
-        let acc = Accounts { edsm_enabled: true, edsm_commander: "Jameson".into(), ..Default::default() };
+        let mut acc = Accounts { edsm_enabled: true, ..Default::default() };
+        let config = |acc: &Accounts| config_with(acc, |_| Approval::Approved);
+        *UploadService::Edsm.consent(&mut acc) = true;
+        assert!(!config(&acc).edsm_enabled());
+        acc.edsm_commander = "Jameson".into();
         assert!(!config(&acc).edsm_enabled(), "no key yet");
-        let acc = Accounts { edsm_api_key: secrets::seal("k").expect("synthetic key"), ..acc };
+        acc.edsm_api_key = secrets::seal("k").expect("synthetic key");
         assert!(config(&acc).edsm_enabled());
     }
 
@@ -272,12 +318,16 @@ mod tests {
     #[test]
     fn pause_every_upload_that_is_on() {
         let mut acc = Accounts { eddn_upload: true, edsm_enabled: true, edsm_commander: "Jameson".into(), edsm_api_key: secrets::seal("k").expect("synthetic key"), edastro_enabled: true, ..Default::default() };
-        assert_eq!(acc.uploads(), [("EDDN", false), ("EDSM", false), ("EDAstro", false)], "Inara is off");
-        acc.pause_uploads(true);
-        assert_eq!(acc.uploads(), [("EDDN", true), ("EDSM", true), ("EDAstro", true)]);
+        acc.upload_consent.fill(true);
+        let mut sync = SyncService::disabled();
+        sync.applied = config_with(&acc, |_| Approval::Approved);
+        assert_eq!(sync.uploads(), [(UploadService::Eddn, false), (UploadService::Edsm, false), (UploadService::Edastro, false)]);
+        sync.toggle_pause(&mut acc);
         assert!(!acc.inara_paused);
-        assert!(!config(&acc).any_enabled(), "nothing is sent");
-        acc.pause_uploads(false);
-        assert!(config(&acc).edsm_enabled() && config(&acc).eddn_enabled() && config(&acc).edastro_enabled());
+        sync.applied = config_with(&acc, |_| Approval::Approved);
+        assert!(!sync.any_enabled(), "nothing is sent");
+        sync.toggle_pause(&mut acc);
+        let resumed = config_with(&acc, |_| Approval::Approved);
+        assert!(resumed.edsm_enabled() && resumed.eddn_enabled() && resumed.edastro_enabled());
     }
 }

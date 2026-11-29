@@ -350,14 +350,15 @@ fn inara_key_replacement_cannot_reuse_the_retired_batch() {
 
 #[test]
 fn inara_posts_batches_with_header() {
-    let mut h = Harness::new(inara_cfg(), RecordingTransport::simulated());
+    let cfg = UplinkConfig { software_name: "Praetorium".into(), software_version: "0.1.0-alpha.2".into(), ..inara_cfg() };
+    let mut h = Harness::new(cfg, RecordingTransport::simulated());
     h.session();
     h.uplink().flush();
     assert!(h.wait_for(|r| r.iter().any(|q| q.url == inara::API_URL)));
     let post = &h.transport.requests_to(inara::API_URL)[0];
     let body: Value = serde_json::from_str(&post.body_text()).unwrap();
-    assert_eq!(body["header"]["appName"], "Elite Nexus");
-    assert!(body["header"].get("isBeingDeveloped").is_none(), "live play is never marked as in development");
+    assert_eq!(body["header"]["appName"], "Praetorium");
+    assert_eq!(body["header"]["isBeingDeveloped"], true);
     assert_eq!(body["header"]["APIkey"], "inara-secret");
     assert_eq!(body["header"]["commanderName"], "Jameson");
     assert_eq!(body["header"]["commanderFrontierID"], "F1");
@@ -406,6 +407,44 @@ fn edastro_sends_accepted_whitelisted_events_only() {
     assert_eq!(body.len(), 2, "only the ScanOrganic: {body:?}");
     assert_eq!(body[1]["event"], "ScanOrganic");
     assert!(body[1].get("WasLogged").is_none());
+}
+
+#[test]
+fn edastro_needs_a_current_accepting_list() {
+    let transport = RecordingTransport::new(|request| {
+        if request.url == edastro::ACCEPTING_URL {
+            return Ok(HttpResponse::new(503, "unavailable"));
+        }
+        simulated_response(request)
+    });
+    let mut h = Harness::new(UplinkConfig { edastro: true, ..Default::default() }, transport);
+    h.session();
+    h.send(ORGANIC);
+    h.uplink().flush();
+    assert!(h.wait_for(|requests| requests.iter().any(|r| r.url == edastro::ACCEPTING_URL)));
+    h.settle();
+    assert!(h.transport.requests().iter().all(|r| r.method == Method::Get));
+    assert!(h.uplink().status().edastro.last_error.is_some());
+}
+
+#[test]
+fn edastro_no_valid_events_does_not_report_success() {
+    let transport = RecordingTransport::new(|request| {
+        if request.url == edastro::JOURNAL_URL {
+            return Ok(HttpResponse::new(200, r#"{"status":401,"message":"No valid events"}"#));
+        }
+        simulated_response(request)
+    });
+    let mut h = Harness::new(UplinkConfig { edastro: true, ..Default::default() }, transport);
+    h.session();
+    h.send(ORGANIC);
+    h.uplink().flush();
+    assert!(h.wait_for(|requests| requests.iter().any(|r| r.url == edastro::JOURNAL_URL)));
+    h.settle();
+    let status = h.uplink().status().edastro;
+    assert_eq!(status.queued, 0);
+    assert_eq!(status.sent, 0);
+    assert!(status.last_success.is_none());
 }
 
 #[test]
@@ -822,6 +861,7 @@ fn inara_new_key_is_checked_at_once() {
     assert_eq!(st.account.map(|a| a.name), Some("Jameson".into()));
     let body: Value = serde_json::from_str(&h.transport.requests_to(inara::API_URL)[0].body_text()).unwrap();
     assert_eq!(body["events"].as_array().map(Vec::len), Some(1), "just the check");
+    assert_eq!(body["header"]["isBeingDeveloped"], true);
     // Removing the key forgets the account.
     h.uplink().set_config(UplinkConfig::default());
     assert!(h.uplink().status().inara.account.is_none());
@@ -840,6 +880,22 @@ fn inara_check_again_right_after_a_request_is_still_sent() {
     assert_eq!(body["events"][0]["eventName"], "getCommanderProfile");
     let st = wait_status(&h, |s| !s.checking);
     assert_eq!(st.account.map(|a| a.name), Some("Jameson".into()));
+}
+
+#[test]
+fn inara_transient_key_check_retries_without_waiting_for_gameplay() {
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let transport = RecordingTransport::new(move |request| {
+        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(TransportError("simulated outage".into()));
+        }
+        simulated_response(request)
+    });
+    let h = Harness::new(UplinkConfig::default(), transport);
+    h.uplink().set_config(inara_cfg());
+    let status = wait_status(&h, |s| s.account.is_some() && s.recovered);
+    assert!(status.recovered && !status.checking);
+    assert_eq!(status.sent, 0, "a key check did not send journal events");
 }
 
 #[test]
