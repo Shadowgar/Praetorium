@@ -40,10 +40,16 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 
 ## 01D-C — Exploration, exobiology, colonisation and statistics (REL-02)
 
-- [ ] **G2-026 — Remote depot scope.** Implemented depot-scoped supplier searches, explicit location errors and result retirement. Pending owner acceptance with recorded remote depots.
-- [ ] **G2-027 — Accounting and attribution.** Implemented event-time activity attribution, claim and contribution chronology, conservative mined-cargo provenance and a recorded cash total. Pending comparison with ordinary gameplay journals. Cross-session or mixed cargo provenance remains unclassified.
-- [ ] **G2-028 — Exploration and biological accuracy.** Implemented exploration and biology request scoping, mapping and sale corrections, and chronological evaluation. Pending owner acceptance of the affected workflows and representative sale evidence.
-- [ ] **EXO-01 — Evidence and bonus eligibility.** Implemented separate species scores, footfall evidence and conditional payouts in the existing searches. Pending owner acceptance. EDGalaxyData approval and extract confirmation remain open.
+- [x] **G2-026 — Remote depot scope (implementation).** Integrated PR #22 at `e898842`, merge `59bd5eb`. Depot-scoped supplier searches, explicit location errors and result retirement; focused regression coverage. Remote depot desktop acceptance deferred by owner.
+- [x] **G2-027 — Accounting and attribution (implementation).** Integrated PR #22. Event-time activity attribution, claim and contribution chronology, conservative mined-cargo provenance and recorded cash totals. Ordinary journal comparison deferred. Cross-session or mixed cargo may remain unclassified.
+- [x] **G2-028 — Exploration and biological accuracy (implementation).** Integrated PR #22. Request scoping, mapping and sale corrections, chronological evaluation. Owner demonstrated live Bonus Hunt and Sure Value searches and Bonus Hunt Navigation handoff. Mapping, itemised sales, stale request retirement and Sure Value handoff remain deferred.
+- [x] **EXO-01 — Evidence and bonus eligibility (foundation implementation).** Integrated PR #22. Nov 29, 2026 owner screenshots at `e898842` verify distinct species scores, footfall evidence, estimated base and conditional first-logged values. No calibration, bonus eligibility or actual payout accuracy established; EDGalaxyData remains blocked. Full research acceptance remains open.
+
+- [x] **01D-C — Integration acceptance.** Owner approved PR #22 on Nov 29, 2026 at `e898842`. Screenshots show 142 no-record leads and 64 mapped/no-sample records, Bonus Hunt tour handoff (15 planets, 12 waypoints, displayed 327 ly, up to 1.43B Cr conditional), and Sure Value results (25 systems, 71 planets, estimated 2.10B Cr base). Reported 26 model, 17 app and one chronological evaluator test passed; live Spansh test ignored. Locked Windows Release, hosted CI and Codex review passed. Owner authorizes carrying forward untested workflows.
+
+- [ ] **01D-C — Deferred gameplay verification.** Remote depot supplier distances and cancellation; construction/mining accounting across ship/period boundaries; stale search retirement; Sure Value Navigation handoff; mapping and itemised Vista Genomics sales; independent prediction/payout validation. Test during applicable gameplay; no blanket gate on 01D-D. Retain evidence limitations and all research acceptance obligations.
+
+- [ ] **G2-028 follow-up — Bonus Hunt empty-state wording.** Empty results do not establish that every candidate has been mapped or sampled. Correct unsupported claims when next touching this interface; retain explicit unknown evidence. The 30-day negative-footfall staleness threshold is a heuristic, not bonus eligibility.
 
 ## 01D-D — Build imports, fitting and remaining interface defects (REL-03)
 
@@ -81,7 +87,7 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 ## 02 — Performance and existing feature quality (REL-04)
 
 - [ ] **G2-007 — Measured performance.** Compare startup, replay, database/query latency, frame responsiveness and resource use; target observed bottlenecks.
-- [ ] **G2-008 — Gameplay usability.** Consistent source, age, unknown, estimated, empty and retry states across affected interfaces; preserve existing workflows. Owner screenshot during REC-01E shows Accounts & sync is inaccessible in isolated mode without a loaded commander; make account configuration available without journal data while retaining isolated-mode restrictions.
+- [ ] **G2-008 — Gameplay usability.** Consistent source, age, unknown, estimated, empty and retry states across affected interfaces; preserve existing workflows. Owner screenshot during REC-01E shows Accounts & sync is inaccessible in isolated mode without a loaded commander; make account configuration available without journal data while retaining isolated-mode restrictions. Navigation tour screenshot shows zero scoopable stars despite unverified classifications; distinguish unknown fuel-star coverage from confirmed absence (coordinate with exploration/navigation specialist work).
 - [ ] **G2-034 — Galaxy map and accessibility.** Align hit targets with rendered markers, retain all three distance axes, and verify semantic controls, keyboard and platform accessibility where affected.
 - [ ] Retain measured quality refinements from G2-011, G2-012 and G2-028 when evidence warrants them; advanced specialist engines remain in 04+.
 
@@ -93,7 +99,7 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 ## 04+ — Advanced gameplay intelligence and specialist integrations
 
 - [ ] **G2-011 (INT-01) — Trading and carrier logistics.** Feasible optimization, route constraints, time/credits, fuel and operating economics with qualified market evidence.
-- [ ] **G2-012 (INT-01) — Exploration, biology, mining and fitting intelligence.** Improve calculations and recommendations against appropriate rights-cleared evidence and held-out cases.
+- [ ] **G2-012 (INT-01) — Exploration, biology, mining and fitting intelligence.** Improve calculations and recommendations against appropriate rights-cleared evidence and held-out cases. Exobiology specialist follow-through: rank by estimated travel time and credits/hour, including supercruise distance, landing and sampling; owner screenshot shows a 176,090 ls target ranked second. Preserve evidence/uncertainty and distinguish estimated from realised earnings.
 - [ ] **G2-013 (INT-02) — Persistent objectives and memory.** Local scoped goals, deterministic comparisons, proposal selection, restart continuity and user-controlled retention/reset.
 - [ ] **G2-014 (INT-03) — Conversational voice, VoiceAttack and PCVR.** Opt-in speech, interruption, validated controls, offline fallback and actual host/runtime acceptance; no unattended gameplay automation.
 - [ ] **G2-015 (INT-03) — Paired visual devices.** Host-owned typed desktop/tablet/VR presentations, secure pairing, revocation and disconnect handling; prioritize glanceable tasks.
