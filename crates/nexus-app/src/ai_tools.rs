@@ -405,12 +405,11 @@ impl NexusTools {
         let limit = arg_f64(a, "limit").map(|v| v as usize).unwrap_or(10).clamp(1, 25);
         let q = crate::untouched::Query { species, origin, radius_ly: arg_f64(a, "max_distance_ly").unwrap_or(500.0).clamp(20.0, 5000.0), limit: limit * 4 };
         let db = self.db.clone();
-        let footfalled = move |name: &str| {
-            db.as_ref().and_then(|d| d.body_by_name(name).ok().flatten()).is_some_and(|b| b.was_footfalled.is_some_and(|s| s.value))
-        };
+        let now = nexus_journal::Timestamp::now().0;
+        let footfall = |body: &nexus_spansh::BodyRecord| crate::untouched::Footfall::lookup(db.as_ref(), body, now);
         // Up to four pages and a search for populated systems: one limit for all of them, so a slow Spansh can't hold an
         // agent's worker long after it was told the call didn't finish.
-        let (mut list, st) = self.spansh_search(Duration::from_secs(90), crate::untouched::find(&self.spansh, &q, footfalled))?;
+        let (mut list, st) = self.spansh_search(Duration::from_secs(90), crate::untouched::find(&self.spansh, &q, footfall))?;
         let mapped_never_sampled = list.iter().filter(|c| c.evidence == crate::untouched::Evidence::GenusConfirmed).count();
         list.retain(|c| include_mapped || c.evidence == crate::untouched::Evidence::NoTrace);
         list.truncate(limit);
@@ -420,12 +419,13 @@ impl NexusTools {
             "value_cr": species.value,
             "value_if_first_logged_cr": bp::payout(species.value, true),
             "radius_ly": q.radius_ly,
-            "how_to_read": "no_trace = no commander who shares data (EDMC, EDDiscovery, …) has DSS-mapped or sampled the planet; mapped_never_sampled = someone DSS-mapped it (the genus is confirmed there) but no samples are on record. A sample only leaves a record when the tool uploads it and it added a codex entry for that commander, so someone may have sampled without a trace: both are leads, not guarantees, and no_trace is the better bet. Populated systems and planets your data says were footfalled are already left out.",
+            "how_to_read": "no_trace means Spansh returned no mapping genera or sample landmarks. mapped_never_sampled means DSS confirmed the genus and Spansh returned no sample landmarks. The species score comes from the prediction rules. First-logged eligibility is unknown, and only a recorded sale confirms the bonus. Reported populated systems and previous footfall reports are filtered out.",
             "searched": { "matching_planets": st.matched, "examined_nearest": st.examined, "examined_out_to_ly": r1(st.reach_ly), "already_sampled": st.sampled, "mapped_without_this_genus": st.mapped_without, "mapped_never_sampled": mapped_never_sampled, "populated_system": st.populated, "footfalled": st.footfalled, "conditions_rule_it_out": st.ruled_out },
             "candidates": list.iter().map(|c| json!({
                 "system": c.system, "body": c.body, "distance_ly": r1(c.distance_ly), "distance_ls": c.distance_ls.map(|d| d.round()),
                 "evidence": match c.evidence { crate::untouched::Evidence::NoTrace => "no_trace", crate::untouched::Evidence::GenusConfirmed => "mapped_never_sampled" },
-                "chance_pct": (c.chance * 100.0).round(), "atmosphere": c.atmosphere, "temperature_k": c.temperature_k.map(f64::round),
+                "species_score_out_of_100": (c.chance * 100.0).round(), "footfall_evidence": c.footfall.label(),
+                "population_known": c.population_known, "atmosphere": c.atmosphere, "temperature_k": c.temperature_k.map(f64::round),
                 "gravity_g": c.gravity_g.map(|g| (g * 100.0).round() / 100.0), "bio_signals": c.bio_signals,
                 "last_data_days": c.last_data.map(|t| (hours_ago(t) / 24.0).round()),
             })).collect::<Vec<_>>(),
@@ -1267,7 +1267,7 @@ const MAX_BODIES: usize = 20;
 const SPANSH_TIMEOUT: Duration = Duration::from_secs(25);
 const SPANSH_CACHE_TTL: Duration = Duration::from_secs(600);
 
-const FOOTFALL_NOTE: &str = "Footfall (has anyone set foot on the body) is in no public database. It comes from the game's WasFootfalled flag in scans since game 4.2.1 (Sept 2025): the commander's own journal (authoritative), scans other commanders shared over EDDN, and any available archived EDDN observations (EDGalaxyData). Not every program that shares scans keeps the flag, so \"unknown\" is common. It is the state when that scan was made: give its age, and remember that whoever scanned a body often landed right after. \"probably unclaimed\" is a rule of thumb: Spansh has no data on the body since before Odyssey (May 2021). First footfall is impossible in populated systems.";
+const FOOTFALL_NOTE: &str = "Footfall evidence comes from your journal and stored EDDN observations. Give the source and age. A negative flag describes the observation time. Missing or pre-Odyssey Spansh data leaves footfall unknown.";
 
 /// Recently fetched Spansh dumps (the model often asks about the same system twice).
 static SPANSH_SYSTEMS: Mutex<Vec<(u64, Instant, Arc<SpanshSystem>)>> = Mutex::new(Vec::new());
@@ -1630,8 +1630,7 @@ impl Footfall {
         }
     }
 
-    /// Step 5, a rule of thumb: nobody has sent Spansh anything about the body since Odyssey
-    /// brought on-foot play, so probably nobody has walked on it.
+    /// Preserve the age of a Spansh record that predates on-foot play.
     fn pre_odyssey(p: &Planet) -> Footfall {
         let seen_since = p.db.is_some_and(|d| d.updated_unix >= ODYSSEY_LAUNCH) || p.own.is_some();
         match p.sp.and_then(|s| s.updated_unix) {
@@ -1646,8 +1645,8 @@ impl Footfall {
         match self {
             Footfall::Known { seen, .. } => Some(seen.value),
             Footfall::Landed => Some(true),
-            Footfall::Yours { .. } | Footfall::PreOdyssey { .. } => Some(false),
-            Footfall::Populated | Footfall::Unknown => None,
+            Footfall::Yours { .. } => Some(false),
+            Footfall::Populated | Footfall::Unknown | Footfall::PreOdyssey { .. } => None,
         }
     }
 
@@ -1669,7 +1668,7 @@ impl Footfall {
                 v
             }
             Footfall::PreOdyssey { last } => json!({
-                "status": "probably unclaimed",
+                "status": "unknown",
                 "as_of": ago(last),
                 "source": "Spansh: no data on this body since before Odyssey (May 2021)",
             }),
@@ -1827,7 +1826,8 @@ fn planet_json(p: &Planet, footfall: &Footfall, preds: &[Prediction], ctx: &Plan
     let bonus = bp::first_logged_bonus_likely(footfall.footfalled(), ctx.populated, None);
     let expected: i64 = preds.iter().map(|x| bp::expected_value(x, bonus)).sum();
     // footfall unknown: what the ×5 bonus would make of it, should nobody have landed yet
-    let if_first: Option<i64> = (matches!(footfall, Footfall::Unknown) && !bonus && expected > 0).then(|| preds.iter().map(|x| bp::expected_value(x, true)).sum());
+    let if_first: Option<i64> = (matches!(footfall, Footfall::Unknown | Footfall::PreOdyssey { .. }) && expected > 0)
+        .then(|| preds.iter().map(|x| bp::expected_value(x, true)).sum());
     let mut seen_genera: Vec<&str> = Vec::new();
     let likely: Vec<Value> = preds
         .iter()
@@ -2156,8 +2156,8 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "untouched_biology",
-        title: "Untouched biology",
-        description: "Find planets where a valuable exobiology species should grow (default Stratum Tectonicas, 19 M Cr, 95 M with the first-logged bonus) and that no data-sharing commander has DSS-mapped or sampled, so the ×5 first-logged bonus is likely still available. Searches Spansh around a system, leaves out populated systems and planets known to be footfalled, ranks by expected bonus value and distance.",
+        title: "Bonus Hunt biology leads",
+        description: "Find predicted exobiology species leads near a system. Reports community mapping and sample evidence, available footfall evidence, base value and conditional first-logged value. Ranks by species score, conditional value and distance. Missing records leave eligibility unknown.",
         params: || {
             schema(
                 json!({
@@ -2170,8 +2170,8 @@ pub static TOOLS: &[Tool] = &[
                 &[],
             )
         },
-        working: "Looking for untouched planets…",
-        noun: "untouched planets",
+        working: "Looking for biology leads…",
+        noun: "biology leads",
         read_only: true,
         ask: true,
         mcp: true,
@@ -2298,7 +2298,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_bodies",
         title: "A system's planets, footfall and biology",
-        description: "The planets and moons of a star system worth landing on or scanning: type, distance, gravity, atmosphere, biological and geological signals, genera, the most likely species with their values and whether the ×5 first-logged bonus looks likely, plus discovery and footfall status: whether anyone has set foot on a body. No public site tracks footfall; it comes from the game's flag in the commander's own journal, in scans other commanders shared over EDDN, and in available archived EDDN observations (EDGalaxyData), each with its age; \"probably unclaimed\" means Spansh has no data on the body since before Odyssey (a rule of thumb). Use it for any question about a planet, its biology or first footfall.",
+        description: "Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
         params: || {
             schema(
                 json!({
@@ -4494,14 +4494,14 @@ mod tests {
         let local = Footfall::local(&p, false);
         assert_eq!(local.json(), json!({ "status": "not footfalled", "as_of": "2 hours ago", "source": "your journal" }));
         assert_eq!(local.footfalled(), Some(false));
-        // Spansh only knows the body from before Odyssey and nothing local is newer: probably unclaimed.
+        // Spansh only knows the body from before Odyssey and nothing local is newer.
         let old = spansh(Some(1_558_000_000)); // May 2019
         let p = Planet { id: 1, db: None, sp: Some(&old), own: None };
         assert_eq!(Footfall::local(&p, false), Footfall::Unknown);
         let pre = Footfall::pre_odyssey(&p);
-        assert_eq!(pre.json()["status"], "probably unclaimed");
+        assert_eq!(pre.json()["status"], "unknown");
         assert_eq!(pre.json()["as_of"], "on 2019-05-16");
-        assert_eq!(pre.footfalled(), Some(false), "counts as unclaimed for the bonus estimate");
+        assert_eq!(pre.footfalled(), None);
         let seen_since = row(None, Source::Eddn, now - 86_400);
         let p = Planet { id: 1, db: Some(&seen_since), sp: Some(&old), own: None };
         assert_eq!(Footfall::pre_odyssey(&p), Footfall::Unknown, "an EDDN message since then: no longer only old data");

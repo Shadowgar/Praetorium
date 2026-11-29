@@ -841,20 +841,24 @@ impl Exploration {
         self.update_predictions(addr, Some(id));
     }
 
-    pub fn on_saa_complete(&mut self, s: &ev::SAAScanComplete, ts: Timestamp) {
+    pub fn on_saa_complete(&mut self, s: &ev::SAAScanComplete, ts: Timestamp) -> bool {
+        if s.system_address == 0 || s.body_name.ends_with(" Ring") {
+            return false;
+        }
         let odyssey = self.odyssey;
         let sys = self.system_mut(s.system_address, "", ts);
         let body = sys.body_mut(s.body_id, &s.body_name);
+        if matches!(body.kind, BodyKind::Ring | BodyKind::BeltCluster) || body.map_sold || (body.mapped && body.unsold) {
+            return false;
+        }
         body.mapped = true;
         body.probes_used = Some(s.probes_used);
         body.efficiency_target = Some(s.efficiency_target);
         body.recompute_value(odyssey);
-        // Mapping a body is new data, also where its scan was sold; not where its mapping was sold already. Probing a ring
-        // isn't: the model gives rings no value (the research has none for them), so it leaves the system as it was.
-        if !(body.map_sold || s.body_name.ends_with(" Ring") || matches!(body.kind, BodyKind::Ring | BodyKind::BeltCluster)) {
-            body.unsold = true;
-            sys.sold = false;
-        }
+        body.unsold = true;
+        sys.sold = false;
+        sys.skipped_in_sale = false;
+        true
     }
 
     pub fn on_fss_signal(&mut self, f: &ev::FSSSignalDiscovered, system_name: &str, ts: Timestamp) {
@@ -915,6 +919,9 @@ impl Exploration {
     pub fn on_sell(&mut self, systems: &[String], earnings: i64, ts: Timestamp) -> usize {
         self.sold_total += earnings;
         self.sales.push(DataSale { ts, systems: systems.len(), earnings });
+        if !systems.iter().any(|name| !name.trim().is_empty()) {
+            return 0;
+        }
         let mut matched = 0;
         for s in self.systems.values_mut() {
             if systems.iter().any(|n| n.eq_ignore_ascii_case(&s.name)) {
@@ -1125,6 +1132,26 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_probes_and_replayed_mappings_do_not_reopen_sold_data() {
+        let mut ex = Exploration::default();
+        ex.enter_system(100, "Alpha", None, Timestamp(1));
+        let mut map = ev::SAAScanComplete {
+            system_address: 100, body_id: 2, body_name: "Alpha 2 A Ring".into(), probes_used: 2, efficiency_target: 4,
+        };
+        assert!(!ex.on_saa_complete(&map, Timestamp(2)));
+        assert!(!ex.systems[&100].bodies.contains_key(&2));
+        map.body_name = "Alpha 2".into();
+        assert!(ex.on_saa_complete(&map, Timestamp(3)));
+        assert!(!ex.on_saa_complete(&map, Timestamp(3)));
+        assert_eq!(ex.on_sell(&[], 20_000, Timestamp(3)), 0);
+        assert!(ex.systems[&100].bodies[&2].unsold);
+        ex.on_sell(&["Alpha".into()], 50_000, Timestamp(4));
+        assert!(!ex.on_saa_complete(&map, Timestamp(5)));
+        assert!(ex.systems[&100].sold);
+        assert!(ex.systems[&100].bodies[&2].map_sold);
+    }
 
     fn signal(ex: &mut Exploration, json: &str, ts: i64) {
         let f: ev::FSSSignalDiscovered = serde_json::from_str(json).expect("signal");

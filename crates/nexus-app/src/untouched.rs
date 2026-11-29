@@ -1,14 +1,5 @@
-//! Untouched biology: planets where a valuable species should grow and that show no trace of a
-//! data-sharing commander having mapped or sampled them, so the first-logged bonus (×5) is likely
-//! still there.
-//!
-//! Only the opposite can be known for sure: Spansh lists a body's genera once someone DSS-maps it
-//! with a tool that uploads to EDDN (EDMC, EDDiscovery, …), and biology landmarks once a sample
-//! adds a codex entry; a footfall flag says someone landed. A body with biology signals but none
-//! of that has never been mapped or sampled by a commander who shares data. Two blind spots stay:
-//! players without such tools, and samples of a species the commander already had in their codex
-//! for that region (the game writes no codex entry then). So this is a strong lead, not a
-//! guarantee.
+//! Bonus Hunt combines Spansh species evidence with local footfall reports. Coverage is
+//! incomplete. A missing report establishes neither an untouched body nor bonus eligibility.
 
 use crate::ai_tools::{STANDARD_ATM, STANDARD_G, journal_planet_class};
 use nexus_data::bio_predict::{self as bp, BodyFacts};
@@ -19,7 +10,7 @@ use serde_json::json;
 /// What the evidence says about a candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Evidence {
-    /// Never DSS-mapped or sampled by anyone sharing data; the species is predicted from conditions.
+    /// No mapping genera or sample landmarks in the returned body record.
     NoTrace,
     /// DSS-mapped (so the genus is confirmed there) but no samples on record.
     GenusConfirmed,
@@ -35,10 +26,52 @@ impl Evidence {
 
     pub fn explain(self) -> &'static str {
         match self {
-            Evidence::NoTrace => "No commander who shares data has mapped or sampled this planet. The species is predicted from its conditions.",
+            Evidence::NoTrace => "Spansh returned no mapping genera or sample landmarks. Species is predicted from conditions and first-logged eligibility is unknown.",
             Evidence::GenusConfirmed => {
                 "Someone mapped it with the DSS, so the genus is confirmed there, but no samples are on record. They may have sampled without leaving a record, so the bonus may be gone."
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Footfall {
+    Reported,
+    NoReport,
+    NegativeObservation,
+    StaleNegative,
+    LookupUnavailable,
+}
+
+impl Footfall {
+    pub fn lookup(db: Option<&nexus_galaxy::GalaxyDb>, body: &BodyRecord, now: i64) -> Self {
+        let (Some(db), Some(addr)) = (db, body.system_id64) else { return Self::LookupUnavailable };
+        match db.body_by_name(&body.name) {
+            Ok(None) => Self::NoReport,
+            Ok(Some(b)) if b.system_id64 == addr && body.body_id.is_none_or(|id| id == b.body_id) => {
+                b.was_footfalled.map_or(Self::NoReport, |s| Self::from_observation(s.value, s.at_unix, now))
+            }
+            _ => Self::LookupUnavailable,
+        }
+    }
+
+    pub fn from_observation(value: bool, at: i64, now: i64) -> Self {
+        if value {
+            Self::Reported
+        } else if at <= 0 || now.saturating_sub(at) >= 30 * 86_400 {
+            Self::StaleNegative
+        } else {
+            Self::NegativeObservation
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reported => "Footfall reported",
+            Self::NoReport => "No footfall report",
+            Self::NegativeObservation => "No footfall at observation",
+            Self::StaleNegative => "Older no-footfall observation",
+            Self::LookupUnavailable => "Footfall lookup unavailable",
         }
     }
 }
@@ -55,8 +88,11 @@ pub struct Candidate {
     pub gravity_g: Option<f64>,
     pub bio_signals: u32,
     pub evidence: Evidence,
-    /// Chance the target species is there (genus odds × species share).
+    /// Species likelihood score from the prediction rules, independent of bonus eligibility.
     pub chance: f32,
+    pub footfall: Footfall,
+    pub population_known: bool,
+    pub value_base: i64,
     /// Payout for the target species with the first-logged bonus (5×).
     pub value_first_logged: i64,
     /// Newest data Spansh has about the body (unix seconds).
@@ -236,9 +272,9 @@ pub fn classify(b: &BodyRecord, species: &Species) -> Verdict {
 const MAX_PAGES: u32 = 4;
 
 /// Searches Spansh nearest-first until `limit` candidates turn up (at most 2,000 bodies), drops
-/// populated systems and bodies your own data says were footfalled, and ranks every candidate
-/// found by expected first-logged value against distance (all of them, so they match `Stats`).
-pub async fn find(spansh: &Spansh, q: &Query, footfalled: impl Fn(&str) -> bool) -> Result<(Vec<Candidate>, Stats), String> {
+/// populated systems and bodies with reported footfall, and ranks leads by species evidence,
+/// conditional value and distance.
+pub async fn find(spansh: &Spansh, q: &Query, footfall: impl Fn(&BodyRecord) -> Footfall) -> Result<(Vec<Candidate>, Stats), String> {
     let mut stats = Stats::default();
     let mut out: Vec<Candidate> = Vec::new();
     for page in 0..MAX_PAGES {
@@ -262,38 +298,41 @@ pub async fn find(spansh: &Spansh, q: &Query, footfalled: impl Fn(&str) -> bool)
         }
         let populated = populated_systems(spansh, &found).await;
         for (b, evidence, chance) in found {
-            if b.system_id64.is_some_and(|id| populated.contains(&id)) {
+            let population = b.system_id64.and_then(|id| populated.get(&id)).copied();
+            let footfall = footfall(&b);
+            if population.is_some_and(|n| n > 0) {
                 stats.populated += 1;
-            } else if footfalled(&b.name) {
+            } else if footfall == Footfall::Reported {
                 stats.footfalled += 1;
             } else {
-                out.push(candidate(b, evidence, chance, q.species));
+                let mut lead = candidate(b, evidence, chance, q.species);
+                lead.footfall = footfall;
+                lead.population_known = population.is_some();
+                out.push(lead);
             }
         }
         if out.len() >= q.limit || n < nexus_spansh::search::MAX_PAGE_SIZE as usize {
             break;
         }
     }
-    // Best first: expected bonus value, a little less for planets someone has at least mapped, and
-    // a gentle distance penalty.
+    // Prefer stronger species leads and higher conditional payouts, with a distance penalty.
     let score = |c: &Candidate| {
-        let trust = if c.evidence == Evidence::NoTrace { 1.0 } else { 0.85 };
-        f64::from(c.chance) * c.value_first_logged as f64 * trust / (1.0 + c.distance_ly / 250.0)
+        f64::from(c.chance) * c.value_first_logged as f64 / (1.0 + c.distance_ly / 250.0)
     };
     out.sort_by(|a, b| score(b).total_cmp(&score(a)));
     Ok((out, stats))
 }
 
-/// Populated systems never pay the bonus: one systems search answers for a whole page.
-async fn populated_systems(spansh: &Spansh, found: &[(BodyRecord, Evidence, f32)]) -> std::collections::HashSet<u64> {
+/// One systems search per page. Unreturned populations stay unknown, including on lookup failure.
+async fn populated_systems(spansh: &Spansh, found: &[(BodyRecord, Evidence, f32)]) -> std::collections::HashMap<u64, u64> {
     let mut ids: Vec<u64> = found.iter().filter_map(|(b, _, _)| b.system_id64).collect();
     ids.sort_unstable();
     ids.dedup();
-    let mut populated = std::collections::HashSet::new();
+    let mut populated = std::collections::HashMap::new();
     if !ids.is_empty() {
         let req = SearchRequest::new().filter("id64", filter::any_of(ids.iter().map(u64::to_string))).size(nexus_spansh::search::MAX_PAGE_SIZE);
         if let Ok(res) = spansh.search_systems(&req).await {
-            populated.extend(res.results.iter().filter(|s| s.population.unwrap_or(0) > 0).map(|s| s.id64));
+            populated.extend(res.results.iter().filter_map(|s| s.population.map(|n| (s.id64, n))));
         }
     }
     populated
@@ -317,6 +356,9 @@ fn candidate(b: BodyRecord, evidence: Evidence, chance: f32, species: &Species) 
         gravity_g: b.gravity,
         evidence,
         chance,
+        footfall: Footfall::LookupUnavailable,
+        population_known: false,
+        value_base: species.value,
         value_first_logged: bp::payout(species.value, true),
         last_data: last,
     }
@@ -325,6 +367,15 @@ fn candidate(b: BodyRecord, evidence: Evidence, chance: f32, species: &Species) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footfall_observations_do_not_treat_missing_or_old_negatives_as_eligibility() {
+        let now = 60 * 86_400;
+        assert_eq!(Footfall::from_observation(true, 10, now), Footfall::Reported);
+        assert_eq!(Footfall::from_observation(false, 10, now), Footfall::StaleNegative);
+        assert_eq!(Footfall::from_observation(false, now - 5, now), Footfall::NegativeObservation);
+        assert_ne!(Footfall::NoReport.label(), Footfall::LookupUnavailable.label());
+    }
 
     fn body(json: serde_json::Value) -> BodyRecord {
         serde_json::from_value(json).expect("body")
@@ -402,7 +453,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
         let q = Query { species: stratum(), origin: [1200.0, -40.0, 2800.0], radius_ly: 400.0, limit: 10 };
         let started = std::time::Instant::now();
-        let (list, st) = rt.block_on(find(&Spansh::new(), &q, |_| false)).expect("search");
+        let (list, st) = rt.block_on(find(&Spansh::new(), &q, |_| Footfall::NoReport)).expect("search");
         println!("{:?} in {:.1} s", st, started.elapsed().as_secs_f64());
         for c in &list {
             println!("{:>5.0} ly  {:<40} {:?} {:>3.0}%  {}", c.distance_ly, c.body, c.evidence, c.chance * 100.0, c.atmosphere);

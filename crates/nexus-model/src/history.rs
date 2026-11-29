@@ -33,20 +33,26 @@ pub enum Deed {
     /// A species analysed (its third sample), what Vista Genomics should pay for it (with the first-logged bonus when
     /// that's likely), and whether it is.
     Organic { value: i64, first: bool },
-    /// Cargo sold at a market: tonnes, what it had cost and the profit over that, as the game works them out. `mined`:
-    /// it cost nothing (mined, salvaged, stolen or given for a mission), so all of the sale is profit.
+    /// Cargo sold at a market with recorded purchase basis or journal-supported mining provenance.
     Sale { tonnes: i64, cost: i64, profit: i64, mined: bool },
+    Refined,
+    Prospected,
+    Cracked,
+    ColonisationClaim,
+    ColonisationContribution { tonnes: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeedRecord {
     pub ts: Timestamp,
     pub deed: Deed,
+    pub ship: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct JumpRecord {
     pub ts: Timestamp,
+    pub ship: Option<u64>,
     pub system: String,
     pub address: u64,
     pub pos: Option<[f64; 3]>,
@@ -76,6 +82,7 @@ pub struct DockRecord {
 #[derive(Debug, Clone)]
 pub struct DeathRecord {
     pub ts: Timestamp,
+    pub ship: Option<u64>,
     pub system: String,
     pub killers: Vec<String>,
 }
@@ -84,6 +91,7 @@ pub struct DeathRecord {
 pub enum LedgerCategory {
     Trade,
     Mining,
+    CargoSales,
     Exploration,
     Exobiology,
     Bounties,
@@ -110,6 +118,7 @@ impl LedgerCategory {
         match self {
             LedgerCategory::Trade => "Trade",
             LedgerCategory::Mining => "Mining",
+            LedgerCategory::CargoSales => "Unclassified cargo proceeds",
             LedgerCategory::Exploration => "Exploration",
             LedgerCategory::Exobiology => "Exobiology",
             LedgerCategory::Bounties => "Bounties",
@@ -135,6 +144,7 @@ impl LedgerCategory {
 #[derive(Debug, Clone)]
 pub struct LedgerEntry {
     pub ts: Timestamp,
+    pub ship: Option<u64>,
     pub category: LedgerCategory,
     /// Positive = income, negative = expense.
     pub amount: i64,
@@ -279,7 +289,8 @@ impl History {
     }
 
     pub fn deed(&mut self, ts: Timestamp, deed: Deed) {
-        self.deeds.push(DeedRecord { ts, deed });
+        let ship = self.aboard.last().and_then(|a| if matches!(deed, Deed::Kill { .. }) { a.ship } else { a.credit });
+        self.deeds.push(DeedRecord { ts, deed, ship });
     }
 
     /// The oldest moment the history holds: where the journals Elite Nexus read begin.
@@ -321,7 +332,8 @@ impl History {
 
     pub fn ledger(&mut self, ts: Timestamp, category: LedgerCategory, amount: i64, note: impl Into<String>) {
         if amount != 0 {
-            self.ledger.push(LedgerEntry { ts, category, amount, note: note.into() });
+            let ship = self.aboard.last().and_then(|a| a.credit);
+            self.ledger.push(LedgerEntry { ts, ship, category, amount, note: note.into() });
         }
     }
 

@@ -11,11 +11,84 @@ use nexus_model::GameState;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{TempDb, good, station};
+    use serde_json::json;
+
+    #[test]
+    fn suppliers_use_the_remote_depot_and_require_location_evidence() {
+        let db = TempDb::new("remote-depot");
+        let db = db.db();
+        station(db, ("Current", 101, 0.0), "Current Port", 501, json!([good("steel", 100, 500, 0, 0)]));
+        station(db, ("Remote", 102, 200.0), "Remote Port", 502, json!([good("steel", 200, 500, 0, 0)]));
+        db.flush().unwrap();
+        let mut request = SupplierRequest {
+            market_id: 999,
+            address: 102,
+            journal_pos: None,
+            needs: vec![("steel".into(), "Steel".into(), 500)],
+            pad: None,
+            hold: 100,
+        };
+        assert_eq!(request.search(db).unwrap()[0].hits[0].station, "Remote Port");
+        request.address = 103;
+        assert!(matches!(request.search(db), Err(e) if e.contains("position is unknown")));
+        request.journal_pos = Some([200.0, 0.0, 0.0]);
+        assert_eq!(request.search(db).unwrap()[0].hits[0].station, "Remote Port");
+    }
+
+    #[test]
+    fn suppliers_discard_old_results_and_a_superseded_worker() {
+        let mut state = ColonisationUi::default();
+        let ctx = egui::Context::default();
+        let (old_finished, old_response) = crossbeam_channel::bounded(1);
+        state.suppliers.last = Some(Ok(vec![]));
+        state.suppliers.run(&ctx, move || {
+            old_response.recv().unwrap();
+            Err("old depot".into())
+        });
+        state.cancel_search();
+        old_finished.send(()).unwrap();
+        assert!(!state.suppliers.tick_result());
+        assert!(state.suppliers.last.is_none());
+        assert!(!state.suppliers.busy());
+    }
+}
+
 #[derive(Default)]
 pub struct ColonisationUi {
-    /// Supplier search results and the depot (market id) they are for.
     suppliers: Slot<Result<Vec<Supplier>, String>>,
-    for_depot: u64,
+    request: Option<SupplierRequest>,
+}
+
+impl ColonisationUi {
+    fn cancel_search(&mut self) {
+        self.request = None;
+        self.suppliers = Slot::default();
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct SupplierRequest {
+    market_id: u64,
+    address: u64,
+    journal_pos: Option<[f64; 3]>,
+    needs: Vec<finder::Line>,
+    pad: Option<char>,
+    hold: i64,
+}
+
+impl SupplierRequest {
+    fn search(&self, db: &nexus_galaxy::GalaxyDb) -> Result<Vec<Supplier>, String> {
+        let origin = match self.journal_pos {
+            Some(pos) => Some(pos),
+            None => db.system_by_id(self.address).map_err(|e| format!("Could not look up the construction depot: {e}"))?.and_then(|s| s.pos),
+        };
+        let origin = origin.ok_or("The construction depot's position is unknown. Dock there to record its location, or import galaxy coordinates for its system.")?;
+        finder::suppliers(db, origin, &self.needs, self.pad, self.hold, 7.0 * 24.0)
+    }
 }
 
 /// The Colonisation page's choices, kept in settings.json.
@@ -32,7 +105,6 @@ pub struct ColonisationPrefs {
 
 /// Returns true when `prefs` changed (to be saved).
 pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut ColonisationUi, prefs: &mut ColonisationPrefs) -> bool {
-    st.suppliers.tick();
     let col = &gs.colonisation;
     if col.depots.is_empty() && col.claims.is_empty() {
         empty(ui, icon::BUILDINGS, "No colonisation activity", "Dock at a construction site and its shopping list appears here automatically.");
@@ -45,6 +117,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
     depots.sort_by_key(|(d, _)| (d.finished(), d.is_stale(now), Reverse(d.updated)));
     let (hidden, shown): (Vec<_>, Vec<_>) = depots.into_iter().partition(|(d, _)| prefs.hidden.contains(&d.market_id));
     let (yours, visited): (Vec<_>, Vec<_>) = shown.into_iter().partition(|(_, inv)| inv.is_yours());
+    if st.request.as_ref().is_some_and(|request| {
+        !yours.iter().chain(visited.iter().filter(|_| prefs.show_visited)).any(|(d, _)| {
+            d.market_id == request.market_id && !d.finished() && !(d.is_stale(now) && d.colonisation_ship)
+        })
+    }) {
+        st.cancel_search();
+    }
 
     section(ui, "Your constructions");
     if yours.is_empty() {
@@ -129,9 +208,9 @@ fn depot_title(d: &Depot) -> String {
 fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Timestamp, market: &MarketService, st: &mut ColonisationUi) -> bool {
     let cargo = &gs.inventory.cargo;
     let stale = d.is_stale(now);
-    let mut hide = false;
+    let hide = std::cell::Cell::new(false);
     let right = |ui: &mut Ui| {
-        hide = icon_button(ui, icon::EYE_SLASH, "Hide this depot (Hidden, at the bottom of the page, brings it back)").clicked();
+        hide.set(icon_button(ui, icon::EYE_SLASH, "Hide this depot (Hidden, at the bottom of the page, brings it back)").clicked());
     };
     card_with(ui, &depot_title(d), right, |ui| {
         let kind = if d.colonisation_ship { "Colonisation ship (the system's first port)" } else { "Construction site" };
@@ -175,7 +254,7 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
                 ui.label(RichText::new("Still needed").color(pal::DIM));
                 ui.label(RichText::new("Progress").color(pal::DIM));
                 ui.label(RichText::new("In your hold").color(pal::DIM));
-                ui.label(RichText::new("Paid / t").color(pal::DIM));
+                ui.label(RichText::new("Depot rate / t").color(pal::DIM)).on_hover_text("Rate from the last depot snapshot. Your contribution entry records tonnes.");
                 ui.end_row();
                 for r in res {
                     ui.label(&r.name);
@@ -192,37 +271,70 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
             });
         }
         // An expired colonisation ship needs nothing more; other out-of-date sites may still want the goods.
-        if !(d.finished() || stale && d.colonisation_ship) {
+        if hide.get() && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
+            st.cancel_search();
+        }
+        if !(hide.get() || d.finished() || stale && d.colonisation_ship) {
             ui.add_space(6.0);
             suppliers_section(ui, gs, d, market, st);
         }
     });
-    hide
+    hide.get()
 }
 
 /// "Where do I buy this?": the nearest stations with stock for each commodity still needed,
 /// searched around the construction site (from the local market database).
 fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketService, st: &mut ColonisationUi) {
+    let selected = st.request.as_ref().is_some_and(|request| request.market_id == d.market_id);
+    if d.system_address == 0 || market.db.is_none() {
+        if selected {
+            st.cancel_search();
+        }
+        let reason = if d.system_address == 0 {
+            "Construction depot location unknown. Dock at this depot to verify its system."
+        } else {
+            "Supplier search unavailable. The local market database is unavailable."
+        };
+        footnote(ui, reason);
+        return;
+    }
     let Some(db) = market.db.clone() else { return };
     let hold = gs.fleet.current().map(|s| i64::from(s.cargo_capacity)).filter(|c| *c > 0).unwrap_or(100);
     let pad = finder::ship_pad(gs);
+    let request = SupplierRequest {
+        market_id: d.market_id,
+        address: d.system_address,
+        journal_pos: d.star_pos,
+        needs: d.resources.iter().filter(|r| r.remaining() > 0).map(|r| (r.symbol.clone(), r.name.clone(), r.remaining())).collect(),
+        pad,
+        hold,
+    };
+    if selected && (st.request.as_ref() != Some(&request) || request.needs.is_empty()) {
+        st.cancel_search();
+    }
+    if request.needs.is_empty() {
+        return;
+    }
+    if st.request.as_ref() == Some(&request) {
+        st.suppliers.tick_result();
+    }
     ui.horizontal(|ui| {
-        let busy = st.suppliers.busy() && st.for_depot == d.market_id;
+        let busy = st.suppliers.busy() && st.request.as_ref() == Some(&request);
         let label = format!("{} Where to buy (nearest {} pad, {} t hold)", icon::MAGNIFYING_GLASS, pad.unwrap_or('L'), hold);
         if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).color(pal::ACCENT))).clicked() {
-            let needs: Vec<finder::Line> = d.resources.iter().filter(|r| r.remaining() > 0).map(|r| (r.symbol.clone(), r.name.clone(), r.remaining())).collect();
-            let (addr, here) = (d.system_address, gs.location.star_pos);
-            st.for_depot = d.market_id;
-            st.suppliers.run(ui.ctx(), move || {
-                let origin = db.system_by_id(addr).ok().flatten().and_then(|s| s.pos).or(here).ok_or("The construction site's position is not known yet.")?;
-                finder::suppliers(&db, origin, &needs, pad, hold, 7.0 * 24.0)
-            });
+            st.cancel_search();
+            let search = request.clone();
+            st.suppliers.run(ui.ctx(), move || search.search(&db));
+            st.request = Some(request);
         }
         if busy {
             ui.spinner();
+            if button(ui, "Cancel").clicked() {
+                st.cancel_search();
+            }
         }
     });
-    if st.for_depot != d.market_id {
+    if !st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
         return;
     }
     match &st.suppliers.last {

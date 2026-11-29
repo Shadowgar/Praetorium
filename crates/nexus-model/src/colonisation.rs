@@ -33,6 +33,8 @@ pub struct Depot {
     pub market_id: u64,
     pub system: String,
     pub system_address: u64,
+    /// Coordinates from a journal location matching this depot's system address.
+    pub star_pos: Option<[f64; 3]>,
     pub station: Option<String>,
     /// A System Colonisation Ship: the primary port of a newly claimed system.
     pub colonisation_ship: bool,
@@ -92,27 +94,41 @@ pub struct Claim {
     pub ts: Timestamp,
     pub beacon_deployed: bool,
     pub released: bool,
+    released_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Colonisation {
     pub depots: BTreeMap<u64, Depot>,
     pub claims: Vec<Claim>,
+    pending_contributions: BTreeMap<u64, BTreeMap<String, i64>>,
 }
 
 impl Colonisation {
     /// A depot snapshot. `docked_at` is the station you're docked at, if any: a depot is placed only by the station
-    /// with its MarketID, since the snapshot itself names no system or station. A snapshot of a depot you aren't
-    /// docked at updates it if it's known, and is ignored otherwise.
-    pub fn on_depot(&mut self, d: &ev::ColonisationConstructionDepot, ts: Timestamp, docked_at: Option<&StationInfo>) {
-        if let Some(st) = docked_at.filter(|st| st.market_id == d.market_id && d.market_id != 0) {
-            let depot = self.depots.entry(d.market_id).or_insert_with(|| Depot { market_id: d.market_id, ..Default::default() });
-            depot.system.clone_from(&st.system);
-            depot.system_address = st.system_address;
+    /// with its MarketID, since the snapshot itself names no system or station.
+    pub fn on_depot(&mut self, d: &ev::ColonisationConstructionDepot, ts: Timestamp, docked_at: Option<&StationInfo>, location: &crate::location::Location) {
+        if d.market_id == 0 {
+            return;
+        }
+        let depot = self.depots.entry(d.market_id).or_insert_with(|| Depot { market_id: d.market_id, ..Default::default() });
+        if ts < depot.updated {
+            return;
+        }
+        if let Some(st) = docked_at.filter(|st| st.market_id == d.market_id) {
+            if st.system_address != 0 {
+                if depot.system_address != st.system_address {
+                    depot.star_pos = None;
+                }
+                depot.system.clone_from(&st.system);
+                depot.system_address = st.system_address;
+                if st.system_address == location.system_address {
+                    depot.star_pos = location.star_pos.or(depot.star_pos);
+                }
+            }
             depot.station = Some(st.name.clone()).filter(|n| !n.is_empty());
             depot.colonisation_ship = st.is_colonisation_ship();
         }
-        let Some(depot) = self.depots.get_mut(&d.market_id) else { return };
         depot.progress = d.construction_progress;
         depot.complete = d.construction_complete;
         depot.failed = d.construction_failed;
@@ -128,42 +144,61 @@ impl Colonisation {
             })
             .collect();
         depot.updated = ts;
-    }
-
-    pub fn on_contribution(&mut self, c: &ev::ColonisationContribution) {
-        if let Some(depot) = self.depots.get_mut(&c.market_id) {
-            for item in &c.contributions {
-                let name = item.name_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&item.name));
-                *depot.my_contributions.entry(name).or_default() += item.amount;
-            }
+        if let Some(contributions) = self.pending_contributions.remove(&d.market_id) {
+            depot.my_contributions = contributions;
         }
     }
 
-    pub fn on_claim(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) {
+    pub fn on_contribution(&mut self, c: &ev::ColonisationContribution) {
+        if c.market_id == 0 {
+            return;
+        }
+        let contributions = match self.depots.get_mut(&c.market_id) {
+            Some(depot) => &mut depot.my_contributions,
+            None => self.pending_contributions.entry(c.market_id).or_default(),
+        };
+        for item in &c.contributions {
+            let name = item.name_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&item.name));
+            *contributions.entry(name).or_default() += item.amount;
+        }
+    }
+
+    pub fn on_claim(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) -> bool {
+        if c.system_address == 0 || self.claims.iter().rev().any(|cl| cl.system_address == c.system_address && (!cl.released || cl.ts == ts)) {
+            return false;
+        }
         self.claims.push(Claim {
             system: c.star_system.clone(),
             system_address: c.system_address,
             ts,
             beacon_deployed: false,
             released: false,
+            released_at: None,
         });
+        true
     }
 
-    pub fn on_claim_release(&mut self, c: &ev::ColonisationSystem) {
-        for claim in self.claims.iter_mut().filter(|cl| cl.system_address == c.system_address) {
+    pub fn on_claim_release(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) {
+        if let Some(claim) = self.claims.iter_mut().rev().find(|cl| cl.system_address == c.system_address && !cl.released && cl.ts <= ts) {
             claim.released = true;
+            claim.released_at = Some(ts);
         }
     }
 
     pub fn on_beacon(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) {
-        match self.claims.iter_mut().find(|cl| cl.system_address == c.system_address) {
-            Some(claim) => claim.beacon_deployed = true,
-            None => self.claims.push(Claim {
+        if c.system_address == 0 {
+            return;
+        }
+        match self.claims.iter_mut().rev().find(|cl| cl.system_address == c.system_address) {
+            Some(claim) if claim.ts > ts || claim.released_at.is_some_and(|at| at >= ts) => {}
+            Some(claim) if !claim.released => claim.beacon_deployed = true,
+            _ => self.claims.push(Claim {
                 system: c.star_system.clone(),
                 system_address: c.system_address,
                 ts,
                 beacon_deployed: true,
                 released: false,
+                released_at: None,
             }),
         }
     }

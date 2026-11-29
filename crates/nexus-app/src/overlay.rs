@@ -337,7 +337,7 @@ pub struct Approach {
     pub bio_signals: u32,
     /// The genera found there (the surface scanner names them), and whether each is analysed.
     pub genera: Vec<Chip>,
-    /// What its biology is likely worth, and whether the first-logged bonus (×5) is likely.
+    /// Estimated base value and whether journal observations indicate a possible first-logged bonus.
     pub value: i64,
     pub bonus: bool,
     /// Where to land: the nearest place known on this body.
@@ -601,7 +601,7 @@ fn read_approach(gs: &GameState, c: &Context, prefs: &MiningPrefs, here: Option<
         conditions,
         bio_signals: body.map_or(0, |b| b.bio_signals),
         genera,
-        value: body.map_or(0, |b| b.predicted_value(bonus)),
+        value: body.map_or(0, |b| b.predicted_value(false)),
         bonus,
         target: here.and_then(|h| landing_target(gs, prefs, body_ref.id, h)),
         mapping: c.focus == GuiFocus::Saa,
@@ -1174,7 +1174,12 @@ fn approach_card(a: &Approach) -> Card {
     };
     let bottom = if a.conditions.is_empty() { signals_words(a.bio_signals) } else { a.conditions.join(" · ") };
     let right = if a.value > 0 {
-        vec![vec![text(compact_credits(a.value), Style::Figure, Tint::Gold)], vec![text(if a.bonus { "×5 likely" } else { "likely" }, Style::Caption, Tint::Dim)]]
+        let mut values = vec![vec![text(format!("{} base", compact_credits(a.value)), Style::Figure, Tint::Gold)]];
+        if a.bonus {
+            let conditional = nexus_data::bio_predict::payout(a.value, true);
+            values.push(vec![text(format!("{} if first logged", compact_credits(conditional)), Style::Caption, Tint::Dim)]);
+        }
+        values
     } else {
         Vec::new()
     };

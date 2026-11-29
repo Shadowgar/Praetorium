@@ -58,6 +58,7 @@ pub struct FindBodies {
     /// The ship's range `range` was last set to: while it holds that, it follows the ship you fly.
     auto_range: f64,
     job: Slot<Result<Tour, String>>,
+    searched: Option<RichesRouteRequest>,
     /// Search on the first frame (screenshot runs: `--tab find`).
     autorun: bool,
 }
@@ -75,6 +76,7 @@ impl Default for FindBodies {
             range: 0.0,
             auto_range: 0.0,
             job: Slot::default(),
+            searched: None,
             autorun: false,
         }
     }
@@ -304,7 +306,6 @@ fn keep(f: HistoryFilter, s: DataStatus) -> bool {
 
 /// Road to Riches: a tour of systems with valuable bodies to scan.
 fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<PlannedRoute> {
-    f.job.tick();
     tours::follow_range(&mut f.range, &mut f.auto_range, gs);
     let mut follow = None;
     card_tinted(ui, icon::COINS, "Find valuable bodies", pal::GOLD, |ui| {
@@ -357,20 +358,27 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
                 widgets::segmented(ui, &mut f.mapping, &[(true, "If I map them"), (false, "Scan only")]);
             });
         });
-        if search && !busy {
-            let from = match f.from.trim() {
-                "" => gs.location.system.clone(),
-                s => s.to_string(),
-            };
-            let range = f.range.clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end());
-            let base = match f.kind {
-                BodyFilter::All => RichesRouteRequest::road_to_riches(from, range).min_value(f.min_value),
-                BodyFilter::EarthLike => RichesRouteRequest::earth_likes(from, range),
-                BodyFilter::Ammonia => RichesRouteRequest::ammonia_worlds(from, range),
-                BodyFilter::RockyHmc => RichesRouteRequest::rocky_hmc(from, range),
-            };
-            let req = base.radius(f.radius).max_results(f.systems).max_distance(f.max_ls).use_mapping_value(f.mapping);
+        let from = match f.from.trim() {
+            "" => gs.location.system.clone(),
+            s => s.to_string(),
+        };
+        let range = f.range.clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end());
+        let base = match f.kind {
+            BodyFilter::All => RichesRouteRequest::road_to_riches(from, range).min_value(f.min_value),
+            BodyFilter::EarthLike => RichesRouteRequest::earth_likes(from, range),
+            BodyFilter::Ammonia => RichesRouteRequest::ammonia_worlds(from, range),
+            BodyFilter::RockyHmc => RichesRouteRequest::rocky_hmc(from, range),
+        };
+        let req = base.radius(f.radius).max_results(f.systems).max_distance(f.max_ls).use_mapping_value(f.mapping);
+        if f.searched.as_ref() != Some(&req) {
+            f.searched = None;
+            f.job = Slot::default();
+        }
+        f.job.tick_result();
+        if search && !f.job.busy() && !req.from.is_empty() {
             let sp = spansh.clone();
+            f.searched = Some(req.clone());
+            f.job = Slot::default();
             f.job.run_async(ui.ctx(), rt, async move { tours::riches(&sp, req).await });
         }
         ui.add_space(10.0);
@@ -975,9 +983,9 @@ fn body_table(ui: &mut Ui, sys: &SystemScan, bodies: &[&Body], st: &mut Explorat
                             ui.label(RichText::new(icon::FOOTPRINTS).color(if b.footfall { pal::GOOD } else { pal::DIM })).on_hover_text("Landable");
                         }
                         if b.bio_signals > 0 {
-                            let v = b.predicted_value(nexus_data::bio_predict::first_logged_bonus_likely(b.was_footfalled, false, None));
-                            let label = if v > 0 { format!("{} {} ≈{}", icon::PLANT, b.bio_signals, nexus_data::names::compact_credits(v)) } else { format!("{} {}", icon::PLANT, b.bio_signals) };
-                            badge(ui, &label, pal::GOOD).on_hover_text(b.likely_species().iter().map(|p| format!("{} ({:.0}%)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
+                            let v = b.predicted_value(false);
+                            let label = if v > 0 { format!("{} {} ≈{} base", icon::PLANT, b.bio_signals, nexus_data::names::compact_credits(v)) } else { format!("{} {}", icon::PLANT, b.bio_signals) };
+                            badge(ui, &label, pal::GOOD).on_hover_text(b.likely_species().iter().map(|p| format!("{} (species score {:.0}/100)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
                         }
                         if b.geo_signals > 0 {
                             badge(ui, &format!("{} {}", icon::MOUNTAINS, b.geo_signals), pal::WARN);
@@ -1097,21 +1105,19 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
         if !b.predictions.is_empty() {
             ui.add_space(4.0);
             ui.label(RichText::new("Predicted species").font(display(size::FOOTNOTE)).color(pal::DIM));
-            let bonus = nexus_data::bio_predict::first_logged_bonus_likely(b.was_footfalled, false, None);
             for p in b.predictions.iter().filter(|p| p.likelihood >= 0.05).take(10) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{:>3.0}%", p.likelihood * 100.0)).monospace().color(pal::DIM));
+                    ui.label(RichText::new(format!("{:>3.0}/100", p.likelihood * 100.0)).monospace().color(pal::DIM)).on_hover_text("Rule-based species score");
                     ui.label(RichText::new(&p.species).color(pal::TEXT));
-                    ui.label(RichText::new(short_credits(nexus_data::bio_predict::payout(p.value, bonus))).color(pal::GOLD));
+                    ui.label(RichText::new(format!("{} base", short_credits(p.value))).color(pal::GOLD));
+                    ui.label(RichText::new(format!("{} if first logged", short_credits(nexus_data::bio_predict::payout(p.value, true)))).color(pal::DIM));
                     if let Some(v) = &p.variant {
                         ui.label(RichText::new(v).small().color(pal::DIM));
                     }
                     ui.label(RichText::new(format!("{} m", p.colony_range_m)).small().color(pal::DIM));
                 });
             }
-            if bonus {
-                ui.label(RichText::new("Values include the likely first-logged bonus (5×).").small().color(pal::DIM));
-            }
+            footnote(ui, "First-logged eligibility is confirmed by a sale.");
         }
         if !b.materials.is_empty() {
             ui.add_space(4.0);

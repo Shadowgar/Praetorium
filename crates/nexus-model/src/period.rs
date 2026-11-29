@@ -62,13 +62,15 @@ pub struct Money {
     pub income: Vec<Flow>,
     /// Credits out, by category, biggest first. Trade is there only for sales that lost money overall.
     pub spending: Vec<Flow>,
-    /// Cargo bought in the period and not sold in it, at what it cost: delivered to a construction or a mission, lost,
-    /// or still aboard. Spending, apart from the categories.
+    /// Period cargo purchases less the reported basis on sales in the same period, with a floor of zero.
+    /// This estimate is not an inventory valuation or a match between individual purchases and sales.
     pub unsold_cargo: i64,
     /// All the cargo bought in the period.
     pub cargo_bought: i64,
     /// Credits moved to (below zero) or from your own fleet carrier: they stay yours, so neither in nor out.
     pub moved: i64,
+    /// Signed sum of journal transactions over the period, excluding own-carrier transfers.
+    pub recorded_net: i64,
 }
 
 impl Money {
@@ -93,7 +95,7 @@ impl Money {
 
 /// Whether income of this kind is earned, rather than what you own sold off.
 pub fn earning(category: LedgerCategory) -> bool {
-    !matches!(category, LedgerCategory::Ships | LedgerCategory::Outfitting)
+    !matches!(category, LedgerCategory::Ships | LedgerCategory::Outfitting | LedgerCategory::CargoSales)
 }
 
 /// Credits in and out at `ts` the way the statistics count them: the ledger, except trade, which counts by the profit
@@ -145,13 +147,16 @@ pub fn money(gs: &GameState, w: Window) -> Money {
     };
     let mut m = Money { income: list(|a| a.0), spending: list(|a| a.1), ..Default::default() };
     for e in gs.history.ledger.iter().filter(|e| w.contains(e.ts)) {
+        if e.category != LedgerCategory::Transfer {
+            m.recorded_net += e.amount;
+        }
         match e.category {
             LedgerCategory::Transfer => m.moved += e.amount,
             LedgerCategory::Trade if e.amount < 0 => m.cargo_bought -= e.amount,
             _ => {}
         }
     }
-    // What the cargo sold in the period had cost; the rest of what was bought didn't come back as a sale.
+    // Compare period totals; sales can include cargo bought before the period.
     let sold_cost: i64 = gs.history.deeds.iter().filter(|d| w.contains(d.ts)).map(|d| if let Deed::Sale { cost, mined: false, .. } = d.deed { cost } else { 0 }).sum();
     m.unsold_cargo = (m.cargo_bought - sold_cost).max(0);
     m
@@ -238,6 +243,8 @@ pub struct Summary {
     pub cracked: u32,
     pub prospected: u32,
     pub mined_sold: i64,
+    pub colonisation_claims: usize,
+    pub construction_tonnes: i64,
     /// Stars and planets scanned in detail, of those first discoveries; planets mapped, first mapped, within target.
     pub scanned: usize,
     pub first_discoveries: usize,
@@ -318,14 +325,14 @@ impl Summary {
                         s.trade_profit += profit;
                     }
                 }
+                Deed::Refined => s.refined += 1,
+                Deed::Cracked => s.cracked += 1,
+                Deed::Prospected => s.prospected += 1,
+                Deed::ColonisationClaim => s.colonisation_claims += 1,
+                Deed::ColonisationContribution { tonnes } => s.construction_tonnes += tonnes,
             }
         }
-        for m in gs.mining.history.iter().chain(gs.mining.session.as_ref()).filter(|m| w.contains(m.start)) {
-            s.mining_sessions += 1;
-            s.refined += i64::from(m.total_refined());
-            s.cracked += m.cracked;
-            s.prospected += m.prospected;
-        }
+        s.mining_sessions = gs.mining.history.iter().chain(gs.mining.session.as_ref()).filter(|m| w.contains(m.start)).count();
         s.codex_new = gs.exploration.codex.iter().filter(|c| c.new_entry && w.contains(c.ts)).count();
         s.data_sold = gs.exploration.sales.iter().filter(|x| w.contains(x.ts)).map(|x| x.earnings).sum();
         s.organic_sold = gs.exobio.sales.iter().filter(|(t, _)| w.contains(*t)).map(|(_, v)| v).sum();
@@ -352,6 +359,8 @@ impl Summary {
             && self.money.spending.is_empty()
             && self.money.cargo_bought == 0
             && self.kills == 0
+            && self.colonisation_claims == 0
+            && self.construction_tonnes == 0
             && self.scanned == 0
     }
 }
@@ -479,7 +488,8 @@ mod tests {
         r#"{ "timestamp":"2026-10-01T10:20:00Z", "event":"Docked", "StationName":"Port", "StationType":"Coriolis", "StarSystem":"Gamma", "SystemAddress":300, "MarketID":1 }"#,
         r#"{ "timestamp":"2026-10-01T10:21:00Z", "event":"MarketBuy", "MarketID":1, "Type":"gold", "Type_Localised":"Gold", "Count":100, "BuyPrice":10000, "TotalCost":1000000 }"#,
         r#"{ "timestamp":"2026-10-01T10:30:00Z", "event":"MarketSell", "MarketID":1, "Type":"gold", "Type_Localised":"Gold", "Count":100, "SellPrice":12000, "TotalSale":1200000, "AvgPricePaid":10000 }"#,
-        r#"{ "timestamp":"2026-10-01T10:31:00Z", "event":"MarketSell", "MarketID":1, "Type":"painite", "Type_Localised":"Painite", "Count":10, "SellPrice":300000, "TotalSale":3000000, "AvgPricePaid":0 }"#,
+        r#"{ "timestamp":"2026-10-01T10:30:59Z", "event":"MiningRefined", "Type":"painite" }"#,
+        r#"{ "timestamp":"2026-10-01T10:31:00Z", "event":"MarketSell", "MarketID":1, "Type":"painite", "Type_Localised":"Painite", "Count":1, "SellPrice":3000000, "TotalSale":3000000, "AvgPricePaid":0 }"#,
         r#"{ "timestamp":"2026-10-01T10:32:00Z", "event":"RepairAll", "Cost":50000 }"#,
         r#"{ "timestamp":"2026-10-01T10:33:00Z", "event":"CarrierBankTransfer", "CarrierID":7, "Deposit":1000000, "PlayerBalance":3650000, "CarrierBalance":1000000 }"#,
         r#"{ "timestamp":"2026-10-01T10:40:00Z", "event":"Bounty", "Rewards":[ { "Faction":"A", "Reward":50000 } ], "Target":"anaconda", "TotalReward":50000, "VictimFaction":"B" }"#,
@@ -553,7 +563,7 @@ mod tests {
         assert_eq!((s.jumps, s.systems, s.first_visits, s.docks, s.stations), (2, 2, 2, 1, 1));
         assert!((s.ly - 24.1).abs() < 1e-9);
         assert_eq!((s.kills, s.bond_kills, s.kill_rewards), (2, 1, 70_000));
-        assert_eq!((s.sales, s.tonnes_sold, s.trade_profit, s.mined_sold), (1, 100, 200_000, 10));
+        assert_eq!((s.sales, s.tonnes_sold, s.trade_profit, s.mined_sold), (1, 100, 200_000, 1));
         assert_eq!((s.missions_completed, s.mission_rewards), (1, 500_000));
         assert_eq!((s.sessions, s.play_secs, s.days_played), (1, 3_598, 1));
         assert!(!s.is_empty());
@@ -573,6 +583,60 @@ mod tests {
         let before = all.before();
         assert!(Summary::compute(gs, before).is_empty());
         assert_eq!(before.end, all.start);
+    }
+
+    #[test]
+    fn same_second_changes_and_missing_provenance_keep_accounting_in_order() {
+        let mut m = Model::default();
+        feed(&mut m, &[
+            r#"{"timestamp":"2026-10-01T23:59:58Z","event":"LoadGame","FID":"F1","Commander":"One","Ship":"sidewinder","ShipID":1}"#,
+            r#"{"timestamp":"2026-10-01T23:59:59Z","event":"MiningRefined","Type":"gold"}"#,
+            r#"{"timestamp":"2026-10-02T00:00:00Z","event":"MarketSell","Type":"gold","Count":1,"TotalSale":500,"AvgPricePaid":0}"#,
+            r#"{"timestamp":"2026-10-02T00:00:00Z","event":"LoadGame","FID":"F1","Commander":"One","Ship":"cobramkiii","ShipID":2}"#,
+            r#"{"timestamp":"2026-10-02T00:00:01Z","event":"MarketSell","Type":"silver","Count":1,"TotalSale":250,"AvgPricePaid":0}"#,
+            r#"{"timestamp":"2026-10-02T00:00:02Z","event":"MarketSell","Type":"gold","Count":1,"TotalSale":150}"#,
+            r#"{"timestamp":"2026-10-02T00:00:03Z","event":"LoadGame","FID":"F2","Commander":"Two"}"#,
+            r#"{"timestamp":"2026-10-02T00:00:04Z","event":"RepairAll","Cost":100}"#,
+        ]);
+        let one = &m.commanders["F1"];
+        let day = Window { start: at("2026-10-02T00:00:00Z"), end: at("2026-10-03T00:00:00Z") };
+        assert_eq!(Summary::compute(one, day.before()).refined, 1);
+        assert_eq!(Summary::compute(one, day).refined, 0);
+        assert_eq!(one.history.ledger.iter().map(|e| (e.ship, e.category, e.amount)).collect::<Vec<_>>(), [
+            (Some(1), LedgerCategory::Mining, 500),
+            (Some(2), LedgerCategory::CargoSales, 250),
+            (Some(2), LedgerCategory::CargoSales, 150),
+        ]);
+        assert_eq!(money(one, day).recorded_net, 900);
+        assert_eq!(money(one, day).earned(), 500);
+        assert_eq!(m.active().unwrap().history.ledger[0].ship, None);
+    }
+
+    #[test]
+    fn construction_history_keeps_deliveries_and_reclaims_in_their_periods() {
+        let mut m = Model::default();
+        let claim = r#"{"timestamp":"2026-10-01T23:59:56Z","event":"ColonisationSystemClaim","StarSystem":"Remote","SystemAddress":100}"#;
+        feed(&mut m, &[
+            r#"{"timestamp":"2026-10-01T23:59:55Z","event":"LoadGame","FID":"F1","Commander":"One","Ship":"sidewinder","ShipID":1}"#,
+            claim, claim,
+            r#"{"timestamp":"2026-10-01T23:59:57Z","event":"ColonisationContribution","MarketID":700,"Contributions":[{"Name":"steel","Amount":6}]}"#,
+            r#"{"timestamp":"2026-10-01T23:59:58Z","event":"ColonisationSystemClaimRelease","StarSystem":"Remote","SystemAddress":100}"#,
+            r#"{"timestamp":"2026-10-02T00:00:01Z","event":"ColonisationSystemClaim","StarSystem":"Remote","SystemAddress":100}"#,
+            r#"{"timestamp":"2026-10-02T00:00:02Z","event":"ColonisationBeaconDeployed","StarSystem":"Remote","SystemAddress":100}"#,
+            r#"{"timestamp":"2026-10-02T00:00:03Z","event":"Location","StarSystem":"Remote","SystemAddress":100,"StarPos":[200.0,0.0,0.0],"Docked":true,"StationName":"Depot","MarketID":700}"#,
+            r#"{"timestamp":"2026-10-02T00:00:04Z","event":"ColonisationConstructionDepot","MarketID":700,"ConstructionProgress":0.5}"#,
+            r#"{"timestamp":"2026-10-02T00:00:05Z","event":"ColonisationConstructionDepot","MarketID":701,"ConstructionProgress":0.3}"#,
+        ]);
+        let one = m.active().unwrap();
+        assert_eq!(one.colonisation.depots[&700].delivered_tons(), 6);
+        assert_eq!(one.colonisation.depots[&700].star_pos, Some([200.0, 0.0, 0.0]));
+        assert_eq!((one.colonisation.depots[&701].system_address, one.colonisation.depots[&701].star_pos), (0, None));
+        assert_eq!(one.colonisation.claims.iter().map(|c| (c.released, c.beacon_deployed)).collect::<Vec<_>>(), [(true, false), (false, true)]);
+        let day = Window { start: at("2026-10-02T00:00:00Z"), end: at("2026-10-03T00:00:00Z") };
+        let previous = Summary::compute(one, day.before());
+        let current = Summary::compute(one, day);
+        assert_eq!((previous.colonisation_claims, previous.construction_tonnes), (1, 6));
+        assert_eq!((current.colonisation_claims, current.construction_tonnes), (1, 0));
     }
 
     #[test]
@@ -602,7 +666,7 @@ mod tests {
         let best_trade = r.best_trade.expect("a trade");
         assert_eq!((best_trade.value, best_trade.what.as_str()), (200_000.0, "Sold 100 Gold"));
         let payment = r.biggest_payment.expect("a payment");
-        assert_eq!((payment.value, payment.what.as_str()), (3_000_000.0, "Mining: Sold 10 Painite"));
+        assert_eq!((payment.value, payment.what.as_str()), (3_000_000.0, "Mining: Sold 1 Painite"));
         assert_eq!(r.best_mission.map(|f| f.what), Some("Deliver 12 units of Gold".to_string()));
         let jump = r.longest_jump.expect("a jump");
         assert_eq!((jump.value, jump.what.as_str()), (20.5, "Beta"));
