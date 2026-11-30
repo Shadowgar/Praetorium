@@ -1,12 +1,10 @@
 //! Anthropic Messages API with tool use. The system prompt and tool list are marked for prompt
 //! caching, so follow-up requests in a conversation re-read them at a fraction of the price.
 
-use crate::agent::Remote;
+use crate::agent::{MAX_OUTPUT_TOKENS, Remote};
 use crate::chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
 use crate::provider::AiError;
 use serde_json::{Value, json};
-
-const MAX_TOKENS: u32 = 2048;
 
 pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Value {
     let mut tool_list: Vec<Value> = tools
@@ -37,7 +35,7 @@ pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns:
     }
     let mut body = json!({
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
         "messages": messages,
     });
@@ -69,16 +67,16 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
     if stop == "refusal" && text.is_empty() {
         text = v.pointer("/stop_details/explanation").and_then(Value::as_str).unwrap_or("The model declined to answer.").to_string();
     }
-    let u = |k: &str| v.pointer(&format!("/usage/{k}")).and_then(Value::as_u64).unwrap_or(0);
+    let u = |k: &str| v.get("usage")?.get(k)?.as_u64();
     let cached = u("cache_read_input_tokens");
-    let usage = Usage { input_tokens: u("input_tokens") + cached + u("cache_creation_input_tokens"), output_tokens: u("output_tokens"), cached_tokens: cached };
+    let usage = Usage { input_tokens: u("input_tokens").and_then(|input| input.checked_add(cached.unwrap_or(0))?.checked_add(u("cache_creation_input_tokens").unwrap_or(0))), output_tokens: u("output_tokens"), cached_tokens: cached };
     let truncated = matches!(stop, "max_tokens" | "model_context_window_exceeded");
     Ok(Reply { text, calls, raw: Value::Array(content.clone()), usage, truncated })
 }
 
 pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
     let body = request_body(&remote.model, system, tools, turns);
-    let v = remote.http.request(remote.rt, remote.cfg, "messages", Some(&body), remote.stop)?;
+    let v = remote.http.request(remote.rt, remote.cfg, "messages", Some(&body), remote.stop, remote.budget)?;
     parse_reply(&v)
 }
 
@@ -128,7 +126,7 @@ mod tests {
         assert_eq!(r.text, "Checking.");
         assert_eq!(r.calls[0].name, "commander");
         assert_eq!(r.calls[0].args["x"], 1);
-        assert_eq!(r.usage, Usage { input_tokens: 3050, output_tokens: 20, cached_tokens: 3000 });
+        assert_eq!(r.usage, Usage { input_tokens: Some(3050), output_tokens: Some(20), cached_tokens: Some(3000) });
         let v = json!({ "content": [], "stop_reason": "refusal", "stop_details": { "explanation": "Not allowed." } });
         assert_eq!(parse_reply(&v).unwrap().text, "Not allowed.");
     }

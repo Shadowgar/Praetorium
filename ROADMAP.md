@@ -28,7 +28,7 @@ The original phase and G2 requirement identifiers are retained for traceability.
 | 01D-D | Build imports, fitting and remaining interface defects | Integrated PR #23; 8/8 owner acceptance passed; remaining live checks carried forward |
 | 01D-W | Consolidated foundation verification | Integrated PR #24; alpha.3 launch accepted; [targeted verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) recorded; deferred gameplay and release gates remain open. |
 | 02 | Performance and existing feature quality | Integrated PR #25; focused owner acceptance and launch passed; [Phase 02 evidence](docs/GEN2_IMPROVEMENTS.md#phase-02-performance-and-existing-feature-quality), deferred map and accessibility checks remain open. |
-| 03 | Native OpenAI integration | Next authorized — G2-009 and G2-010 |
+| 03 | Native OpenAI integration | G2-009 and G2-010 implemented in the Phase 03 candidate. Owner acceptance pending. |
 | 04+ | Advanced gameplay intelligence and specialist integrations | Pending — G2-011–015; prioritize persistent objectives, proactive intelligence, original command-center design and exobiology/exploration |
 | Public alpha preparation | Windows packaging, distribution and release-readiness gates | Deferred until differentiation is demonstrated and owner authorizes preparation |
 

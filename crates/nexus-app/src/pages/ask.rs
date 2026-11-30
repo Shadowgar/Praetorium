@@ -52,7 +52,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
     if (!ai.is_ready() && !st.preview) || st.show_setup {
         return setup(ui, st, ai);
     }
-    chat(ui, svc, st, crate::ai_tools::Caller::for_provider(ai.provider))
+    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi)
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -61,6 +61,7 @@ fn short_name(k: ProviderKind) -> &'static str {
         ProviderKind::Claude => "Claude",
         ProviderKind::Local => "local",
         ProviderKind::Custom => "API",
+        ProviderKind::OpenAi => "OpenAI",
     }
 }
 
@@ -136,7 +137,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                 } else {
                     widgets::footnote(ui, "Set a valid model address below before saving a key. Remote addresses require HTTPS.");
                 }
-                let legacy = ai.legacy_credential_status();
+                let legacy = if kind == ProviderKind::OpenAi { secrets::CredentialStatus::Missing } else { ai.legacy_credential_status() };
                 if legacy == secrets::CredentialStatus::Unreadable {
                     widgets::footnote(ui, "A legacy key is inactive and could not be read on this system. Enter a new key for this address.");
                 } else if let secrets::CredentialStatus::Readable(_) = legacy {
@@ -159,7 +160,8 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                 let kept = format!("New keys are saved {}.", secrets::KEPT);
                 let note = match kind {
                     ProviderKind::Gemini => format!("{kept} On Google's free tier, questions may be used to improve Google's models; paid use is not."),
-                    ProviderKind::Claude => format!("{kept} Claude Haiku costs about a tenth of a cent per question."),
+                    ProviderKind::Claude => format!("{kept} API billing depends on your provider account and selected model."),
+                    ProviderKind::OpenAi => format!("{kept} Your OpenAI API account is billed for requests. Ask sends the prompt and relevant tool results. It requests store=false. OpenAI account data controls and retention still apply."),
                     ProviderKind::Local => "Questions go to the configured model address. Online lookup tools are disabled for Local.".to_string(),
                     ProviderKind::Custom => kept,
                 };
@@ -167,7 +169,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
             });
             ui.add_space(12.0);
             // Hidden depth: other providers, model, address.
-            if widgets::disclosure(ui, &mut st.show_other, "Other providers and model") {
+            if ai.provider == ProviderKind::OpenAi || widgets::disclosure(ui, &mut st.show_other, "Provider and model") {
                 widgets::card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::Grid::new("ai-advanced").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
@@ -186,7 +188,11 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                         });
                         ui.end_row();
                         ui.label(RichText::new("Model").color(pal::DIM));
-                        let auto = ai.provider.preferred_models().first().map(|m| format!("Automatic ({m})")).unwrap_or_else(|| "Automatic".into());
+                        let auto = if ai.provider == ProviderKind::OpenAi {
+                            "Required OpenAI model ID".into()
+                        } else {
+                            ai.provider.preferred_models().first().map(|m| format!("Automatic ({m})")).unwrap_or_else(|| "Automatic".into())
+                        };
                         if ui.add(TextEdit::singleline(&mut ai.model).hint_text(auto).desired_width(300.0)).changed() {
                             action = AskAction::SettingsChanged;
                         }
@@ -205,6 +211,16 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                             ui.end_row();
                         }
                     });
+                    if ai.provider == ProviderKind::OpenAi {
+                        ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
+                        widgets::footnote(ui, "Choose a Responses model with text output and function calling for grounded gameplay. The first successful answer verifies the connection.");
+                        if ui.checkbox(&mut ai.openai_text_only, "Text only (no gameplay context or tools)").changed() {
+                            action = AskAction::SettingsChanged;
+                        }
+                        if ui.checkbox(&mut ai.openai_enabled, "Allow Ask to send requests to OpenAI").changed() {
+                            action = AskAction::SettingsChanged;
+                        }
+                    }
                 });
             }
             if ai.is_ready() && st.show_setup {
@@ -218,18 +234,22 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     action
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::ai_tools::Caller) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool) -> AskAction {
+    let caller = crate::ai_tools::Caller::for_provider(provider);
     let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
+        ui.label(provider.label());
         if let Some(m) = &svc.model {
-            widgets::badge(ui, m, pal::DIM);
+            widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
+        } else {
+            widgets::footnote(ui, "Configured · connection untested");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
                 st.show_setup = true;
             }
-            if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
+            if !text_only && widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
                 st.show_tools = !st.show_tools;
             }
             if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
@@ -238,7 +258,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::
         });
     });
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
-    if st.show_tools {
+    if st.show_tools && !text_only {
         ui.add_space(6.0);
         ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
@@ -248,6 +268,16 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::
             });
         });
         ui.add_space(6.0);
+    }
+    let limit = if text_only {
+        "Text only · no gameplay context or tools · up to 256 output tokens"
+    } else {
+        "Questions up to 4 KiB including game context · older context expires · up to 2,048 output tokens per response"
+    };
+    widgets::footnote(ui, limit);
+    if svc.draining() {
+        widgets::footnote(ui, "Waiting for the previous task to finish stopping.");
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
     }
     let input_h = 70.0;
     ScrollArea::vertical()
@@ -259,16 +289,16 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::
             centered(ui, COLUMN, |ui| {
                 if svc.exchanges.is_empty() {
                     ui.add_space(40.0);
-                    hero(ui, "What do you want to do, Commander?", "I can see your current ship, cargo and available market observations.");
+                    hero(ui, "What do you want to do, Commander?", if text_only { "OpenAI text-only mode is active." } else { "I can see your current ship, cargo and available market observations." });
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| {
-                        for s in SUGGESTIONS {
-                            if widgets::chip(ui, s).clicked() {
-                                action = AskAction::Ask((*s).to_string());
+                        for s in SUGGESTIONS.iter().filter(|_| !text_only) {
+                            if ui.add_enabled_ui(!svc.draining(), |ui| widgets::chip(ui, s)).inner.clicked() {
+                                action = AskAction::Ask(s.to_string());
                             }
                             ui.add_space(2.0);
                         }
-                        if !st.show_tools {
+                        if !st.show_tools && !text_only {
                             ui.add_space(10.0);
                             let link = ui.add(Label::new(RichText::new(format!("{} What I can see and do", icon::LIST_CHECKS)).color(pal::ACCENT)).sense(Sense::click()));
                             if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -307,18 +337,30 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::
                                             }
                                         }
                                         ui.add_space(2.0);
-                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(12.0).color(pal::FAINT)).on_hover_text(format!(
-                                            "{} input tokens ({} cached), {} output tokens",
-                                            ex.usage.input_tokens, ex.usage.cached_tokens, ex.usage.output_tokens
-                                        ));
+                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(12.0).color(pal::FAINT));
                                     }
                                 }
                                 Some(Err(e)) => {
                                     ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
                                 }
                             }
+                            if ex.answer.is_some() || ex.stopped {
+                                let count = |value: Option<u64>| value.map_or_else(|| "unavailable".into(), |n| n.to_string());
+                                let partial = if ex.stopped || matches!(ex.answer, Some(Err(_))) { " before interruption" } else { "" };
+                                widgets::footnote(ui, &format!(
+                                    "Provider-reported tokens{partial} · input {} · cached {} · output {}",
+                                    count(ex.usage.input_tokens), count(ex.usage.cached_tokens), count(ex.usage.output_tokens),
+                                ));
+                            }
                         });
                     });
+                }
+                if let Some(ex) = svc.exchanges.last()
+                    && !svc.busy() && !svc.draining()
+                    && (ex.stopped || matches!(ex.answer, Some(Err(_))))
+                    && ui.small_button("Edit last question and retry").clicked()
+                {
+                    st.input.clone_from(&ex.question);
                 }
                 ui.add_space(12.0);
             });
@@ -337,11 +379,11 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, caller: crate::
                     let w = (ui.available_width() - 44.0).max(120.0);
                     let field = ui.add_sized(
                         [w, 34.0],
-                        TextEdit::singleline(&mut st.input).frame(Frame::new().inner_margin(Margin::symmetric(2, 4))).hint_text("Ask anything").font(FontId::proportional(15.5)).vertical_align(Align::Center),
+                        TextEdit::singleline(&mut st.input).char_limit(nexus_ai::agent::MAX_QUESTION_BYTES).frame(Frame::new().inner_margin(Margin::symmetric(2, 4))).hint_text("Ask anything").font(FontId::proportional(15.5)).vertical_align(Align::Center),
                     );
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let busy = svc.busy();
-                    let ready = !busy && !st.input.trim().is_empty();
+                    let ready = !busy && !svc.draining() && !st.input.trim().is_empty();
                     // Send, or Stop while the assistant works.
                     let (rect, send) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                     let (fill, glyph, col) = match (busy, ready) {

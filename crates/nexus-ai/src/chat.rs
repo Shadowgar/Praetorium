@@ -30,17 +30,17 @@ pub enum Turn {
 /// Token counts reported by the provider.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
     /// Part of the input served from the provider's prompt cache (cheaper).
-    pub cached_tokens: u64,
+    pub cached_tokens: Option<u64>,
 }
 
 impl std::ops::AddAssign for Usage {
     fn add_assign(&mut self, o: Usage) {
-        self.input_tokens += o.input_tokens;
-        self.output_tokens += o.output_tokens;
-        self.cached_tokens += o.cached_tokens;
+        self.input_tokens = self.input_tokens.zip(o.input_tokens).and_then(|(a, b)| a.checked_add(b));
+        self.output_tokens = self.output_tokens.zip(o.output_tokens).and_then(|(a, b)| a.checked_add(b));
+        self.cached_tokens = self.cached_tokens.zip(o.cached_tokens).and_then(|(a, b)| a.checked_add(b));
     }
 }
 

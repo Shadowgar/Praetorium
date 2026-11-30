@@ -98,6 +98,8 @@ pub struct AiSettings {
     pub model: String,
     /// Empty = the provider's default address (needed only for "Other").
     pub base_url: String,
+    pub openai_enabled: bool,
+    pub openai_text_only: bool,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
     pub agents: bool,
 }
@@ -151,6 +153,32 @@ mod ai_credential_tests {
         ai.provider = nexus_ai::ProviderKind::Gemini;
         assert!(!ai.is_ready());
     }
+
+    #[test]
+    fn custom_openai_key_never_activates_native_responses() {
+        use nexus_ai::ProviderKind::{Custom, OpenAi};
+        let mut ai = AiSettings {
+            provider: Custom,
+            base_url: "https://api.openai.com/v1".into(),
+            model: "fixture".into(),
+            ..AiSettings::default()
+        };
+        ai.bind("fixture-custom").unwrap();
+        ai.provider = OpenAi;
+        ai.openai_enabled = true;
+        assert!(!ai.is_ready());
+        assert!(ai.rebind_legacy().is_err());
+        ai.bind("fixture-native").unwrap();
+        assert!(ai.is_ready());
+        ai.openai_enabled = false;
+        assert!(!ai.is_ready());
+        ai.provider = Custom;
+        assert!(ai.is_ready());
+        ai.remove_credential();
+        ai.provider = OpenAi;
+        ai.openai_enabled = true;
+        assert!(ai.is_ready());
+    }
 }
 
 impl std::fmt::Debug for AiSettings {
@@ -169,7 +197,9 @@ impl AiSettings {
     }
 
     pub fn provider(&self) -> nexus_ai::ProviderConfig {
-        let config = nexus_ai::ProviderConfig::new(self.provider, self.base_url.clone(), self.model.trim().to_string());
+        let mut config = nexus_ai::ProviderConfig::new(self.provider, self.base_url.clone(), self.model.trim().to_string());
+        config.openai_enabled = self.openai_enabled;
+        config.openai_text_only = self.openai_text_only;
         let Ok(destination) = self.destination() else { return config };
         let Some(saved) = self.saved_credential(&destination) else { return config };
         config.with_credential(destination, crate::secrets::open(&saved.sealed))
@@ -205,6 +235,9 @@ impl AiSettings {
     }
 
     pub fn rebind_legacy(&mut self) -> Result<(), String> {
+        if self.provider == nexus_ai::ProviderKind::OpenAi {
+            return Err("Enter a dedicated key for OpenAI Responses.".into());
+        }
         let old = crate::secrets::open(&self.api_key);
         if old.trim().is_empty() {
             return Err("The previous key could not be read. Enter a new key for this destination.".into());

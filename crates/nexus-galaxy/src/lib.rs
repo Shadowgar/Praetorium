@@ -39,6 +39,7 @@ mod index;
 mod model;
 mod names;
 mod query;
+pub use query::ReadBudget;
 mod schema;
 mod services;
 mod spansh;

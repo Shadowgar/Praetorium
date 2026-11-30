@@ -1,7 +1,7 @@
 //! OpenAI-compatible Chat Completions with tool calling: Gemini's compatibility endpoint, local
 //! servers (Ollama, LM Studio, llama.cpp) and other compatible services.
 
-use crate::agent::Remote;
+use crate::agent::{MAX_OUTPUT_TOKENS, Remote};
 use crate::chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
 use crate::provider::{AiError, ProviderConfig, ProviderKind};
 use serde_json::{Value, json};
@@ -16,6 +16,12 @@ pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tool
         }
     }
     let mut body = json!({ "model": model, "messages": messages });
+    let cap = if cfg.kind == ProviderKind::Custom && cfg.destination().is_ok_and(|d| d.base_url() == ProviderKind::OpenAi.default_base_url()) {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    body[cap] = json!(MAX_OUTPUT_TOKENS);
     if !tools.is_empty() {
         body["tools"] = tools
             .iter()
@@ -74,9 +80,9 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
         }
     }
     let usage = Usage {
-        input_tokens: v.pointer("/usage/prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-        output_tokens: v.pointer("/usage/completion_tokens").and_then(Value::as_u64).unwrap_or(0),
-        cached_tokens: v.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0),
+        input_tokens: v.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
+        output_tokens: v.pointer("/usage/completion_tokens").and_then(Value::as_u64),
+        cached_tokens: v.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64),
     };
     let truncated = choice.get("finish_reason").and_then(Value::as_str) == Some("length");
     Ok(Reply { text, calls, raw, usage, truncated })
@@ -85,7 +91,7 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
 pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
     let cfg = remote.cfg;
     let body = request_body(cfg, &remote.model, system, tools, turns);
-    let v = remote.http.request(remote.rt, cfg, "chat/completions", Some(&body), remote.stop)?;
+    let v = remote.http.request(remote.rt, cfg, "chat/completions", Some(&body), remote.stop, remote.budget)?;
     parse_reply(&v)
 }
 
@@ -144,7 +150,7 @@ mod tests {
         assert_eq!(r.calls[0].id, "call_0", "missing id invented");
         assert_eq!(r.raw["tool_calls"][0]["id"], "call_0", "and written back for the resend");
         assert_eq!(r.calls[0].args["commodity"], "tritium");
-        assert_eq!(r.usage, Usage { input_tokens: 1200, output_tokens: 40, cached_tokens: 1000 });
+        assert_eq!(r.usage, Usage { input_tokens: Some(1200), output_tokens: Some(40), cached_tokens: Some(1000) });
         let v = json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "Sell at Jameson Memorial." } }] });
         let r = parse_reply(&v).unwrap();
         assert_eq!(r.text, "Sell at Jameson Memorial.");

@@ -5,7 +5,9 @@ use crate::ai_tools::{CommanderScope, NexusTools};
 use crate::pages::navigation::PlannedRoute;
 use crate::settings::AiSettings;
 use crossbeam_channel::{Receiver, TryRecvError};
-use nexus_ai::{AiError, Answer, Backend, Destination, ProviderConfig, ProviderHttp, ProviderKind, Remote, Reply, Step, ToolHost, ToolSpec, Turn, Usage};
+use nexus_ai::{AiError, Answer, Backend, Destination, ProviderConfig, ProviderHttp, ProviderKind, Remote, Reply, RequestBudget, Step, ToolHost, ToolSpec, Turn, Usage};
+use nexus_ai::agent::{MAX_QUESTION_BYTES, check_active};
+use nexus_ai::provider::QUESTION_TIMEOUT;
 use nexus_model::Model;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -30,6 +32,8 @@ struct ConversationScope {
     destination: Option<Destination>,
     credential_generation: u64,
     model: String,
+    openai_enabled: bool,
+    openai_text_only: bool,
     commander: CommanderScope,
     source_generation: u64,
 }
@@ -103,6 +107,7 @@ pub struct AssistantService {
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
     http: ProviderHttp,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AssistantService {
@@ -127,6 +132,10 @@ impl AssistantService {
         self.pending.is_some()
     }
 
+    pub fn draining(&self) -> bool {
+        !self.busy() && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+    }
+
     /// Refresh the app-owned authorization before sending or applying worker results.
     pub fn sync_scope(&mut self, ai: &AiSettings, model: &Model) -> bool {
         let scope = ConversationScope {
@@ -134,6 +143,8 @@ impl AssistantService {
             destination: ai.destination().ok(),
             credential_generation: ai.credential_generation(),
             model: ai.model.trim().to_string(),
+            openai_enabled: ai.provider == ProviderKind::OpenAi && ai.openai_enabled,
+            openai_text_only: ai.provider == ProviderKind::OpenAi && ai.openai_text_only,
             commander: CommanderScope::capture(model),
             source_generation: self.source_generation,
         };
@@ -149,6 +160,17 @@ impl AssistantService {
         self.source_generation = self.source_generation.wrapping_add(1);
         self.clear();
         self.scope = None;
+    }
+
+    pub(crate) fn retire_if_game_context_changed(&mut self, model: &Model, route_revision: u64) {
+        let Some(original) = self.pending.as_ref().and_then(|pending| pending.navigation.as_ref()) else { return };
+        if RouteContext::capture(model, route_revision).as_ref() != Some(original) {
+            self.stop();
+            if let Some(last) = self.exchanges.last_mut() {
+                last.stopped = false;
+                last.answer = Some(Err("Game context changed while Ask was working. Retry for the current state.".into()));
+            }
+        }
     }
 
     pub fn stop(&mut self) {
@@ -172,40 +194,62 @@ impl AssistantService {
     }
 
     pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, ctx: &egui::Context) {
-        if !model_service_allowed(crate::launch::isolated(), &cfg) {
-            self.status = None;
-            self.exchanges.push(Exchange {
-                question,
-                answer: Some(Err(if crate::launch::isolated() { "Model connections are unavailable in isolated mode." } else { "The model address is invalid. Use HTTPS or a loopback HTTP address." }.into())),
-                tools: Vec::new(),
-                usage: Usage::default(),
-                stopped: false,
-            });
-            return;
-        }
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
-        if self.busy() || question.is_empty() || !cfg.is_ready() || scope.destination != cfg.destination().ok() {
+        if self.busy() || self.draining() || question.is_empty() || !cfg.is_ready()
+            || scope.provider != cfg.kind || scope.destination != cfg.destination().ok()
+            || scope.model != cfg.model.trim()
+            || cfg.kind == ProviderKind::OpenAi && (scope.openai_enabled != cfg.openai_enabled || scope.openai_text_only != cfg.openai_text_only)
+        {
             return;
         }
         self.proposal = None;
-        self.exchanges.push(Exchange { question: question.clone(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
+        const MAX_VISIBLE_EXCHANGES: usize = 24;
+        if self.exchanges.len() >= MAX_VISIBLE_EXCHANGES {
+            self.exchanges.remove(0);
+        }
+        let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
+        let prompt = if cfg.kind == ProviderKind::OpenAi {
+            question.clone()
+        } else {
+            nexus_ai::with_context(&context, &question)
+        };
+        let error = if !model_service_allowed(crate::launch::isolated(), &cfg) {
+            Some("Model connections are unavailable in isolated mode.".into())
+        } else if prompt.len() > MAX_QUESTION_BYTES {
+            Some(friendly(&AiError::Limit("question size (4 KiB including context)")))
+        } else {
+            None
+        };
+        let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
+        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Usage::default(), stopped: false });
+        if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
+            self.status = None;
+            return;
+        }
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         self.generation = self.generation.wrapping_add(1);
+        let started = Instant::now();
+        let deadline = started + QUESTION_TIMEOUT;
         self.pending = Some(Pending {
             generation: self.generation, stop: stop.clone(), events,
-            route: tools.routes.clone(), navigation, started: Instant::now(),
+            route: tools.routes.clone(), navigation, started,
         });
         tools.commander_scope = Some(scope.commander.clone());
+        // One budget across all pooled SQLite read queries in the question.
+        let db_budget = nexus_galaxy::ReadBudget::new(5_000, stop.clone(), deadline);
+        tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
+        ctx.request_repaint_after(QUESTION_TIMEOUT);
         let (http, ctx, cached, mut turns) = (self.http.clone(), ctx.clone(), self.model.clone(), self.conv.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope };
+            let budget = RequestBudget::new(deadline);
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only };
             if !host.current() {
                 return;
             }
@@ -215,9 +259,9 @@ impl AssistantService {
             } else if !cfg.model.is_empty() {
                 Ok(cfg.model.clone())
             } else {
-                match nexus_ai::list_models(&http, rt, &cfg, &stop) {
+                match nexus_ai::list_models_with_budget(&http, rt, &cfg, &stop, &budget) {
                     Ok(list) => nexus_ai::resolve_model(&cfg, &list).ok_or(AiError::NoModel),
-                    Err(e) if !e.is_auth() && e != AiError::Stopped => nexus_ai::resolve_model(&cfg, &[]).ok_or(e),
+                    Err(e) if !e.is_auth() && !matches!(e, AiError::Stopped | AiError::Deadline) => nexus_ai::resolve_model(&cfg, &[]).ok_or(e),
                     Err(e) => Err(e),
                 }
             };
@@ -228,16 +272,21 @@ impl AssistantService {
                     return;
                 }
             };
-            let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop) };
+            let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop), budget: &budget };
             let backend = ScopedBackend { remote, host: &host };
-            nexus_ai::trim_history(&mut turns, 6);
-            let question = nexus_ai::with_context(&context, &question);
-            let answer = nexus_ai::ask(&backend, nexus_ai::SYSTEM_PROMPT, &host, &mut turns, question, &stop, |s| send(Event::Step(s)));
+            let system = if text_only {
+                "Answer in plain text. Gameplay observations and tools are unavailable in text-only mode. Do not infer current gameplay facts."
+            } else {
+                nexus_ai::SYSTEM_PROMPT
+            };
+            let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
             if host.current() {
                 send(Event::Done(answer, Some(model), turns));
             }
         });
-        if spawned.is_err() {
+        if let Ok(worker) = spawned {
+            self.worker = Some(worker);
+        } else {
             self.pending = None;
             self.status = None;
             if let Some(last) = self.exchanges.last_mut() {
@@ -264,16 +313,19 @@ impl AssistantService {
                         last.tools.push(name);
                     }
                 }
+                Ok(Event::Step(Step::Usage(usage))) => {
+                    if let Some(last) = self.exchanges.last_mut() { last.usage = usage; }
+                }
                 Ok(Event::Done(answer, model, turns)) => {
                     let Some(pending) = self.pending.take() else { return };
-                    if answer.is_ok()
+                    if answer.as_ref().is_ok_and(|answer| !answer.truncated)
                         && let (Some(route), Some(navigation)) = (pending.route.lock().take(), pending.navigation)
                     {
                         self.proposal = Some(RouteProposal {
                             route, navigation, expires: pending.started + ROUTE_CONFIRMATION_WINDOW,
                         });
                     }
-                    self.model = if answer.is_ok() { model } else { None };
+                    if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
                         match answer {
                             Ok(a) => {
@@ -288,7 +340,16 @@ impl AssistantService {
                     self.status = None;
                     return;
                 }
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => {
+                    if Instant::now() >= pending.started + QUESTION_TIMEOUT {
+                        self.stop();
+                        if let Some(last) = self.exchanges.last_mut() {
+                            last.stopped = false;
+                            last.answer = Some(Err(friendly(&AiError::Deadline)));
+                        }
+                    }
+                    return;
+                }
                 Err(TryRecvError::Disconnected) => {
                     self.stop();
                     return;
@@ -319,10 +380,12 @@ struct Guarded<'a> {
     tools: &'a NexusTools,
     stop: &'a AtomicBool,
     scope: &'a ConversationScope,
+    text_only: bool,
 }
 
 impl Guarded<'_> {
     fn current(&self) -> bool {
+        if self.stop.load(Ordering::Acquire) { return false; }
         let model = self.tools.model.read();
         if !self.scope.commander.matches(&model) {
             self.stop.store(true, Ordering::Release);
@@ -333,13 +396,14 @@ impl Guarded<'_> {
 
 impl ToolHost for Guarded<'_> {
     fn tools(&self) -> Vec<ToolSpec> {
-        self.tools.tools()
+        if self.text_only { Vec::new() } else { self.tools.tools() }
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if !self.current() {
-            return Err("The conversation scope changed.".into());
+        if self.text_only || !self.current() {
+            return Err("The tool is unavailable in this conversation.".into());
         }
+        self.tools.validate_ask_args(name, args)?;
         let result = self.tools.call(name, args);
         if self.current() { result } else { Err("The conversation scope changed.".into()) }
     }
@@ -355,6 +419,10 @@ impl Backend for ScopedBackend<'_> {
         if !self.host.current() {
             return Err(AiError::Stopped);
         }
+        check_active(self.host.stop, self.remote.budget.deadline)?;
+        if self.host.tools.ask_work.as_ref().is_some_and(|work| work.db_budget.exhausted()) {
+            return Err(AiError::Limit("database work"));
+        }
         let reply = self.remote.complete(system, tools, turns);
         if self.host.current() { reply } else { Err(AiError::Stopped) }
     }
@@ -363,7 +431,7 @@ impl Backend for ScopedBackend<'_> {
 fn friendly(e: &AiError) -> String {
     match e {
         e if e.is_auth() => "The model service rejected the API key. Check it with the gear button.".into(),
-        AiError::Status { code: 429, .. } => "The model service is busy or the free quota is used up. Try again in a minute.".into(),
+        AiError::Status { code: 429, .. } => "The service reported a rate or quota limit. Check your provider account before retrying.".into(),
         AiError::Status { code: 404, .. } => "The configured model or service address was not found.".into(),
         AiError::NoModel => "No model is available for this service.".into(),
         AiError::Http(m) => format!("Can't reach the model service: {m}"),
@@ -386,7 +454,7 @@ mod tests {
     }
 
     fn done(text: &str) -> Event {
-        Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default() }), Some("fixture-model".into()), vec![Turn::User(text.into())])
+        Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())])
     }
 
     #[test]
@@ -467,6 +535,23 @@ mod tests {
     }
 
     #[test]
+    fn openai_mode_and_consent_changes_retire_pending_answers() {
+        let mut svc = AssistantService::default();
+        let mut ai = AiSettings::default();
+        ai.provider = ProviderKind::OpenAi;
+        let model = Model::default();
+        svc.sync_scope(&ai, &model);
+        let (_, stopped) = pending(&mut svc);
+        ai.openai_enabled = true;
+        assert!(svc.sync_scope(&ai, &model));
+        assert!(stopped.load(Ordering::Acquire));
+        let (_, stopped) = pending(&mut svc);
+        ai.openai_text_only = true;
+        assert!(svc.sync_scope(&ai, &model));
+        assert!(stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn route_proposals_are_single_use_and_expire_with_the_navigation_context() {
         let (mut svc, mut model) = (AssistantService::default(), Model::default());
         let owner = r#"{"timestamp":"2026-10-31T10:00:00Z","event":"Commander","FID":"F1","Name":"Fixture"}"#;
@@ -477,6 +562,13 @@ mod tests {
         );
         let current = RouteContext::capture(&model, 1).unwrap();
         let now = Instant::now();
+        let (send, stop) = pending(&mut svc);
+        svc.pending.as_mut().unwrap().navigation = RouteContext::capture(&model, 1);
+        send.send(done("stale")).unwrap();
+        svc.retire_if_game_context_changed(&model, 2);
+        assert!(stop.load(Ordering::Acquire));
+        assert!(svc.exchanges.last().unwrap().answer.as_ref().unwrap().is_err());
+        assert!(svc.conv.is_empty());
         let queue = |svc: &mut AssistantService| {
             let (send, _) = pending(svc);
             let pending = svc.pending.as_mut().unwrap();

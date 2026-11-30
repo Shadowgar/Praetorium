@@ -19,6 +19,56 @@ pub(crate) const MAX_RADIUS: f64 = 100_000.0;
 // Pool
 // ---------------------------------------------------------------------------------------------
 
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+const PROGRESS_INTERVAL: i32 = 10_000;
+
+thread_local! {
+    static READ_BUDGET: RefCell<Option<ReadBudget>> = const { RefCell::new(None) };
+}
+
+/// A shared SQLite instruction budget for synchronous read queries on the caller's thread.
+/// Each progress callback accounts for up to one interval of VM work.
+#[derive(Clone)]
+pub struct ReadBudget {
+    ticks: Arc<Mutex<usize>>,
+    stop: Arc<AtomicBool>,
+    deadline: Instant,
+}
+
+impl ReadBudget {
+    pub fn new(intervals: usize, stop: Arc<AtomicBool>, deadline: Instant) -> Self {
+        Self { ticks: Arc::new(Mutex::new(intervals)), stop, deadline }
+    }
+
+    pub fn exhausted(&self) -> bool {
+        *self.ticks.lock() == 0
+    }
+
+    pub fn run<T>(&self, read: impl FnOnce() -> T) -> T {
+        struct Restore(Option<ReadBudget>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                READ_BUDGET.with(|slot| slot.replace(self.0.take()));
+            }
+        }
+        let _restore = Restore(READ_BUDGET.with(|slot| slot.replace(Some(self.clone()))));
+        read()
+    }
+
+    fn interrupt(&self) -> bool {
+        if self.stop.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            return true;
+        }
+        let mut ticks = self.ticks.lock();
+        *ticks = ticks.saturating_sub(1);
+        *ticks == 0
+    }
+}
+
 pub(crate) struct ReadPool {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
@@ -28,6 +78,7 @@ pub(crate) struct ReadPool {
 pub(crate) struct PooledConn<'a> {
     pool: &'a ReadPool,
     conn: Option<Connection>,
+    limited: bool,
 }
 
 impl Deref for PooledConn<'_> {
@@ -43,6 +94,9 @@ impl Deref for PooledConn<'_> {
 impl Drop for PooledConn<'_> {
     fn drop(&mut self) {
         if let Some(c) = self.conn.take() {
+            if self.limited && c.progress_handler(0, None::<fn() -> bool>).is_err() {
+                return;
+            }
             let mut idle = self.pool.idle.lock();
             if idle.len() < self.pool.max_idle {
                 idle.push(c);
@@ -65,10 +119,12 @@ impl ReadPool {
             Some(c) => c,
             None => crate::schema::open_reader(&self.path)?,
         };
-        Ok(PooledConn {
-            pool: self,
-            conn: Some(conn),
-        })
+        let budget = READ_BUDGET.with(|slot| slot.borrow().clone());
+        let limited = budget.is_some();
+        if let Some(budget) = budget {
+            conn.progress_handler(PROGRESS_INTERVAL, Some(move || budget.interrupt()))?;
+        }
+        Ok(PooledConn { pool: self, conn: Some(conn), limited })
     }
 }
 
@@ -1054,6 +1110,25 @@ pub(crate) fn stats(conn: &Connection, index: &RwLock<StationIndex>) -> Result<D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_budget_interrupts_and_does_not_leak_through_the_pool() {
+        let conn = Connection::open_in_memory().unwrap();
+        let pool = ReadPool { path: PathBuf::new(), idle: Mutex::new(vec![conn]), max_idle: 1 };
+        let stop = Arc::new(AtomicBool::new(false));
+        let budget = ReadBudget::new(2, stop, Instant::now() + std::time::Duration::from_secs(5));
+        let query = || {
+            let conn = pool.get().unwrap();
+            conn.query_row(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<20000) SELECT sum(x) FROM n",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        assert!(budget.run(query).is_err());
+        assert!(budget.exhausted());
+        assert_eq!(query().unwrap(), 200010000);
+    }
 
     const DAY: i64 = 86_400;
 
