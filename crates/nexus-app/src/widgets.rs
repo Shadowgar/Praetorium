@@ -303,7 +303,7 @@ impl Group<'_> {
 
     /// A row with a switch on the right. Returns true when flipped.
     pub fn switch(&mut self, on: &mut bool, title: &str, detail: &str) -> bool {
-        self.row(title, detail, |ui| switch(ui, on).changed())
+        self.row(title, detail, |ui| named_switch(ui, on, title).changed())
     }
 
     /// Free content as a row (wraps).
@@ -671,12 +671,16 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
 
 /// A bare switch (iOS/macOS style). The response reports `changed()` when flipped.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    named_switch(ui, on, "")
+}
+
+fn named_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, ""));
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
     paint_switch(ui, rect, resp.id, *on);
     resp
 }
@@ -686,6 +690,9 @@ fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
     let bg = lerp_color(Color32::from_rgb(72, 72, 76), pal::GOOD, t);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(11), bg);
+    if ui.memory(|memory| memory.has_focus(id)) {
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
+    }
     let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
     p.circle_filled(Pos2::new(x, rect.center().y + 1.0), 9.5, Color32::from_black_alpha(50));
     p.circle_filled(Pos2::new(x, rect.center().y), 9.0, Color32::WHITE);

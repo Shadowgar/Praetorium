@@ -32,6 +32,7 @@ const SPACE: Color32 = Color32::from_rgb(9, 10, 16);
 /// Scale limits, screen points per light year.
 const MIN_SCALE: f64 = 0.004;
 const MAX_SCALE: f64 = 40.0;
+const HIT_RADIUS: f32 = 14.0;
 
 pub enum MapAction {
     /// Open Navigation with this system as the destination.
@@ -53,7 +54,73 @@ struct Pick {
     name: String,
     detail: String,
     pos: [f64; 2],
+    y: Option<f64>,
     kind: PickKind,
+}
+
+impl Pick {
+    fn distance_from(&self, here: Option<[f64; 3]>) -> Option<f64> {
+        Some(nexus_model::location::distance(here?, [self.pos[0], self.y?, self.pos[1]]))
+    }
+}
+
+struct ScreenMarker {
+    center: Pos2,
+    pick: usize,
+}
+
+#[cfg(test)]
+mod phase02_tests {
+    use super::*;
+
+    #[test]
+    fn phase02_camera_round_trips_after_pan_zoom_and_resize() {
+        let world = [137.25, -54.5];
+        for (center, scale, size) in [
+            ([0.0, 0.0], 0.6, vec2(800.0, 620.0)),
+            ([120.0, -35.0], 3.75, vec2(1170.0, 790.0)),
+        ] {
+            let rect = Rect::from_min_size(pos2(85.0, 110.0), size);
+            let cam = Camera { rect, center, scale };
+            let screen = cam.to_screen(world);
+            assert!(screen.x > rect.center().x && screen.y > rect.center().y);
+            let recovered = cam.to_world(screen);
+            assert!((recovered[0] - world[0]).abs() < 0.001);
+            assert!((recovered[1] - world[1]).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn phase02_displaced_pin_and_route_dot_use_their_drawn_centres() {
+        let world = [11.0, 20.0];
+        for (center, scale, size) in [
+            ([0.0, 0.0], 0.5, vec2(700.0, 420.0)),
+            ([19.5, 18.0], 12.0, vec2(1000.0, 650.0)),
+        ] {
+            let rect = Rect::from_min_size(pos2(20.0, 48.0), size);
+            let cam = Camera { rect, center, scale };
+            let origin = cam.to_screen(world);
+            let displaced = pin_center(origin, &[origin]);
+            let markers = [
+                ScreenMarker { center: origin, pick: 0 },
+                ScreenMarker { center: origin, pick: 1 },
+                ScreenMarker { center: displaced, pick: 2 },
+            ];
+            assert_eq!(nearest(&markers, rect, displaced).unwrap().pick, 2);
+            assert_eq!(nearest(&markers, rect, origin).unwrap().pick, 1);
+            assert!(nearest(&markers, rect, rect.left_top()).is_none());
+            assert!(nearest(&markers, Rect::from_min_max(rect.min, origin), displaced).is_none());
+        }
+    }
+
+    #[test]
+    fn phase02_map_distance_includes_height_and_propagates_missing_coordinates() {
+        let mut pick = Pick { name: "Y fixture".into(), detail: String::new(), pos: [3.0, 12.0], y: Some(4.0), kind: PickKind::Route };
+        assert_eq!(pick.distance_from(Some([0.0; 3])), Some(13.0));
+        assert_eq!(pick.distance_from(None), None);
+        pick.y = None;
+        assert_eq!(pick.distance_from(Some([0.0; 3])), None);
+    }
 }
 
 pub struct MapUi {
@@ -128,65 +195,68 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     let avail = ui.available_rect_before_wrap();
     let rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y.max(avail.min.y + 420.0)));
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-    let here = gs.location.star_pos.map(|p| [p[0], p[2]]);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Galaxy map. Use arrow keys to pan. Use Search your galaxy to select a place."));
+    let here_xyz = gs.location.star_pos;
+    let here = here_xyz.map(|p| [p[0], p[2]]);
     ensure_galaxy(ui.ctx(), st);
 
     // Gather what to draw.
-    let pos_of = |name: &str| -> Option<[f64; 2]> { gs.history.visited.values().find(|v| v.name.eq_ignore_ascii_case(name)).and_then(|v| v.pos).map(|p| [p[0], p[2]]) };
+    let pos_of = |name: &str| gs.history.visited.values().find(|v| v.name.eq_ignore_ascii_case(name)).and_then(|v| v.pos);
     let mut picks: Vec<Pick> = Vec::new();
-    for v in gs.history.visited.values() {
-        if let Some(p) = v.pos {
-            picks.push(Pick { name: v.name.clone(), detail: String::new(), pos: [p[0], p[2]], kind: PickKind::Visited { visits: v.visits, last: v.last } });
-        }
-    }
-    let route_pts: Vec<(usize, [f64; 2], &str)> = route.iter().enumerate().filter_map(|(i, w)| w.pos.map(|p| (i, [p[0], p[2]], w.system.as_str()))).collect();
+    let mut route_picks = Vec::new();
     if st.show_route {
-        for (i, p, name) in &route_pts {
-            picks.push(Pick { name: (*name).to_string(), detail: format!("Route stop {}", i + 1), pos: *p, kind: PickKind::Route });
+        let route_pts = route.iter().enumerate().filter_map(|(i, w)| w.pos.map(|p| (i, p, &w.system)));
+        for (i, [x, y, z], name) in route_pts {
+            route_picks.push(picks.len());
+            picks.push(Pick { name: name.clone(), detail: format!("Route stop {}", i + 1), pos: [x, z], y: Some(y), kind: PickKind::Route });
         }
     }
     // The commander's carriers (their own and their squadron's) with a marker colour and name.
-    let mut carriers: Vec<([f64; 2], Color32, String)> = Vec::new();
-    let mut ships: Vec<([f64; 2], Vec<String>)> = Vec::new();
+    let mut carriers = Vec::new();
+    let mut ships = Vec::new();
     if st.show_assets {
         for (kind, c) in gs.carriers(nexus_journal::Timestamp::now()) {
             let Some(p) = c.system.as_deref().and_then(pos_of) else { continue };
             let name = crate::pages::carrier::carrier_name(kind, c);
             let colr = if kind == nexus_model::carrier::CarrierKind::Squadron { pal::PURPLE } else { pal::GOOD };
             let label = if c.callsign.is_empty() || c.callsign == name { name.clone() } else { format!("{name} {}", c.callsign) };
-            picks.push(Pick { name: label, detail: format!("{} · {}", c.system.clone().unwrap_or_default(), kind.label()), pos: p, kind: PickKind::Carrier });
-            carriers.push((p, colr, name));
+            carriers.push((picks.len(), colr, name));
+            picks.push(Pick { name: label, detail: format!("{} · {}", c.system.as_deref().unwrap_or_default(), kind.label()), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Carrier });
         }
-        for s in gs.fleet.ships.values() {
+        let mut stored: Vec<_> = gs.fleet.ships.values().collect();
+        stored.sort_by_key(|ship| ship.id);
+        for s in stored {
             if Some(s.id) == gs.fleet.current_ship_id {
                 continue;
             }
             if let Some(p) = s.location.system.as_deref().and_then(pos_of) {
                 let state = if s.location.in_transit { "in transit" } else { "parked" };
-                match ships.iter_mut().find(|(q, _)| *q == p) {
-                    Some((_, names)) => names.push(s.display_name()),
-                    None => ships.push((p, vec![s.display_name()])),
-                }
-                picks.push(Pick { name: s.display_name(), detail: format!("{} · {}", s.location.system.clone().unwrap_or_default(), state), pos: p, kind: PickKind::Ship });
+                ships.push(picks.len());
+                picks.push(Pick { name: s.display_name(), detail: format!("{} · {}", s.location.system.as_deref().unwrap_or_default(), state), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Ship });
             }
         }
     }
+    let mut landmarks = Vec::new();
     if st.show_landmarks {
         for (n, x, z) in LANDMARKS {
-            picks.push(Pick { name: (*n).to_string(), detail: String::new(), pos: [*x, *z], kind: PickKind::Landmark });
+            landmarks.push(picks.len());
+            picks.push(landmark(n, *x, *z));
         }
     }
-    if let Some(h) = here {
-        picks.push(Pick { name: gs.location.system.clone(), detail: gs.location.situation(), pos: h, kind: PickKind::Here });
-    }
+    let here_pick = here_xyz.map(|[x, y, z]| {
+        let index = picks.len();
+        picks.push(Pick { name: gs.location.system.clone(), detail: gs.location.situation(), pos: [x, z], y: Some(y), kind: PickKind::Here });
+        index
+    });
 
     // First view: frame your travels.
     if !st.framed {
         st.framed = true;
-        let mut pts: Vec<[f64; 2]> = picks.iter().filter(|p| !matches!(p.kind, PickKind::Landmark)).map(|p| p.pos).collect();
-        if st.start_wide {
-            pts = vec![[GX.0 + 6000.0, GZ.0 + 4000.0], [GX.1 - 6000.0, GZ.1 - 4000.0]];
-        }
+        let pts = if st.start_wide {
+            vec![[GX.0 + 6000.0, GZ.0 + 4000.0], [GX.1 - 6000.0, GZ.1 - 4000.0]]
+        } else {
+            travel_points(gs, &picks)
+        };
         let (c, s) = fit(&pts, rect).unwrap_or(([0.0, 0.0], 0.5));
         st.center = c;
         st.scale = s;
@@ -194,6 +264,32 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
 
     // Input: drag to pan, scroll / pinch to zoom around the cursor, double-click to zoom in.
     let mut cam = Camera { rect, center: st.center, scale: st.scale };
+    if resp.has_focus() {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(resp.id, egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..Default::default()
+        }));
+        let movement = ui.input_mut(|input| {
+            let mut movement = Vec2::ZERO;
+            for (key, direction) in [
+                (egui::Key::ArrowLeft, vec2(-1.0, 0.0)),
+                (egui::Key::ArrowRight, vec2(1.0, 0.0)),
+                (egui::Key::ArrowUp, vec2(0.0, 1.0)),
+                (egui::Key::ArrowDown, vec2(0.0, -1.0)),
+            ] {
+                if input.consume_key(egui::Modifiers::NONE, key) {
+                    movement += direction;
+                }
+            }
+            movement
+        });
+        if movement != Vec2::ZERO {
+            cam.center[0] += f64::from(movement.x) * 60.0 / cam.scale;
+            cam.center[1] += f64::from(movement.y) * 60.0 / cam.scale;
+            st.flight = None;
+        }
+    }
     if resp.dragged() {
         let d = resp.drag_delta();
         cam.center[0] -= f64::from(d.x) / cam.scale;
@@ -247,6 +343,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     grid(&p, &cam);
 
     let dot = (cam.scale * 4.0).clamp(1.6, 4.0) as f32;
+    let visible = rect.intersect(ui.clip_rect());
+    let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+    let mut markers = Vec::new();
     if st.show_route {
         // Travel path: faint orange trail.
         let mut last: Option<Pos2> = None;
@@ -262,24 +361,39 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             last = Some(s);
         }
     }
+    let mut nearest_visit = None;
+    let mut nearest_distance = HIT_RADIUS;
     for v in gs.history.visited.values() {
         if let Some(pp) = v.pos {
             let s = cam.to_screen([pp[0], pp[2]]);
-            if rect.expand(4.0).contains(s) {
+            if visible.expand(dot).contains(s) {
                 p.circle_filled(s, dot, Color32::from_rgb(120, 200, 255).gamma_multiply(0.85));
+                if let Some(at) = pointer {
+                    let distance = s.distance(at);
+                    if distance <= nearest_distance {
+                        nearest_distance = distance;
+                        nearest_visit = Some((v, pp, s));
+                    }
+                }
             }
         }
     }
+    // The nearest travel dot is the only one that can win hit testing.
+    if let Some((v, [x, y, z], center)) = nearest_visit {
+        markers.push(ScreenMarker { center, pick: picks.len() });
+        picks.push(Pick { name: v.name.clone(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Visited { visits: v.visits, last: v.last } });
+    }
     // The active route: dashed cyan line with stop markers, the next stop highlighted.
-    if st.show_route && !route_pts.is_empty() {
+    if !route_picks.is_empty() {
         let mut prev = here.map(|h| cam.to_screen(h));
-        for (n, (_, wp, _)) in route_pts.iter().enumerate() {
-            let s = cam.to_screen(*wp);
+        for (n, &pick) in route_picks.iter().enumerate() {
+            let s = cam.to_screen(picks[pick].pos);
             if let Some(a) = prev {
                 p.extend(egui::Shape::dashed_line(&[a, s], Stroke::new(2.0, pal::CYAN), 6.0, 4.0));
             }
             let r = if n == 0 { 5.5 } else { 4.0 };
             p.circle(s, r, if n == 0 { pal::CYAN } else { SPACE }, Stroke::new(2.0, pal::CYAN));
+            markers.push(ScreenMarker { center: s, pick });
             prev = Some(s);
         }
     }
@@ -291,99 +405,91 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         spots.push(h);
         labels.push(Rect::from_center_size(h, Vec2::splat(22.0)));
     }
-    let mut pins: Vec<(Pos2, &str, Color32, String)> = Vec::new();
-    for (p, colr, name) in &carriers {
-        pins.push((cam.to_screen(*p), icon::ANCHOR, *colr, name.clone()));
+    let mut pins = Vec::new();
+    for (pick, color, name) in &carriers {
+        pins.push((*pick, icon::ANCHOR, *color, name.as_str()));
     }
-    if st.show_route
-        && let Some((_, last, name)) = route_pts.last()
-    {
-        pins.push((cam.to_screen(*last), icon::FLAG_CHECKERED, pal::TEAL, (*name).to_string()));
+    if let Some(&pick) = route_picks.last() {
+        pins.push((pick, icon::FLAG_CHECKERED, pal::TEAL, picks[pick].name.as_str()));
     }
-    for (sp, names) in &ships {
-        let label = if names.len() == 1 { names[0].clone() } else { format!("{} ships", names.len()) };
-        pins.push((cam.to_screen(*sp), icon::ROCKET, pal::PURPLE, label));
+    for &pick in &ships {
+        pins.push((pick, icon::ROCKET, pal::PURPLE, picks[pick].name.as_str()));
     }
-    let mut drawn: Vec<(Pos2, &str, Color32, String)> = Vec::new();
-    for (s, glyph, color, name) in pins {
-        let mut at = s;
-        let mut k = 0;
-        while spots.iter().any(|q| q.distance(at) < 24.0) && k < 8 {
-            k += 1;
-            at = s + vec2(26.0 * k as f32, 0.0);
-        }
+    let mut drawn = Vec::new();
+    for (pick, glyph, color, name) in pins {
+        let s = cam.to_screen(picks[pick].pos);
+        let at = pin_center(s, &spots);
         spots.push(at);
         if at != s {
             p.line_segment([s, at], Stroke::new(1.0, Color32::from_white_alpha(90)));
         }
-        drawn.push((at, glyph, color, name));
+        drawn.push((at, glyph, color, name, pick));
     }
-    if st.show_landmarks {
-        for (n, x, z) in LANDMARKS {
-            let s = cam.to_screen([*x, *z]);
-            if rect.expand(60.0).contains(s) {
-                let d = 5.0;
-                p.add(egui::Shape::convex_polygon(vec![s + vec2(0.0, -d), s + vec2(d, 0.0), s + vec2(0.0, d), s + vec2(-d, 0.0)], pal::GOLD, Stroke::new(1.0, Color32::from_black_alpha(120))));
-                if st.show_labels {
-                    label(&p, &mut labels, s + vec2(0.0, 9.0), n, pal::GOLD);
-                }
+    for pick in landmarks {
+        let s = cam.to_screen(picks[pick].pos);
+        if rect.expand(60.0).contains(s) {
+            let d = 5.0;
+            p.add(egui::Shape::convex_polygon(vec![s + vec2(0.0, -d), s + vec2(d, 0.0), s + vec2(0.0, d), s + vec2(-d, 0.0)], pal::GOLD, Stroke::new(1.0, Color32::from_black_alpha(120))));
+            markers.push(ScreenMarker { center: s, pick });
+            if st.show_labels {
+                label(&p, &mut labels, s + vec2(0.0, 9.0), &picks[pick].name, pal::GOLD);
             }
         }
     }
-    for (at, glyph, color, name) in &drawn {
-        pin(&p, *at, glyph, *color);
+    for (at, glyph, color, name, pick) in drawn {
+        pin(&p, at, glyph, color);
+        markers.push(ScreenMarker { center: at, pick });
         if st.show_labels {
-            label(&p, &mut labels, *at + vec2(0.0, 16.0), name, pal::TEXT);
+            label(&p, &mut labels, at + vec2(0.0, 16.0), name, pal::TEXT);
         }
     }
-    if let Some(h) = here_s {
+    if let Some((h, pick)) = here_s.zip(here_pick) {
         you_are_here(&p, h);
+        markers.push(ScreenMarker { center: h, pick });
     }
 
-    // Hover and click: the nearest thing within reach of the pointer.
-    let hovered = resp.hover_pos().and_then(|hp| nearest(&picks, &cam, hp, 14.0));
-    if let Some(h) = &hovered
+    let hovered = pointer.and_then(|at| nearest(&markers, visible, at));
+    if let Some(marker) = hovered
         && !resp.dragged()
     {
-        let s = cam.to_screen(h.pos);
-        p.circle_stroke(s, dot + 5.0, Stroke::new(2.0, Color32::WHITE));
-        tooltip(&p, s, h, here);
+        p.circle_stroke(marker.center, HIT_RADIUS, Stroke::new(2.0, Color32::WHITE));
+        tooltip(&p, marker.center, &picks[marker.pick], here_xyz);
     }
-    if resp.clicked() {
-        st.selected = hovered.cloned();
+    if resp.clicked() && resp.interact_pointer_pos().is_some() {
+        st.selected = hovered.map(|marker| picks[marker.pick].clone());
     }
 
     // Floating controls (glass): search on the left, map controls on the right, scale bottom-left.
     let mut ui_over = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(14.0)).layout(egui::Layout::top_down(egui::Align::Min)));
     let ui2 = &mut ui_over;
     ui2.horizontal(|ui| {
-        if let Some(target) = search_box(ui, st, gs) {
+        if let Some(target) = search_box(ui, st, gs, &picks) {
             st.selected = Some(target.clone());
             st.flight = Some((target.pos, st.scale.max(0.6)));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if round_button(ui, icon::STACK, "Layers").clicked() {
+            if round_button(ui, icon::STACK, "Layers", Some(st.show_layers)).clicked() {
                 st.show_layers = !st.show_layers;
             }
-            if round_button(ui, icon::CORNERS_OUT, "Show all your travels").clicked() {
-                let pts: Vec<[f64; 2]> = picks.iter().filter(|p| !matches!(p.kind, PickKind::Landmark)).map(|p| p.pos).collect();
+            if round_button(ui, icon::CORNERS_OUT, "Show all your travels", None).clicked() {
+                let pts = travel_points(gs, &picks);
                 if let Some(f) = fit(&pts, rect) {
                     st.flight = Some(f);
                 }
             }
-            if round_button(ui, icon::GLOBE_HEMISPHERE_WEST, "Whole galaxy").clicked() {
+            if round_button(ui, icon::GLOBE_HEMISPHERE_WEST, "Whole galaxy", None).clicked() {
                 st.flight = fit(&[[GX.0 + 6000.0, GZ.0 + 4000.0], [GX.1 - 6000.0, GZ.1 - 4000.0]], rect);
             }
             if let Some(h) = here
-                && round_button(ui, icon::NAVIGATION_ARROW, "Where you are").clicked()
+                && round_button(ui, icon::NAVIGATION_ARROW, "Where you are", None).clicked()
             {
                 st.flight = Some((h, st.scale.max(1.0)));
             }
-            if round_button(ui, icon::MINUS, "Zoom out").clicked() {
+            if round_button(ui, icon::MINUS, "Zoom out", None).clicked() {
                 st.flight = Some((st.center, (st.scale / 2.0).max(MIN_SCALE)));
             }
-            if round_button(ui, icon::PLUS, "Zoom in").clicked() {
+            if round_button(ui, icon::PLUS, "Zoom in", None).clicked() {
                 st.flight = Some((st.center, (st.scale * 2.0).min(MAX_SCALE)));
             }
         });
@@ -401,6 +507,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     scale_bar(&p, &cam);
     legend(&p, rect, gs, st);
+    if here_xyz.is_none() {
+        p.text(rect.right_bottom() - vec2(20.0, 45.0), Align2::RIGHT_BOTTOM, "Current coordinates unknown", display(size::CAPTION), pal::DIM);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(visible, radius, Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
+    }
 
     // Selection card, bottom left.
     if let Some(sel) = st.selected.clone() {
@@ -410,7 +522,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&sel.name).font(display(size::HEADLINE)).color(pal::TEXT)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::widgets::icon_button(ui, icon::X, "Close").clicked() {
+                    if crate::widgets::icon_button(ui, icon::X, "Close map selection").clicked() {
                         st.selected = None;
                     }
                 });
@@ -421,10 +533,8 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 _ if !sel.detail.is_empty() => lines.push(sel.detail.clone()),
                 _ => {}
             }
-            if let Some(h) = here
-                && sel.kind != PickKind::Here
-            {
-                lines.push(format!("{:.1} ly from you", ((sel.pos[0] - h[0]).powi(2) + (sel.pos[1] - h[1]).powi(2)).sqrt()));
+            if sel.kind != PickKind::Here {
+                lines.push(sel.distance_from(here_xyz).map_or_else(|| "Distance from you unknown".into(), |d| format!("{d:.1} ly from you")));
             }
             for l in lines {
                 ui.label(egui::RichText::new(l).size(size::FOOTNOTE).color(pal::DIM));
@@ -463,22 +573,40 @@ fn fit(pts: &[[f64; 2]], rect: Rect) -> Option<([f64; 2], f64)> {
     Some(([(x0 + x1) / 2.0, (z0 + z1) / 2.0], s))
 }
 
-fn nearest<'a>(picks: &'a [Pick], cam: &Camera, at: Pos2, reach: f32) -> Option<&'a Pick> {
-    let rank = |k: &PickKind| match k {
-        PickKind::Here => 0,
-        PickKind::Carrier | PickKind::Ship => 1,
-        PickKind::Route => 2,
-        PickKind::Landmark => 3,
-        PickKind::Visited { .. } => 4,
-    };
-    picks
-        .iter()
-        .filter_map(|p| {
-            let d = cam.to_screen(p.pos).distance(at);
-            (d <= reach).then_some((d + rank(&p.kind) as f32 * 2.0, p))
+fn travel_points(gs: &GameState, picks: &[Pick]) -> Vec<[f64; 2]> {
+    gs.history.visited.values().filter_map(|visit| visit.pos.map(|p| [p[0], p[2]]))
+        .chain(picks.iter().filter(|pick| !matches!(pick.kind, PickKind::Landmark | PickKind::Visited { .. })).map(|pick| pick.pos))
+        .collect()
+}
+
+fn landmark(name: &str, x: f64, z: f64) -> Pick {
+    // The reference image gives only X and Z. Sol is the coordinate origin.
+    Pick { name: name.into(), detail: String::new(), pos: [x, z], y: (name == "Sol").then_some(0.0), kind: PickKind::Landmark }
+}
+
+fn pin_center(center: Pos2, occupied: &[Pos2]) -> Pos2 {
+    let mut at = center;
+    for step in 1..=8 {
+        if occupied.iter().all(|other| other.distance(at) >= 24.0) {
+            break;
+        }
+        at = center + vec2(26.0 * step as f32, 0.0);
+    }
+    at
+}
+
+fn nearest(markers: &[ScreenMarker], visible: Rect, at: Pos2) -> Option<&ScreenMarker> {
+    if !visible.contains(at) {
+        return None;
+    }
+    // At coincident centres prefer the last-painted marker.
+    markers.iter().rev()
+        .filter_map(|marker| {
+            let distance = marker.center.distance(at);
+            (distance <= HIT_RADIUS).then_some((distance, marker))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, p)| p)
+        .map(|(_, marker)| marker)
 }
 
 /// Faint grid at 1 / 10 / 100 / 1000 ly steps once the galaxy image runs out of detail.
@@ -537,17 +665,15 @@ fn label(p: &egui::Painter, placed: &mut Vec<Rect>, top: Pos2, text: &str, color
     p.galley(r.min + vec2(5.0, 2.0), g, color);
 }
 
-fn tooltip(p: &egui::Painter, s: Pos2, pick: &Pick, here: Option<[f64; 2]>) {
+fn tooltip(p: &egui::Painter, s: Pos2, pick: &Pick, here: Option<[f64; 3]>) {
     let mut sub = match &pick.kind {
         PickKind::Visited { visits, last } => format!("{} visit{} · {}", visits, if *visits == 1 { "" } else { "s" }, last.to_local_string("%d %b %Y")),
         PickKind::Landmark => "Landmark".into(),
         _ => pick.detail.clone(),
     };
-    if let Some(h) = here
-        && pick.kind != PickKind::Here
-    {
-        let d = ((pick.pos[0] - h[0]).powi(2) + (pick.pos[1] - h[1]).powi(2)).sqrt();
-        sub = if sub.is_empty() { format!("{d:.1} ly away") } else { format!("{sub} · {d:.1} ly away") };
+    if pick.kind != PickKind::Here {
+        let distance = pick.distance_from(here).map_or_else(|| "Distance unknown".into(), |d| format!("{d:.1} ly away"));
+        sub = if sub.is_empty() { distance } else { format!("{sub} · {distance}") };
     }
     let title = p.layout_no_wrap(pick.name.clone(), display(size::CALLOUT), pal::TEXT);
     let detail = p.layout_no_wrap(sub, FontId::proportional(size::CAPTION), pal::DIM);
@@ -591,12 +717,17 @@ fn legend(p: &egui::Painter, rect: Rect, gs: &GameState, st: &MapUi) {
     p.galley(r.min + vec2(10.0, 5.0), g, pal::DIM);
 }
 
-fn round_button(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
+fn round_button(ui: &mut Ui, glyph: &str, tip: &str, selected: Option<bool>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    resp.widget_info(|| match selected {
+        Some(selected) => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), selected, tip),
+        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip),
+    });
     let p = ui.painter();
     p.add(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(rect, CornerRadius::same(18)));
-    p.rect_filled(rect, CornerRadius::same(18), if resp.hovered() { Color32::from_rgb(64, 64, 68) } else { Color32::from_rgb(44, 44, 48) });
-    p.rect_stroke(rect, CornerRadius::same(18), Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
+    p.rect_filled(rect, CornerRadius::same(18), if resp.hovered() || selected == Some(true) { Color32::from_rgb(64, 64, 68) } else { Color32::from_rgb(44, 44, 48) });
+    let border = if resp.has_focus() { Stroke::new(2.0, pal::ACCENT) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
+    p.rect_stroke(rect, CornerRadius::same(18), border, egui::StrokeKind::Inside);
     p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), pal::TEXT);
     resp.on_hover_text(tip)
 }
@@ -616,7 +747,7 @@ fn glass_panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Search field over the map: type part of a visited system, landmark, ship or carrier name.
-fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState) -> Option<Pick> {
+fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Option<Pick> {
     let mut chosen = None;
     let out = egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(40, 40, 44, 236))
@@ -627,7 +758,11 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState) -> Option<Pick> {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(pal::DIM));
-                ui.add_sized([220.0, 36.0], egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::new()).hint_text("Search your galaxy").vertical_align(egui::Align::Center))
+                let response = ui.add_sized([220.0, 36.0], egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::new()).hint_text("Search your galaxy").vertical_align(egui::Align::Center));
+                if response.has_focus() {
+                    ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.0, pal::ACCENT), egui::StrokeKind::Inside);
+                }
+                response
             })
             .inner
         });
@@ -640,11 +775,18 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState) -> Option<Pick> {
         .visited
         .values()
         .filter(|v| v.name.to_lowercase().contains(&q))
-        .filter_map(|v| v.pos.map(|p| Pick { name: v.name.clone(), detail: String::new(), pos: [p[0], p[2]], kind: PickKind::Visited { visits: v.visits, last: v.last } }))
-        .chain(LANDMARKS.iter().filter(|(n, _, _)| n.to_lowercase().contains(&q)).map(|(n, x, z)| Pick { name: (*n).to_string(), detail: String::new(), pos: [*x, *z], kind: PickKind::Landmark }))
+        .filter_map(|v| v.pos.map(|[x, y, z]| Pick { name: v.name.clone(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Visited { visits: v.visits, last: v.last } }))
+        .chain(LANDMARKS.iter().filter(|(n, _, _)| n.to_lowercase().contains(&q)).map(|(n, x, z)| landmark(n, *x, *z)))
+        .chain(picks.iter().filter(|p| matches!(p.kind, PickKind::Carrier | PickKind::Ship | PickKind::Route) && p.name.to_lowercase().contains(&q)).cloned())
         .collect();
     hits.sort_by_key(|h| (!h.name.to_lowercase().starts_with(&q), h.name.len()));
     hits.truncate(6);
+    if out.inner.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+        && let Some(hit) = hits.first()
+    {
+        st.search.clear();
+        return Some(hit.clone());
+    }
     let below = out.response.rect;
     egui::Area::new(ui.id().with("map-search"))
         .fixed_pos(below.left_bottom() + vec2(0.0, 6.0))

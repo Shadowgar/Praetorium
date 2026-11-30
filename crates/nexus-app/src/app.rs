@@ -711,6 +711,14 @@ impl NexusApp {
         self.notices(ui);
         self.update.banner(ui, &self.settings.updates);
         let status = self.core.status.read().clone();
+        if self.page == Page::Settings {
+            self.settings_or_journal_setup(ui, &status, None);
+            return;
+        }
+        if self.page == Page::Accounts {
+            self.accounts_page(ui, &status.phase);
+            return;
+        }
         match &status.phase {
             Phase::Loading { done, total } => {
                 ui.add_space(80.0);
@@ -727,7 +735,7 @@ impl NexusApp {
             }
             Phase::Error(e) => {
                 let hint = format!("{e} If the game runs on another computer, share its journal folder and pick it here.");
-                self.before_commander(ui, &status, icon::WARNING, "Journal problem", &hint);
+                self.settings_or_journal_setup(ui, &status, Some((icon::WARNING, "Journal problem", &hint)));
                 return;
             }
             Phase::Starting => return,
@@ -742,7 +750,7 @@ impl NexusApp {
                 return;
             }
             let hint = "Start Elite Dangerous: Praetorium picks everything up live. If the game runs on another computer, share its journal folder and pick it here.";
-            self.before_commander(ui, &status, icon::USER, "No commander found", hint);
+            self.settings_or_journal_setup(ui, &status, Some((icon::USER, "No commander found", hint)));
             return;
         };
         let (title, subtitle) = page_heading(self.page, gs);
@@ -759,9 +767,6 @@ impl NexusApp {
         let page = self.page;
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
-        let mut test_voice = false;
-        let mut restart = false;
-        let mut refresh_voices = false;
         let mut map_action = None;
         let mut follow = None;
         // A "where to get it" panel (Engineering, Missions) opens the Market page on its answer.
@@ -865,30 +870,7 @@ impl NexusApp {
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),
             Page::Logbook => pages::logbook::show(ui, gs, &mut self.log, &self.core.index),
             Page::Statistics => pages::stats::show(ui, gs),
-            Page::Settings => {
-                let mut cx = pages::settings::SettingsCtx {
-                    settings: &mut self.settings,
-                    ui: &mut self.settings_ui,
-                    status: &status,
-                    data_dir: &self.data_dir,
-                    changed: false,
-                    test_voice: false,
-                    restart_core: false,
-                    voice: self.speaker.status(),
-                    voices: self.speaker.voices(),
-                    refresh_voices: false,
-                    overlay_see_through: self.overlay.see_through(),
-                    last_screenshot: self.shots.last(),
-                    agents: self.mcp.status(),
-                    update: &mut self.update,
-                    live: self.overrides.journal_dir.is_none() && self.shot.is_none(),
-                };
-                pages::settings::show(ui, &mut cx);
-                settings_changed = cx.changed;
-                test_voice = cx.test_voice;
-                restart = cx.restart_core;
-                refresh_voices = cx.refresh_voices;
-            }
+            Page::Settings | Page::Accounts => {}
             Page::Navigation => {
                 settings_changed |=
                     pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
@@ -902,22 +884,6 @@ impl NexusApp {
                 // Running unless surely stopped: a calibration of the cockpit lights finishes only once the game has closed,
                 // never on a journal that's merely quiet (`GameState::game_stopped`).
                 settings_changed |= pages::hud::show(ui, &mut self.hud, &mut s.hud_themes, &mut s.game_dir, !gs.game_stopped(), (&gs.cmdr.game_version, &gs.cmdr.game_build), self.rt.handle());
-            }
-            Page::Accounts => {
-                let name = gs.cmdr.name.clone();
-                let status = pages::accounts::StatusView {
-                    eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated()),
-                    eddn_feed: self.market.feed_summary().map(|(_, line)| line),
-                    uplink: self.sync.status(),
-                    live_upload_source: self.overrides.journal_dir.is_none() && self.shot.is_none(),
-                };
-                settings_changed |= pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, &name, &status);
-                if std::mem::take(&mut self.accounts.check_inara) {
-                    self.sync.check_inara();
-                }
-                if self.sync.any_enabled() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(500));
-                }
             }
             Page::Market => {
                 settings_changed |= pages::market::show(ui, gs, &mut self.market, &mut self.market_ui, self.rt.handle(), &mut self.settings.price_watches);
@@ -972,9 +938,6 @@ impl NexusApp {
             self.settings.exobio.clear(&cmdr, upto);
             settings_changed = true;
         }
-        if refresh_voices {
-            self.speaker.refresh_voices();
-        }
         match self.nav.goto.take() {
             Some(pages::navigation::Goto::Exploration) => {
                 self.explo.tab = pages::exploration::Tab::Find;
@@ -986,14 +949,46 @@ impl NexusApp {
             }
             None => {}
         }
-        self.after_settings(ui.ctx(), settings_changed, test_voice, restart);
+        self.after_settings(ui.ctx(), settings_changed, false, false);
     }
 
-    /// Before a commander is loaded: the journal folder can't be read, or holds no commander yet. Settings opens as
-    /// usual; every other page shows the problem with the journal folder setting right under it (a laptop reading
-    /// another PC's journals has no Saved Games folder of its own to fall back on).
-    fn before_commander(&mut self, ui: &mut Ui, status: &crate::core::CoreStatus, icon: &str, title: &str, hint: &str) {
-        let settings_page = self.page == Page::Settings;
+    fn accounts_page(&mut self, ui: &mut Ui, phase: &Phase) {
+        let name = if matches!(phase, Phase::Live) {
+            self.core.model.read().active().map(|gs| gs.cmdr.name.clone()).filter(|name| !name.is_empty())
+        } else {
+            None
+        };
+        let commander_ready = name.is_some();
+        let isolated = crate::launch::isolated();
+        let status = pages::accounts::StatusView {
+            eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, isolated),
+            eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
+            uplink: if commander_ready { self.sync.status() } else { Default::default() },
+            commander_ready,
+            live_upload_source: commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
+        };
+        self.page_header(ui, Page::Accounts.label(), "");
+        let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status)
+        }).inner;
+        if changed {
+            self.settings_dirty = Some(Instant::now());
+            self.sync.apply(&self.settings.accounts);
+            if commander_ready {
+                self.market.set_listen(!isolated && self.settings.accounts.eddn_listen, self.rt.handle());
+            }
+        }
+        if std::mem::take(&mut self.accounts.check_inara) && status.live_upload_source && !isolated {
+            self.sync.check_inara();
+        }
+        if commander_ready && self.sync.any_enabled() {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    /// Draw application settings or journal setup for a gameplay page without a loaded commander.
+    fn settings_or_journal_setup(&mut self, ui: &mut Ui, status: &crate::core::CoreStatus, journal_problem: Option<(&str, &str, &str)>) {
+        let settings_page = journal_problem.is_none();
         if settings_page {
             self.page_header(ui, "Settings", "");
         }
@@ -1016,14 +1011,14 @@ impl NexusApp {
         };
         // Scrolls: with the settings banner above it, a short window would otherwise cut off the folder's buttons.
         egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]).show(ui, |ui| {
-            if settings_page {
-                pages::settings::show(ui, &mut cx);
-            } else {
+            if let Some((icon, title, hint)) = journal_problem {
                 widgets::empty(ui, icon, title, hint);
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(640.0);
                     widgets::card(ui, "Journal folder", |ui| pages::settings::journal_setup(ui, &mut cx));
                 });
+            } else {
+                pages::settings::show(ui, &mut cx);
             }
         });
         let (changed, test_voice, restart) = (cx.changed, cx.test_voice, cx.restart_core);
@@ -1365,11 +1360,15 @@ fn commander_card(ui: &mut Ui, gs: &nexus_model::GameState, wide: bool) -> bool 
 
 fn nav_item(ui: &mut Ui, page: Page, selected: bool, wide: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, page.label()));
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(9), Color32::from_white_alpha(22));
     } else if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(9), Color32::from_white_alpha(10));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
     }
     if wide {
         p.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, page.icon(), egui::FontId::proportional(17.0), pal::ACCENT);

@@ -27,7 +27,7 @@ The original phase and G2 requirement identifiers are retained for traceability.
 | 01D-C | Exploration, exobiology, colonisation and statistics | Integrated PR #22; focused exobiology acceptance recorded, remaining gameplay checks carried forward |
 | 01D-D | Build imports, fitting and remaining interface defects | Integrated PR #23; 8/8 owner acceptance passed; remaining live checks carried forward |
 | 01D-W | Consolidated foundation verification | Integrated PR #24; alpha.3 launch accepted; [targeted verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) recorded; deferred gameplay and release gates remain open. |
-| 02 | Performance and existing feature quality | Next authorized tranche — G2-007, 008, 034 and measured refinements |
+| 02 | Performance and existing feature quality | G2-007, G2-008 and G2-034 implementation checkpoint. See the [Phase 02 evidence](docs/GEN2_IMPROVEMENTS.md#phase-02-performance-and-existing-feature-quality) and open owner acceptance. |
 | 03 | Native OpenAI integration | Pending — G2-009, then 010 |
 | 04+ | Advanced gameplay intelligence and specialist integrations | Pending — G2-011–015 |
 

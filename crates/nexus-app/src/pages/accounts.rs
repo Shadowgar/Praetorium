@@ -17,6 +17,7 @@ pub struct StatusView {
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
     pub uplink: UplinkStatus,
+    pub commander_ready: bool,
     pub live_upload_source: bool,
 }
 
@@ -35,6 +36,10 @@ fn has_status(s: &ServiceStatus) -> bool {
 }
 
 fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    if !status.commander_ready && !crate::launch::isolated() {
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::GRAY); });
+        return;
+    }
     let transport = service.transport(&status.uplink);
     let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
         UploadState::Isolated => ("Isolated", pal::GRAY),
@@ -143,14 +148,19 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 }
 
 /// Returns true if settings changed.
-pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &str, status: &StatusView) -> bool {
+pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView) -> bool {
     let mut changed = false;
     if crate::launch::isolated() {
         footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
     }
     footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
+    if cmdr_name.is_none() {
+        footnote(ui, "You can save account names, keys and sharing preferences now. Load a commander to change market reception or access live sharing and connection checks.");
+    }
     ui.add_space(4.0);
-    if acc.edsm_commander.is_empty() && !cmdr_name.is_empty() {
+    if let Some(cmdr_name) = cmdr_name
+        && acc.edsm_commander.is_empty()
+    {
         acc.edsm_commander = cmdr_name.to_string();
         changed = true;
     }
@@ -158,8 +168,10 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: &st
         c.add(|ui| {
             section(ui, "EDDN · Elite Dangerous Data Network");
             group(ui, |g| {
-                changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
-                g.content(|ui| footnote(ui, status.eddn_reception.label()));
+                if status.commander_ready {
+                    changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
+                    g.content(|ui| footnote(ui, status.eddn_reception.label()));
+                }
                 if let Some(f) = &status.eddn_feed {
                     g.content(|ui| {
                         ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::CYAN));

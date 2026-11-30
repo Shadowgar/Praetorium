@@ -456,15 +456,69 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
         .map(|h| Waypoint {
             system: h.star_system.clone(),
             pos: Some(h.star_pos),
-            star_class: Some(h.star_class.clone()),
+            star_class: (!h.star_class.trim().is_empty()).then(|| h.star_class.clone()),
             jumps: 1,
             neutron: h.star_class == "N",
             refuel: false,
-            scoopable: Some(is_scoopable(&h.star_class)),
+            scoopable: class_fuel_evidence(&h.star_class),
             value: None,
             note: String::new(),
         })
         .collect()
+}
+
+fn class_fuel_evidence(class: &str) -> Option<bool> {
+    if is_scoopable(class) {
+        return Some(true);
+    }
+    match class {
+        "L" | "T" | "Y" | "TTS" | "AeBe" | "N" | "H" | "SupermassiveBlackHole" | "X"
+        | "W" | "WN" | "WNC" | "WC" | "WO" | "D" | "DA" | "DAB" | "DAO" | "DAZ" | "DAV"
+        | "DB" | "DBZ" | "DBV" | "DO" | "DOV" | "DQ" | "DC" | "DCV" | "DX"
+        | "C" | "CN" | "CJ" | "CH" | "CHd" | "CS" | "S" | "MS" => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct FuelEvidence {
+    scoopable: usize,
+    non_scoopable: usize,
+    unknown: usize,
+    longest_non_scoopable: usize,
+}
+
+fn fuel_evidence(route: &[Waypoint]) -> FuelEvidence {
+    let mut evidence = FuelEvidence::default();
+    let mut run = 0;
+    for waypoint in route {
+        match waypoint.scoopable {
+            Some(true) => evidence.scoopable += 1,
+            Some(false) => evidence.non_scoopable += 1,
+            None => evidence.unknown += 1,
+        }
+        if waypoint.scoopable == Some(false) {
+            run += 1;
+            evidence.longest_non_scoopable = evidence.longest_non_scoopable.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    evidence
+}
+
+#[cfg(test)]
+#[test]
+fn phase02_fuel_counts_distinguish_unknown_from_non_scoopable() {
+    let cases = ["K", "DA", "N", "", "FutureClass", "TTS", "M_RedGiant"];
+    let route: Vec<_> = cases.iter().map(|class| Waypoint {
+        system: (*class).into(), pos: None, star_class: None, jumps: 1, neutron: false,
+        refuel: false, scoopable: class_fuel_evidence(class), value: None, note: String::new(),
+    }).collect();
+    assert_eq!(fuel_evidence(&route), FuelEvidence {
+        scoopable: 2, non_scoopable: 3, unknown: 2, longest_non_scoopable: 2,
+    });
+    assert_eq!(fuel_evidence(&route[3..5]), FuelEvidence { unknown: 2, ..Default::default() });
 }
 
 /// Returns true if a setting changed. `carrier` is the carrier the fleet carrier planner uses, for
@@ -1255,28 +1309,13 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     let mut total = 0.0;
     let mut legs = Vec::with_capacity(route.len());
     for w in &route {
-        let d = match (prev, w.pos) {
-            (Some(a), Some(b)) => distance(a, b),
-            _ => 0.0,
-        };
-        total += d;
-        legs.push((d, total));
-        if w.pos.is_some() {
-            prev = w.pos;
-        }
+        let leg = prev.zip(w.pos).map(|(a, b)| distance(a, b));
+        total += leg.unwrap_or_default();
+        legs.push(leg);
+        prev = w.pos;
     }
-    let scoopable = route.iter().filter(|w| w.scoopable == Some(true)).count();
+    let fuel = fuel_evidence(&route);
     let neutrons = route.iter().filter(|w| w.neutron).count();
-    let mut run = 0;
-    let mut worst = 0;
-    for w in &route {
-        if w.scoopable == Some(false) {
-            run += 1;
-            worst = worst.max(run);
-        } else {
-            run = 0;
-        }
-    }
     let jumps: u32 = route.iter().map(|w| w.jumps.max(1)).sum();
     let big = |ui: &mut Ui, text: String, color: egui::Color32| {
         ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE3)).color(color)).wrap());
@@ -1292,15 +1331,32 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
         });
         c.add(|ui| {
             card_tinted(ui, icon::PATH, "Remaining", pal::BLUE, |ui| {
-                big(ui, format!("{total:.0} ly"), pal::TEXT);
+                if legs.iter().all(Option::is_some) {
+                    big(ui, format!("{total:.0} ly"), pal::TEXT);
+                } else if legs.iter().any(Option::is_some) {
+                    big(ui, format!("{total:.0} ly in known legs"), pal::TEXT);
+                    note(ui, "Total distance unknown".into(), pal::DIM);
+                } else {
+                    big(ui, "Distance unknown".into(), pal::DIM);
+                }
                 note(ui, format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")), pal::DIM);
             });
         });
         c.add(|ui| {
             card_tinted(ui, icon::GAS_PUMP, "Fuel stars", pal::GOOD, |ui| {
-                big(ui, format!("{scoopable} scoopable"), pal::TEXT);
+                let summary = if fuel.unknown > 0 && fuel.scoopable == 0 {
+                    "Scoopable stars unconfirmed".to_string()
+                } else {
+                    format!("{} confirmed scoopable", fuel.scoopable)
+                };
+                big(ui, summary, pal::TEXT);
+                note(ui, format!("{} confirmed non-scoopable · {} unknown", fuel.non_scoopable, fuel.unknown), pal::DIM);
+                if fuel.unknown > 0 {
+                    note(ui, "Fuel evidence is incomplete".into(), pal::WARN);
+                }
+                let worst = fuel.longest_non_scoopable;
                 if worst >= 3 {
-                    note(ui, format!("{} {worst} non-scoopable in a row", icon::WARNING), pal::WARN);
+                    note(ui, format!("{} {worst} confirmed non-scoopable in a row", icon::WARNING), pal::WARN);
                 }
             });
         });
@@ -1320,11 +1376,12 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
         .column(Column::exact(44.0))
         .column(Column::initial(250.0).at_least(140.0).clip(true))
         .column(Column::initial(210.0).at_least(120.0).clip(true))
+        .column(Column::initial(125.0).at_least(90.0).clip(true))
         .column(Column::initial(70.0))
         .column(Column::initial(90.0))
         .column(Column::remainder().at_least(120.0).clip(true))
         .header(30.0, |mut h| {
-            for t in ["#", "System", "Star", "Jumps", "Distance", "Notes"] {
+            for t in ["#", "System", "Star", "Fuel", "Jumps", "Distance", "Notes"] {
                 h.col(|ui| th(ui, t));
             }
         })
@@ -1344,22 +1401,31 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                         if let Some(c) = &w.star_class {
                             let col = if is_scoopable(c) { pal::GOOD } else if matches!(c.as_str(), "N" | "H") || c.starts_with('D') { pal::WARN } else { pal::DIM };
                             ui.label(RichText::new(star_description(c)).color(col));
+                        } else {
+                            ui.label(RichText::new("Class unknown").color(pal::DIM));
                         }
                         if w.neutron {
                             badge(ui, "neutron", pal::CYAN);
                         }
                         if w.refuel {
                             badge(ui, "refuel", pal::GOOD);
-                        } else if w.scoopable == Some(true) && w.star_class.is_none() {
-                            ui.label(RichText::new(icon::GAS_PUMP).color(pal::GOOD));
                         }
                     });
+                });
+                row.col(|ui| {
+                    let (text, color) = match w.scoopable {
+                        Some(true) => ("Scoopable", pal::GOOD),
+                        Some(false) => ("Non-scoopable", pal::DIM),
+                        None => ("Fuel unknown", pal::WARN),
+                    };
+                    ui.label(RichText::new(text).color(color));
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(w.jumps.max(1).to_string()).color(pal::DIM));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(format!("{:.1} ly", legs[i].0)).color(pal::DIM));
+                    let distance = legs[i].map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"));
+                    ui.label(RichText::new(distance).color(pal::DIM));
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
