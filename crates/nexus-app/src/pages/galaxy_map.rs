@@ -121,6 +121,41 @@ mod phase02_tests {
         pick.y = None;
         assert_eq!(pick.distance_from(Some([0.0; 3])), None);
     }
+
+    #[test]
+    fn phase02_layers_control_reports_state_on_keyboard_activation() {
+        let ctx = egui::Context::default();
+        let mut id = egui::Id::NULL;
+        let mut initial = ctx.run_ui(Default::default(), |ui| {
+            id = round_button(ui, icon::STACK, "Layers", Some(false)).id;
+        });
+        initial.textures_delta.clear();
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut open = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            if round_button(ui, icon::STACK, "Layers", Some(open)).clicked() {
+                open = !open;
+            }
+        });
+        output.textures_delta.clear();
+        assert!(open);
+        assert!(output.platform_output.events.iter().any(|event| {
+            matches!(event, egui::output::OutputEvent::Clicked(info)
+                if info.typ == egui::WidgetType::Checkbox
+                    && info.label.as_deref() == Some("Layers")
+                    && info.selected == Some(false))
+        }));
+    }
 }
 
 pub struct MapUi {
