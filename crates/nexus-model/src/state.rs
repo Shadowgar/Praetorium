@@ -20,7 +20,8 @@ use nexus_journal::companion::{
 };
 use nexus_journal::events::{self as ev, Event};
 use nexus_journal::{EventCtx, Timestamp};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// How the app knows the game has ended without a `Shutdown` (`GameState::game_gone`).
@@ -43,6 +44,36 @@ pub struct FeedItem {
 
 const FEED_LEN: usize = 300;
 
+/// Journal evidence used by objective evaluation. Kept apart from inferred exploration state.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectiveFacts {
+    scanned_systems: HashSet<u64>,
+    scanned_at: Timestamp,
+    organic_sales: HashSet<(Timestamp, u64)>,
+    organic_proceeds: i64,
+    organic_sale_at: Timestamp,
+    inherited_samples: bool,
+}
+
+impl ObjectiveFacts {
+    pub fn scanned_systems(&self) -> (usize, Timestamp) {
+        (self.scanned_systems.len(), self.scanned_at)
+    }
+
+    pub fn organic_proceeds(&self) -> (i64, Timestamp) {
+        (self.organic_proceeds, self.organic_sale_at)
+    }
+
+    fn first_organic_sale(&mut self, sale: &ev::SellOrganicData, at: Timestamp) -> bool {
+        let mut hash = DefaultHasher::new();
+        sale.market_id.hash(&mut hash);
+        for sample in &sale.bio_data {
+            (&sample.genus, &sample.species, &sample.variant, sample.value, sample.bonus).hash(&mut hash);
+        }
+        self.organic_sales.insert((at, hash.finish()))
+    }
+}
+
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
@@ -56,6 +87,7 @@ pub struct GameState {
     pub missions: Missions,
     pub exploration: Exploration,
     pub exobio: ExoBio,
+    pub objective_facts: ObjectiveFacts,
     pub mining: Mining,
     /// The commander's own fleet carrier.
     pub carrier: Carrier,
@@ -94,6 +126,11 @@ pub struct GameState {
 }
 
 impl GameState {
+    pub fn objective_sample_estimate(&self) -> Option<i64> {
+        (!self.objective_facts.inherited_samples && self.exobio.doubtful_sales().next().is_none())
+            .then(|| self.exobio.unsold_value())
+    }
+
     pub fn apply_header(&mut self, h: &ev::Fileheader) {
         if !h.gameversion.is_empty() {
             self.cmdr.game_version = h.gameversion.clone();
@@ -726,6 +763,9 @@ impl GameState {
             }
             Event::FSSAllBodiesFound(f) => {
                 self.exploration.on_all_bodies_found(f, ts);
+                if f.system_address != 0 && f.count > 0 && self.objective_facts.scanned_systems.insert(f.system_address) {
+                    self.objective_facts.scanned_at = self.objective_facts.scanned_at.max(ts);
+                }
                 let value = self.exploration.systems.get(&f.system_address).map(|s| s.value()).unwrap_or(0);
                 self.feed(ts, "FSSAllBodiesFound", format!("{}: all {} bodies found", f.system_name, f.count));
                 alerts.push_with(|| {
@@ -765,7 +805,14 @@ impl GameState {
             }
             Event::ScanOrganic(o) => self.on_scan_organic(o, ts, alerts),
             Event::SellOrganicData(s) => {
+                if !self.objective_facts.first_organic_sale(s, ts) {
+                    return;
+                }
                 let total = self.exobio.on_sell(s, ts);
+                if !s.bio_data.is_empty() {
+                    self.objective_facts.organic_proceeds = self.objective_facts.organic_proceeds.saturating_add(total);
+                    self.objective_facts.organic_sale_at = self.objective_facts.organic_sale_at.max(ts);
+                }
                 {
                     let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: self.location.station.as_ref().and_then(|s| s.faction.as_deref()) };
                     self.bgs.on_data_sale(BgsKind::Exobiology, total, ts, &here);
@@ -1758,6 +1805,7 @@ impl Model {
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
             gs.history.deeds.clear();
+            gs.objective_facts = ObjectiveFacts { inherited_samples: !gs.exobio.unsold.is_empty(), ..Default::default() };
             gs.fleet = Default::default();
             gs.inventory.cargo = Default::default();
             gs.inventory.ship_locker = Default::default();

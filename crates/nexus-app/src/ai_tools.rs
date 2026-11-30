@@ -2166,12 +2166,20 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
 
 /// Ask's status line while a tool runs.
 pub fn working(name: &str) -> &'static str {
-    tool(name).map_or("Working…", |t| t.working)
+    match name {
+        crate::objectives::RETRIEVE => "Looking up objective context…",
+        crate::objectives::PROPOSE => "Preparing an objective proposal…",
+        _ => tool(name).map_or("Working…", |t| t.working),
+    }
 }
 
 /// What Ask's "used" line calls a tool.
 pub fn noun(name: &str) -> &'static str {
-    tool(name).map_or("tools", |t| t.noun)
+    match name {
+        crate::objectives::RETRIEVE => "Objective context",
+        crate::objectives::PROPOSE => "Objective proposal",
+        _ => tool(name).map_or("tools", |t| t.noun),
+    }
 }
 
 /// The tools a caller is offered, in the order of [`TOOLS`]. Kept stable: providers cache the list.

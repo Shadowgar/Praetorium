@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. Track credit balance, exploration surveys, exobiology proceeds and travel from verified gameplay evidence. Ask can retrieve a bounded view for one authorized question and propose an objective for local confirmation.
+
 ## [0.1.0-alpha.4] - 2026-11-30
 
 Owner-approved source milestone, not a public release. Integrates Phase 02 (PR #25) and Phase 03 (PR #26), including the crowded-ship overflow picker and live native OpenAI Responses text and gameplay tool acceptance. The accepted executable is alpha.3 at `38dbd40`; the alpha.4 versioned binary remains to be built and verified at the next executable checkpoint. Public distribution remains deferred pending all differentiation and release gates.

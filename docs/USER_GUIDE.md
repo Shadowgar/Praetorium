@@ -123,6 +123,33 @@ Praetorium keeps conversation history in memory and sends relevant turns with ea
 | Time and retries | Up to 30 seconds per HTTP attempt and 90 seconds per question. Existing providers share two retry opportunities across discovery and all rounds. Native OpenAI generation sends each POST once. |
 | Host work | Ask checks cancellation during network lookups and bounded journal scans. SQLite reads share a progress budget across the question. Local blocking operations can take time to return after Stop. Ask discards their pending results and waits for the worker to finish before starting another question. |
 
+## Objectives and contextual memory
+
+Open **Cockpit › Objectives** once Praetorium has verified your commander from the selected journal source. Use **New objective** to add a title, description, constraints and a measurable target. Add subtasks or mark them as milestones in the editor. Choose **Set active** to select the objective that Ask looks up by default. All running objectives track their own progress. Pausing freezes progress and clears the selection if that objective was active. Completing an objective freezes its last progress. Resuming a gameplay objective reevaluates it against the available journal evidence.
+
+| Target | Progress evidence |
+| --- | --- |
+| Credit balance | The latest absolute balance snapshot from the game. A journal change between balance snapshots can appear in other views before this progress updates. |
+| Exploration surveys | The number of distinct systems with a journal event confirming that all bodies were found. |
+| Exobiology earnings | The sum of recorded Vista Genomics sales with reported proceeds. Estimated additional payout for unsold samples is shown separately when available. |
+| Travel destination | Whether the latest verified journal arrival in the current session matches the named system. This criterion can change as you travel. |
+| Manual progress | A value you enter with **Record progress**. |
+
+Under **Contextual memory**, add, edit or delete preference and decision notes. Only notes you mark **Include in opt-in Ask searches** can appear in a note lookup. The page also shows the decisions you made on Ask proposals. Objective history retains the latest 32 changes per objective. Each commander and journal source has space for 24 objectives, 32 notes and the latest 24 proposal decisions. Keep credentials out of these fields.
+
+Use **Clear notes, proposal decisions and objective history** to keep your objectives and their current progress while removing those records. **Reset all objectives and memory for this source** clears the current scope. Deleting an objective also removes its progress, history and any linked acceptance record. If a saved scope cannot be decoded, confirm **Reset damaged objective memory** to replace that scope. If the SQLite file itself is damaged or from an unsupported version, Praetorium preserves it and reports the error. Close Praetorium before restoring a known-good copy of `objectives.sqlite3` in the selected profile.
+
+In **Ask**, enable **Allow objective and memory lookup for the next question** before sending. Ask can look up the active objective or one by exact title, search matching notes you made eligible, or check your latest decision on a proposal by title. Each lookup returns a compact answer and leaves objective history local. This permission lasts for one question, and the question's tool results are excluded from future conversations. To save an Ask proposal, review its typed goal and choose **Accept objective**. **Reject objective** records your decision. Both actions are local. Route confirmation is still separate.
+
+### DIFF-02 owner acceptance (5–15 minutes)
+
+1. Launch `& 'C:\PraetoriumBuild\release\Praetorium.exe'` normally. Open **Objectives** after your journals finish loading. Create **DIFF-02 flight practice** with **Manual progress**, a target of **5**, a short description, a constraint and one milestone. Choose **Set active**, enter **2** and select **Record progress**. Expect **2 / 5**, **Commander report** and a new history entry.
+2. Create a second objective with **Travel destination** and the exact system name shown in the game. Leave your first objective active. If this journal session has a recorded arrival, the travel objective should show **1 / 1** with **Journal arrival**. A normal jump to the target provides that evidence if the session lacks it.
+3. Close Praetorium, launch it with the same command and reopen **Objectives**. Expect both objectives, **DIFF-02 flight practice** still active, and its milestone, constraint, **2 / 5** progress and history still present.
+4. In **Ask**, use your already configured provider with gameplay tools enabled. Check the one-question objective permission and send **Use objective context to tell me my active objective, recorded progress and its source.** Expect **DIFF-02 flight practice**, **2 of 5**, **Commander report**, and **Objective context** among the tools used. The consent checkbox clears. This explicitly sent request may incur the provider's normal charges.
+
+The checkpoint fails acceptance if the scope, active selection or saved progress changes across restart, the travel target credits an unverified arrival, or Ask returns objective details inconsistent with the page. To clean up, delete just the two acceptance objectives.
+
 ## Overlay
 
 The overlay is a small black island at the top centre of the game's screen, in a window of its own beside the main
