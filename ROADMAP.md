@@ -2,7 +2,7 @@
 
 All systems. One command.
 
-Current development baseline: 0.1.0-alpha.3. The independent source is integrated and its initial Windows build and dashboard acceptance are recorded. Full consolidated runtime and release acceptance remain open.
+Current development source baseline: 0.1.0-alpha.4. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. The alpha.4 executable has not yet been built or verified. Full consolidated runtime and release acceptance remain open.
 
 ## Version milestones
 
@@ -28,7 +28,8 @@ The original phase and G2 requirement identifiers are retained for traceability.
 | 01D-D | Build imports, fitting and remaining interface defects | Integrated PR #23; 8/8 owner acceptance passed; remaining live checks carried forward |
 | 01D-W | Consolidated foundation verification | Integrated PR #24; alpha.3 launch accepted; [targeted verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) recorded; deferred gameplay and release gates remain open. |
 | 02 | Performance and existing feature quality | Integrated PR #25; focused owner acceptance and launch passed; [Phase 02 evidence](docs/GEN2_IMPROVEMENTS.md#phase-02-performance-and-existing-feature-quality), deferred map and accessibility checks remain open. |
-| 03 | Native OpenAI integration | G2-009 and G2-010 implemented in the Phase 03 candidate. Owner acceptance pending. |
+| 03 | Native OpenAI integration | Integrated PR #26; focused live text and gameplay function calling accepted; DIFF-01 accepted within verified scope. |
+| DIFF-04A | Original visual identity and interface design | Next authorized — three original concept directions, owner selection and design specification before implementation |
 | 04+ | Advanced gameplay intelligence and specialist integrations | Pending — G2-011–015; prioritize persistent objectives, proactive intelligence, original command-center design and exobiology/exploration |
 | Public alpha preparation | Windows packaging, distribution and release-readiness gates | Deferred until differentiation is demonstrated and owner authorizes preparation |
 
@@ -48,7 +49,7 @@ Public alpha distribution is deferred by owner decision until Praetorium demonst
 | DIFF-06 — Integrated cross-gameplay planning | At least one owner-accepted end-to-end objective linking multiple gameplay domains through shared deterministic services, progress tracking, evidence and explicit action confirmation. |
 | DIFF-07 — Safe distribution and release acceptance | Existing Windows packaging, exact corresponding source, licensing, privacy, security, database, accessibility, gameplay and provider/release gates resolved or explicitly dispositioned where permissible; separate owner publication approval required. |
 
-Recommended delivery order within 04+: persistent objectives and local memory; proactive decision support; original command-center design and implementation; exobiology/exploration specialist expansion and integrated gameplay planning. These are sequencing priorities, not renumbered original phases or a reduction of the 181 requirements. Begin visual concept exploration alongside Phase 03 where useful, but keep implementation in a separately approved design tranche. No public version or date is committed. Existing safety and release gates remain mandatory.
+Recommended delivery order within 04+: DIFF-04A visual concepts and owner-approved design specification; persistent objectives and local memory; proactive decision support; DIFF-04B original command-center implementation; exobiology/exploration specialist expansion and integrated gameplay planning. These are sequencing priorities, not renumbered original phases or a reduction of the 181 requirements. Keep the DIFF-04A design assignment non-executable; DIFF-04B implementation requires separate owner approval. No public version or date is committed. Existing safety and release gates remain mandatory.
 
 ## Delivery approach
 

@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.4] - 2026-11-30
+
+Owner-approved source milestone, not a public release. Integrates Phase 02 (PR #25) and Phase 03 (PR #26), including the crowded-ship overflow picker and live native OpenAI Responses text and gameplay tool acceptance. The accepted executable is alpha.3 at `38dbd40`; the alpha.4 versioned binary remains to be built and verified at the next executable checkpoint. Public distribution remains deferred pending all differentiation and release gates.
+
 - **G2-009:** Bound Ask context, output, tool rounds, request time, retries and host work. Stop retires pending results, and a failed question preserves completed conversation history. Ask displays provider-reported token usage when available.
 - **G2-010:** Add an opt-in OpenAI Responses provider with a dedicated credential, explicit model selection, local conversation state and gameplay function calling. Custom continues to use Chat Completions.
 

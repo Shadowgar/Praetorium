@@ -113,8 +113,15 @@ See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--conso
 
 ## 03 — Native OpenAI integration (AI-01)
 
-- [ ] **G2-009 — AI resource and tool boundaries.** Phase 03 implements shared context, output, time, retry and host-work limits, cancellation, argument validation and scoped result retirement. Owner gameplay acceptance is pending.
-- [ ] **G2-010 — First-class OpenAI provider.** Phase 03 implements opt-in native Responses text and functions, a user-selected model and destination-bound credentials. Owner-authorized live acceptance is pending. Keep DIFF-01 open.
+- [x] **G2-009 (implementation) — AI resource and tool boundaries.** Phase 03 implements shared context, output, time, retry and host-work limits, cancellation, argument validation and scoped result retirement. Focused gameplay acceptance passed; other live boundaries remain deferred.
+- [x] **G2-010 (implementation) — First-class OpenAI provider.** Native Responses text and gameplay function calling passed focused owner acceptance.
+- [x] **Phase 03 — Owner and integration acceptance.** Owner screenshots on executable `38dbd40` (`0.1.0-alpha.3`) show native `gpt-5.4-mini` text-only READY (37 input, 0 cached, 5 output) and a grounded credit-balance answer matching the displayed commander balance via Your ship (8,385 input, 3,840 cached, 52 output). PR #26 integrated at `f6bdd9b` from approved head `69a365a`; hosted CI and Codex review passed, and 42 focused local tests and locked Windows Release were reported passed. Owner accepts DIFF-01 within this scope. Initial unchecked consent, credential separation, cancellation and broader tool paths retain automated rather than live owner evidence. Carry the measured simple-query context overhead into future tool selection/context optimization; do not treat cached input as free or infer a cost ceiling. Source alpha.4 authorized, not a public release or verified alpha.4 binary.
+- [ ] **Phase 03 — Deferred verification and efficiency.** Live cancellation, broader gameplay tool coverage and manual initial credential/consent separation; evaluate measured context overhead in future intelligence work. Preserve all existing service and release gates.
+
+## DIFF-04A — Original visual identity and interface design (next authorized)
+
+- [ ] Prepare three meaningfully distinct original desktop concept directions, including command overview, AI console and representative gameplay workflow. Compare to identified inherited baseline and evaluate legibility, density, navigation, accessibility and implementation fit. Owner chooses a direction before detailed design or application implementation.
+- [ ] Specify selected design tokens, typography, layouts, components, interaction states, accessibility, existing feature mappings and phased egui implementation plan. No application code changes, new dependencies, executable build or public release in this design assignment. DIFF-04 remains open until DIFF-04B implementation and owner verification.
 
 ## 04+ — Advanced gameplay intelligence and specialist integrations
 
@@ -128,7 +135,7 @@ See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--conso
 
 Public alpha distribution is deferred by owner decision until Praetorium demonstrates meaningful functional and visual differentiation from its Elite Nexus foundation. Renaming, recoloring, inherited feature fixes, performance work and the presence of an AI provider alone do not satisfy this gate. The owner must accept demonstrated new workflows and an original interface against an identified upstream baseline, without implying that Elite Nexus lacks a capability unless verified. All existing safety, licensing, data-integrity and distribution requirements still apply.
 
-- [ ] **DIFF-01 — Native OpenAI integration.** G2-009/010: owner-accepted native Responses provider and bounded, evidence-grounded tool orchestration, distinct from the existing Custom compatibility path.
+- [x] **DIFF-01 — Native OpenAI integration (accepted within verified scope).** G2-009/010: native Responses text and grounded gameplay tool calling accepted at `38dbd40`; remaining verification tracked in Phase 03.
 - [ ] **DIFF-02 — Persistent objectives and contextual memory.** G2-013: scoped objectives, progress and decisions persist across restart; owner-controlled review/reset and commander isolation.
 - [ ] **DIFF-03 — Proactive gameplay intelligence.** Contextual, explainable recommendations triggered by observed gameplay changes, with bounded work, uncertainty, dismissal and opt-in controls; no unattended gameplay.
 - [ ] **DIFF-04 — Original visual identity and command-center interface.** Design and owner-approve an independent theme and desktop design system (typography, colors, spacing, navigation, components, iconography, states and accessibility), then implement an original objective-and-decision-oriented shell, dashboard and representative gameplay workflows. A palette swap or renamed inherited pages is insufficient. Preserve functionality, performance, keyboard access, readability and attribution. Review original mockups before implementation; do not copy proprietary assets.
