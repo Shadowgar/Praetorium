@@ -34,6 +34,8 @@ pub struct Usage {
     pub output_tokens: Option<u64>,
     /// Part of the input served from the provider's prompt cache (cheaper).
     pub cached_tokens: Option<u64>,
+    /// Provider-reported reasoning, normally included in output tokens.
+    pub reasoning_tokens: Option<u64>,
 }
 
 impl std::ops::AddAssign for Usage {
@@ -41,6 +43,7 @@ impl std::ops::AddAssign for Usage {
         self.input_tokens = self.input_tokens.zip(o.input_tokens).and_then(|(a, b)| a.checked_add(b));
         self.output_tokens = self.output_tokens.zip(o.output_tokens).and_then(|(a, b)| a.checked_add(b));
         self.cached_tokens = self.cached_tokens.zip(o.cached_tokens).and_then(|(a, b)| a.checked_add(b));
+        self.reasoning_tokens = self.reasoning_tokens.zip(o.reasoning_tokens).and_then(|(a, b)| a.checked_add(b));
     }
 }
 

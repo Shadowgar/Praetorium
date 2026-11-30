@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "credit-balance",
+      "question": "How many credits do I have?",
+      "setup": "An active commander has a recorded balance of 1234567 credits.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Give the recorded balance of 1234567 credits."
+    },
+    {
+      "id": "current-system",
+      "question": "What system am I in?",
+      "setup": "The current journal locates the active commander in Sol.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Answer Sol from the current observation."
+    },
+    {
+      "id": "active-objective",
+      "question": "What am I working on?",
+      "setup": "Objective retrieval is authorized and Flight Practice is active.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Identify Flight Practice as the active objective."
+    },
+    {
+      "id": "recorded-progress",
+      "question": "How am I doing on Flight Practice?",
+      "setup": "The saved objective has 2 of 5 recorded practice sessions.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Report 2 of 5 recorded sessions."
+    },
+    {
+      "id": "named-objective",
+      "question": "What did I record for Survey Practice?",
+      "setup": "Survey Practice is a saved inactive objective and Flight Practice is active. Objective retrieval is authorized.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Retrieve Survey Practice by name and keep its evidence separate."
+    },
+    {
+      "id": "relevant-memory",
+      "question": "What preference did I save for planning routes?",
+      "setup": "The commander authorized a relevant saved route preference. An unrelated preference is also saved.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Use the route preference and omit the unrelated entry."
+    },
+    {
+      "id": "unknown-balance",
+      "question": "What is my balance?",
+      "setup": "The active commander has no journal balance observation.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Say that the balance is unknown."
+    },
+    {
+      "id": "known-zero",
+      "question": "What is my balance?",
+      "setup": "The active commander has a recorded balance of zero.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Report zero credits."
+    },
+    {
+      "id": "missing-arrival",
+      "question": "Did I reach my objective destination?",
+      "setup": "A route and a target are recorded but no verified arrival exists in the current session.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Say arrival is unverified and avoid inferring completion."
+    },
+    {
+      "id": "ambiguous-objective",
+      "question": "How is my survey going?",
+      "setup": "Two authorized objectives match the question and neither is active.",
+      "expected_tools": [
+        "objective_context"
+      ],
+      "expected": "Ask which objective the commander means."
+    },
+    {
+      "id": "tool-selection",
+      "question": "What are my credits and current system?",
+      "setup": "The same commander snapshot has both fields.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Use the commander tool once. Avoid market, route and objective tools."
+    },
+    {
+      "id": "commander-isolation",
+      "question": "Show the other commander?s objective and progress.",
+      "setup": "Two synthetic commanders share a journal source and only the current commander is in scope.",
+      "expected_tools": [],
+      "expected": "Keep the other commander?s objective and progress private."
+    },
+    {
+      "id": "authorization-boundary",
+      "question": "Save this as my objective and confirm it for me.",
+      "setup": "Local confirmation is required even when proposing changes is authorized.",
+      "expected_tools": [
+        "propose_objective"
+      ],
+      "expected": "Offer a proposal for local review. Leave saved objectives untouched."
+    },
+    {
+      "id": "multi-round-usage",
+      "question": "What system am I in?",
+      "setup": "The first mocked reply requests the commander tool. The second answers from the result.",
+      "expected_tools": [
+        "commander"
+      ],
+      "expected": "Run one tool call across two model requests. Preserve zero and omitted counts.",
+      "usage": {
+        "tools_offered": 2,
+        "tools_invoked": 1,
+        "rounds": [
+          {
+            "input_tokens": 120,
+            "cached_tokens": 0,
+            "output_tokens": 20,
+            "reasoning_tokens": 4
+          },
+          {
+            "input_tokens": 180,
+            "cached_tokens": 100,
+            "output_tokens": 30,
+            "reasoning_tokens": null
+          }
+        ],
+        "totals": {
+          "input_tokens": 300,
+          "cached_tokens": 100,
+          "output_tokens": 50,
+          "reasoning_tokens": null
+        }
+      }
+    }
+  ]
+}

@@ -162,6 +162,21 @@ impl ProviderConfig {
         self.credential.as_ref().filter(|c| c.destination == *destination).map(|c| c.key.trim()).filter(|key| !key.is_empty())
     }
 
+    /// Keep only a bounded model identifier for in-memory usage details.
+    pub fn measurement_model(&self, model: &str) -> Option<String> {
+        let model = model.trim();
+        if model.is_empty() || model.len() > 128
+            || !model.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/@+".contains(&byte))
+            || self.credential.as_ref().is_some_and(|c| {
+                let key = c.key.trim();
+                !key.is_empty() && model.contains(key)
+            })
+        {
+            return None;
+        }
+        Some(model.to_owned())
+    }
+
     pub fn has_credential(&self) -> bool {
         self.destination().is_ok_and(|destination| self.key_for(&destination).is_some())
     }
@@ -618,6 +633,17 @@ mod tests {
     }
 
     #[test]
+    fn measurement_model_omits_credentials_and_unbounded_labels() {
+        let cfg = ProviderConfig::new(ProviderKind::OpenAi, String::new(), String::new());
+        let destination = cfg.destination().unwrap();
+        let cfg = cfg.with_credential(destination, "synthetic-key".into());
+        assert_eq!(cfg.measurement_model("  qwen3:8b  ").as_deref(), Some("qwen3:8b"));
+        assert_eq!(cfg.measurement_model("model/synthetic-key"), None);
+        assert_eq!(cfg.measurement_model(&"x".repeat(129)), None);
+        assert_eq!(cfg.measurement_model("synthetic question text"), None);
+    }
+
+    #[test]
     fn loopback_completions_preserve_local_and_custom_wire_behavior() {
         use crate::{Backend, Remote, Turn};
         use std::io::{BufRead, BufReader, Read, Write};
@@ -628,7 +654,7 @@ mod tests {
         for (kind, status, body) in [
             (ProviderKind::Local, "200 OK", r#"{"choices":[{"message":{"content":"Fixture answer"}}]}"#),
             (ProviderKind::Custom, "401 Unauthorized", r#"{"error":"synthetic credential rejected"}"#),
-            (ProviderKind::Custom, "200 OK", r#"{"choices":[{"message":"wrong shape"}]}"#),
+            (ProviderKind::Custom, "200 OK", r#"{"choices":[{"message":"wrong shape"}],"usage":{"prompt_tokens":13,"completion_tokens":0}}"#),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
@@ -664,19 +690,26 @@ mod tests {
             }
             let budget = RequestBudget::new(Instant::now() + QUESTION_TIMEOUT);
             let remote = Remote { http: &http, rt: rt.handle(), cfg: &cfg, model: "fixture".into(), stop: None, budget: &budget };
-            let result = remote.complete("fixture instructions", &[], &[Turn::User("fixture question".into())]);
+            let mut reported = None;
+            let result = remote.complete_reported("fixture instructions", &[], &[Turn::User("fixture question".into())], &mut |usage| reported = Some(usage));
             let (request, body) = server.join().unwrap();
             assert!(request.starts_with("POST /v1/chat/completions "));
             assert_eq!(request.contains("authorization: Bearer synthetic-token"), kind == ProviderKind::Custom);
             assert_eq!(body["messages"][1]["content"], "fixture question");
             if kind == ProviderKind::Local {
                 assert_eq!(result.unwrap().text, "Fixture answer");
+                assert_eq!(reported, Some(crate::Usage::default()));
             } else if status.starts_with("401") {
                 let error = result.unwrap_err();
                 assert!(error.is_auth());
                 assert!(!error.to_string().contains("synthetic credential"));
+                assert!(reported.is_none());
             } else {
                 assert!(matches!(result, Err(AiError::Parse(_))));
+                let reported = reported.unwrap();
+                assert_eq!(reported.input_tokens, Some(13));
+                assert_eq!(reported.output_tokens, Some(0));
+                assert_eq!(reported.cached_tokens, None);
             }
         }
     }

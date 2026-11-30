@@ -686,3 +686,19 @@ One Windows Release build succeeded in 5m 37s using Rust 1.100.0 (`0ef1bc386`) a
 **Sequencing.** PR #26 head `69a365a` and merge `f6bdd9b` were verified in main at `864620c` before retiring `phase03/native-openai`. DIFF-02 proceeds independently of `experiment/praetorium-command-environment`. Public distribution remains deferred.
 
 **Scoped owner acceptance and integration (2026-11-30).** On the corrected alpha.4 build (`8ca1269`; documentation-only follow-up `08f037e`), owner screenshots confirm the saved active manual objective, 2 of 5 with Commander report and preserved timestamp/history, improved visible guidance, local timestamps, saved-data management grouping, correct live Ask result with Objective context and one-question permission clearing, and live destination history recording 1 at target and 0 after arrival elsewhere. Previous creation/activation and restart evidence retained. Live Ask used 8,540 input (6,016 cached), 153 output versus the earlier failed 12,601 input (8,064 cached), 116 output; individual observations, not a controlled efficiency benchmark. Current-session missing-arrival behavior passed automated regression but remains live unverified; creation-type variants and sharing help details not all inspected; travel Ask before/after missing evidence not demonstrated. Original failed tool arguments unavailable. Recurring earlier-profile warning and user-facing raw evidence field names remain follow-through; no profile changes. Owner explicitly authorized scoped integration. PR #27 merged at `df7c55915498cb3e23b796e554152597aedbf4ec`; [hosted CI](https://github.com/Shadowgar/Praetorium/actions/runs/46483946273) succeeded; completed Codex review of `08f037e` had zero findings and no unresolved threads. No new build, version bump or public release for documentation. Shared measurement is next; original specialist sequence, full gameplay gates and deferred redesign remain intact.
+
+## Cognitive Core measurement foundation
+
+Ask keeps a bounded, in-memory measurement for each visible question. Counts cover model rounds started and permitted tool calls run. The tool count offered is the size of the tool list available to each round. Model discovery and transport retries are outside the round count. Per-round usage shows counts received from the provider, including counters from a received reply that could not be used. If any round lacks a count, that question total is unavailable. Cached input and reported reasoning output are breakdowns of their respective token totals. The display has no price calculation, and provider-side work can be unreported after an interruption or transport failure.
+
+The [version 1 synthetic Ask fixture](../crates/nexus-app/tests/fixtures/ask-evaluation-v1.json) contains 14 cases. The mocked accounting test consumes its multi-round case. The other cases define inputs and expected behaviors for future repeatable evaluations and draw on existing commander, objective, arrival, and scope regressions. They do not measure live model quality.
+
+Individual live observations supplied with this assignment:
+
+| Question | Input tokens | Cached input tokens | Output tokens |
+| --- | ---: | ---: | ---: |
+| Credit balance | 8,385 | 3,840 | 52 |
+| Failed objective lookup | 12,601 | 8,064 | 116 |
+| Corrected objective lookup | 8,540 | 6,016 | 153 |
+
+These observations were taken individually without experimental controls. Use them as reference points, with reasoning counts, elapsed times, and cost unavailable.

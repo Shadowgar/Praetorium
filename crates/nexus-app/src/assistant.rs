@@ -22,9 +22,47 @@ pub struct Exchange {
     /// None while the assistant is working, and after it was stopped.
     pub answer: Option<Result<String, String>>,
     pub tools: Vec<String>,
-    pub usage: Usage,
+    pub usage: Option<QuestionUsage>,
+    pub usage_open: bool,
     /// The commander stopped it before it answered.
     pub stopped: bool,
+}
+
+/// In-memory measurements only. No question text, tool parameters, or player data.
+pub struct QuestionUsage {
+    pub provider: ProviderKind,
+    pub model: Option<String>,
+    pub tools_offered: Option<usize>,
+    pub tools_invoked: usize,
+    pub rounds: Vec<Usage>,
+    pub elapsed: Duration,
+}
+
+impl QuestionUsage {
+    fn new(provider: ProviderKind, model: Option<String>) -> Self {
+        Self { provider, model, tools_offered: None, tools_invoked: 0, rounds: Vec::new(), elapsed: Duration::ZERO }
+    }
+
+    fn record(&mut self, step: &Step) {
+        match step {
+            Step::Thinking { tools_offered } if self.rounds.len() < nexus_ai::agent::MAX_ROUNDS => {
+                self.tools_offered = Some(*tools_offered);
+                self.rounds.push(Usage::default());
+            }
+            Step::Usage(usage) => {
+                if let Some(round) = self.rounds.last_mut() { *round = *usage; }
+            }
+            Step::Tool(_) => self.tools_invoked += 1,
+            Step::Thinking { .. } => {}
+        }
+    }
+
+    pub fn totals(&self) -> Usage {
+        self.rounds.iter().copied().reduce(|mut total, round| {
+            total += round;
+            total
+        }).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -41,7 +79,8 @@ struct ConversationScope {
 
 enum Event {
     Step(Step),
-    Done(Result<Answer, AiError>, Option<String>, Vec<Turn>),
+    MeasurementModel(Option<String>),
+    Done(Result<Answer, AiError>, Option<String>, Vec<Turn>, Duration),
 }
 
 struct Pending {
@@ -121,10 +160,21 @@ impl AssistantService {
             question: "Are you aware of the first footfall status of planets on the route we're planning for exobiology? I need planets where I can find expensive biology that nobody has walked on yet.".into(),
             answer: Some(Ok("Yes. The exobiology planner (powered by Spansh) targets bodies that typically carry high-value biology such as **Stratum Tectonicas**, worth about 19 M Cr base or about 95 M Cr with the first-logged bonus.\n\nTo get the ×5 bonus:\n- Pick systems a little off the beaten path, where no commander has stamped their name.\n- When you scan a body with the FSS or DSS, check its footfall status before you land; bodies nobody has walked on in unpopulated systems qualify.\n  - Populated systems never pay the bonus, even when the body shows no footfall.\n\nOpen the Navigation page to plan the trip. Happy hunting!".into())),
             tools: vec!["system_bodies".into(), "knowledge".into()],
-            usage: Usage::default(),
+            usage: Some(QuestionUsage {
+                provider: ProviderKind::Gemini,
+                model: s.model.clone(),
+                tools_offered: Some(12),
+                tools_invoked: 2,
+                rounds: vec![
+                    Usage { input_tokens: Some(2200), cached_tokens: Some(0), output_tokens: Some(75), reasoning_tokens: None },
+                    Usage { input_tokens: Some(2600), cached_tokens: Some(2000), output_tokens: Some(190), reasoning_tokens: None },
+                ],
+                elapsed: Duration::from_millis(2340),
+            }),
+            usage_open: false,
             stopped: false,
         });
-        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
+        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: None, usage_open: false, stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
         s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
@@ -185,6 +235,18 @@ impl AssistantService {
             self.status = None;
             if let Some(last) = self.exchanges.last_mut() {
                 last.stopped = true;
+                if let Some(usage) = &mut last.usage {
+                    usage.elapsed = pending.started.elapsed();
+                    // Retain queued counters without publishing a queued answer or proposal.
+                    let queued = pending.events.len();
+                    for event in pending.events.try_iter().take(queued) {
+                        match event {
+                            Event::Step(step) => usage.record(&step),
+                            Event::MeasurementModel(model) => usage.model = model,
+                            Event::Done(..) => {}
+                        }
+                    }
+                }
             }
         }
     }
@@ -198,6 +260,7 @@ impl AssistantService {
     }
 
     pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
+        let started = Instant::now();
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
         if self.busy() || self.draining() || question.is_empty() || !cfg.is_ready()
@@ -228,7 +291,9 @@ impl AssistantService {
             None
         };
         let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
-        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Usage::default(), stopped: false });
+        let mut usage = QuestionUsage::new(cfg.kind, cfg.measurement_model(&cfg.model));
+        usage.elapsed = started.elapsed();
+        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
@@ -237,7 +302,6 @@ impl AssistantService {
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         self.generation = self.generation.wrapping_add(1);
-        let started = Instant::now();
         let deadline = started + QUESTION_TIMEOUT;
         self.pending = Some(Pending {
             generation: self.generation, stop: stop.clone(), events,
@@ -276,10 +340,11 @@ impl AssistantService {
             let model = match model {
                 Ok(model) => model,
                 Err(error) => {
-                    send(Event::Done(Err(error), None, Vec::new()));
+                    send(Event::Done(Err(error), None, Vec::new(), started.elapsed()));
                     return;
                 }
             };
+            send(Event::MeasurementModel(cfg.measurement_model(&model)));
             let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop), budget: &budget };
             let backend = ScopedBackend { remote, host: &host };
             let system = if text_only {
@@ -289,7 +354,7 @@ impl AssistantService {
             };
             let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
             if host.current() {
-                send(Event::Done(answer, Some(model), turns));
+                send(Event::Done(answer, Some(model), turns, started.elapsed()));
             }
         });
         if let Ok(worker) = spawned {
@@ -299,6 +364,7 @@ impl AssistantService {
             self.status = None;
             if let Some(last) = self.exchanges.last_mut() {
                 last.answer = Some(Err("Could not start the assistant.".into()));
+                if let Some(usage) = &mut last.usage { usage.elapsed = started.elapsed(); }
             }
         }
     }
@@ -312,19 +378,22 @@ impl AssistantService {
                 return;
             }
             match pending.events.try_recv() {
-                Ok(Event::Step(Step::Thinking)) => self.status = Some("Thinking...".into()),
-                Ok(Event::Step(Step::Tool(name))) => {
-                    self.status = Some(crate::ai_tools::working(&name).into());
-                    if let Some(last) = self.exchanges.last_mut()
-                        && !last.tools.contains(&name)
-                    {
-                        last.tools.push(name);
+                Ok(Event::Step(step)) => {
+                    match &step {
+                        Step::Thinking { .. } => self.status = Some("Thinking...".into()),
+                        Step::Tool(name) => self.status = Some(crate::ai_tools::working(name).into()),
+                        Step::Usage(_) => {}
+                    }
+                    if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
+                        usage.record(&step);
                     }
                 }
-                Ok(Event::Step(Step::Usage(usage))) => {
-                    if let Some(last) = self.exchanges.last_mut() { last.usage = usage; }
+                Ok(Event::MeasurementModel(model)) => {
+                    if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
+                        usage.model = model;
+                    }
                 }
-                Ok(Event::Done(answer, model, turns)) => {
+                Ok(Event::Done(answer, model, turns, elapsed)) => {
                     let Some(pending) = self.pending.take() else { return };
                     if answer.as_ref().is_ok_and(|answer| !answer.truncated)
                         && let (Some(route), Some(navigation)) = (pending.route.lock().take(), pending.navigation)
@@ -340,15 +409,16 @@ impl AssistantService {
                     }
                     if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
+                        if let Some(usage) = &mut last.usage { usage.elapsed = elapsed; }
                         match answer {
                             Ok(a) => {
                                 if pending.objective.is_none() {
                                     self.conv = turns;
                                 }
                                 last.answer = Some(Ok(a.text));
-                                last.usage = a.usage;
                                 last.tools = a.tools_used;
                             }
+                            Err(AiError::Stopped) => last.stopped = true,
                             Err(e) => last.answer = Some(Err(friendly(&e))),
                         }
                     }
@@ -367,6 +437,10 @@ impl AssistantService {
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.stop();
+                    if let Some(last) = self.exchanges.last_mut() {
+                        last.stopped = false;
+                        last.answer = Some(Err("The assistant stopped before returning an answer.".into()));
+                    }
                     return;
                 }
             }
@@ -463,6 +537,10 @@ struct ScopedBackend<'a> {
 
 impl Backend for ScopedBackend<'_> {
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+        self.complete_reported(system, tools, turns, &mut |_| {})
+    }
+
+    fn complete_reported(&self, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
         if !self.host.current() {
             return Err(AiError::Stopped);
         }
@@ -470,7 +548,7 @@ impl Backend for ScopedBackend<'_> {
         if self.host.tools.ask_work.as_ref().is_some_and(|work| work.db_budget.exhausted()) {
             return Err(AiError::Limit("database work"));
         }
-        let reply = self.remote.complete(system, tools, turns);
+        let reply = self.remote.complete_reported(system, tools, turns, report);
         if self.host.current() { reply } else { Err(AiError::Stopped) }
     }
 }
@@ -496,12 +574,138 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
         svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
-        svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
+        svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, stopped: false });
         (send, stop)
     }
 
     fn done(text: &str) -> Event {
-        Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())])
+        Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())], Duration::from_millis(150))
+    }
+
+    #[test]
+    fn usage_measurements_across_mocked_question_outcomes() {
+        use nexus_ai::ToolCall;
+        use serde_json::json;
+        use std::cell::Cell;
+
+        fn counts(value: &Value) -> Usage {
+            Usage {
+                input_tokens: value["input_tokens"].as_u64(),
+                cached_tokens: value["cached_tokens"].as_u64(),
+                output_tokens: value["output_tokens"].as_u64(),
+                reasoning_tokens: value["reasoning_tokens"].as_u64(),
+            }
+        }
+
+        struct Host;
+        impl ToolHost for Host {
+            fn tools(&self) -> Vec<ToolSpec> {
+                ["commander", "unused"].into_iter().map(|name| ToolSpec {
+                    name, description: "", parameters: json!({}),
+                }).collect()
+            }
+
+            fn call(&self, name: &str, _: &Value) -> Result<Value, String> {
+                assert_eq!(name, "commander");
+                Ok(json!({ "system": "Sol" }))
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Scenario { Single, Multi, Failed, Cancelled }
+
+        struct Mock<'a> {
+            scenario: Scenario,
+            next: Cell<usize>,
+            fixture: &'a Value,
+            stop: &'a AtomicBool,
+        }
+
+        impl Backend for Mock<'_> {
+            fn complete(&self, _: &str, _: &[ToolSpec], _: &[Turn]) -> Result<Reply, AiError> {
+                let index = self.next.get();
+                self.next.set(index + 1);
+                if index == 1 {
+                    match self.scenario {
+                        Scenario::Cancelled => {
+                            self.stop.store(true, Ordering::Release);
+                            return Err(AiError::Stopped);
+                        }
+                        Scenario::Failed => return Err(AiError::ResponseFailed),
+                        _ => {}
+                    }
+                }
+                let calls = if index == 0 && self.scenario != Scenario::Single {
+                    vec![ToolCall { id: "1".into(), name: "commander".into(), args: json!({}) }]
+                } else {
+                    Vec::new()
+                };
+                Ok(Reply {
+                    text: if calls.is_empty() { "Sol".into() } else { String::new() },
+                    calls,
+                    raw: Value::Null,
+                    usage: counts(&self.fixture["rounds"][index]),
+                    truncated: false,
+                })
+            }
+        }
+
+        let suite: Value = serde_json::from_str(include_str!("../tests/fixtures/ask-evaluation-v1.json")).unwrap();
+        assert_eq!(suite["version"], 1);
+        let fixture = suite["cases"].as_array().unwrap().iter()
+            .find(|case| case["id"] == "multi-round-usage").unwrap();
+        let expected = &fixture["usage"];
+        let started = Duration::from_millis(42);
+        for scenario in [Scenario::Single, Scenario::Multi, Scenario::Failed, Scenario::Cancelled] {
+            let mut svc = AssistantService::default();
+            let (send, stop) = pending(&mut svc);
+            send.send(Event::MeasurementModel(Some("fixture-model".into()))).unwrap();
+            let backend = Mock { scenario, next: Cell::new(0), fixture: expected, stop: &stop };
+            let mut turns = Vec::new();
+            let answer = nexus_ai::ask(&backend, "fixture", &Host, &mut turns,
+                fixture["question"].as_str().unwrap().into(), &stop,
+                Instant::now() + Duration::from_secs(5),
+                |step| send.send(Event::Step(step)).unwrap());
+            assert_eq!(answer.is_ok(), matches!(scenario, Scenario::Single | Scenario::Multi), "{scenario:?}");
+            if scenario == Scenario::Cancelled {
+                // Stop before polling, with a round in flight and its earlier counters queued.
+                svc.stop();
+            } else {
+                send.send(Event::Done(answer, None, turns, started)).unwrap();
+                svc.poll();
+            }
+            let exchange = svc.exchanges.last().unwrap();
+            let usage = exchange.usage.as_ref().unwrap();
+            assert_eq!(usage.provider, ProviderKind::OpenAi);
+            assert_eq!(usage.model.as_deref(), Some("fixture-model"));
+            assert_eq!(usage.tools_offered, expected["tools_offered"].as_u64().map(|n| n as usize));
+            assert_eq!(usage.tools_invoked, if scenario == Scenario::Single { 0 } else {
+                expected["tools_invoked"].as_u64().unwrap() as usize
+            });
+            assert_eq!(usage.rounds[0], counts(&expected["rounds"][0]));
+            match scenario {
+                Scenario::Single => {
+                    assert_eq!(usage.rounds.len(), 1);
+                    assert_eq!(usage.totals(), usage.rounds[0]);
+                }
+                Scenario::Multi => {
+                    assert_eq!(usage.rounds.len(), 2);
+                    assert_eq!(usage.rounds[1], counts(&expected["rounds"][1]));
+                    assert_eq!(usage.totals(), counts(&expected["totals"]));
+                }
+                Scenario::Failed | Scenario::Cancelled => {
+                    assert_eq!(usage.rounds.len(), 2);
+                    assert_eq!(usage.rounds[1], Usage::default());
+                    assert_eq!(usage.totals(), Usage::default());
+                }
+            }
+            if scenario == Scenario::Cancelled {
+                assert!(exchange.stopped && exchange.answer.is_none() && svc.conv.is_empty());
+            } else {
+                assert_eq!(usage.elapsed, started);
+                assert_eq!(exchange.answer.as_ref().unwrap().is_err(), scenario == Scenario::Failed);
+            }
+        }
     }
 
     #[test]

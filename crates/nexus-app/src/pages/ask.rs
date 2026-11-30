@@ -1,7 +1,7 @@
 //! "Ask": the built-in assistant. One question box; setup is a single pasted key (other providers
 //! and the model choice are tucked away under a disclosure).
 
-use crate::assistant::AssistantService;
+use crate::assistant::{AssistantService, Exchange};
 use crate::secrets;
 use crate::settings::AiSettings;
 use crate::theme::{bold, display, pal, size};
@@ -308,7 +308,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                     });
                 }
                 let width = ui.available_width();
-                for ex in &svc.exchanges {
+                for ex in &mut svc.exchanges {
                     ui.add_space(14.0);
                     question_bubble(ui, &ex.question, width);
                     ui.add_space(10.0);
@@ -345,12 +345,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                                 }
                             }
                             if ex.answer.is_some() || ex.stopped {
-                                let count = |value: Option<u64>| value.map_or_else(|| "unavailable".into(), |n| n.to_string());
-                                let partial = if ex.stopped || matches!(ex.answer, Some(Err(_))) { " before interruption" } else { "" };
-                                widgets::footnote(ui, &format!(
-                                    "Provider-reported tokens{partial} · input {} · cached {} · output {}",
-                                    count(ex.usage.input_tokens), count(ex.usage.cached_tokens), count(ex.usage.output_tokens),
-                                ));
+                                usage_details(ui, ex);
                             }
                         });
                     });
@@ -405,6 +400,44 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             });
     });
     action
+}
+
+fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
+    let Some(usage) = &exchange.usage else { return };
+    if !widgets::disclosure(ui, &mut exchange.usage_open, "Usage details") {
+        return;
+    }
+    let outcome = match &exchange.answer {
+        Some(Ok(_)) => "Answered",
+        Some(Err(_)) => "Failed",
+        None => "Stopped",
+    };
+    let model = usage.model.as_deref().unwrap_or("Unavailable");
+    widgets::footnote(ui, &format!("{} / {model} / {outcome} / {:.2} s", usage.provider.label(), usage.elapsed.as_secs_f64()));
+    let offered = usage.tools_offered.map_or_else(|| "unavailable".into(), |n| n.to_string());
+    widgets::footnote(ui, &format!("Model requests: {} / Tools offered: {offered} / Tool calls run: {}", usage.rounds.len(), usage.tools_invoked));
+
+    let totals = usage.totals();
+    if usage.rounds.is_empty() {
+        widgets::footnote(ui, "No model requests started.");
+        return;
+    }
+    let complete = [totals.input_tokens, totals.cached_tokens, totals.output_tokens, totals.reasoning_tokens]
+        .iter().all(Option::is_some);
+    let coverage = if complete { "Totals" } else { "Totals (incomplete reporting)" };
+    token_counts(ui, coverage, totals);
+    for (index, round) in usage.rounds.iter().enumerate() {
+        token_counts(ui, &format!("Request {}", index + 1), *round);
+    }
+    widgets::footnote(ui, "Cached tokens are part of input. Reported reasoning tokens are part of output. A total is unavailable if any request omitted that count. Your provider may bill differently.");
+}
+
+fn token_counts(ui: &mut Ui, label: &str, tokens: nexus_ai::Usage) {
+    let count = |value: Option<u64>| value.map_or_else(|| "unavailable".into(), |n| n.to_string());
+    widgets::footnote(ui, &format!(
+        "{label}: {} input / {} cached / {} output / {} reasoning",
+        count(tokens.input_tokens), count(tokens.cached_tokens), count(tokens.output_tokens), count(tokens.reasoning_tokens),
+    ));
 }
 
 /// The first sentence of a tool's description: what it is, without the details the model gets. "e.g." and "i.e." don't

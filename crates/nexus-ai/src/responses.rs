@@ -131,15 +131,7 @@ fn parse_reply(value: Value) -> Result<Reply, AiError> {
             malformed()
         });
     }
-    let usage = Usage {
-        input_tokens: value.pointer("/usage/input_tokens").and_then(Value::as_u64),
-        output_tokens: value
-            .pointer("/usage/output_tokens")
-            .and_then(Value::as_u64),
-        cached_tokens: value
-            .pointer("/usage/input_tokens_details/cached_tokens")
-            .and_then(Value::as_u64),
-    };
+    let usage = parse_usage(&value);
     // Completed output items are replayed unchanged. A partial text response can be displayed
     // and retained as plain assistant text without replaying unfinished reasoning or item IDs.
     let raw = if truncated {
@@ -156,11 +148,27 @@ fn parse_reply(value: Value) -> Result<Reply, AiError> {
     })
 }
 
+fn parse_usage(value: &Value) -> Usage {
+    Usage {
+        input_tokens: value.pointer("/usage/input_tokens").and_then(Value::as_u64),
+        output_tokens: value
+            .pointer("/usage/output_tokens")
+            .and_then(Value::as_u64),
+        cached_tokens: value
+            .pointer("/usage/input_tokens_details/cached_tokens")
+            .and_then(Value::as_u64),
+        reasoning_tokens: value
+            .pointer("/usage/output_tokens_details/reasoning_tokens")
+            .and_then(Value::as_u64),
+    }
+}
+
 pub(crate) fn complete(
     remote: &Remote,
     system: &str,
     tools: &[ToolSpec],
     turns: &[Turn],
+    report: &mut dyn FnMut(Usage),
 ) -> Result<Reply, AiError> {
     let body = request_body(
         &remote.model,
@@ -177,6 +185,7 @@ pub(crate) fn complete(
         remote.stop,
         remote.budget,
     )?;
+    report(parse_usage(&value));
     let reply = parse_reply(value)?;
     if reply.calls.iter().any(|call| {
         turns
@@ -237,7 +246,7 @@ mod tests {
                 json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Sol"}]}])
             };
             parse_reply(
-                json!({"status":"completed","output":output,"usage":{"input_tokens":120,"output_tokens":20,"input_tokens_details":{"cached_tokens":0}}}),
+                json!({"status":"completed","output":output,"usage":{"input_tokens":120,"output_tokens":20,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":4}}}),
             )
         }
     }
@@ -274,6 +283,7 @@ mod tests {
         assert_eq!(answer.usage.input_tokens, Some(360));
         assert_eq!(answer.usage.output_tokens, Some(60));
         assert_eq!(answer.usage.cached_tokens, Some(0));
+        assert_eq!(answer.usage.reasoning_tokens, Some(12));
     }
 
     #[test]

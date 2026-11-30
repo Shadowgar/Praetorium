@@ -33,6 +33,13 @@ pub fn check_active(stop: &AtomicBool, deadline: Instant) -> Result<(), AiError>
 /// Something that answers a conversation (a model service, or a script in tests).
 pub trait Backend {
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError>;
+
+    /// Report counters even if a received provider response cannot be used as an answer.
+    fn complete_reported(&self, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
+        let reply = self.complete(system, tools, turns)?;
+        report(reply.usage);
+        Ok(reply)
+    }
 }
 
 /// Runs the tools the model asks for (the app's data: markets, journal, routes, …).
@@ -54,10 +61,14 @@ pub struct Remote<'a> {
 
 impl Backend for Remote<'_> {
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+        self.complete_reported(system, tools, turns, &mut |_| {})
+    }
+
+    fn complete_reported(&self, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
         match self.cfg.kind {
-            ProviderKind::OpenAi => responses::complete(self, system, tools, turns),
-            ProviderKind::Claude => anthropic::complete(self, system, tools, turns),
-            _ => openai::complete(self, system, tools, turns),
+            ProviderKind::OpenAi => responses::complete(self, system, tools, turns, report),
+            ProviderKind::Claude => anthropic::complete(self, system, tools, turns, report),
+            _ => openai::complete(self, system, tools, turns, report),
         }
     }
 }
@@ -65,7 +76,7 @@ impl Backend for Remote<'_> {
 /// What the agent is doing (for a status line).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    Thinking,
+    Thinking { tools_offered: usize },
     Tool(String),
     Usage(Usage),
 }
@@ -108,11 +119,12 @@ pub fn ask(
             }
             start -= drop_oldest(&mut draft);
         }
-        step(Step::Thinking);
-        let reply = backend.complete(system, &tools, &draft)?;
+        step(Step::Thinking { tools_offered: tools.len() });
+        let reply = backend.complete_reported(system, &tools, &draft, &mut |reported| {
+            if round == 0 { usage = reported; } else { usage += reported; }
+            step(Step::Usage(reported));
+        })?;
         check_active(stop, deadline)?;
-        if round == 0 { usage = reply.usage } else { usage += reply.usage }
-        step(Step::Usage(usage));
         if tools.is_empty() && !reply.calls.is_empty() {
             return Err(AiError::Parse("the model requested a tool when none were available".into()));
         }
@@ -231,7 +243,7 @@ mod tests {
     }
 
     fn reply(text: &str, calls: Vec<ToolCall>) -> Result<Reply, AiError> {
-        Ok(Reply { text: text.into(), calls, raw: json!({ "role": "assistant" }), usage: Usage { input_tokens: Some(100), output_tokens: Some(10), cached_tokens: Some(0) }, truncated: false })
+        Ok(Reply { text: text.into(), calls, raw: json!({ "role": "assistant" }), usage: Usage { input_tokens: Some(100), output_tokens: Some(10), cached_tokens: Some(0), reasoning_tokens: Some(3) }, truncated: false })
     }
 
     struct Host;
@@ -268,7 +280,7 @@ mod tests {
             t => panic!("{t:?}"),
         }
         assert!(matches!(&conv[3], Turn::ToolResult { is_error: true, .. }), "unknown tool reported as an error, not a crash");
-        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking, Step::Tool("commander".into()), Step::Thinking]);
+        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking { tools_offered: 1 }, Step::Tool("commander".into()), Step::Thinking { tools_offered: 1 }]);
     }
 
     #[test]
@@ -310,7 +322,7 @@ mod tests {
         assert_eq!(ask(&script, "s", &Stopper(&stop), &mut conv, "new".into(), &stop, deadline(), |s| steps.push(s)), Err(AiError::Stopped));
         assert_eq!(conv.len(), 1, "the stopped question is removed");
         assert_eq!(*script.seen.borrow(), vec![2], "no model request after the stop");
-        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking, Step::Tool("commander".into())], "the second tool never ran");
+        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking { tools_offered: 1 }, Step::Tool("commander".into())], "the second tool never ran");
     }
 
     #[test]
