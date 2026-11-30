@@ -26,7 +26,7 @@ The original phase and G2 requirement identifiers are retained for traceability.
 | Recovery | Restore inherited gameplay and service functionality | PR #15 / ENX-039 integrated; focused verification and preliminary owner smoke passed; community integrations, assistant tools and remaining parity acceptance next |
 | 01D-C | Exploration, exobiology, colonisation and statistics | Integrated PR #22; focused exobiology acceptance recorded, remaining gameplay checks carried forward |
 | 01D-D | Build imports, fitting and remaining interface defects | Integrated PR #23; 8/8 owner acceptance passed; remaining live checks carried forward |
-| 01D-W | Comprehensive gameplay regression testing | Pending — affected gameplay journeys on the consolidated Windows build |
+| 01D-W | Consolidated foundation verification | Targeted automated verification recorded in the [01D-W matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification). Local launch acceptance and deferred gameplay remain open. |
 | 02 | Performance and existing feature quality | Pending — G2-007, 008, 034 and measured refinements |
 | 03 | Native OpenAI integration | Pending — G2-009, then 010 |
 | 04+ | Advanced gameplay intelligence and specialist integrations | Pending — G2-011–015 |

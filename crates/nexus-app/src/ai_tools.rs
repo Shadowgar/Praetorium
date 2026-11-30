@@ -2912,6 +2912,48 @@ mod tests {
         assert_eq!(routes["routes"][0]["tonnes"], 1);
     }
 
+    #[test]
+    fn ask_and_mcp_use_the_same_market_freshness_and_carrier_access() {
+        use nexus_galaxy::{Ingest, MarketItem, MarketSnapshot, Source};
+
+        let fixture = TempDb::new("shared-market-freshness");
+        let db = fixture.db();
+        station(db, ("Alpha", 1001, 0.0), "Alpha Port", 5001, json!([]));
+        let now = nexus_journal::Timestamp::now().0;
+        for (id, access, timestamp) in [
+            (5011, Some("All"), now - 60),
+            (5012, Some("Squadron"), now - 60),
+            (5013, None, now - 60),
+            (5014, Some("New Rule"), now - 60),
+            (5015, Some("All"), 0),
+            (5016, Some("All"), now - 96 * 3600),
+        ] {
+            db.ingest(Ingest::Market(MarketSnapshot {
+                market_id: id, system_name: "Alpha".into(), station_name: format!("TST-{}", id - 5000),
+                station_type: Some("FleetCarrier".into()), carrier_docking_access: access.map(str::to_owned),
+                timestamp, source: Source::Journal,
+                items: vec![MarketItem { symbol: "gold".into(), buy: 100, stock: 20, ..Default::default() }],
+                ..Default::default()
+            }));
+        }
+        db.flush().unwrap();
+        let rt = runtime();
+        let ask = NexusTools { db: Some(db.clone()), ..model_tools(commander(), &rt) };
+        let mcp = NexusTools { db: Some(db.clone()), ..agent_tools(commander(), &rt) };
+        let query = json!({ "commodity": "gold", "max_age_hours": 1 });
+        let quotes = ask.call("find_commodity", &query).unwrap();
+        assert_eq!(quotes, mcp.call("find_commodity", &query).unwrap());
+        let rows = quotes["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{quotes}");
+        for (station, status) in [("TST-11", "open"), ("TST-12", "restricted"), ("TST-13", "unknown"), ("TST-14", "unknown")] {
+            let quote = rows.iter().find(|quote| quote["station"] == station).unwrap();
+            assert_eq!(quote["docking_access"]["status"], status);
+            assert_eq!(quote["age_hours"], 0.0);
+        }
+        let trip = ask.call("shopping_trip", &json!({ "goods": ["Gold"] })).unwrap();
+        assert_eq!(trip["stops"][0]["station"], "TST-11");
+    }
+
     /// The model writes a good with its tonnes first or last, or with none (any amount).
     #[test]
     fn a_shopping_good_reads_its_tonnes() {
