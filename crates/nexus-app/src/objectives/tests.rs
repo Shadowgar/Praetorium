@@ -341,6 +341,143 @@ fn deterministic_gameplay_uses_owned_evidence_and_ignores_duplicate_progress() {
 }
 
 #[test]
+fn destination_progress_clears_across_sessions_and_restores_with_arrivals() {
+    let fixture = Fixture::new("destination");
+    let owner = scope("F1", "primary");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let mut model = Model::default();
+    let login = r#"{"Commander":"Test","FID":"F1"}"#;
+    let sol = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
+    event(&mut model, 1, "LoadGame", login);
+    event(&mut model, 2, "Location", sol);
+
+    let mut revision = 0;
+    let mut save = |store: &mut Store, model: &Model, at, command: Option<Command>| {
+        let snapshot = store
+            .update(
+                &owner,
+                command.map(|command| (revision, command)),
+                Timestamp(at),
+                |memory| Ok(memory.observe(Timestamp(at), model.active().unwrap())),
+            )
+            .unwrap();
+        revision = snapshot.revision;
+        snapshot
+    };
+    for title in ["Running travel", "Paused travel", "Completed travel"] {
+        save(
+            &mut store,
+            &model,
+            3,
+            Some(Command::Create(draft(
+                title,
+                Criterion::Destination("Sol".into()),
+            ))),
+        );
+    }
+    let frozen = save(
+        &mut store,
+        &model,
+        4,
+        Some(Command::SetStatus(2, Status::Paused)),
+    );
+    assert_eq!(frozen.memory.objective(2).unwrap().status, Status::Paused);
+    let previous = save(
+        &mut store,
+        &model,
+        5,
+        Some(Command::SetStatus(3, Status::Completed)),
+    );
+
+    event(&mut model, 6, "LoadGame", login);
+    assert_eq!(model.verified_fid(), Some("F1"));
+    let lookup = |memory: &Memory, model: &Model, title| {
+        AskMemory::new(memory, model.active())
+            .call(ask::RETRIEVE, &json!({"title": title}))
+            .unwrap()["objective"]
+            .clone()
+    };
+    // Reads must already reflect the live session while the worker snapshot still has old evidence.
+    let unavailable = lookup(&previous.memory, &model, "Running travel");
+    assert_eq!(unavailable["progress"], json!(null));
+    assert_eq!(
+        unavailable["progress_unavailable_reason"],
+        Objective::ARRIVAL_UNAVAILABLE
+    );
+
+    let missing = save(&mut store, &model, 7, None);
+    assert!(missing.revision > previous.revision);
+    let running = missing.memory.objective(1).unwrap();
+    assert!(running.progress.is_none());
+    assert!(matches!(
+        &running.history.last().unwrap().change,
+        HistoryKind::Progress(progress)
+            if progress.confirmed == 1 && progress.observed_at == Some(Timestamp(2))
+    ));
+    assert_eq!(
+        lookup(&missing.memory, &model, "Paused travel")["progress"]["confirmed"],
+        1
+    );
+    assert_eq!(
+        lookup(&missing.memory, &model, "Completed travel")["progress"]["confirmed"],
+        1
+    );
+
+    drop(store);
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let still_missing = save(&mut store, &model, 8, None);
+    assert_eq!(still_missing.revision, missing.revision);
+    assert!(
+        still_missing
+            .memory
+            .objective(1)
+            .unwrap()
+            .progress
+            .is_none()
+    );
+
+    event(
+        &mut model,
+        9,
+        "Location",
+        r#"{"StarSystem":"Achenar","SystemAddress":1}"#,
+    );
+    let elsewhere = save(&mut store, &model, 10, None);
+    assert_eq!(
+        elsewhere
+            .memory
+            .objective(1)
+            .unwrap()
+            .progress
+            .as_ref()
+            .unwrap()
+            .confirmed,
+        0
+    );
+    assert_eq!(
+        lookup(&elsewhere.memory, &model, "Running travel")["progress"]["confirmed"],
+        0
+    );
+    event(&mut model, 11, "Location", sol);
+    let restored = save(&mut store, &model, 12, None);
+    let progress = restored
+        .memory
+        .objective(1)
+        .unwrap()
+        .progress
+        .as_ref()
+        .unwrap();
+    assert_eq!(progress.confirmed, 1);
+    assert_eq!(progress.observed_at, Some(Timestamp(11)));
+    assert_eq!(progress.source, EvidenceKind::JournalArrival);
+    assert_eq!(
+        lookup(&restored.memory, &model, "Running travel")["progress"]["confirmed"],
+        1
+    );
+    assert_eq!(restored.memory.objective(1).unwrap().history.len(), 4);
+}
+
+#[test]
 fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     let mut memory = Memory::default();
     let at = Timestamp(100);
@@ -375,7 +512,7 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
             )
             .unwrap();
     }
-    let ask = AskMemory::new(&memory);
+    let ask = AskMemory::new(&memory, None);
     let result = ask
         .call(
             RETRIEVE,
@@ -430,7 +567,7 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     assert_eq!(memory.objectives.len(), 2);
     assert_eq!(memory.proposals[0].accepted_objective, None);
     assert_eq!(
-        AskMemory::new(&memory)
+        AskMemory::new(&memory, None)
             .call(RETRIEVE, &json!({"proposal_title":"Inspect Sol"}))
             .unwrap()["commander_decision"],
         "rejected"
@@ -447,7 +584,7 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     let id = memory.proposals[1].accepted_objective.unwrap();
     assert_eq!(memory.objective(id).unwrap().author, Author::Model);
     assert_eq!(
-        AskMemory::new(&memory)
+        AskMemory::new(&memory, None)
             .call(RETRIEVE, &json!({"proposal_title":"Inspect Sol"}))
             .unwrap()["commander_decision"],
         "accepted"

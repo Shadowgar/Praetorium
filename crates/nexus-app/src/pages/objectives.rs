@@ -210,6 +210,7 @@ pub fn show(
     memory: Option<&Memory>,
     service: &ObjectiveService,
     bound: bool,
+    game: Option<&nexus_model::GameState>,
 ) -> Option<Action> {
     if !bound {
         ui.label("Objectives require a journal source and a verified commander.");
@@ -237,7 +238,7 @@ pub fn show(
     }
     ui.add_enabled_ui(!service.busy(), |ui| {
         if let Some(memory) = memory {
-            return show_memory(ui, state, memory).map(Action::Write);
+            return show_memory(ui, state, memory, game).map(Action::Write);
         }
         if service.damaged()
             && confirmation(
@@ -254,7 +255,12 @@ pub fn show(
     .inner
 }
 
-fn show_memory(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<Command> {
+fn show_memory(
+    ui: &mut Ui,
+    state: &mut ObjectiveUi,
+    memory: &Memory,
+    game: Option<&nexus_model::GameState>,
+) -> Option<Command> {
     let initial = state.selected.filter(|id| memory.objective(*id).is_some());
     state.selected = initial
         .or(memory.active)
@@ -297,9 +303,13 @@ fn show_memory(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<
             return Some(command);
         }
     } else if let Some(objective) = state.selected.and_then(|id| memory.objective(id)) {
-        if let Some(command) =
-            show_objective(ui, state, objective, Some(objective.id) == memory.active)
-        {
+        if let Some(command) = show_objective(
+            ui,
+            state,
+            objective,
+            Some(objective.id) == memory.active,
+            game,
+        ) {
             return Some(command);
         }
     } else {
@@ -316,6 +326,7 @@ fn show_objective(
     state: &mut ObjectiveUi,
     objective: &Objective,
     active: bool,
+    game: Option<&nexus_model::GameState>,
 ) -> Option<Command> {
     let id = objective.id;
     ui.heading(&objective.draft.title);
@@ -330,7 +341,7 @@ fn show_objective(
     };
     ui.label(format!("{status} · {author}"));
     draft_details(ui, &objective.draft);
-    if let Some(progress) = &objective.progress {
+    if let Some(progress) = objective.current_progress(game) {
         let target = objective.draft.criterion.target();
         let fraction = (progress.confirmed as f32 / target as f32).min(1.0);
         let label = if progress.confirmed >= target {
@@ -350,6 +361,8 @@ fn show_objective(
         if let Some(estimate) = progress.estimate {
             ui.label(format!("Estimated additional payout {estimate} Cr"));
         }
+    } else if objective.tracks_current_arrival() {
+        ui.label(Objective::ARRIVAL_UNAVAILABLE);
     } else {
         ui.label("No recorded progress yet.");
     }

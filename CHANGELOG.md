@@ -4,7 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-- **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. Track credit balance, exploration surveys, exobiology proceeds and travel from verified gameplay evidence. Ask can retrieve a bounded view for one authorized question and propose an objective for local confirmation.
+- **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. Track credit balance, exploration surveys, exobiology proceeds and travel from verified gameplay evidence. Running travel objectives show unavailable progress until a verified arrival in the current session. Ask can retrieve a bounded view for one authorized question and propose an objective for local confirmation.
 
 ## [0.1.0-alpha.4] - 2026-11-30
 

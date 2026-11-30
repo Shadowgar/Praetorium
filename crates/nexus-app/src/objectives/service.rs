@@ -199,7 +199,7 @@ impl ObjectiveService {
             return None;
         }
         let memory = self.memory(model)?;
-        Some(AskMemory::new(memory))
+        Some(AskMemory::new(memory, model.active()))
     }
 
     pub fn scope_epoch(&self) -> u64 {

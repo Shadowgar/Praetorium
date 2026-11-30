@@ -1,7 +1,9 @@
 use super::{
-    Author, Criterion, Draft, MAX_TEXT, Memory, Note, Outcome, Progress, Status, validate_text,
+    Author, Criterion, Draft, MAX_TEXT, Memory, Note, Objective, Outcome, Progress, Status,
+    validate_text,
 };
 use nexus_ai::ToolSpec;
+use nexus_model::GameState;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -46,6 +48,8 @@ struct Summary {
     status: Status,
     criterion: Criterion,
     progress: Option<Progress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress_unavailable_reason: Option<&'static str>,
 }
 
 pub struct AskMemory {
@@ -57,7 +61,7 @@ pub struct AskMemory {
 }
 
 impl AskMemory {
-    pub(super) fn new(memory: &Memory) -> Self {
+    pub(super) fn new(memory: &Memory, game: Option<&GameState>) -> Self {
         Self {
             active: memory
                 .objectives
@@ -66,14 +70,20 @@ impl AskMemory {
             objectives: memory
                 .objectives
                 .iter()
-                .map(|objective| Summary {
-                    title: objective.draft.title.clone(),
-                    description: objective.draft.description.clone(),
-                    constraints: objective.draft.constraints.clone(),
-                    author: objective.author,
-                    status: objective.status,
-                    criterion: objective.draft.criterion.clone(),
-                    progress: objective.progress.clone(),
+                .map(|objective| {
+                    let progress = objective.current_progress(game);
+                    Summary {
+                        title: objective.draft.title.clone(),
+                        description: objective.draft.description.clone(),
+                        constraints: objective.draft.constraints.clone(),
+                        author: objective.author,
+                        status: objective.status,
+                        criterion: objective.draft.criterion.clone(),
+                        progress_unavailable_reason: (progress.is_none()
+                            && objective.tracks_current_arrival())
+                        .then_some(Objective::ARRIVAL_UNAVAILABLE),
+                        progress,
+                    }
                 })
                 .collect(),
             notes: memory
@@ -171,6 +181,9 @@ impl AskMemory {
                 "title":o.title, "author":o.author, "status":o.status, "criterion":o.criterion, "progress":o.progress,
                 "details_omitted":true
             }))});
+            if let Some(reason) = objective.and_then(|o| o.progress_unavailable_reason) {
+                result["objective"]["progress_unavailable_reason"] = json!(reason);
+            }
         }
         if let Some(query) = args.memory_query {
             validate_text(&query, 100, true)?;

@@ -317,6 +317,20 @@ pub struct Objective {
 }
 
 impl Objective {
+    pub fn current_progress(&self, game: Option<&GameState>) -> Option<Progress> {
+        if self.tracks_current_arrival() {
+            return game.and_then(|game| evaluate(&self.draft.criterion, game));
+        }
+        self.progress.clone()
+    }
+
+    pub fn tracks_current_arrival(&self) -> bool {
+        self.status == Status::Running && matches!(self.draft.criterion, Criterion::Destination(_))
+    }
+
+    pub const ARRIVAL_UNAVAILABLE: &str =
+        "Progress unavailable without a verified journal arrival in the current session.";
+
     fn record(&mut self, at: Timestamp, change: HistoryKind) {
         if self.history.len() == MAX_HISTORY {
             self.history.remove(0);
@@ -325,11 +339,11 @@ impl Objective {
     }
 
     fn update(&mut self, at: Timestamp, progress: Progress) -> bool {
-        if self
-            .progress
-            .as_ref()
-            .is_some_and(|old| old.same_values(&progress))
-        {
+        if self.progress.as_ref().is_some_and(|old| {
+            old.same_values(&progress)
+                && (progress.source != EvidenceKind::JournalArrival
+                    || old.observed_at == progress.observed_at)
+        }) {
             return false;
         }
         self.record(at, HistoryKind::Progress(progress.clone()));
@@ -592,6 +606,8 @@ impl Memory {
                 && let Some(progress) = evaluate(&objective.draft.criterion, game)
             {
                 changed |= objective.update(at, progress);
+            } else if objective.tracks_current_arrival() {
+                changed |= objective.progress.take().is_some();
             }
         }
         changed

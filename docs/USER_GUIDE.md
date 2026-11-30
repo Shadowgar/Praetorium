@@ -132,7 +132,7 @@ Open **Cockpit › Objectives** once Praetorium has verified your commander from
 | Credit balance | The latest absolute balance snapshot from the game. A journal change between balance snapshots can appear in other views before this progress updates. |
 | Exploration surveys | The number of distinct systems with a journal event confirming that all bodies were found. |
 | Exobiology earnings | The sum of recorded Vista Genomics sales with reported proceeds. Estimated additional payout for unsold samples is shown separately when available. |
-| Travel destination | Whether the latest verified journal arrival in the current session matches the named system. This criterion can change as you travel. |
+| Travel destination | Whether the latest verified journal arrival in the current session matches the named system. When the session lacks a verified arrival, Objectives and Ask show that progress is unavailable. Earlier evidence stays in objective history. |
 | Manual progress | A value you enter with **Record progress**. |
 
 Under **Contextual memory**, add, edit or delete preference and decision notes. Only notes you mark **Include in opt-in Ask searches** can appear in a note lookup. The page also shows the decisions you made on Ask proposals. Objective history retains the latest 32 changes per objective. Each commander and journal source has space for 24 objectives, 32 notes and the latest 24 proposal decisions. Keep credentials out of these fields.
@@ -144,7 +144,7 @@ In **Ask**, enable **Allow objective and memory lookup for the next question** b
 ### DIFF-02 owner acceptance (5–15 minutes)
 
 1. Launch `& 'C:\PraetoriumBuild\release\Praetorium.exe'` normally. Open **Objectives** after your journals finish loading. Create **DIFF-02 flight practice** with **Manual progress**, a target of **5**, a short description, a constraint and one milestone. Choose **Set active**, enter **2** and select **Record progress**. Expect **2 / 5**, **Commander report** and a new history entry.
-2. Create a second objective with **Travel destination** and the exact system name shown in the game. Leave your first objective active. If this journal session has a recorded arrival, the travel objective should show **1 / 1** with **Journal arrival**. A normal jump to the target provides that evidence if the session lacks it.
+2. Create a second objective with **Travel destination** and the exact system name shown in the game. Leave your first objective active. If this journal session has a recorded arrival, the travel objective should show **1 / 1** with **Journal arrival**. With no verified arrival in a new session, expect **Progress unavailable** and check that the earlier arrival is still in history. Ask for the travel objective by title with one-question permission and expect the same unavailable state. Jumping to the target restores **1 / 1**.
 3. Close Praetorium, launch it with the same command and reopen **Objectives**. Expect both objectives, **DIFF-02 flight practice** still active, and its milestone, constraint, **2 / 5** progress and history still present.
 4. In **Ask**, use your already configured provider with gameplay tools enabled. Check the one-question objective permission and send **Use objective context to tell me my active objective, recorded progress and its source.** Expect **DIFF-02 flight practice**, **2 of 5**, **Commander report**, and **Objective context** among the tools used. The consent checkbox clears. This explicitly sent request may incur the provider's normal charges.
 
