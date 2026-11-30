@@ -819,6 +819,7 @@ impl NexusApp {
                         let tools = crate::ai_tools::NexusTools {
                             model: self.core.model.clone(),
                             commander_scope: None,
+                            ask_work: None,
                             db: self.market.db.clone(),
                             index: self.core.index.clone(),
                             spansh: self.spansh.clone(),
@@ -1155,6 +1156,7 @@ fn agent_tools(core: &Core, db: Option<nexus_galaxy::GalaxyDb>, rt: &tokio::runt
     crate::ai_tools::NexusTools {
         model: core.model.clone(),
         commander_scope: None,
+        ask_work: None,
         db,
         index: core.index.clone(),
         spansh: spansh.clone(),
@@ -1408,6 +1410,7 @@ impl eframe::App for NexusApp {
             if self.assistant.sync_scope(&self.settings.ai, &model) {
                 self.ask_ui.input.clear();
             }
+            self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

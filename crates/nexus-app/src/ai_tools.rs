@@ -36,6 +36,7 @@ mod engineering;
 pub struct NexusTools {
     pub model: Arc<RwLock<Model>>,
     pub commander_scope: Option<CommanderScope>,
+    pub ask_work: Option<AskWork>,
     pub db: Option<GalaxyDb>,
     pub index: Arc<RwLock<JournalIndex>>,
     pub spansh: Spansh,
@@ -44,9 +45,15 @@ pub struct NexusTools {
     pub routes: Arc<Mutex<Option<PlannedRoute>>>,
     /// Who calls: decides which tools are offered.
     pub caller: Caller,
-    /// The longest reply the caller takes, in characters of JSON (usually [`Caller::budget`]): tools that could say
+    /// The longest reply the caller takes, in UTF-8 bytes of JSON (usually [`Caller::budget`]): tools that could say
     /// more give up detail to fit, and say what they left out.
     pub budget: usize,
+}
+
+pub struct AskWork {
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
+    pub deadline: std::time::Instant,
+    pub db_budget: nexus_galaxy::ReadBudget,
 }
 
 /// Identity at the time a caller was authorized to read the active model.
@@ -83,8 +90,8 @@ impl Caller {
         if kind == nexus_ai::ProviderKind::Local { Self::LocalAsk } else { Self::Ask }
     }
 
-    /// The longest reply this caller takes. Ask passes the model the first 12,000 characters of a tool result
-    /// (`nexus_ai::agent::MAX_RESULT_CHARS`) and cuts the rest mid-JSON; an agent takes more (Claude Code warns above
+    /// The longest reply this caller takes. Ask reserves space within the 12,000-byte limit
+    /// (`nexus_ai::agent::MAX_RESULT_CHARS`); an agent takes more (Claude Code warns above
     /// 10,000 tokens of tool output), so it gets more of a long answer while staying under that.
     pub fn budget(self) -> usize {
         match self {
@@ -225,6 +232,71 @@ fn schema(props: Value, required: &[&str]) -> Value {
 const NEAR: &str = "Default: the commander's system.";
 
 impl NexusTools {
+    fn check_work(&self) -> Result<(), String> {
+        if let Some(work) = &self.ask_work {
+            nexus_ai::agent::check_active(&work.stop, work.deadline).map_err(|e| e.to_string())?;
+            if work.db_budget.exhausted() {
+                return Err("The question reached its database work limit.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
+        self.check_work()?;
+        let limit = self.ask_work.as_ref().map_or(limit, |work| {
+            limit.min(work.deadline.saturating_duration_since(std::time::Instant::now()))
+        });
+        self.rt.block_on(async {
+            tokio::select! {
+                biased;
+                () = async {
+                    if let Some(work) = &self.ask_work {
+                        while !work.stop.load(std::sync::atomic::Ordering::Acquire) {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => Err("The tool was stopped.".into()),
+                result = tokio::time::timeout(limit, task) => result.map_err(|_| "The online tool did not answer in time.".into()),
+            }
+        })
+    }
+
+    pub(crate) fn validate_ask_args(&self, name: &str, args: &Value) -> Result<(), String> {
+        let tool = tool(name).filter(|tool| tool.available_to(self.caller)).ok_or("This tool is unavailable.")?;
+        let args = args.as_object().ok_or("Expected a JSON object for tool arguments.")?;
+        let schema = (tool.params)();
+        for field in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !args.contains_key(field) {
+                return Err(format!("Missing required tool argument {field}."));
+            }
+        }
+        for (field, value) in args {
+            let Some(spec) = schema["properties"].get(field) else {
+                return Err("An unrecognized tool argument was provided.".into());
+            };
+            let valid = match spec["type"].as_str() {
+                Some("string") => value.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096),
+                Some("number") => value.as_f64().is_some_and(f64::is_finite),
+                Some("integer") => value.as_i64().is_some(),
+                Some("boolean") => value.is_boolean(),
+                Some("array") if spec["items"]["type"] == "string" => value.as_array().is_some_and(|a| {
+                    !a.is_empty() && a.len() <= 16 && a.iter().all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 512))
+                }),
+                _ => false,
+            };
+            if !valid || spec["enum"].as_array().is_some_and(|values| !values.contains(value))
+                || spec["minimum"].as_f64().is_some_and(|min| value.as_f64().is_none_or(|v| v < min))
+                || spec["maximum"].as_f64().is_some_and(|max| value.as_f64().is_none_or(|v| v > max))
+            {
+                return Err(format!("Invalid value for tool argument {field}."));
+            }
+        }
+        Ok(())
+    }
+
     fn require_route_location(&self) -> Result<(), String> {
         let model = self.model_in_scope()?;
         if model.verified_fid().is_none() || !model.active().is_some_and(|gs| gs.journal_arrival_in_session) {
@@ -295,7 +367,7 @@ impl NexusTools {
             if !spansh {
                 return Err(format!("\"{name}\" isn't in Praetorium's galaxy database, which this tool answers from: give a system near it that has markets, or leave near_system out to search around the commander."));
             }
-            let found = match self.rt.block_on(async { tokio::time::timeout(SPANSH_TIMEOUT, self.spansh.system_by_name(&name)).await }) {
+            let found = match self.run_online(SPANSH_TIMEOUT, self.spansh.system_by_name(&name)) {
                 Ok(r) => r.map_err(|e| format!("Spansh: {e}"))?,
                 Err(_) => return Err("Spansh: no answer in time".into()),
             };
@@ -309,6 +381,8 @@ impl NexusTools {
         let gs: &GameState = model.active().ok_or("No commander loaded yet.")?;
         let loc = &gs.location;
         let ship = gs.fleet.current();
+        let balance = gs.history.credit_samples.last().map(|_| gs.cmdr.credits);
+        let cargo_known = !gs.inventory.cargo.updated.is_zero() || !gs.inventory.cargo.items.is_empty();
         let cargo: Vec<Value> = gs.inventory.cargo.items.iter().map(|c| json!({ "name": c.name, "tonnes": c.count, "stolen": c.stolen, "mission": c.mission_id.is_some() })).collect();
         // Their own carrier and their squadron's, while they still have them.
         let now = nexus_journal::Timestamp::now();
@@ -340,10 +414,13 @@ impl NexusTools {
         let squadron_carrier = carrier_json(&gs.squadron_carrier);
         Ok(json!({
             "commander": gs.cmdr.name,
-            "credits": gs.cmdr.credits,
-            "credits_text": compact_credits(gs.cmdr.credits),
+            "source": "Active commander journal and game observations",
+            "credits": balance,
+            "credits_text": balance.map(compact_credits),
+            "last_recorded_balance_change_at": gs.history.credit_samples.last().map(|(ts, _)| ts.to_iso()),
             "location": {
-                "system": loc.system, "coords": loc.star_pos, "body": loc.body,
+                "system": (!loc.system.is_empty()).then_some(&loc.system), "coords": loc.star_pos, "body": loc.body,
+                "system_observed_at": (!loc.last_arrival.is_zero()).then(|| loc.last_arrival.to_iso()),
                 "station": loc.station.as_ref().filter(|_| loc.docked).map(|s| &s.name),
                 "situation": loc.situation(),
                 "population": loc.info.population, "economy": loc.info.economy, "security": loc.info.security,
@@ -351,11 +428,12 @@ impl NexusTools {
             },
             "ship": ship.map(|s| json!({
                 "type": s.type_name, "name": s.name, "landing_pad": finder::ship_pad(gs).map(String::from),
-                "cargo_capacity_t": s.cargo_capacity, "cargo_used_t": gs.inventory.cargo.total(),
+                "cargo_capacity_t": s.cargo_capacity, "cargo_used_t": cargo_known.then(|| gs.inventory.cargo.total()),
                 "max_jump_range_ly": r1(s.max_jump_range), "fuel_t": r1(gs.fleet.fuel_main), "fuel_capacity_t": s.fuel_main_capacity,
                 "rebuy": s.rebuy,
             })),
-            "cargo": cargo,
+            "cargo": cargo_known.then_some(cargo),
+            "cargo_snapshot_at": (!gs.inventory.cargo.updated.is_zero()).then(|| gs.inventory.cargo.updated.to_iso()),
             "fleet_carrier": carrier,
             "squadron_carrier": squadron_carrier,
             "ranks": nexus_data::ranks::RankKind::ALL.iter().map(|k| json!({ "rank": format!("{k:?}"), "name": gs.cmdr.rank_name(*k) })).collect::<Vec<_>>(),
@@ -714,7 +792,7 @@ impl NexusTools {
             let range = me.jump_range.clamp(*crate::tours::limits::RANGE_LY.start(), *crate::tours::limits::RANGE_LY.end());
             let boost = neutron_boost(me.overcharge);
             let req = NeutronRouteRequest::new(from.clone(), to.clone(), range).efficiency(60).supercharge_multiplier(boost);
-            let p = self.rt.block_on(self.spansh.neutron_route(&req)).map_err(|e| format!("Spansh: {e}"))?;
+            let p = self.run_online(SPANSH_TIMEOUT, self.spansh.neutron_route(&req))?.map_err(|e| format!("Spansh: {e}"))?;
             let w: Vec<_> = p.route.waypoints().iter().map(from_spansh).collect();
             let summary = neutron_summary(w.len(), p.route.total_jumps(), p.route.neutron_count(), boost);
             PlannedRoute::new("Neutron", summary, p.web_url, w)
@@ -725,7 +803,7 @@ impl NexusTools {
                 model.active().map(|g| g.inventory.cargo.total().max(0) as u32).unwrap_or(0)
             };
             let req = GalaxyRouteRequest::new(from.as_str(), to.as_str(), &profile).cargo(cargo);
-            let p = self.rt.block_on(self.spansh.galaxy_route(&req)).map_err(|e| format!("Spansh: {e}"))?;
+            let p = self.run_online(SPANSH_TIMEOUT, self.spansh.galaxy_route(&req))?.map_err(|e| format!("Spansh: {e}"))?;
             let w: Vec<_> = p.route.waypoints().iter().map(from_spansh).collect();
             let summary = format!("{} jumps · {:.0} ly · {} refuels · {} neutron boosts", p.route.jump_count(), p.route.distance(), p.route.refuel_stops(), p.route.neutron_boosts());
             PlannedRoute::new("Exact", summary, p.web_url, w)
@@ -750,14 +828,14 @@ impl NexusTools {
         let exo = kind.contains("exo") || kind.contains("bio");
         let (label, tour) = if exo {
             let req = ExobiologyRouteRequest::new(from.clone(), range).radius(radius).max_results(count).min_value(1_000_000);
-            ("Exobiology", self.rt.block_on(crate::tours::known_species(&self.spansh, req)))
+            ("Exobiology", self.run_online(SPANSH_TIMEOUT, crate::tours::known_species(&self.spansh, req))?)
         } else {
             let base = match kind.as_str() {
                 "earth_likes" | "earth-likes" | "elw" => RichesRouteRequest::earth_likes(from.clone(), range),
                 "ammonia_worlds" | "ammonia" => RichesRouteRequest::ammonia_worlds(from.clone(), range),
                 _ => RichesRouteRequest::road_to_riches(from.clone(), range),
             };
-            ("Road to riches", self.rt.block_on(crate::tours::riches(&self.spansh, base.radius(radius).max_results(count).min_value(300_000).use_mapping_value(true))))
+            ("Road to riches", self.run_online(SPANSH_TIMEOUT, crate::tours::riches(&self.spansh, base.radius(radius).max_results(count).min_value(300_000).use_mapping_value(true)))?)
         };
         let tour = tour.map_err(|e| format!("Spansh: {e}"))?;
         if tour.is_empty() {
@@ -898,15 +976,24 @@ impl NexusTools {
             let mut matches = 0;
             let budget = self.budget.saturating_sub(1_000);
             let mut more = false;
+            const MAX_INDEX_ROWS: usize = 50_000;
+            const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
+            let mut reader = idx.line_reader();
             let mut searched = 0;
-            for entry in idx.entries.iter().rev().filter(|e| {
-                idx.belongs_to(e, &fid) && from.is_none_or(|f| e.ts >= f) && to.is_none_or(|t| e.ts < t)
-            }) {
+            let mut read_bytes = 0;
+            let mut scan_limited = false;
+            for entry in idx.entries.iter().rev().take(MAX_INDEX_ROWS) {
+                self.check_work()?;
+                if !idx.belongs_to(entry, &fid) || from.is_some_and(|f| entry.ts < f) || to.is_some_and(|t| entry.ts >= t) {
+                    continue;
+                }
                 searched += 1;
-                if searched > 10_000 {
+                read_bytes += entry.len as usize;
+                if searched > 10_000 || read_bytes > MAX_READ_BYTES {
+                    scan_limited = true;
                     break;
                 }
-                let Some(line) = idx.read_line(entry) else { continue };
+                let Some(line) = reader.read_line(entry) else { continue };
                 if !line.to_lowercase().contains(&needle) {
                     continue;
                 }
@@ -924,10 +1011,10 @@ impl NexusTools {
                 }
                 hits.push(hit);
             }
-            let next = skip + hits.len();
+            let next = skip.saturating_add(hits.len());
             let mut out = json!({ "query": needle, "matches_newest_first": hits });
             if more { out["more_matches"] = json!(format!("Use skip {next} for the next matching rows.")); }
-            if searched > 10_000 { out["scan_limit_reached"] = json!("Narrow the date range to search older rows."); }
+            if scan_limited || (!more && idx.entries.len() > MAX_INDEX_ROWS) { out["scan_limit_reached"] = json!("The search reached its recent journal window or read budget. Older records may be omitted."); }
             return Ok(out);
         }
         #[cfg(not(test))]
@@ -1131,7 +1218,7 @@ impl NexusTools {
         if let Some((id64, name, pos)) = own.iter().find(|(_, n, _)| n.eq_ignore_ascii_case(query)) {
             return Ok(Place { id64: *id64, name: name.clone(), pos: *pos, population: None, region: None });
         }
-        let found = self.rt.block_on(async { tokio::time::timeout(SPANSH_TIMEOUT, self.spansh.system_by_name(query)).await });
+        let found = self.run_online(SPANSH_TIMEOUT, self.spansh.system_by_name(query));
         let unknown = matches!(found, Ok(Ok(None)));
         if let Ok(Ok(Some(r))) = found
             && r.id64 > 0
@@ -1169,8 +1256,7 @@ impl NexusTools {
             }
         }
         let dumped = self
-            .rt
-            .block_on(async { tokio::time::timeout(SPANSH_TIMEOUT, self.spansh.dump(id64)).await })
+            .run_online(SPANSH_TIMEOUT, self.spansh.dump(id64))
             .map_err(|_| "no answer in time".to_string())?
             .map_err(|e| e.to_string())?;
         let sys = Arc::new(SpanshSystem::from_dump(&dumped));
@@ -1227,7 +1313,7 @@ impl NexusTools {
             attempted[i] = true;
             // One request at a time across Ask and AI agents too.
             let one = EDGD_ONE_AT_A_TIME.lock();
-            let asked = self.rt.block_on(archive_footfall(http, system_id64, p.id));
+            let Ok(asked) = self.run_online(SPANSH_TIMEOUT, archive_footfall(http, system_id64, p.id)) else { break };
             drop(one);
             let found = match asked {
                 Ok(found) => found,
@@ -2016,8 +2102,15 @@ impl ToolHost for NexusTools {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        self.check_work()?;
         match tool(name) {
-            Some(t) if t.available_to(self.caller) => (t.run)(self, args).map(|v| within(v, self.budget)),
+            Some(t) if t.available_to(self.caller) => {
+                let run = || (t.run)(self, args).map(|v| within(v, self.budget));
+                match &self.ask_work {
+                    Some(work) => work.db_budget.run(run),
+                    None => run(),
+                }
+            }
             _ => Err(format!("Unknown tool \"{name}\".")),
         }
     }
@@ -2779,6 +2872,7 @@ mod tests {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(commander())),
             commander_scope: None,
+            ask_work: None,
             db: Some(db.clone()),
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: Spansh::new(),
@@ -2830,7 +2924,7 @@ mod tests {
             reply("Sell your 100 t of gold at **Beta Hub** for 5.5M Cr.", vec![]),
         ]));
         let mut conv = Vec::new();
-        let ans = nexus_ai::ask(&script, nexus_ai::SYSTEM_PROMPT, &tools, &mut conv, "Where should I sell my cargo?".into(), &AtomicBool::new(false), |_| {}).unwrap();
+        let ans = nexus_ai::ask(&script, nexus_ai::SYSTEM_PROMPT, &tools, &mut conv, "Where should I sell my cargo?".into(), &AtomicBool::new(false), std::time::Instant::now() + Duration::from_secs(5), |_| {}).unwrap();
         assert!(ans.text.contains("Beta Hub"));
         assert_eq!(ans.tools_used, vec!["sell_my_cargo"]);
     }
@@ -3009,6 +3103,7 @@ mod tests {
         let mut tools = NexusTools {
             model: Arc::new(RwLock::new(Model::default())),
             commander_scope: None,
+            ask_work: None,
             db: None,
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: Spansh::builder().base_url("http://127.0.0.1:9").connect_timeout(Duration::from_millis(200)).build().unwrap(),
@@ -3122,6 +3217,7 @@ mod tests {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(Model::default())),
             commander_scope: None,
+            ask_work: None,
             db: None,
             index: Arc::new(RwLock::new(index)),
             spansh: Spansh::new(),
@@ -3171,6 +3267,7 @@ mod tests {
         NexusTools {
             model: Arc::new(RwLock::new(m)),
             commander_scope: None,
+            ask_work: None,
             db: None,
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: Spansh::new(),
@@ -4348,6 +4445,7 @@ mod tests {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(m)),
             commander_scope: None,
+            ask_work: None,
             db: None,
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: Spansh::new(),
@@ -4444,6 +4542,7 @@ mod tests {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(commander())),
             commander_scope: None,
+            ask_work: None,
             db: Some(db.clone()),
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: offline,
@@ -4723,6 +4822,20 @@ mod tests {
         assert!(first["station"].is_string() && first["cost_cr"].as_u64().unwrap() > 0, "{v}");
         assert_eq!(v["landing_pad"], "large", "the Anaconda being flown needs a large pad");
     }
+    #[test]
+    fn ask_validates_arguments_and_never_offers_route_confirmation() {
+        let rt = runtime();
+        let tools = model_tools(commander(), &rt);
+        assert!(tools.validate_ask_args("commander", &json!({})).is_ok());
+        assert!(tools.validate_ask_args("commander", &json!({"unexpected":true})).is_err());
+        assert!(tools.validate_ask_args("accept_route", &json!({})).is_err());
+        assert!(tools.validate_ask_args("journal_search", &json!({"query":[] })).is_err());
+        assert!(tools.validate_ask_args("journal_search", &json!({})).is_err());
+        assert!(tools.validate_ask_args("journal_search", &json!({"query":"Docked","limit":2})).is_ok());
+        let local = NexusTools { caller: Caller::LocalAsk, ..tools };
+        assert!(local.validate_ask_args("plan_route", &json!({"to":"Sol"})).is_err());
+    }
+
 }
 
 #[cfg(test)]
@@ -4753,6 +4866,7 @@ mod real_data {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(model)),
             commander_scope: None,
+            ask_work: None,
             db: Some(t.db().clone()),
             index: Arc::new(RwLock::new(index)),
             spansh: Spansh::new(),
@@ -4823,6 +4937,7 @@ mod real_data {
         let tools = NexusTools {
             model: Arc::new(RwLock::new(model)),
             commander_scope: None,
+            ask_work: None,
             db: Some(db.clone()),
             index: Arc::new(RwLock::new(JournalIndex::default())),
             spansh: Spansh::new(),
@@ -4859,4 +4974,5 @@ mod real_data {
             db.flush().unwrap(); // lookups are cached through the writer
         }
     }
+
 }

@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- **G2-009:** Bound Ask context, output, tool rounds, request time, retries and host work. Stop retires pending results, and a failed question preserves completed conversation history. Ask displays provider-reported token usage when available.
+- **G2-010:** Add an opt-in OpenAI Responses provider with a dedicated credential, explicit model selection, local conversation state and gameplay function calling. Custom continues to use Chat Completions.
+
 - **G2-007:** Avoid cloning visited-system names and building the full selection list on every Galaxy map frame. Drawing keeps the same travelled systems and only the nearest travel dot needs a selection record.
 - **G2-008:** Open Settings and Accounts & sync while journals are loading or when no commander is loaded. Navigation shows confirmed scoopable and non-scoopable stops, unknown classifications and incomplete distance and fuel evidence.
 - **G2-034:** Select displaced Galaxy map pins at their drawn positions, use three-axis distances when coordinates are complete and add keyboard panning, named controls and focus indicators.

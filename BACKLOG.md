@@ -113,8 +113,8 @@ See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--conso
 
 ## 03 — Native OpenAI integration (AI-01)
 
-- [ ] **G2-009 — AI resource and tool boundaries.** Bound context, tokens, retries, time and host work; support cancellation, validate arguments and preserve scoped provenance.
-- [ ] **G2-010 — First-class OpenAI provider.** Add optional native text/Responses integration with explicit opt-in, model selection, protected credentials, typed tool rounds and scoped history. Preserve existing Local, Custom, Gemini and Claude functionality. Paid live requests require separate approval.
+- [ ] **G2-009 — AI resource and tool boundaries.** Phase 03 implements shared context, output, time, retry and host-work limits, cancellation, argument validation and scoped result retirement. Owner gameplay acceptance is pending.
+- [ ] **G2-010 — First-class OpenAI provider.** Phase 03 implements opt-in native Responses text and functions, a user-selected model and destination-bound credentials. Owner-authorized live acceptance is pending. Keep DIFF-01 open.
 
 ## 04+ — Advanced gameplay intelligence and specialist integrations
 

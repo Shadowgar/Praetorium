@@ -326,20 +326,20 @@ fn shape_route(from: &str, to: &str, q: &Query, found: &Found, stops: &[RouteSto
 impl NexusTools {
     /// One Spansh call, under the usual timeout.
     fn spansh_call<T>(&self, call: impl Future<Output = nexus_spansh::Result<T>>) -> Result<T, String> {
-        match self.rt.block_on(async { tokio::time::timeout(SPANSH_TIMEOUT, call).await }) {
+        match self.run_online(SPANSH_TIMEOUT, call) {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(format!("Spansh: {e}")),
-            Err(_) => Err("Spansh: no answer in time".to_string()),
+            Err(e) => Err(e),
         }
     }
 
     /// A search of several Spansh calls, under `limit` for all of them.
     pub(super) fn spansh_search<T>(&self, limit: Duration, call: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-        match self.rt.block_on(async { tokio::time::timeout(limit, call).await }) {
+        match self.run_online(limit, call) {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) if e.starts_with("Spansh") => Err(e),
             Ok(Err(e)) => Err(format!("Spansh: {e}")),
-            Err(_) => Err(format!("Spansh: no answer within {} s", limit.as_secs())),
+            Err(e) => Err(e),
         }
     }
 

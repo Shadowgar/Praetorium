@@ -1,16 +1,34 @@
 //! The question → tools → answer loop.
 
 use crate::chat::{Reply, ToolSpec, Turn, Usage};
-use crate::provider::{AiError, ProviderConfig, ProviderHttp, ProviderKind};
-use crate::{anthropic, openai};
+use crate::provider::{AiError, ProviderConfig, ProviderHttp, ProviderKind, RequestBudget};
+use crate::{anthropic, openai, responses};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tokio::runtime::Handle;
 
-/// Model rounds per question (each round may call several tools).
-pub const MAX_ROUNDS: usize = 8;
-/// Tool results are cut to this many characters before they go to the model.
-pub const MAX_RESULT_CHARS: usize = 12_000;
+/// Per-question limits, shared across providers.
+pub const MAX_ROUNDS: usize = 5;
+pub const MAX_TOOL_CALLS: usize = 8;
+pub const MAX_OUTPUT_TOKENS: u32 = 2048;
+pub const MAX_QUESTION_BYTES: usize = 4096;
+pub const MAX_RESULT_CHARS: usize = 12_000; // UTF-8 bytes, including the truncation note.
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
+const MAX_ARGUMENT_BYTES: usize = 4096;
+const MAX_CONTEXT_BYTES: usize = 80 * 1024;
+const MAX_HISTORY_BYTES: usize = 32 * 1024;
+const MAX_HISTORY_QUESTIONS: usize = 6;
+
+pub fn check_active(stop: &AtomicBool, deadline: Instant) -> Result<(), AiError> {
+    if stop.load(Ordering::Acquire) {
+        Err(AiError::Stopped)
+    } else if Instant::now() >= deadline {
+        Err(AiError::Deadline)
+    } else {
+        Ok(())
+    }
+}
 
 /// Something that answers a conversation (a model service, or a script in tests).
 pub trait Backend {
@@ -31,11 +49,13 @@ pub struct Remote<'a> {
     pub model: String,
     /// Setting it drops the request in flight (pass the flag given to [`ask`]).
     pub stop: Option<&'a AtomicBool>,
+    pub budget: &'a RequestBudget,
 }
 
 impl Backend for Remote<'_> {
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
         match self.cfg.kind {
+            ProviderKind::OpenAi => responses::complete(self, system, tools, turns),
             ProviderKind::Claude => anthropic::complete(self, system, tools, turns),
             _ => openai::complete(self, system, tools, turns),
         }
@@ -47,6 +67,7 @@ impl Backend for Remote<'_> {
 pub enum Step {
     Thinking,
     Tool(String),
+    Usage(Usage),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,80 +76,133 @@ pub struct Answer {
     /// Tools used, in order, without repeats.
     pub tools_used: Vec<String>,
     pub usage: Usage,
+    pub truncated: bool,
 }
 
-/// Answers `question` in the context of `conv`, calling tools as the model requests. On error the
-/// question is removed again, so the conversation stays valid for the next one. Setting `stop` ends it
-/// before the next model request or tool call with [`AiError::Stopped`], the question removed as well.
-pub fn ask(backend: &dyn Backend, system: &str, host: &dyn ToolHost, conv: &mut Vec<Turn>, question: String, stop: &AtomicBool, mut step: impl FnMut(Step)) -> Result<Answer, AiError> {
+/// Stage a question privately, committing only when its final answer succeeds.
+pub fn ask(
+    backend: &dyn Backend, system: &str, host: &dyn ToolHost, conv: &mut Vec<Turn>,
+    question: String, stop: &AtomicBool, deadline: Instant, mut step: impl FnMut(Step),
+) -> Result<Answer, AiError> {
+    check_active(stop, deadline)?;
+    if question.len() > MAX_QUESTION_BYTES {
+        return Err(AiError::Limit("question size"));
+    }
     let tools = host.tools();
-    let start = conv.len();
-    conv.push(Turn::User(question));
+    let mut draft = conv.clone();
+    trim_history(&mut draft, MAX_HISTORY_QUESTIONS - 1);
+    let mut start = draft.len();
+    draft.push(Turn::User(question));
     let mut usage = Usage::default();
-    let mut used: Vec<String> = Vec::new();
-    for _ in 0..MAX_ROUNDS {
-        if stop.load(Ordering::Relaxed) {
-            conv.truncate(start);
-            return Err(AiError::Stopped);
+    let mut used = Vec::new();
+    let mut attempted = Vec::<(String, Value)>::new();
+    let mut total_calls = 0;
+    let fixed_size = system.len() + tools.iter().map(|tool| {
+        tool.name.len() + tool.description.len() + tool.parameters.to_string().len()
+    }).sum::<usize>();
+    for round in 0..MAX_ROUNDS {
+        check_active(stop, deadline)?;
+        while fixed_size.saturating_add(context_bytes(&draft)) > MAX_CONTEXT_BYTES {
+            if start == 0 {
+                return Err(AiError::Limit("conversation context"));
+            }
+            start -= drop_oldest(&mut draft);
         }
         step(Step::Thinking);
-        let reply = match backend.complete(system, &tools, conv) {
-            Ok(r) => r,
-            Err(e) => {
-                conv.truncate(start);
-                return Err(e);
-            }
-        };
-        usage += reply.usage;
+        let reply = backend.complete(system, &tools, &draft)?;
+        check_active(stop, deadline)?;
+        if round == 0 { usage = reply.usage } else { usage += reply.usage }
+        step(Step::Usage(usage));
+        if tools.is_empty() && !reply.calls.is_empty() {
+            return Err(AiError::Parse("the model requested a tool when none were available".into()));
+        }
+        total_calls += reply.calls.len();
+        if total_calls > MAX_TOOL_CALLS {
+            return Err(AiError::Limit("tool calls"));
+        }
+        if reply.text.len() > MAX_ANSWER_BYTES {
+            return Err(AiError::Limit("answer size"));
+        }
+        if reply.truncated && !reply.calls.is_empty() {
+            return Err(AiError::Incomplete);
+        }
         let calls = reply.calls.clone();
-        conv.push(Turn::Assistant { text: reply.text.clone(), calls: calls.clone(), raw: reply.raw });
+        draft.push(Turn::Assistant { text: reply.text.clone(), calls: calls.clone(), raw: reply.raw });
         if calls.is_empty() {
             let mut text = reply.text.trim().to_string();
             if text.is_empty() {
-                text = "I don't have an answer for that.".into();
+                return Err(AiError::Parse("no answer text".into()));
             }
             if reply.truncated {
                 text.push_str("\n\n(The answer was cut short.)");
             }
-            return Ok(Answer { text, tools_used: used, usage });
+            while !draft.is_empty() && context_bytes(&draft) > MAX_HISTORY_BYTES {
+                drop_oldest(&mut draft);
+            }
+            *conv = draft;
+            return Ok(Answer { text, tools_used: used, usage, truncated: reply.truncated });
+        }
+        if round + 1 == MAX_ROUNDS {
+            return Err(AiError::Limit("tool rounds"));
+        }
+        for (i, call) in calls.iter().enumerate() {
+            if call.id.len() > 256 || call.id.is_empty() || calls[..i].iter().any(|prior| prior.id == call.id) {
+                return Err(AiError::Parse("invalid or duplicate tool call ID".into()));
+            }
         }
         for c in calls {
-            if stop.load(Ordering::Relaxed) {
-                conv.truncate(start);
-                return Err(AiError::Stopped);
-            }
-            step(Step::Tool(c.name.clone()));
-            if !used.contains(&c.name) {
-                used.push(c.name.clone());
-            }
-            let (content, is_error) = match host.call(&c.name, &c.args) {
-                Ok(v) => (clip(&v.to_string()), false),
-                Err(e) => (e, true),
+            check_active(stop, deadline)?;
+            let permitted = tools.iter().any(|tool| tool.name == c.name);
+            let result = if !permitted {
+                Err("This tool is unavailable.".into())
+            } else if !c.args.is_object() || c.args.to_string().len() > MAX_ARGUMENT_BYTES {
+                Err("Tool arguments must be a small JSON object.".into())
+            } else if attempted.iter().any(|(name, args)| *name == c.name && *args == c.args) {
+                Err("An identical tool call already ran for this question. Use its previous result.".into())
+            } else {
+                attempted.push((c.name.clone(), c.args.clone()));
+                step(Step::Tool(c.name.clone()));
+                if !used.contains(&c.name) {
+                    used.push(c.name.clone());
+                }
+                host.call(&c.name, &c.args).map(|value| value.to_string())
             };
-            conv.push(Turn::ToolResult { call_id: c.id, name: c.name, content, is_error });
+            check_active(stop, deadline)?;
+            let (content, is_error) = match result {
+                Ok(value) if value.len() <= MAX_RESULT_CHARS => (value, false),
+                Ok(_) => ("Tool result exceeded the response size limit. Narrow the query.".into(), true),
+                Err(error) if error.len() <= MAX_RESULT_CHARS => (error, true),
+                Err(_) => ("Tool error exceeded the response size limit.".into(), true),
+            };
+            draft.push(Turn::ToolResult { call_id: c.id, name: c.name, content, is_error });
         }
     }
-    conv.truncate(start);
-    Ok(Answer { text: "That needed too many steps. Try asking something more specific.".into(), tools_used: used, usage })
+    Err(AiError::Limit("tool rounds"))
 }
 
-fn clip(s: &str) -> String {
-    if s.len() <= MAX_RESULT_CHARS {
-        return s.to_string();
-    }
-    let mut end = MAX_RESULT_CHARS;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… (truncated)", &s[..end])
+fn context_bytes(turns: &[Turn]) -> usize {
+    turns.iter().map(|turn| match turn {
+        Turn::User(text) => text.len(),
+        Turn::Assistant { text, calls, raw } => text.len() + raw.to_string().len()
+            + calls.iter().map(|call| call.id.len() + call.name.len() + call.args.to_string().len()).sum::<usize>(),
+        Turn::ToolResult { call_id, name, content, .. } => call_id.len() + name.len() + content.len(),
+    }).sum()
 }
 
-/// Keeps only the last `questions` questions (with their answers and tool calls).
+fn drop_oldest(conv: &mut Vec<Turn>) -> usize {
+    let end = conv.iter().enumerate().skip(1)
+        .find_map(|(i, t)| matches!(t, Turn::User(_)).then_some(i)).unwrap_or(conv.len());
+    conv.drain(..end);
+    end
+}
+
+/// Keep whole exchanges so tool outputs are never separated from their calls.
 pub fn trim_history(conv: &mut Vec<Turn>, questions: usize) {
-    let users: Vec<usize> = conv.iter().enumerate().filter(|(_, t)| matches!(t, Turn::User(_))).map(|(i, _)| i).collect();
-    if users.len() > questions {
-        let cut = users[users.len() - questions];
-        conv.drain(..cut);
+    let cut = conv.iter().enumerate().rev().filter(|(_, t)| matches!(t, Turn::User(_)))
+        .nth(questions).map(|(i, _)| i);
+    if let Some(cut) = cut {
+        let next = conv.iter().enumerate().skip(cut + 1).find_map(|(i, t)| matches!(t, Turn::User(_)).then_some(i)).unwrap_or(conv.len());
+        conv.drain(..next);
     }
 }
 
@@ -138,6 +212,10 @@ mod tests {
     use crate::chat::ToolCall;
     use serde_json::json;
     use std::cell::RefCell;
+
+    fn deadline() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(5)
+    }
 
     /// Replies from a script, recording what it was sent.
     struct Script {
@@ -153,7 +231,7 @@ mod tests {
     }
 
     fn reply(text: &str, calls: Vec<ToolCall>) -> Result<Reply, AiError> {
-        Ok(Reply { text: text.into(), calls, raw: json!({ "role": "assistant" }), usage: Usage { input_tokens: 100, output_tokens: 10, cached_tokens: 0 }, truncated: false })
+        Ok(Reply { text: text.into(), calls, raw: json!({ "role": "assistant" }), usage: Usage { input_tokens: Some(100), output_tokens: Some(10), cached_tokens: Some(0) }, truncated: false })
     }
 
     struct Host;
@@ -180,24 +258,24 @@ mod tests {
         };
         let mut conv = Vec::new();
         let mut steps = Vec::new();
-        let a = ask(&script, "sys", &Host, &mut conv, "Where am I?".into(), &AtomicBool::new(false), |s| steps.push(s)).unwrap();
+        let a = ask(&script, "sys", &Host, &mut conv, "Where am I?".into(), &AtomicBool::new(false), deadline(), |s| steps.push(s)).unwrap();
         assert_eq!(a.text, "You are in Sol.");
-        assert_eq!(a.tools_used, vec!["commander", "nope"]);
-        assert_eq!(a.usage.input_tokens, 200);
+        assert_eq!(a.tools_used, vec!["commander"]);
+        assert_eq!(a.usage.input_tokens, Some(200));
         assert_eq!(*script.seen.borrow(), vec![1, 4], "second request carries the call and both results");
         match &conv[2] {
             Turn::ToolResult { content, is_error, .. } => assert!(content.contains("Sol") && !is_error),
             t => panic!("{t:?}"),
         }
         assert!(matches!(&conv[3], Turn::ToolResult { is_error: true, .. }), "unknown tool reported as an error, not a crash");
-        assert_eq!(steps, vec![Step::Thinking, Step::Tool("commander".into()), Step::Tool("nope".into()), Step::Thinking]);
+        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking, Step::Tool("commander".into()), Step::Thinking]);
     }
 
     #[test]
     fn errors_roll_back_and_history_trims() {
         let script = Script { replies: RefCell::new(vec![Err(AiError::Http("offline".into()))]), seen: RefCell::new(vec![]) };
         let mut conv = vec![Turn::User("old".into())];
-        assert!(ask(&script, "s", &Host, &mut conv, "new".into(), &AtomicBool::new(false), |_| {}).is_err());
+        assert!(ask(&script, "s", &Host, &mut conv, "new".into(), &AtomicBool::new(false), deadline(), |_| {}).is_err());
         assert_eq!(conv.len(), 1, "failed question removed");
 
         let mut conv = vec![
@@ -209,7 +287,6 @@ mod tests {
         ];
         trim_history(&mut conv, 2);
         assert!(matches!(&conv[0], Turn::User(q) if q == "q2"));
-        assert!(clip(&"é".repeat(MAX_RESULT_CHARS)).chars().count() < MAX_RESULT_CHARS);
     }
 
     #[test]
@@ -230,9 +307,70 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut conv = vec![Turn::User("old".into())];
         let mut steps = Vec::new();
-        assert_eq!(ask(&script, "s", &Stopper(&stop), &mut conv, "new".into(), &stop, |s| steps.push(s)), Err(AiError::Stopped));
+        assert_eq!(ask(&script, "s", &Stopper(&stop), &mut conv, "new".into(), &stop, deadline(), |s| steps.push(s)), Err(AiError::Stopped));
         assert_eq!(conv.len(), 1, "the stopped question is removed");
         assert_eq!(*script.seen.borrow(), vec![2], "no model request after the stop");
-        assert_eq!(steps, vec![Step::Thinking, Step::Tool("commander".into())], "the second tool never ran");
+        assert_eq!(steps.into_iter().filter(|step| !matches!(step, Step::Usage(_))).collect::<Vec<_>>(), vec![Step::Thinking, Step::Tool("commander".into())], "the second tool never ran");
+    }
+
+    #[test]
+    fn oversized_input_and_expired_questions_never_reach_the_model() {
+        let script = Script { replies: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+        let mut history = vec![Turn::User("previous".into())];
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            ask(&script, "s", &Host, &mut history, "x".repeat(MAX_QUESTION_BYTES + 1), &stop, deadline(), |_| {}),
+            Err(AiError::Limit("question size")),
+        );
+        assert_eq!(
+            ask(&script, "s", &Host, &mut history, "valid".into(), &stop, Instant::now(), |_| {}),
+            Err(AiError::Deadline),
+        );
+        assert_eq!(history.len(), 1);
+        assert!(script.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn rejects_large_batches_and_retires_old_context_by_whole_exchange() {
+        let oversized_batch = (0..=MAX_TOOL_CALLS).map(|i| ToolCall {
+            id: i.to_string(), name: "commander".into(), args: json!({}),
+        }).collect();
+        let script = Script {
+            replies: RefCell::new(vec![reply("", oversized_batch), reply("valid", vec![])]),
+            seen: RefCell::new(vec![]),
+        };
+        let mut history = vec![Turn::User("x".repeat(MAX_CONTEXT_BYTES)), Turn::Assistant {
+            text: "old".into(), calls: vec![], raw: json!({}),
+        }];
+        let stop = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        assert_eq!(
+            ask(&script, "s", &Host, &mut history, "new".into(), &stop, deadline(), |s| steps.push(s)),
+            Err(AiError::Limit("tool calls")),
+        );
+        assert!(!steps.iter().any(|s| matches!(s, Step::Tool(_))));
+        assert_eq!(history.len(), 2, "failure keeps the completed conversation");
+        ask(&script, "s", &Host, &mut history, "new".into(), &stop, deadline(), |_| {}).unwrap();
+        assert!(matches!(&history[0], Turn::User(q) if q == "new"));
+        assert_eq!(*script.seen.borrow(), [1, 1]);
+    }
+
+    #[test]
+    fn repeated_tools_and_malformed_args_do_not_run_and_rounds_end() {
+        let make = |id: usize, args| ToolCall { id: id.to_string(), name: "commander".into(), args };
+        let replies = (0..MAX_ROUNDS).map(|i| {
+            let args = if i == 1 { json!([]) } else { json!({"detail":true}) };
+            reply("", vec![make(i, args)])
+        }).collect();
+        let script = Script { replies: RefCell::new(replies), seen: RefCell::new(vec![]) };
+        let mut history = vec![];
+        let mut executions = 0;
+        let result = ask(&script, "s", &Host, &mut history, "new".into(), &AtomicBool::new(false), deadline(), |s| {
+            executions += usize::from(matches!(s, Step::Tool(_)));
+        });
+        assert_eq!(result, Err(AiError::Limit("tool rounds")));
+        assert_eq!(executions, 1);
+        assert_eq!(script.seen.borrow().len(), MAX_ROUNDS);
+        assert!(history.is_empty());
     }
 }

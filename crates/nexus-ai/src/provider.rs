@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,10 +19,12 @@ pub enum ProviderKind {
     Local,
     /// Any other OpenAI-compatible service (OpenRouter, DeepSeek, Groq, …).
     Custom,
+    /// OpenAI through its native Responses API.
+    OpenAi,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] = [ProviderKind::Gemini, ProviderKind::Claude, ProviderKind::Local, ProviderKind::Custom];
+    pub const ALL: [ProviderKind; 5] = [ProviderKind::Gemini, ProviderKind::OpenAi, ProviderKind::Claude, ProviderKind::Local, ProviderKind::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -29,6 +32,7 @@ impl ProviderKind {
             ProviderKind::Claude => "Anthropic Claude",
             ProviderKind::Local => "Local model (Ollama, LM Studio)",
             ProviderKind::Custom => "Other OpenAI-compatible service",
+            ProviderKind::OpenAi => "OpenAI (Responses)",
         }
     }
 
@@ -36,7 +40,7 @@ impl ProviderKind {
         !matches!(self, ProviderKind::Local)
     }
 
-    /// The commander sets this provider's address; Gemini and Claude always use their own.
+    /// Only Local and Custom accept a user-supplied address.
     pub fn takes_address(self) -> bool {
         matches!(self, ProviderKind::Local | ProviderKind::Custom)
     }
@@ -46,6 +50,7 @@ impl ProviderKind {
         match self {
             ProviderKind::Gemini => Some("https://aistudio.google.com/apikey"),
             ProviderKind::Claude => Some("https://platform.claude.com/settings/keys"),
+            ProviderKind::OpenAi => Some("https://platform.openai.com/api-keys"),
             _ => None,
         }
     }
@@ -56,6 +61,7 @@ impl ProviderKind {
             ProviderKind::Claude => "https://api.anthropic.com/v1/",
             ProviderKind::Local => "http://localhost:11434/v1/",
             ProviderKind::Custom => "",
+            ProviderKind::OpenAi => "https://api.openai.com/v1/",
         }
     }
 
@@ -64,7 +70,7 @@ impl ProviderKind {
         match self {
             ProviderKind::Gemini => &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"],
             ProviderKind::Claude => &["claude-haiku-5-5", "claude-sonnet-5-5"],
-            ProviderKind::Local | ProviderKind::Custom => &[],
+            ProviderKind::Local | ProviderKind::Custom | ProviderKind::OpenAi => &[],
         }
     }
 }
@@ -128,6 +134,8 @@ pub struct ProviderConfig {
     pub model: String,
     pub base_url: String,
     credential: Option<Credential>,
+    pub openai_enabled: bool,
+    pub openai_text_only: bool,
 }
 
 impl fmt::Debug for ProviderConfig {
@@ -138,7 +146,7 @@ impl fmt::Debug for ProviderConfig {
 
 impl ProviderConfig {
     pub fn new(kind: ProviderKind, base_url: String, model: String) -> Self {
-        Self { kind, base_url, model, credential: None }
+        Self { kind, base_url, model, ..Self::default() }
     }
 
     pub fn destination(&self) -> Result<Destination, AiError> {
@@ -158,8 +166,44 @@ impl ProviderConfig {
         self.destination().is_ok_and(|destination| self.key_for(&destination).is_some())
     }
 
+    fn authorize_kind(&self) -> Result<(), AiError> {
+        if self.kind == ProviderKind::OpenAi {
+            if !self.openai_enabled {
+                return Err(AiError::OptIn);
+            }
+            if self.model.trim().is_empty() || self.model.len() > 256 {
+                return Err(AiError::NoModel);
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_ready(&self) -> bool {
-        self.destination().is_ok() && (!self.kind.needs_key() || self.has_credential())
+        self.authorize_kind().is_ok() && self.destination().is_ok() && (!self.kind.needs_key() || self.has_credential())
+    }
+}
+
+pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(90);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const MAX_RETRIES: u8 = 2;
+pub const MAX_REQUEST_BYTES: usize = 96 * 1024;
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Wall-clock and retry budget shared by discovery and every round of one question.
+pub struct RequestBudget {
+    pub deadline: Instant,
+    retries: Cell<u8>,
+}
+
+impl RequestBudget {
+    pub fn new(deadline: Instant) -> Self {
+        Self { deadline, retries: Cell::new(MAX_RETRIES) }
+    }
+
+    fn retry(&self) -> bool {
+        let remaining = self.retries.get();
+        self.retries.set(remaining.saturating_sub(1));
+        remaining > 0
     }
 }
 
@@ -173,7 +217,7 @@ pub struct ProviderHttp {
 impl Default for ProviderHttp {
     fn default() -> Self {
         let client = |direct| {
-            let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent(concat!("Praetorium/", env!("CARGO_PKG_VERSION")));
+            let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).user_agent(concat!("Praetorium/", env!("CARGO_PKG_VERSION")));
             let builder = if direct { builder.no_proxy() } else { builder };
             builder.build().map_err(|_| AiError::Http("could not initialize the model connection".into()))
         };
@@ -182,14 +226,15 @@ impl Default for ProviderHttp {
 }
 
 impl ProviderHttp {
-    pub(crate) fn request(&self, rt: &Handle, cfg: &ProviderConfig, path: &str, body: Option<&Value>, stop: Option<&AtomicBool>) -> Result<Value, AiError> {
+    pub(crate) fn request(&self, rt: &Handle, cfg: &ProviderConfig, path: &str, body: Option<&Value>, stop: Option<&AtomicBool>, budget: &RequestBudget) -> Result<Value, AiError> {
+        cfg.authorize_kind()?;
         let destination = cfg.destination()?;
         // Only loopback is allowed to use HTTP. Keep cleartext loopback requests out of ambient proxies.
         let connection = if destination.is_loopback() { &self.loopback } else { &self.remote };
         let client = connection.as_ref().map_err(Clone::clone)?;
         let headers = auth_headers(cfg, &destination)?;
         let url = format!("{}{path}", destination.base_url());
-        send_json(client, rt, &url, &headers, body, stop)
+        send_json(client, rt, &url, &headers, body, stop, budget, cfg.kind != ProviderKind::OpenAi || body.is_none())
     }
 }
 
@@ -205,6 +250,18 @@ pub enum AiError {
     Status { code: u16, message: String },
     #[error("unexpected answer from the model service: {0}")]
     Parse(String),
+    #[error("enable OpenAI requests in Ask settings first")]
+    OptIn,
+    #[error("the model refused the request")]
+    Refused,
+    #[error("the model returned an incomplete answer; try a shorter question or a different supported model")]
+    Incomplete,
+    #[error("the model service did not complete the response")]
+    ResponseFailed,
+    #[error("the question exceeded its time limit")]
+    Deadline,
+    #[error("the assistant reached its {0} limit; try a more specific question")]
+    Limit(&'static str),
     #[error("no model available")]
     NoModel,
     /// The commander stopped the question.
@@ -220,15 +277,26 @@ impl AiError {
     }
 }
 
-/// One JSON request, retried after rate limits and server errors (at most twice). Setting `stop` ends it at once,
-/// waits included, with [`AiError::Stopped`].
-pub(crate) fn send_json(http: &reqwest::Client, rt: &Handle, url: &str, headers: &[(&str, String)], body: Option<&Value>, stop: Option<&AtomicBool>) -> Result<Value, AiError> {
-    for attempt in 0..3u32 {
+/// A bounded request. Paid Responses POSTs are never automatically reissued.
+fn send_json(
+    http: &reqwest::Client, rt: &Handle, url: &str, headers: &[(&str, String)],
+    body: Option<&Value>, stop: Option<&AtomicBool>, budget: &RequestBudget, retryable_request: bool,
+) -> Result<Value, AiError> {
+    let body = body.map(serde_json::to_vec).transpose().map_err(|_| AiError::Parse("could not encode request".into()))?;
+    if body.as_ref().is_some_and(|body| body.len() > MAX_REQUEST_BYTES) {
+        return Err(AiError::Limit("request size"));
+    }
+    let mut attempt = 0u32;
+    loop {
         if is_set(stop) {
             return Err(AiError::Stopped);
         }
-        let mut req = match body {
-            Some(b) => http.post(url).json(b),
+        let left = budget.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(AiError::Deadline);
+        }
+        let mut req = match &body {
+            Some(b) => http.post(url).header("content-type", "application/json").body(b.clone()),
             None => http.get(url),
         };
         for (k, v) in headers {
@@ -237,45 +305,65 @@ pub(crate) fn send_json(http: &reqwest::Client, rt: &Handle, url: &str, headers:
             req = req.header(*k, value);
         }
         let request = async move {
-            let r = req.timeout(Duration::from_secs(120)).send().await?;
-            let status = r.status().as_u16();
-            let retry_after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u64>().ok());
-            let text = if r.status().is_success() { r.text().await? } else { String::new() };
-            Ok::<_, reqwest::Error>((status, retry_after, text))
+            let mut response = req.timeout(left.min(REQUEST_TIMEOUT)).send().await?;
+            let status = response.status().as_u16();
+            let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u64>().ok());
+            let mut bytes = Vec::new();
+            if response.status().is_success() {
+                while let Some(chunk) = response.chunk().await? {
+                    if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+                        return Ok((status, retry_after, None));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+            }
+            Ok::<_, reqwest::Error>((status, retry_after, Some(bytes)))
         };
-        // Losing the race to `stop` drops the request, which cancels it.
-        let res = rt.block_on(async move {
+        let res = rt.block_on(async {
             tokio::select! {
-                r = request => Some(r),
+                biased;
                 () = until_set(stop) => None,
+                result = request => Some(result),
             }
         });
         let Some(res) = res else { return Err(AiError::Stopped) };
-        match res {
-            Ok((status, _, text)) if (200..300).contains(&status) => {
-                return serde_json::from_str(&text).map_err(|e| AiError::Parse(e.to_string()));
+        if Instant::now() >= budget.deadline {
+            return Err(AiError::Deadline);
+        }
+        let (error, retry_delay) = match res {
+            Ok((200..=299, _, Some(bytes))) => {
+                return serde_json::from_slice(&bytes).map_err(|_| AiError::Parse("invalid JSON response".into()));
             }
-            Ok((status, retry_after, _)) => {
-                let retryable = status >= 500 || (status == 429 && retry_after.is_some());
-                if retryable && attempt < 2 {
-                    pause(Duration::from_secs(retry_after.unwrap_or(2 << attempt).min(20)), stop);
-                    continue;
-                }
-                let message = match status {
+            Ok((200..=299, _, None)) => return Err(AiError::Limit("response size")),
+            Ok((code, retry_after, _)) => {
+                let delay = (code >= 500 || (code == 429 && retry_after.is_some()))
+                    .then(|| Duration::from_secs(retry_after.unwrap_or(1 << attempt).min(5)));
+                let message = match code {
                     300..=399 => "The model service redirected the request. Check its configured address.",
+                    400 => "The model service rejected the request. Check that the configured model supports the selected features.",
                     401 | 403 => "The model service rejected authorization.",
                     404 => "The model or service path was not found.",
+                    429 => "The service returned a rate or quota limit.",
                     _ => "The model service rejected the request.",
                 };
-                return Err(AiError::Status { code: status, message: message.into() });
+                (AiError::Status { code, message: message.into() }, delay)
             }
-            Err(e) if attempt < 2 && (e.is_timeout() || e.is_connect()) => {
-                pause(Duration::from_secs(1 + u64::from(attempt)), stop);
+            Err(e) => {
+                let message = if e.is_timeout() { "model request timed out" } else { "request could not be sent or read" };
+                let delay = (e.is_timeout() || e.is_connect()).then(|| Duration::from_secs(1 + u64::from(attempt)));
+                (AiError::Http(message.into()), delay)
             }
-            Err(_) => return Err(AiError::Http("request could not be sent or read".into())),
+        };
+        if let Some(delay) = retry_delay
+            && retryable_request
+            && budget.retry()
+        {
+            pause(delay.min(budget.deadline.saturating_duration_since(Instant::now())), stop);
+            attempt += 1;
+        } else {
+            return Err(error);
         }
     }
-    Err(AiError::Http("gave up after retries".into()))
 }
 
 fn is_set(stop: Option<&AtomicBool>) -> bool {
@@ -308,7 +396,13 @@ fn pause(d: Duration, stop: Option<&AtomicBool>) {
 
 /// The provider's model IDs. Discovery and completion use the same destination and stop flag.
 pub fn list_models(http: &ProviderHttp, rt: &Handle, cfg: &ProviderConfig, stop: &AtomicBool) -> Result<Vec<String>, AiError> {
-    let v = http.request(rt, cfg, "models", None, Some(stop))?;
+    list_models_with_budget(http, rt, cfg, stop, &RequestBudget::new(Instant::now() + QUESTION_TIMEOUT))
+}
+
+pub fn list_models_with_budget(
+    http: &ProviderHttp, rt: &Handle, cfg: &ProviderConfig, stop: &AtomicBool, budget: &RequestBudget,
+) -> Result<Vec<String>, AiError> {
+    let v = http.request(rt, cfg, "models", None, Some(stop), budget)?;
     let ids = v
         .get("data")
         .and_then(Value::as_array)
@@ -321,6 +415,9 @@ pub fn list_models(http: &ProviderHttp, rt: &Handle, cfg: &ProviderConfig, stop:
 pub fn resolve_model(cfg: &ProviderConfig, available: &[String]) -> Option<String> {
     if !cfg.model.trim().is_empty() {
         return Some(cfg.model.trim().to_string());
+    }
+    if cfg.kind == ProviderKind::OpenAi {
+        return None;
     }
     let preferred = cfg.kind.preferred_models();
     preferred
@@ -346,6 +443,69 @@ fn auth_headers(cfg: &ProviderConfig, destination: &Destination) -> Result<Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_openai_needs_consent_and_its_own_endpoint_bound_key_and_model() {
+        let official = "https://api.openai.com/v1/";
+        let custom = Destination::new(ProviderKind::Custom, official).unwrap();
+        let native = Destination::new(ProviderKind::OpenAi, "https://example.invalid/").unwrap();
+        assert_eq!(native.base_url(), official);
+        assert_ne!(custom, native);
+        let mut cfg = ProviderConfig::new(ProviderKind::OpenAi, String::new(), "fixture-model".into())
+            .with_credential(custom, "fixture-custom-key".into());
+        assert_eq!(cfg.authorize_kind(), Err(AiError::OptIn));
+        cfg.openai_enabled = true;
+        assert!(!cfg.is_ready());
+        cfg = cfg.with_credential(native, "fixture-native-key".into());
+        assert!(cfg.is_ready());
+        assert!(!format!("{cfg:?}").contains("fixture-native-key"));
+        cfg.model.clear();
+        assert!(!cfg.is_ready());
+        assert_eq!(resolve_model(&cfg, &["different-model".into()]), None);
+    }
+
+    #[test]
+    fn retry_budget_is_shared_and_non_retryable_posts_are_sent_once() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let http = ProviderHttp::default();
+        let client = http.loopback.as_ref().unwrap();
+        let budget = RequestBudget::new(Instant::now() + Duration::from_secs(10));
+        for (allow_retry, expected) in [(false, 1), (true, 3), (true, 1)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/test", listener.local_addr().unwrap());
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut count = 0;
+                while count < expected && Instant::now() < deadline {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(pair) => pair,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(e) => panic!("{e}"),
+                    };
+                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    count += 1;
+                }
+                count
+            });
+            let request = serde_json::json!({});
+            let error = send_json(client, rt.handle(), &url, &[], Some(&request), None, &budget, allow_retry).unwrap_err();
+            assert!(matches!(error, AiError::Status { code: 429, .. }));
+            assert_eq!(server.join().unwrap(), expected);
+        }
+    }
 
     #[test]
     fn model_resolution() {
@@ -502,7 +662,8 @@ mod tests {
                 let destination = cfg.destination().unwrap();
                 cfg = cfg.with_credential(destination, "synthetic-token".into());
             }
-            let remote = Remote { http: &http, rt: rt.handle(), cfg: &cfg, model: "fixture".into(), stop: None };
+            let budget = RequestBudget::new(Instant::now() + QUESTION_TIMEOUT);
+            let remote = Remote { http: &http, rt: rt.handle(), cfg: &cfg, model: "fixture".into(), stop: None, budget: &budget };
             let result = remote.complete("fixture instructions", &[], &[Turn::User("fixture question".into())]);
             let (request, body) = server.join().unwrap();
             assert!(request.starts_with("POST /v1/chat/completions "));
@@ -538,8 +699,8 @@ mod tests {
         });
         let started = Instant::now();
         let http = reqwest::Client::new();
-        assert_eq!(send_json(&http, rt.handle(), &url, &[], None, Some(&stop)), Err(AiError::Stopped));
+        assert_eq!(send_json(&http, rt.handle(), &url, &[], None, Some(&stop), &RequestBudget::new(Instant::now() + QUESTION_TIMEOUT), true), Err(AiError::Stopped));
         assert!(started.elapsed() < Duration::from_secs(5), "stopped after {:?}", started.elapsed());
-        assert_eq!(send_json(&http, rt.handle(), &url, &[], None, Some(&stop)), Err(AiError::Stopped), "a set flag sends nothing");
+        assert_eq!(send_json(&http, rt.handle(), &url, &[], None, Some(&stop), &RequestBudget::new(Instant::now() + QUESTION_TIMEOUT), true), Err(AiError::Stopped), "a set flag sends nothing");
     }
 }

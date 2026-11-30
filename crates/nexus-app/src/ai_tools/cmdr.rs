@@ -620,7 +620,7 @@ impl NexusTools {
             let arrivals: Vec<_> = ["FSDJump", "Location", "CarrierJump"].iter().filter_map(|event| index.id_of(event)).collect();
             let carrier_jump = index.id_of("CarrierJump");
             // The index follows journal ingestion order, which may have out-of-order timestamps.
-            let mut entries = index.entries.iter().rev()
+            let mut entries = index.entries.iter().rev().take(50_000)
                 .filter(|e| e.ts <= last.0 && arrivals.contains(&e.name) && index.owner(e).is_some())
                 .take(4096)
                 .map(|e| (*e, index.belongs_to(e, &fid), Some(e.name) == carrier_jump))
@@ -631,10 +631,14 @@ impl NexusTools {
         let mut own = None;
         let mut public = None;
         let needle = name.to_ascii_lowercase();
+        let mut bytes = 0;
         for (entry, owned, carrier_jump) in entries {
+            self.check_work()?;
             if (!owned && public.is_some()) || entry.len > 512 * 1024 {
                 continue;
             }
+            bytes += entry.len as usize;
+            if bytes > 8 * 1024 * 1024 { break; }
             let Some(line) = reader.read_line(&entry) else { continue };
             if !line.to_ascii_lowercase().contains(&needle) {
                 continue;

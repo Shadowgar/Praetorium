@@ -477,6 +477,7 @@ mod tests {
         let tools = NexusTools {
             model: Arc::new(parking_lot::RwLock::new(nexus_model::Model::default())),
             commander_scope: None,
+            ask_work: None,
             db: None,
             index: Default::default(),
             spansh: nexus_spansh::Spansh::new(),
