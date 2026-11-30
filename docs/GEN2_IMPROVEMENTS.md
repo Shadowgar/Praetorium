@@ -603,7 +603,7 @@ The painter and hit testing use the same centre for every marker, including disp
 
 Nine focused regressions passed on Windows with locked Rust 1.100.0. That includes camera round trips at two viewport sizes and scales, displaced marker hits with clipping, vertical distance and missing coordinates, mixed and unknown-only fuel evidence, superseded Deals results, Market tiles, and historical-journal publication safeguards. The egui keyboard fixture verified that Enter activates Layers and emits its named checkbox state. The first run of that fixture raised a headless texture cleanup error, which was corrected and the affected check passed on retry. Verification used focused checks.
 
-**Remaining gates.** Keep the outstanding REC-01, 01D-C, 01D-D and 01D-W obligations, production-size schema migration, sustained live history growth, platform accessibility, and authorization and release approval gates open. Continue public alpha preparation with owner acceptance and work on those gates. Recheck the worse GUI response and tail-read measurements before release approval.
+**Remaining gates.** Keep the outstanding REC-01, 01D-C, 01D-D and 01D-W obligations, production-size schema migration, sustained live history growth, platform accessibility, and authorization and release approval gates open. Continue public alpha preparation with owner acceptance and work on those gates. The focused closeout below records the controlled recheck of GUI response and tail reads.
 
 ### Windows Release checkpoint
 
@@ -615,4 +615,28 @@ The candidate was compiled and linked with locked Rust 1.100.0 (`0ef1bc386`) fro
 - Ordinary launch `& 'C:\PraetoriumBuild\phase02-3b35f07\Praetorium.exe'`
 - Previous verified executable `C:\PraetoriumBuild\rollback-phase02-alpha.3-8c46c20\Praetorium.exe`
 
-The desktop fixtures compared the accepted and candidate builds for empty-journal Accounts & sync and unknown-only Navigation. The candidate also rendered mixed fuel evidence, a displaced final map marker, populated commodity quotes, a seeded abnormal quote, an empty abnormal scan, a radius scan awaiting coordinates and exobiology with no samples. The isolated Market footer still suggests enabling the live feed and remains open alongside interactive owner acceptance. Fixture captures are in `C:\PraetoriumBuild\phase02-fixtures`.
+The desktop fixtures compared the accepted and candidate builds for empty-journal Accounts & sync and unknown-only Navigation. The candidate also rendered mixed fuel evidence, a displaced final map marker, populated commodity quotes, a seeded abnormal quote, an empty abnormal scan, a radius scan awaiting coordinates and exobiology with no samples. The original candidate's isolated Market footer still suggested enabling the live feed. The closeout below records the correction. Fixture captures are in `C:\PraetoriumBuild\phase02-fixtures`.
+
+### Focused acceptance and performance closeout
+
+The owner accepted Accounts & sync without a commander, Settings without a commander and Navigation fuel evidence on executable `3b35f07`. The four remaining Galaxy map owner checks were deferred. The five-hour allowance counters were unavailable.
+
+The recheck ran four baseline/candidate pairs in alternating order on the same Windows machine, with one Praetorium process at a time. Each trial used a fresh disposable profile and an identical copy of the 30,000-jump fixture. It appended the same 6,000-jump burst and sent 40 native GUI probes during width changes. The tail-read probe observed process I/O independently of the GUI probes at approximately 5 ms intervals, with a 3 s deadline. GUI messages used a 300 ms timeout. GUI p95 is pooled across 160 messages per build. Tail-read p95 is descriptive across four bursts per build. The probes measure tail reads and Windows UI message dispatch. Model-application latency and GPU presentation timing remain open.
+
+| Measurement | Baseline median | Candidate median | Baseline p95 | Candidate p95 | Timeouts, baseline / candidate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Incremental tail read | 104.48 ms | 110.30 ms | 114.86 ms | 112.69 ms | 0 of 4 / 0 of 4 |
+| GUI response during resize | 19.25 ms | 15.84 ms | 49.02 ms | 48.94 ms | 0 of 160 / 0 of 160 |
+
+The earlier large increases in GUI response time and timeouts did not recur. Median tail-read latency increased by 5.82 ms and p95 decreased by 2.17 ms. The four baseline tail reads ranged from 21.31 ms to 116.10 ms, consistent with the effect of the watcher's polling phase. This run established no reproducible performance regression. The Release follow-up changes only the isolated Market footer wording. Raw trials are in `C:\PraetoriumBuild\phase02-fixtures\closeout-paired\samples.json`.
+
+| Requirement | Local and owner evidence | Remaining verification |
+| --- | --- | --- |
+| G2-007 performance | Controlled recheck of the prior incremental and GUI workloads. Four paired trials and zero timeouts. | Production-size migration, sustained live history growth, and separate model-application and GPU presentation timing if used for release claims. |
+| G2-008 Accounts, Settings and Navigation | Owner passed all three workflows on `3b35f07`. The EDDN effective-reception regression passed. | Deferred interactive Market and Deals cases remain tracked. |
+| G2-008 isolated Market footer | The isolated footer uses the existing EDDN unavailable label. | The isolated desktop check passed on the standard Release executable. |
+| G2-034 Galaxy map and accessibility | All four retained map regressions passed, covering displaced marker hits and clipping, camera geometry across pan, zoom and resize, Y-axis distance and unknown coordinates, and keyboard activation with a named Layers checkbox. | Owner checks remain deferred for displaced marker selection, vertical distance, selection after pan/zoom/resize, and keyboard interaction. Windows screen-reader behavior remains unverified. |
+
+The existing REC-01, 01D-C, 01D-D, 01D-W and release obligations remain open where previously deferred.
+
+The locked Rust 1.100.0 Release build completed in 5m 39s from `4f9caa11377b98b176db339be7c31906f208442e`. Product version `0.1.0-alpha.3` and SHA-256 `877CF67D1AEE3F60111B140CCAC250043187C651D8DBD04A7B28F930D25ACB59` were verified at `C:\PraetoriumBuild\release\Praetorium.exe`. The accepted rollback hash matched its prior value. The isolated Market screenshot shows the **Isolated** badge and **EDDN reception is unavailable in isolated mode.** Normal launch uses `& 'C:\PraetoriumBuild\release\Praetorium.exe'`.

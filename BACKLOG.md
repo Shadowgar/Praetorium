@@ -102,9 +102,9 @@ See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--conso
 
 ## 02 — Performance and existing feature quality (REL-04)
 
-- [ ] **G2-007 — Measured performance.** The Phase 02 fixture comparison records startup, replay, query latency and resource use. Galaxy map frame preparation now creates at most one visit selection record. Retain production-scale migration and live history growth for release acceptance.
-- [ ] **G2-008 — Gameplay usability.** Phase 02 fixes Settings and Accounts & sync access without a commander and Navigation fuel evidence. Owner acceptance and the deferred interactive Market and Deals cases remain open. Supercruise travel-time and credits-per-hour ranking stay in exobiology specialist development.
-- [ ] **G2-034 — Galaxy map and accessibility.** Phase 02 aligns marker interactions with the rendered positions and uses three-axis distances when known. Owner acceptance on Windows and platform screen-reader verification remain open.
+- [ ] **G2-007 — Measured performance.** The Phase 02 fixture comparison records startup, replay, query latency and resource use. Galaxy map frame preparation creates at most one visit selection record. An alternating single-process recheck did not reproduce the earlier GUI slowdown or timeouts. Tail-read timing remains a process-I/O proxy. Retain production-scale migration and live history growth for release acceptance.
+- [ ] **G2-008 — Gameplay usability.** Phase 02 fixes Settings and Accounts & sync access without a commander and Navigation fuel evidence. The owner passed Accounts & sync and Settings without a commander and Navigation fuel evidence on `3b35f07`. The isolated Market footer explains feed unavailability. Deferred interactive Market and Deals cases remain open. Supercruise travel-time and credits-per-hour ranking stay in exobiology specialist development.
+- [ ] **G2-034 — Galaxy map and accessibility.** Phase 02 aligns marker interactions with the rendered positions and uses three-axis distances when known. All four retained map regressions passed. Four Galaxy map owner checks remain deferred, and Windows screen-reader behavior remains unverified.
 - [ ] Retain measured quality refinements from G2-011, G2-012 and G2-028 when evidence warrants them; advanced specialist engines remain in 04+.
 
 ## 03 — Native OpenAI integration (AI-01)
