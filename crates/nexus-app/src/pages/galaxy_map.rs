@@ -7,6 +7,7 @@
 
 use crate::pages::navigation::Waypoint;
 use crate::theme::{display, pal, size};
+use crate::widgets;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 use nexus_model::GameState;
@@ -100,7 +101,7 @@ mod phase02_tests {
             let rect = Rect::from_min_size(pos2(20.0, 48.0), size);
             let cam = Camera { rect, center, scale };
             let origin = cam.to_screen(world);
-            let displaced = pin_center(origin, &[origin]);
+            let displaced = pin_center(origin, &[origin], None).unwrap();
             let markers = [
                 ScreenMarker { center: origin, pick: 0 },
                 ScreenMarker { center: origin, pick: 1 },
@@ -120,6 +121,56 @@ mod phase02_tests {
         assert_eq!(pick.distance_from(None), None);
         pick.y = None;
         assert_eq!(pick.distance_from(Some([0.0; 3])), None);
+    }
+
+    #[test]
+    fn phase02_crowded_ships_keep_unique_hits_and_open_an_individual_ship_picker() {
+        let ships: Vec<_> = (0..24).collect();
+        let picks: Vec<_> = ships.iter().map(|id| Pick {
+            name: "Sidewinder".into(),
+            detail: format!("Sol · parked · Ship ID {id}"),
+            pos: [0.0, 0.0],
+            y: Some(70.0),
+            kind: PickKind::Ship,
+        }).collect();
+        for (center, scale, width) in [
+            ([0.0, 0.0], 1.0, 700.0),
+            ([-44.0, 0.0], 3.0, 320.0),
+        ] {
+            let rect = Rect::from_min_size(pos2(80.0, 50.0), vec2(width, 420.0));
+            let cam = Camera { rect, center, scale };
+            let origin = cam.to_screen([0.0, 0.0]);
+            let mut occupied = vec![origin]; // Current location.
+            for _ in 0..3 { // Two carriers and the destination flag.
+                let center = pin_center(origin, &occupied, None).unwrap();
+                occupied.push(center);
+            }
+            let mut markers: Vec<_> = occupied.iter().enumerate().map(|(i, &center)| ScreenMarker {
+                center, pick: ships.len() + i,
+            }).collect();
+            let (placed, overflow) = place_ship_pins(&cam, rect, &picks, &ships, &mut occupied);
+            assert!(!placed.is_empty());
+            assert!(placed.len() < ships.len() && overflow);
+            let hit_checks: Vec<_> = placed.iter().map(|marker| (marker.center, marker.pick)).collect();
+            markers.extend(placed);
+            for (i, &center) in occupied[..4].iter().enumerate() {
+                if rect.contains(center) {
+                    assert_eq!(nearest(&markers, rect, center).unwrap().pick, ships.len() + i);
+                }
+            }
+            for (center, pick) in hit_checks {
+                assert!(rect.shrink(HIT_RADIUS).contains(center));
+                assert_eq!(nearest(&markers, rect, center).unwrap().pick, pick);
+            }
+            let accessible: Vec<_> = (0..ships.len().div_ceil(SHIPS_PER_PAGE))
+                .flat_map(|page| ship_picker_page(&ships, page).iter().copied())
+                .collect();
+            assert_eq!(accessible, ships);
+            for pick in accessible {
+                assert!(picks[pick].detail.ends_with(&format!("Ship ID {pick}")));
+                assert_eq!(picks[pick].distance_from(Some([0.0; 3])), Some(70.0));
+            }
+        }
     }
 
     #[test]
@@ -171,6 +222,7 @@ pub struct MapUi {
     selected: Option<Pick>,
     search: String,
     show_layers: bool,
+    overflow_page: Option<usize>,
     framed: bool,
     image: Arc<parking_lot::Mutex<Option<egui::ColorImage>>>,
     painting: bool,
@@ -199,6 +251,7 @@ impl Default for MapUi {
             selected: None,
             search: String::new(),
             show_layers: false,
+            overflow_page: None,
             framed: false,
             image: Arc::default(),
             painting: false,
@@ -267,7 +320,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             if let Some(p) = s.location.system.as_deref().and_then(pos_of) {
                 let state = if s.location.in_transit { "in transit" } else { "parked" };
                 ships.push(picks.len());
-                picks.push(Pick { name: s.display_name(), detail: format!("{} · {}", s.location.system.as_deref().unwrap_or_default(), state), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Ship });
+                picks.push(Pick { name: s.display_name(), detail: format!("{} · {state} · Ship ID {}", s.location.system.as_deref().unwrap_or_default(), s.id), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Ship });
             }
         }
     }
@@ -447,18 +500,23 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     if let Some(&pick) = route_picks.last() {
         pins.push((pick, icon::FLAG_CHECKERED, pal::TEAL, picks[pick].name.as_str()));
     }
-    for &pick in &ships {
-        pins.push((pick, icon::ROCKET, pal::PURPLE, picks[pick].name.as_str()));
-    }
     let mut drawn = Vec::new();
     for (pick, glyph, color, name) in pins {
         let s = cam.to_screen(picks[pick].pos);
-        let at = pin_center(s, &spots);
+        let at = pin_center(s, &spots, None).unwrap_or(s);
         spots.push(at);
         if at != s {
             p.line_segment([s, at], Stroke::new(1.0, Color32::from_white_alpha(90)));
         }
         drawn.push((at, glyph, color, name, pick));
+    }
+    let (ship_markers, has_overflow) = place_ship_pins(&cam, visible, &picks, &ships, &mut spots);
+    for ScreenMarker { center, pick } in ship_markers {
+        let origin = cam.to_screen(picks[pick].pos);
+        if center != origin {
+            p.line_segment([origin, center], Stroke::new(1.0, Color32::from_white_alpha(90)));
+        }
+        drawn.push((center, icon::ROCKET, pal::PURPLE, picks[pick].name.as_str(), pick));
     }
     for pick in landmarks {
         let s = cam.to_screen(picks[pick].pos);
@@ -549,6 +607,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         p.rect_stroke(visible, radius, Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
     }
 
+    let ship_picker = if has_overflow { ships.as_slice() } else { &[] };
+    if let Some(pick) = overflow_ships(ui, visible, &picks, ship_picker, &mut st.overflow_page) {
+        st.selected = Some(picks[pick].clone());
+    }
+
     // Selection card, bottom left.
     if let Some(sel) = st.selected.clone() {
         let card = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 136.0), vec2(300.0, 136.0));
@@ -619,15 +682,81 @@ fn landmark(name: &str, x: f64, z: f64) -> Pick {
     Pick { name: name.into(), detail: String::new(), pos: [x, z], y: (name == "Sol").then_some(0.0), kind: PickKind::Landmark }
 }
 
-fn pin_center(center: Pos2, occupied: &[Pos2]) -> Pos2 {
-    let mut at = center;
-    for step in 1..=8 {
-        if occupied.iter().all(|other| other.distance(at) >= 24.0) {
-            break;
+fn pin_center(center: Pos2, occupied: &[Pos2], bounds: Option<Rect>) -> Option<Pos2> {
+    let direction = if bounds.is_some_and(|r| center.x > r.center().x) { -1.0 } else { 1.0 };
+    (0..=8)
+        .map(|step| center + vec2(direction * 26.0 * step as f32, 0.0))
+        .find(|&at| bounds.is_none_or(|r| r.contains(at)) && occupied.iter().all(|other| other.distance(at) >= 24.0))
+}
+
+fn place_ship_pins(cam: &Camera, visible: Rect, picks: &[Pick], ships: &[usize], occupied: &mut Vec<Pos2>) -> (Vec<ScreenMarker>, bool) {
+    let mut markers = Vec::new();
+    let mut overflow = false;
+    let bounds = visible.shrink(HIT_RADIUS);
+    for &pick in ships {
+        let origin = cam.to_screen(picks[pick].pos);
+        if visible.contains(origin) {
+            if let Some(center) = pin_center(origin, occupied, Some(bounds)) {
+                occupied.push(center);
+                markers.push(ScreenMarker { center, pick });
+            } else {
+                overflow = true;
+            }
         }
-        at = center + vec2(26.0 * step as f32, 0.0);
     }
-    at
+    (markers, overflow)
+}
+
+const SHIPS_PER_PAGE: usize = 6;
+
+fn ship_picker_page(ships: &[usize], page: usize) -> &[usize] {
+    ships.chunks(SHIPS_PER_PAGE).nth(page).unwrap_or_default()
+}
+
+fn overflow_ships(ui: &Ui, visible: Rect, picks: &[Pick], ships: &[usize], open_page: &mut Option<usize>) -> Option<usize> {
+    if ships.is_empty() {
+        *open_page = None;
+        return None;
+    }
+    let mut chosen = None;
+    egui::Area::new(ui.id().with("map-ship-overflow"))
+        .fixed_pos(visible.right_bottom() - vec2(14.0, 42.0))
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            if widgets::button(ui, &format!("Stored ships ({})", ships.len())).clicked() {
+                *open_page = if open_page.is_some() { None } else { Some(0) };
+            }
+            if let Some(page) = open_page {
+                glass_panel(ui, 330.0, |ui| {
+                    let pages = ships.len().div_ceil(SHIPS_PER_PAGE);
+                    *page = (*page).min(pages - 1);
+                    for &pick in ship_picker_page(ships, *page) {
+                        let ship = &picks[pick];
+                        let name = format!("{} · {}", ship.name, ship.detail);
+                        let button = egui::Button::new(&name).truncate();
+                        if ui.push_id(pick, |ui| ui.add_sized([ui.available_width(), 28.0], button)).inner.on_hover_text(&name).clicked() {
+                            chosen = Some(pick);
+                        }
+                    }
+                    if pages > 1 {
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(*page > 0, egui::Button::new("Previous ships")).clicked() {
+                                *page -= 1;
+                            }
+                            ui.label(format!("{}/{}", *page + 1, pages));
+                            if ui.add_enabled(*page + 1 < pages, egui::Button::new("Next ships")).clicked() {
+                                *page += 1;
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    if chosen.is_some() {
+        *open_page = None;
+    }
+    chosen
 }
 
 fn nearest(markers: &[ScreenMarker], visible: Rect, at: Pos2) -> Option<&ScreenMarker> {
