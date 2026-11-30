@@ -21,6 +21,7 @@ pub mod market;
 pub mod mining;
 pub mod missions;
 pub mod navigation;
+pub mod objectives;
 pub mod settings;
 pub mod stats;
 pub mod welcome;
@@ -53,11 +54,12 @@ pub enum Page {
     Hud,
     Accounts,
     Settings,
+    Objectives,
 }
 
 impl Page {
     pub const GROUPS: &'static [(&'static str, &'static [Page])] = &[
-        ("Cockpit", &[Page::Ask, Page::Dashboard, Page::Navigation]),
+        ("Cockpit", &[Page::Ask, Page::Dashboard, Page::Objectives, Page::Navigation]),
         ("Exploration", &[Page::Exploration, Page::Exobiology, Page::GalaxyMap]),
         ("Economy", &[Page::Market, Page::Mining, Page::Colonisation, Page::Carrier]),
         ("Commander", &[Page::Engineering, Page::Fleet, Page::Missions, Page::Combat, Page::Bgs]),
@@ -68,6 +70,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::Ask => "Ask",
+            Page::Objectives => "Objectives",
             Page::Dashboard => "Dashboard",
             Page::Navigation => "Navigation",
             Page::Exploration => "Exploration",
@@ -94,6 +97,7 @@ impl Page {
     pub fn icon(self) -> &'static str {
         match self {
             Page::Ask => icon::SPARKLE,
+            Page::Objectives => icon::TARGET,
             Page::Dashboard => icon::GAUGE,
             Page::Navigation => icon::NAVIGATION_ARROW,
             Page::Exploration => icon::PLANET,

@@ -22,6 +22,7 @@ mod launch;
 mod market;
 mod mcp;
 mod notices;
+mod objectives;
 mod overlay;
 mod pages;
 mod runplan;

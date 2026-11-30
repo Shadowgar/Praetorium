@@ -123,6 +123,35 @@ Praetorium keeps conversation history in memory and sends relevant turns with ea
 | Time and retries | Up to 30 seconds per HTTP attempt and 90 seconds per question. Existing providers share two retry opportunities across discovery and all rounds. Native OpenAI generation sends each POST once. |
 | Host work | Ask checks cancellation during network lookups and bounded journal scans. SQLite reads share a progress budget across the question. Local blocking operations can take time to return after Stop. Ask discards their pending results and waits for the worker to finish before starting another question. |
 
+## Objectives and contextual memory
+
+Open **Cockpit › Objectives** after Praetorium loads your commander from the selected journal folder. Choose **New objective**, enter a title and choose what to track. You can add a description, limits or conditions, and checklist steps. Choose **Set active** to make a goal the one Ask looks up by default. Use **View objective** to browse other goals. All running objectives track their own progress. Pausing freezes progress and clears the active selection for that goal. Completing freezes its last progress. Resuming a gameplay objective updates it from available journal evidence.
+
+| Target | Progress evidence |
+| --- | --- |
+| Credit balance | The last credit balance recorded by the game. Other pages can reflect transactions before the game records another balance. |
+| Exploration surveys | The number of distinct systems with a journal event confirming that all bodies were found. |
+| Exobiology earnings | The sum of recorded Vista Genomics sales with reported proceeds. Estimated additional payout for unsold samples is shown separately when available. |
+| Travel destination | Whether the latest verified journal arrival in the current session matches the named system. When the session lacks a verified arrival, Objectives and Ask show that progress is unavailable. Earlier evidence stays in objective history. |
+| Manual progress | The total you enter with **Record progress**. If you recorded 2 and finish one more, enter 3. |
+
+Progress is unknown until evidence is available. A recorded zero appears on the progress bar. Evidence and history show local time. Hover over a time to see the original UTC timestamp.
+
+Under **Contextual memory**, add or edit notes about your preferences and decisions, and review the decisions you made on Ask proposals. For Ask to find a matching note and share it with your provider, enable sharing on that note and allow lookup for the question. Keep passwords and API keys out of notes. Each commander and journal folder has space for 24 objectives, 32 notes and the latest 24 proposal decisions. Each objective retains the latest 32 history entries.
+
+Open **Manage saved data** to delete individual notes or proposal decisions. **Clear notes, proposal decisions and objective history** keeps objectives and their current progress. **Delete all objectives, history, notes and decisions for this journal folder** removes those records for the current commander and journal folder. Deleting an individual objective also removes its progress, history and any linked acceptance record. If Praetorium cannot read this commander's saved records, it may offer **Reset damaged objectives and notes**. Praetorium preserves an unreadable or unsupported database file. Close the app before restoring a known-good copy of `objectives.sqlite3` in the selected profile.
+
+In **Ask**, enable **Allow objective and memory lookup for the next question** before sending. Ask can look up the active objective or one by exact title, search matching notes you made eligible, or check your latest decision on a proposal by title. Each lookup returns a compact answer and leaves objective history local. This permission lasts for one question, and the question's tool results are excluded from future conversations. To save an Ask proposal, review its typed goal and choose **Accept objective**. **Reject objective** records your decision. Both actions are local. Route confirmation is still separate.
+
+### DIFF-02 owner acceptance (5–15 minutes)
+
+1. Launch `& 'C:\PraetoriumBuild\release\Praetorium.exe'` normally. After your journals load, open **Objectives**. Use the existing **DIFF-02 flight practice** objective from the previous checkpoint. Expect it to be marked active, with **2 of 5**, **Commander report**, and a readable local time. Expand **Objective history** and hover over the evidence time to check the original UTC value.
+2. Open **New objective** and switch through the five objective types. Each should explain what it measures and label its target field. Close the editor. Under **Contextual memory**, check that the sharing help explains permission for an individual note and for one Ask question. Find the delete and clear actions under **Manage saved data**.
+3. In **Ask**, use your configured provider with gameplay tools enabled. Enable **Allow objective and memory lookup for the next question** and send **What is my active objective, how much progress have I made, and how do you know?** Expect **DIFF-02 flight practice**, **2 of 5**, and **Commander report** or equivalent wording identifying your manual report. Expect **Objective context** in the tools used and the permission checkbox to clear. This request may incur your provider's normal charges.
+4. Select the previously created travel objective. Expect **At destination** with **Journal arrival** when your latest verified arrival is at its target. Expect **Away from destination** if you have arrived elsewhere, or **Progress unknown** if the current session has no verified arrival. Earlier arrival evidence should still appear in history.
+
+The corrected checkpoint fails if Ask contradicts the saved goal, progress or evidence, if the permission remains set after sending, or if the page presents unavailable progress as zero. Creation, progress entry, evidence history, automatic travel and restart persistence passed the previous owner check.
+
 ## Overlay
 
 The overlay is a small black island at the top centre of the game's screen, in a window of its own beside the main

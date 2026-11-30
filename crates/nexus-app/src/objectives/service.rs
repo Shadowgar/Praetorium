@@ -1,0 +1,336 @@
+use super::store::{Error, Scope, Snapshot, Store};
+use super::{AskMemory, Command, Memory, Status};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use nexus_journal::Timestamp;
+use nexus_model::Model;
+use parking_lot::RwLock;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Binding {
+    scope: Scope,
+    source_generation: u64,
+    commander_generation: u64,
+}
+
+impl Binding {
+    fn capture(source: &Path, model: &Model) -> Option<Self> {
+        let source = source.to_str().filter(|_| source.is_absolute())?;
+        let fid = model.verified_fid()?.to_owned();
+        Some(Self {
+            scope: Scope {
+                fid,
+                source: source.into(),
+            },
+            source_generation: model.source_generation(),
+            commander_generation: model.active_generation(),
+        })
+    }
+
+    fn matches(&self, model: &Model) -> bool {
+        self.source_generation == model.source_generation()
+            && self.commander_generation == model.active_generation()
+            && Some(self.scope.fid.as_str()) == model.verified_fid()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Observation {
+    events: u64,
+    status_writes: u64,
+}
+
+impl Observation {
+    fn capture(model: &Model) -> Self {
+        Self {
+            events: model.events_applied,
+            status_writes: model.active().map_or(0, |game| game.status_writes),
+        }
+    }
+}
+
+struct Work {
+    binding: Binding,
+    retired: Arc<AtomicBool>,
+    model: Arc<RwLock<Model>>,
+    id: u64,
+    edit: Option<(i64, Command)>,
+}
+
+struct Reply {
+    id: u64,
+    output: Result<(Snapshot, Observation), Error>,
+}
+
+pub struct ObjectiveService {
+    send: Option<Sender<Work>>,
+    receive: Receiver<Reply>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    binding: Option<Binding>,
+    scope_epoch: u64,
+    retired: Arc<AtomicBool>,
+    next_id: u64,
+    pending: Option<u64>,
+    snapshot: Option<Snapshot>,
+    observed: Option<Observation>,
+    refresh_at: Option<Instant>,
+    issue: Option<String>,
+    damaged: bool,
+}
+
+impl ObjectiveService {
+    pub fn start(dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        let (send, work) = bounded::<Work>(1);
+        let (result, receive) = bounded(2);
+        let path = dir.join("objectives.sqlite3");
+        let worker = std::thread::Builder::new()
+            .name("objectives".into())
+            .spawn(move || {
+                run(path, work, result, wake);
+            })
+            .ok();
+        Self {
+            send: Some(send),
+            receive,
+            worker,
+            binding: None,
+            scope_epoch: 0,
+            retired: Arc::default(),
+            next_id: 0,
+            pending: None,
+            snapshot: None,
+            observed: None,
+            refresh_at: None,
+            issue: None,
+            damaged: false,
+        }
+    }
+
+    pub fn clear_scope(&mut self) {
+        self.scope_epoch = self.scope_epoch.wrapping_add(1);
+        self.retired.store(true, Ordering::Release);
+        self.retired = Arc::default();
+        self.binding = None;
+        self.pending = None;
+        self.snapshot = None;
+        self.observed = None;
+        self.refresh_at = None;
+        self.issue = None;
+        self.damaged = false;
+    }
+
+    pub fn tick(
+        &mut self,
+        source: Option<&Path>,
+        live: &Arc<RwLock<Model>>,
+        model: &Model,
+        now: Instant,
+    ) -> Option<Duration> {
+        let binding = source.and_then(|source| Binding::capture(source, model));
+        if binding != self.binding {
+            self.clear_scope();
+            self.binding = binding;
+        }
+        while let Ok(reply) = self.receive.try_recv() {
+            if self.pending != Some(reply.id) {
+                continue;
+            }
+            self.pending = None;
+            self.damaged = matches!(reply.output, Err(Error::DamagedScope));
+            match reply.output {
+                Ok((snapshot, observed)) => {
+                    self.issue = None;
+                    self.snapshot = Some(snapshot);
+                    self.observed = Some(observed);
+                }
+                Err(Error::Storage(message)) => {
+                    self.snapshot = None;
+                    self.issue = Some(message);
+                }
+                Err(Error::DamagedScope) => {
+                    self.snapshot = None;
+                    self.issue = Some("This commander's objective memory is damaged. Reset this source to recover.".into());
+                }
+                Err(Error::Rejected(message)) => {
+                    self.issue = Some(message);
+                }
+            }
+        }
+        if self.pending.is_some() || self.issue.is_some() || self.binding.is_none() {
+            return None;
+        }
+        let running = self.snapshot.as_ref().is_some_and(|s| {
+            s.memory
+                .objectives
+                .iter()
+                .any(|o| o.status == Status::Running)
+        });
+        if self.snapshot.is_none() || running && self.observed != Some(Observation::capture(model))
+        {
+            if let Some(delay) = self
+                .refresh_at
+                .and_then(|at| at.checked_duration_since(now))
+                .filter(|delay| !delay.is_zero())
+            {
+                return Some(delay);
+            }
+            self.queue(live, None);
+            self.refresh_at = Some(now + REFRESH_INTERVAL);
+        }
+        None
+    }
+
+    pub fn memory(&self, model: &Model) -> Option<&Memory> {
+        if !self.binding.as_ref()?.matches(model) {
+            return None;
+        }
+        self.snapshot.as_ref().map(|snapshot| &snapshot.memory)
+    }
+
+    pub fn ask_memory(&self, model: &Model) -> AskMemory {
+        if !self.is_bound(model) {
+            return AskMemory::unavailable("scope_not_ready");
+        }
+        if self.pending.is_some() || self.issue.is_some() {
+            return AskMemory::unavailable("storage_not_ready");
+        }
+        match self.memory(model) {
+            Some(memory) => AskMemory::new(memory, model.active()),
+            None => AskMemory::unavailable("storage_not_ready"),
+        }
+    }
+
+    pub fn scope_epoch(&self) -> u64 {
+        self.scope_epoch
+    }
+
+    pub fn is_bound(&self, model: &Model) -> bool {
+        self.binding
+            .as_ref()
+            .is_some_and(|binding| binding.matches(model))
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn issue(&self) -> Option<&str> {
+        self.issue.as_deref()
+    }
+
+    pub fn damaged(&self) -> bool {
+        self.damaged
+    }
+
+    pub fn reload(&mut self, live: &Arc<RwLock<Model>>) {
+        self.queue(live, None);
+    }
+
+    pub fn submit(&mut self, command: Command, live: &Arc<RwLock<Model>>, model: &Model) -> bool {
+        if !self.is_bound(model) {
+            return false;
+        }
+        let revision = match &self.snapshot {
+            Some(snapshot) => snapshot.revision,
+            None if self.damaged && matches!(&command, Command::ResetScope) => -1,
+            None => return false,
+        };
+        self.queue(live, Some((revision, command)))
+    }
+
+    fn queue(&mut self, live: &Arc<RwLock<Model>>, edit: Option<(i64, Command)>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let (Some(binding), Some(sender)) = (&self.binding, &self.send) else {
+            return false;
+        };
+        self.next_id = self.next_id.wrapping_add(1);
+        let work = Work {
+            binding: binding.clone(),
+            retired: self.retired.clone(),
+            model: live.clone(),
+            id: self.next_id,
+            edit,
+        };
+        match sender.try_send(work) {
+            Ok(()) => {
+                self.issue = None;
+                self.pending = Some(self.next_id);
+                true
+            }
+            Err(TrySendError::Full(_)) => false,
+            Err(TrySendError::Disconnected(_)) => {
+                self.issue = Some("Couldn't start objective storage.".into());
+                false
+            }
+        }
+    }
+}
+
+impl Drop for ObjectiveService {
+    fn drop(&mut self) {
+        self.send.take();
+        // A locally confirmed edit can finish before normal application shutdown.
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn()) {
+    let mut store = None;
+    while let Ok(Work {
+        binding,
+        retired,
+        model,
+        id,
+        edit,
+    }) = work.recv()
+    {
+        let output = (|| {
+            if retired.load(Ordering::Acquire) {
+                return Err(Error::Rejected(
+                    "Commander or journal source changed.".into(),
+                ));
+            }
+            if store.is_none() {
+                store = Some(Store::open(&path)?);
+            }
+            let Some(store) = &mut store else {
+                unreachable!()
+            };
+            let mut observed = None;
+            let at = Timestamp::now();
+            let snapshot = store.update(&binding.scope, edit, at, |memory| {
+                let model = model.read();
+                if retired.load(Ordering::Acquire) || !binding.matches(&model) {
+                    return Err("Commander or journal source changed.".into());
+                }
+                observed = Some(Observation::capture(&model));
+                Ok(model.active().is_some_and(|game| memory.observe(at, game)))
+            })?;
+            Ok((
+                snapshot,
+                observed.ok_or_else(|| Error::Rejected("Commander state unavailable.".into()))?,
+            ))
+        })();
+        if matches!(output, Err(Error::Storage(_))) {
+            store = None;
+        }
+        // The UI owns current generation. A retiring response can always be discarded without blocking shutdown.
+        if retired.load(Ordering::Acquire) {
+            wake();
+            continue;
+        }
+        let _ = result.try_send(Reply { id, output });
+        wake();
+    }
+}

@@ -2,7 +2,7 @@
 
 All systems. One command.
 
-Current development source baseline: 0.1.0-alpha.4. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. The alpha.4 executable has not yet been built or verified. Full consolidated runtime and release acceptance remain open.
+Current development source baseline is 0.1.0-alpha.4. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. The DIFF-02 Windows checkpoint is for owner acceptance. Full consolidated runtime and release acceptance remain open.
 
 ## Version milestones
 
@@ -29,8 +29,8 @@ The original phase and G2 requirement identifiers are retained for traceability.
 | 01D-W | Consolidated foundation verification | Integrated PR #24; alpha.3 launch accepted; [targeted verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) recorded; deferred gameplay and release gates remain open. |
 | 02 | Performance and existing feature quality | Integrated PR #25; focused owner acceptance and launch passed; [Phase 02 evidence](docs/GEN2_IMPROVEMENTS.md#phase-02-performance-and-existing-feature-quality), deferred map and accessibility checks remain open. |
 | 03 | Native OpenAI integration | Integrated PR #26; focused live text and gameplay function calling accepted; DIFF-01 accepted within verified scope. |
-| DIFF-04A | Original visual identity and interface design | Next authorized — three original concept directions, owner selection and design specification before implementation |
-| 04+ | Advanced gameplay intelligence and specialist integrations | Pending — G2-011–015; prioritize persistent objectives, proactive intelligence, original command-center design and exobiology/exploration |
+| DIFF-04A | Original visual identity and interface design | Earlier concepts rejected. Redesign exploration is isolated in `experiment/praetorium-command-environment` pending separate owner review. |
+| 04+ | Advanced gameplay intelligence and specialist integrations | DIFF-02 is the active functional tranche. Follow-on intelligence, command-environment implementation and specialist expansion remain separately scoped. |
 | Public alpha preparation | Windows packaging, distribution and release-readiness gates | Deferred until differentiation is demonstrated and owner authorizes preparation |
 
 Phase 01E was an identity and repository transition, not a replacement for the outstanding 01D tranches. Historical verification applies to its recorded revision. The initial alpha dashboard check does not complete 01D-W.
@@ -49,7 +49,7 @@ Public alpha distribution is deferred by owner decision until Praetorium demonst
 | DIFF-06 — Integrated cross-gameplay planning | At least one owner-accepted end-to-end objective linking multiple gameplay domains through shared deterministic services, progress tracking, evidence and explicit action confirmation. |
 | DIFF-07 — Safe distribution and release acceptance | Existing Windows packaging, exact corresponding source, licensing, privacy, security, database, accessibility, gameplay and provider/release gates resolved or explicitly dispositioned where permissible; separate owner publication approval required. |
 
-Recommended delivery order within 04+: DIFF-04A visual concepts and owner-approved design specification; persistent objectives and local memory; proactive decision support; DIFF-04B original command-center implementation; exobiology/exploration specialist expansion and integrated gameplay planning. These are sequencing priorities, not renumbered original phases or a reduction of the 181 requirements. Keep the DIFF-04A design assignment non-executable; DIFF-04B implementation requires separate owner approval. No public version or date is committed. Existing safety and release gates remain mandatory.
+The owner moved DIFF-02 ahead of visual design approval after rejecting the earlier concepts. Functional work proceeds from integrated `main` on one short-lived implementation branch with one PR. The single experimental design branch may coexist. Functional assignments leave its checkout, changes, builds and integration to the separately scoped redesign work. After DIFF-02, the functional priorities remain proactive decision support, exobiology and exploration specialist expansion, and integrated gameplay planning. DIFF-04B requires a separately approved design and implementation assignment. The original phase identifiers, all 181 requirements and public distribution gates still apply.
 
 ## Delivery approach
 

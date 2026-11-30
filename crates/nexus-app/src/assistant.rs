@@ -2,6 +2,7 @@
 //! app's own data. The UI only polls for progress.
 
 use crate::ai_tools::{CommanderScope, NexusTools};
+use crate::objectives::{AskMemory, ObjectiveOffer};
 use crate::pages::navigation::PlannedRoute;
 use crate::settings::AiSettings;
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -48,6 +49,7 @@ struct Pending {
     stop: Arc<AtomicBool>,
     events: Receiver<Event>,
     route: Arc<Mutex<Option<PlannedRoute>>>,
+    objective: Option<Arc<Mutex<Option<ObjectiveOffer>>>>,
     navigation: Option<RouteContext>,
     started: Instant,
 }
@@ -106,6 +108,7 @@ pub struct AssistantService {
     conv: Vec<Turn>,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
+    objective_offer: Option<(ObjectiveOffer, Instant)>,
     http: ProviderHttp,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -124,7 +127,7 @@ impl AssistantService {
         s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
-        s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), navigation: None, started: Instant::now() });
+        s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
         s
     }
 
@@ -175,6 +178,7 @@ impl AssistantService {
 
     pub fn stop(&mut self) {
         self.proposal = None;
+        self.objective_offer = None;
         if let Some(pending) = self.pending.take() {
             pending.stop.store(true, Ordering::Release);
             self.generation = self.generation.wrapping_add(1);
@@ -193,7 +197,7 @@ impl AssistantService {
         self.model = None;
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
         if self.busy() || self.draining() || question.is_empty() || !cfg.is_ready()
@@ -204,11 +208,13 @@ impl AssistantService {
             return;
         }
         self.proposal = None;
+        self.objective_offer = None;
         const MAX_VISIBLE_EXCHANGES: usize = 24;
         if self.exchanges.len() >= MAX_VISIBLE_EXCHANGES {
             self.exchanges.remove(0);
         }
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
+        let memory = memory.filter(|_| !text_only);
         let prompt = if cfg.kind == ProviderKind::OpenAi {
             question.clone()
         } else {
@@ -235,21 +241,23 @@ impl AssistantService {
         let deadline = started + QUESTION_TIMEOUT;
         self.pending = Some(Pending {
             generation: self.generation, stop: stop.clone(), events,
-            route: tools.routes.clone(), navigation, started,
+            route: tools.routes.clone(), objective: memory.as_ref().map(|memory| memory.staged.clone()), navigation, started,
         });
         tools.commander_scope = Some(scope.commander.clone());
         // One budget across all pooled SQLite read queries in the question.
         let db_budget = nexus_galaxy::ReadBudget::new(5_000, stop.clone(), deadline);
         tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
         ctx.request_repaint_after(QUESTION_TIMEOUT);
-        let (http, ctx, cached, mut turns) = (self.http.clone(), ctx.clone(), self.model.clone(), self.conv.clone());
+        // Objective access is authorized for a single question. Its tool results never enter reusable turns.
+        let mut turns = if memory.is_some() { Vec::new() } else { self.conv.clone() };
+        let (http, ctx, cached) = (self.http.clone(), ctx.clone(), self.model.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
             let budget = RequestBudget::new(deadline);
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only };
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref() };
             if !host.current() {
                 return;
             }
@@ -325,11 +333,18 @@ impl AssistantService {
                             route, navigation, expires: pending.started + ROUTE_CONFIRMATION_WINDOW,
                         });
                     }
+                    if answer.as_ref().is_ok_and(|answer| !answer.truncated)
+                        && let Some(offer) = pending.objective.as_ref().and_then(|staged| staged.lock().take())
+                    {
+                        self.objective_offer = Some((offer, pending.started + ROUTE_CONFIRMATION_WINDOW));
+                    }
                     if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
                         match answer {
                             Ok(a) => {
-                                self.conv = turns;
+                                if pending.objective.is_none() {
+                                    self.conv = turns;
+                                }
                                 last.answer = Some(Ok(a.text));
                                 last.usage = a.usage;
                                 last.tools = a.tools_used;
@@ -370,6 +385,26 @@ impl AssistantService {
         let proposal = self.proposal.take()?;
         (accept && proposal.valid(current, now)).then_some(proposal.route)
     }
+
+    pub fn objective_offer(&mut self, model: &Model, now: Instant) -> Option<&ObjectiveOffer> {
+        if self.objective_offer.as_ref().is_some_and(|(_, expires)| now >= *expires)
+            || self.scope.as_ref().is_none_or(|scope| !scope.commander.matches(model))
+        {
+            self.objective_offer = None;
+        }
+        self.objective_offer.as_ref().map(|(offer, _)| offer)
+    }
+
+    pub fn dismiss_objective_offer(&mut self) {
+        self.objective_offer = None;
+    }
+
+    pub fn retire_objective_context(&mut self) {
+        if self.pending.as_ref().is_some_and(|pending| pending.objective.is_some()) {
+            self.stop();
+        }
+        self.dismiss_objective_offer();
+    }
 }
 
 fn model_service_allowed(isolated: bool, cfg: &ProviderConfig) -> bool {
@@ -381,6 +416,7 @@ struct Guarded<'a> {
     stop: &'a AtomicBool,
     scope: &'a ConversationScope,
     text_only: bool,
+    memory: Option<&'a AskMemory>,
 }
 
 impl Guarded<'_> {
@@ -396,15 +432,26 @@ impl Guarded<'_> {
 
 impl ToolHost for Guarded<'_> {
     fn tools(&self) -> Vec<ToolSpec> {
-        if self.text_only { Vec::new() } else { self.tools.tools() }
+        if self.text_only {
+            return Vec::new();
+        }
+        let mut tools = self.tools.tools();
+        if let Some(memory) = self.memory {
+            tools.extend(memory.specs());
+        }
+        tools
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
         if self.text_only || !self.current() {
             return Err("The tool is unavailable in this conversation.".into());
         }
-        self.tools.validate_ask_args(name, args)?;
-        let result = self.tools.call(name, args);
+        let result = if matches!(name, crate::objectives::RETRIEVE | crate::objectives::PROPOSE) {
+            self.memory.ok_or("Objective access was not enabled for this question.")?.call(name, args)
+        } else {
+            self.tools.validate_ask_args(name, args)?;
+            self.tools.call(name, args)
+        };
         if self.current() { result } else { Err("The conversation scope changed.".into()) }
     }
 }
@@ -448,7 +495,7 @@ mod tests {
         let (send, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
-        svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), navigation: None, started: Instant::now() });
+        svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
         svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Usage::default(), stopped: false });
         (send, stop)
     }
@@ -475,6 +522,33 @@ mod tests {
         assert!(stopped.load(Ordering::Acquire));
         assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "first"));
         assert!(svc.exchanges.last().unwrap().stopped);
+    }
+
+    #[test]
+    fn objectives_turns_are_single_question_and_offers_retire_on_scope_change() {
+        use crate::objectives::{Draft, ObjectiveOffer, PROPOSE, RETRIEVE};
+        let (mut svc, mut model) = (AssistantService::default(), Model::default());
+        let ai = AiSettings::default();
+        svc.sync_scope(&ai, &model);
+        svc.conv = vec![Turn::User("ordinary question".into())];
+        let (send, _) = pending(&mut svc);
+        svc.pending.as_mut().unwrap().objective = Some(Arc::new(Mutex::new(Some(ObjectiveOffer { draft: Draft::default() }))));
+        send.send(done("question with objectives")).unwrap();
+        svc.poll();
+        assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "ordinary question"));
+        assert!(svc.objective_offer(&model, Instant::now()).is_some());
+        model.set_source_generation(1);
+        assert!(svc.objective_offer(&model, Instant::now()).is_none());
+        assert!(tool(RETRIEVE).is_none() && tool(PROPOSE).is_none());
+
+        svc.sync_scope(&ai, &model);
+        let (send, stopped) = pending(&mut svc);
+        svc.pending.as_mut().unwrap().objective = Some(Arc::default());
+        send.send(done("queued objective answer")).unwrap();
+        svc.retire_objective_context();
+        svc.poll();
+        assert!(stopped.load(Ordering::Acquire));
+        assert!(svc.objective_offer(&model, Instant::now()).is_none());
     }
 
     #[test]
