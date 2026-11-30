@@ -194,12 +194,17 @@ impl ObjectiveService {
         self.snapshot.as_ref().map(|snapshot| &snapshot.memory)
     }
 
-    pub fn ask_memory(&self, model: &Model) -> Option<AskMemory> {
-        if self.pending.is_some() || self.issue.is_some() {
-            return None;
+    pub fn ask_memory(&self, model: &Model) -> AskMemory {
+        if !self.is_bound(model) {
+            return AskMemory::unavailable("scope_not_ready");
         }
-        let memory = self.memory(model)?;
-        Some(AskMemory::new(memory, model.active()))
+        if self.pending.is_some() || self.issue.is_some() {
+            return AskMemory::unavailable("storage_not_ready");
+        }
+        match self.memory(model) {
+            Some(memory) => AskMemory::new(memory, model.active()),
+            None => AskMemory::unavailable("storage_not_ready"),
+        }
     }
 
     pub fn scope_epoch(&self) -> u64 {

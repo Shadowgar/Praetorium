@@ -277,6 +277,36 @@ mod tests {
     }
 
     #[test]
+    fn objective_tool_call_arguments_preserve_selectors() {
+        for (wire, expected) in [
+            ("{}", json!({})),
+            (
+                r#"{"memory_query":"practice"}"#,
+                json!({"memory_query":"practice"}),
+            ),
+            (
+                r#"{"active":false,"memory_query":"practice"}"#,
+                json!({"active":false,"memory_query":"practice"}),
+            ),
+            (
+                r#"{"active":true,"memory_query":"practice"}"#,
+                json!({"active":true,"memory_query":"practice"}),
+            ),
+            (r#"{"title":"Missing"}"#, json!({"title":"Missing"})),
+        ] {
+            let reply = parse_reply(json!({"status":"completed","output":[{
+                "type":"function_call","id":"fc_1","call_id":"call_1",
+                "name":"objective_context","arguments":wire
+            }]}))
+            .unwrap();
+            assert_eq!(reply.calls.len(), 1);
+            assert_eq!(reply.calls[0].name, "objective_context");
+            assert_eq!(reply.calls[0].id, "call_1");
+            assert_eq!(reply.calls[0].args, expected);
+        }
+    }
+
+    #[test]
     fn rejects_failure_refusal_and_invalid_items() {
         for (value, expected) in [
             (json!({"status":"failed"}), AiError::ResponseFailed),

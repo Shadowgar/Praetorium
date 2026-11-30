@@ -18,6 +18,8 @@ pub struct ObjectiveUi {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     Delete(Id),
+    DeleteNote(Id),
+    DeleteProposal(Id),
     ResetMemory,
     ResetScope,
 }
@@ -47,6 +49,34 @@ impl Metric {
             Self::Exobiology => "Exobiology earnings",
             Self::Travel => "Travel destination",
             Self::Manual => "Manual progress",
+        }
+    }
+
+    fn target_label(self) -> &'static str {
+        match self {
+            Self::Credit => "Target credit balance (Cr)",
+            Self::Survey => "Target number of fully surveyed systems",
+            Self::Exobiology => "Target earnings (Cr)",
+            Self::Travel => "Destination system name",
+            Self::Manual => "Target total",
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::Credit => "Uses the last credit balance recorded by the game.",
+            Self::Survey => {
+                "Counts systems in your journals where the Full Spectrum System Scanner found all bodies."
+            }
+            Self::Exobiology => {
+                "Adds up recorded Vista Genomics sales. Unsold samples are shown separately as an estimate."
+            }
+            Self::Travel => {
+                "Checks whether your latest recorded arrival this session was in the named system."
+            }
+            Self::Manual => {
+                "You enter the total so far in your own units, such as practice flights completed."
+            }
         }
     }
 }
@@ -109,24 +139,23 @@ impl Editor {
         } else {
             "New objective"
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.draft.title)
-                .hint_text("Title")
-                .char_limit(MAX_TITLE),
-        );
+        ui.label("Title");
+        ui.add(egui::TextEdit::singleline(&mut self.draft.title).char_limit(MAX_TITLE));
+        ui.label("Description (optional)");
         ui.add(
             egui::TextEdit::multiline(&mut self.draft.description)
-                .hint_text("Description and purpose")
                 .desired_rows(2)
                 .char_limit(MAX_TEXT),
         );
+        ui.label("Limits or conditions (optional)");
         ui.add(
             egui::TextEdit::multiline(&mut self.draft.constraints)
-                .hint_text("Constraints")
                 .desired_rows(2)
                 .char_limit(MAX_TEXT),
         );
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
+            ui.label("Objective type");
             egui::ComboBox::from_id_salt("objective_metric")
                 .selected_text(self.metric.label())
                 .show_ui(ui, |ui| {
@@ -139,28 +168,25 @@ impl Editor {
                         }
                     }
                 });
-            let hint = if self.metric == Metric::Travel {
-                "System name"
-            } else {
-                "Target"
-            };
-            ui.add(
-                egui::TextEdit::singleline(&mut self.target)
-                    .hint_text(hint)
-                    .char_limit(MAX_TITLE),
-            );
         });
+        ui.label(self.metric.help());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(self.metric.target_label());
+            ui.add(egui::TextEdit::singleline(&mut self.target).char_limit(MAX_TITLE));
+        });
+        ui.add_space(8.0);
+        if !self.draft.steps.is_empty() {
+            ui.strong("Checklist");
+        }
         let mut remove = None;
         for (index, step) in self.draft.steps.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut step.done, "Done");
-                    ui.checkbox(&mut step.milestone, "Milestone");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut step.text)
-                            .hint_text("Subtask or milestone")
-                            .char_limit(MAX_TITLE),
-                    );
+                    ui.checkbox(&mut step.milestone, "Milestone")
+                        .on_hover_text("Mark this step as an important checkpoint.");
+                    ui.label("Step");
+                    ui.add(egui::TextEdit::singleline(&mut step.text).char_limit(MAX_TITLE));
                     if ui.small_button("Remove").clicked() {
                         remove = Some(index);
                     }
@@ -173,7 +199,7 @@ impl Editor {
         if ui
             .add_enabled(
                 self.draft.steps.len() < MAX_STEPS,
-                egui::Button::new("Add subtask"),
+                egui::Button::new("Add checklist step"),
             )
             .clicked()
         {
@@ -213,17 +239,19 @@ pub fn show(
     game: Option<&nexus_model::GameState>,
 ) -> Option<Action> {
     if !bound {
-        ui.label("Objectives require a journal source and a verified commander.");
+        ui.label(
+            "Choose your Elite Dangerous journal folder and load your commander to use Objectives.",
+        );
         return None;
     }
     if let Some(message) = service.issue() {
         ui.label(message);
-        if ui.button("Reload objective memory").clicked() {
+        if ui.button("Reload objectives and notes").clicked() {
             return Some(Action::Reload);
         }
     }
     if service.busy() {
-        ui.label("Reading or saving objective memory…");
+        ui.label("Loading or saving objectives and notes…");
     } else {
         if service.issue().is_none() {
             if state.saving_editor {
@@ -241,12 +269,17 @@ pub fn show(
             return show_memory(ui, state, memory, game).map(Action::Write);
         }
         if service.damaged()
-            && confirmation(
-                ui,
-                &mut state.confirm,
-                Confirm::ResetScope,
-                "Reset damaged objective memory",
-            )
+            && ui
+                .collapsing("Manage saved data", |ui| {
+                    confirmation(
+                        ui,
+                        &mut state.confirm,
+                        Confirm::ResetScope,
+                        "Reset damaged objectives and notes",
+                    )
+                })
+                .body_returned
+                .unwrap_or_default()
         {
             return Some(Action::Write(Command::ResetScope));
         }
@@ -261,15 +294,29 @@ fn show_memory(
     memory: &Memory,
     game: Option<&nexus_model::GameState>,
 ) -> Option<Command> {
+    ui.label("Create a goal, then select it below to record or review progress. Choose one active objective for Ask to find.");
+    ui.add_space(8.0);
     let initial = state.selected.filter(|id| memory.objective(*id).is_some());
     state.selected = initial
         .or(memory.active)
         .or_else(|| memory.objectives.first().map(|objective| objective.id));
-    ui.horizontal(|ui| {
+    if let Some(active) = memory.active.and_then(|id| memory.objective(id)) {
+        if ui
+            .link(format!("Active objective — {}", active.draft.title))
+            .clicked()
+        {
+            state.selected = Some(active.id);
+            state.editor = None;
+        }
+    } else {
+        ui.label("No active objective selected.");
+    }
+    ui.horizontal_wrapped(|ui| {
         if ui.button("New objective").clicked() {
             state.editor = Some(Editor::new(None, Draft::default()));
         }
         if !memory.objectives.is_empty() {
+            ui.label("View objective");
             let selected = state.selected.and_then(|id| memory.objective(id));
             egui::ComboBox::from_id_salt("saved_objectives")
                 .selected_text(selected.map_or("Choose an objective", |objective| {
@@ -295,6 +342,7 @@ fn show_memory(
         state.report.clear();
         state.confirm = None;
     }
+    ui.add_space(8.0);
     if let Some(editor) = &mut state.editor {
         if ui.button("Close editor").clicked() {
             state.editor = None;
@@ -316,7 +364,14 @@ fn show_memory(
         ui.label("Create an objective to track your next goal.");
     }
     ui.separator();
-    ui.collapsing("Contextual memory", |ui| show_notes(ui, state, memory))
+    if let Some(command) = ui
+        .collapsing("Contextual memory", |ui| show_notes(ui, state, memory))
+        .body_returned
+        .flatten()
+    {
+        return Some(command);
+    }
+    ui.collapsing("Manage saved data", |ui| manage_memory(ui, state, memory))
         .body_returned
         .flatten()
 }
@@ -331,40 +386,37 @@ fn show_objective(
     let id = objective.id;
     ui.heading(&objective.draft.title);
     let author = match objective.author {
-        Author::Commander => "Commander entered",
+        Author::Commander => "Created by you",
         Author::Model => "Accepted Ask proposal",
     };
     let status = if active {
-        "Active"
+        "Active objective"
     } else {
         objective.status.label()
     };
     ui.label(format!("{status} · {author}"));
     draft_details(ui, &objective.draft);
+    ui.add_space(8.0);
     if let Some(progress) = objective.current_progress(game) {
         let target = objective.draft.criterion.target();
         let fraction = (progress.confirmed as f32 / target as f32).min(1.0);
-        let label = if progress.confirmed >= target {
-            "Criterion met"
-        } else {
-            "In progress"
+        let label = match &objective.draft.criterion {
+            Criterion::Destination(_) if progress.confirmed == 1 => "At destination".into(),
+            Criterion::Destination(_) => "Away from destination".into(),
+            _ if progress.confirmed >= target => {
+                format!("{} of {target} · Target reached", progress.confirmed)
+            }
+            _ => format!("{} of {target}", progress.confirmed),
         };
-        let source = progress.source.label();
-        ui.add(
-            egui::ProgressBar::new(fraction)
-                .text(format!("{} / {target} · {label}", progress.confirmed)),
-        );
-        ui.label(match progress.observed_at {
-            Some(at) => format!("{source} · {}", at.to_iso()),
-            None => source.into(),
-        });
+        ui.add(egui::ProgressBar::new(fraction).text(label));
+        evidence(ui, &progress);
         if let Some(estimate) = progress.estimate {
             ui.label(format!("Estimated additional payout {estimate} Cr"));
         }
     } else if objective.tracks_current_arrival() {
-        ui.label(Objective::ARRIVAL_UNAVAILABLE);
+        ui.label("Progress unknown. No arrival is recorded for this game session yet.");
     } else {
-        ui.label("No recorded progress yet.");
+        ui.label("Progress unknown. Nothing has been recorded yet.");
     }
     for step in &objective.draft.steps {
         ui.label(format!(
@@ -381,13 +433,12 @@ fn show_objective(
     if objective.status == Status::Running
         && matches!(objective.draft.criterion, Criterion::Manual(_))
     {
+        ui.add_space(8.0);
+        ui.label("Enter your total so far. If you recorded 2 and completed one more, enter 3.");
         let command = ui
-            .horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.report)
-                        .hint_text("Progress value")
-                        .char_limit(20),
-                );
+            .horizontal_wrapped(|ui| {
+                ui.label("Total completed");
+                ui.add(egui::TextEdit::singleline(&mut state.report).char_limit(20));
                 let value = state.report.trim().parse().ok();
                 if ui
                     .add_enabled(value.is_some(), egui::Button::new("Record progress"))
@@ -402,13 +453,21 @@ fn show_objective(
             return command;
         }
     }
+    ui.add_space(8.0);
     let command = ui
         .horizontal_wrapped(|ui| {
             if ui.button("Edit").clicked() {
                 state.editor = Some(Editor::new(Some(id), objective.draft.clone()));
             }
             if objective.status == Status::Running {
-                if !active && ui.button("Set active").clicked() {
+                if !active
+                    && ui
+                        .button("Set active")
+                        .on_hover_text(
+                            "Make this the default objective when you ask about your active goal.",
+                        )
+                        .clicked()
+                {
                     return Some(Command::Select(id));
                 }
                 if ui.button("Pause").clicked() {
@@ -428,14 +487,23 @@ fn show_objective(
     }
     ui.collapsing("Objective history", |ui| {
         if objective.history.is_empty() {
-            ui.label("No retained history.");
+            ui.label("No history yet.");
         }
         for entry in objective.history.iter().rev() {
-            ui.label(format!("{} · {}", entry.at.to_iso(), entry.change.label()));
-            if let HistoryKind::Progress(progress) = &entry.change
-                && let Some(estimate) = progress.estimate
-            {
-                ui.label(format!("Estimated additional payout {estimate} Cr"));
+            ui.label(format!(
+                "{} · {}",
+                local_time(entry.at),
+                entry.change.label()
+            ))
+            .on_hover_text(format!("Recorded at {} (UTC)", entry.at.to_iso()));
+            if let HistoryKind::Progress(progress) = &entry.change {
+                if let Some(at) = progress.observed_at {
+                    ui.label(format!("Evidence from {}", local_time(at)))
+                        .on_hover_text(format!("Original evidence time {} (UTC)", at.to_iso()));
+                }
+                if let Some(estimate) = progress.estimate {
+                    ui.label(format!("Estimated additional payout {estimate} Cr"));
+                }
             }
         }
     });
@@ -454,15 +522,31 @@ fn draft_details(ui: &mut Ui, draft: &Draft) {
         ui.label(&draft.description);
     }
     if !draft.constraints.trim().is_empty() {
-        ui.label("Constraints");
+        ui.label("Limits or conditions");
         ui.label(&draft.constraints);
     }
 }
 
+fn local_time(at: nexus_journal::Timestamp) -> String {
+    at.to_local_string("%d %b %Y, %H:%M:%S")
+}
+
+fn evidence(ui: &mut Ui, progress: &crate::objectives::Progress) {
+    let source = progress.source.label();
+    if let Some(at) = progress.observed_at {
+        ui.label(format!("{source} · {}", local_time(at)))
+            .on_hover_text(format!("Original evidence time {} (UTC)", at.to_iso()));
+    } else {
+        ui.label(source);
+    }
+}
+
 fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<Command> {
-    ui.label(
-        "Save commander preferences and decisions here. Keep credentials out of these fields.",
-    );
+    ui.label("Save preferences and decisions you want to remember, such as where you prefer to practise.");
+    ui.collapsing("How sharing with Ask works", |ui| {
+        ui.label("Notes are saved on this computer. To let your Ask provider see a matching note, enable sharing on the note and allow objective and memory lookup for that question in Ask. Leave passwords and API keys out of notes.");
+    });
+    ui.add_space(6.0);
     if ui.button("New note").clicked() {
         state.note = Some(Note {
             id: 0,
@@ -473,16 +557,20 @@ fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<C
     }
     if let Some(note) = &mut state.note {
         ui.horizontal(|ui| {
+            ui.label("Note type");
             ui.selectable_value(&mut note.kind, NoteKind::Preference, "Preference");
             ui.selectable_value(&mut note.kind, NoteKind::Decision, "Decision");
         });
+        ui.label("Note text");
         ui.add(
             egui::TextEdit::multiline(&mut note.text)
-                .hint_text("Note text")
                 .desired_rows(2)
                 .char_limit(MAX_TEXT),
         );
-        ui.checkbox(&mut note.share_with_ask, "Include in opt-in Ask searches");
+        ui.checkbox(
+            &mut note.share_with_ask,
+            "Allow Ask to find this note when I give permission",
+        );
         if ui.button("Save note").clicked() {
             state.saving_note = true;
             return Some(Command::SaveNote(note.clone()));
@@ -492,64 +580,89 @@ fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<C
         }
     }
     for note in &memory.notes {
-        let command = ui
-            .push_id(note.id, |ui| {
-                ui.label(format!(
-                    "{} · {}",
-                    note.kind.label(),
-                    if note.share_with_ask {
-                        "Searchable by Ask with permission"
-                    } else {
-                        "Local only"
-                    }
-                ));
-                ui.label(&note.text);
-                if ui.button("Edit note").clicked() {
-                    state.note = Some(note.clone());
+        ui.push_id(note.id, |ui| {
+            ui.label(format!(
+                "{} · {}",
+                note.kind.label(),
+                if note.share_with_ask {
+                    "Ask can search with permission"
+                } else {
+                    "Local only"
                 }
-                ui.button("Delete note")
-                    .clicked()
-                    .then_some(Command::DeleteNote(note.id))
-            })
-            .inner;
-        if command.is_some() {
-            return command;
-        }
+            ));
+            ui.label(&note.text);
+            if ui.button("Edit note").clicked() {
+                state.note = Some(note.clone());
+            }
+        });
     }
     if !memory.proposals.is_empty() {
         ui.separator();
         ui.heading("Ask proposal decisions");
         for proposal in memory.proposals.iter().rev() {
-            let command = ui
-                .push_id(proposal.id, |ui| {
-                    let status = if proposal.accepted_objective.is_some() {
-                        "Accepted"
-                    } else {
-                        "Rejected"
-                    };
-                    ui.collapsing(
-                        format!(
-                            "{status} · {} · {}",
-                            proposal.at.to_iso(),
-                            proposal.draft.title
-                        ),
-                        |ui| {
-                            draft_details(ui, &proposal.draft);
-                            ui.button("Delete decision")
-                                .clicked()
-                                .then_some(Command::DeleteProposal(proposal.id))
-                        },
-                    )
-                    .body_returned
-                    .flatten()
-                })
-                .inner;
-            if command.is_some() {
-                return command;
-            }
+            ui.push_id(proposal.id, |ui| {
+                let status = if proposal.accepted_objective.is_some() {
+                    "Accepted"
+                } else {
+                    "Rejected"
+                };
+                ui.collapsing(
+                    format!(
+                        "{status} · {} · {}",
+                        local_time(proposal.at),
+                        proposal.draft.title
+                    ),
+                    |ui| {
+                        draft_details(ui, &proposal.draft);
+                    },
+                )
+                .header_response
+                .on_hover_text(format!("Original time {} (UTC)", proposal.at.to_iso()));
+            });
         }
     }
-    ui.separator();
+    None
+}
+
+fn manage_memory(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<Command> {
+    ui.label("Permanently remove saved notes, proposal decisions or history for this commander and journal folder.");
+    for note in &memory.notes {
+        if ui
+            .push_id(note.id, |ui| {
+                ui.label(&note.text);
+                confirmation(
+                    ui,
+                    &mut state.confirm,
+                    Confirm::DeleteNote(note.id),
+                    "Delete note",
+                )
+            })
+            .inner
+        {
+            return Some(Command::DeleteNote(note.id));
+        }
+    }
+    for proposal in memory.proposals.iter().rev() {
+        if ui
+            .push_id(("proposal", proposal.id), |ui| {
+                ui.label(format!(
+                    "Ask proposal — {} · {}",
+                    proposal.draft.title,
+                    local_time(proposal.at)
+                ));
+                confirmation(
+                    ui,
+                    &mut state.confirm,
+                    Confirm::DeleteProposal(proposal.id),
+                    "Delete proposal decision",
+                )
+            })
+            .inner
+        {
+            return Some(Command::DeleteProposal(proposal.id));
+        }
+    }
+    ui.add_space(6.0);
     if confirmation(
         ui,
         &mut state.confirm,
@@ -562,7 +675,7 @@ fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<C
         ui,
         &mut state.confirm,
         Confirm::ResetScope,
-        "Reset all objectives and memory for this source",
+        "Delete all objectives, history, notes and decisions for this journal folder",
     )
     .then_some(Command::ResetScope)
 }

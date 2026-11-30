@@ -824,7 +824,8 @@ impl NexusApp {
                 let now = Instant::now();
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
                 if !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some() {
-                    ui.add_enabled(!self.assistant.busy(), egui::Checkbox::new(&mut self.ask_objectives, "Allow objective and memory lookup for the next question"));
+                    ui.add_enabled(!self.assistant.busy(), egui::Checkbox::new(&mut self.ask_objectives, "Allow objective and memory lookup for the next question"))
+                        .on_hover_text("Your Ask provider can receive objective details and notes you’ve marked for sharing. This permission clears when you send.");
                 }
                 if let Some(offer) = self.assistant.objective_offer(&model, now) {
                     let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
@@ -851,16 +852,8 @@ impl NexusApp {
                             self.ask_objectives = false;
                         }
                         let include_objectives = std::mem::take(&mut self.ask_objectives);
-                        let memory = if include_objectives && !text_only {
-                            let Some(memory) = self.objectives.ask_memory(&model) else {
-                                self.ask_objectives = true;
-                                self.ask_ui.input = question;
-                                return;
-                            };
-                            Some(memory)
-                        } else {
-                            None
-                        };
+                        let memory = (include_objectives && !text_only && !crate::launch::isolated())
+                            .then(|| self.objectives.ask_memory(&model));
                         let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                         let tools = crate::ai_tools::NexusTools {
                             model: self.core.model.clone(),

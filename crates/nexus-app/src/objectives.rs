@@ -49,20 +49,15 @@ impl Criterion {
         }
     }
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::CreditBalance(_) => "Recorded credit balance (Cr)",
-            Self::ScannedSystems(_) => "Systems with all bodies found (journal total)",
-            Self::ExobiologyEarnings(_) => "Recorded Vista Genomics proceeds (Cr)",
-            Self::Destination(_) => "Current system",
-            Self::Manual(_) => "Manual progress",
-        }
-    }
-
     pub fn summary(&self) -> String {
         match self {
+            Self::CreditBalance(target) => format!("Reach a credit balance of {target} Cr"),
+            Self::ScannedSystems(target) => format!("Fully survey {target} systems in total"),
+            Self::ExobiologyEarnings(target) => {
+                format!("Earn {target} Cr in total from Vista Genomics sales")
+            }
             Self::Destination(place) => format!("Arrive in {place}"),
-            _ => format!("{} ≥ {}", self.label(), self.target()),
+            Self::Manual(target) => format!("Report a total of {target} completed"),
         }
     }
 }
@@ -107,8 +102,8 @@ impl EvidenceKind {
         match self {
             Self::CommanderReport => "Commander report",
             Self::BalanceSnapshot => "Game balance snapshot",
-            Self::FullSystemScan => "FSS all bodies found",
-            Self::VistaGenomicsSale => "Journal sale with recorded proceeds",
+            Self::FullSystemScan => "Full system survey recorded in journal",
+            Self::VistaGenomicsSale => "Vista Genomics sale recorded in journal",
             Self::JournalArrival => "Journal arrival",
         }
     }
@@ -294,7 +289,11 @@ impl HistoryKind {
             Self::Selected => "Selected as active".into(),
             Self::Status(status) => status.label().into(),
             Self::Progress(progress) => {
-                format!("{} via {}", progress.confirmed, progress.source.label())
+                format!(
+                    "Recorded {} · {}",
+                    progress.confirmed,
+                    progress.source.label()
+                )
             }
         }
     }

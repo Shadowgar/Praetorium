@@ -72,7 +72,7 @@ fn restart_keeps_objective_evidence_and_isolates_commander_and_source() {
     let recorded = save(
         &mut store,
         0,
-        Command::Create(draft("Flight practice", Criterion::Manual(5))),
+        Command::Create(draft("DIFF-02 flight practice", Criterion::Manual(5))),
     );
     let id = recorded.memory.objectives[0].id;
     let selected = save(&mut store, recorded.revision, Command::Select(id));
@@ -101,6 +101,10 @@ fn restart_keeps_objective_evidence_and_isolates_commander_and_source() {
     );
     assert_eq!(objective.history.len(), 3);
     assert_eq!(restored.memory.notes[0].text, "Practice near Sol");
+    let ask = AskMemory::new(&restored.memory, None);
+    let result = ask.call(RETRIEVE, &json!({})).unwrap();
+    assert_active_flight_practice(&result);
+    owner_question_uses_persisted_progress_and_evidence(ask);
     for other in [scope("F2", "primary"), scope("F1", "alternate")] {
         assert!(
             store
@@ -173,6 +177,83 @@ fn restart_keeps_objective_evidence_and_isolates_commander_and_source() {
             .len(),
         1
     );
+}
+
+fn assert_active_flight_practice(result: &serde_json::Value) {
+    assert_eq!(result["active_status"], "found");
+    let objective = &result["objective"];
+    assert_eq!(objective["title"], "DIFF-02 flight practice");
+    assert_eq!(objective["criterion"], json!({"kind":"manual","target":5}));
+    assert_eq!(objective["progress"]["confirmed"], 2);
+    assert_eq!(objective["progress"]["source"], "commander_report");
+    assert_eq!(objective["progress"]["observed_at"], json!(Timestamp(100)));
+    assert_eq!(objective["evidence_status"], "available");
+}
+
+fn owner_question_uses_persisted_progress_and_evidence(memory: AskMemory) {
+    use nexus_ai::{AiError, Backend, Reply, ToolCall, ToolHost, ToolSpec, Turn};
+    use serde_json::Value;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    const QUESTION: &str =
+        "What is my active objective, how much progress have I made, and how do you know?";
+
+    struct Fixture(AskMemory);
+    impl ToolHost for Fixture {
+        fn tools(&self) -> Vec<ToolSpec> {
+            self.0.specs().collect()
+        }
+
+        fn call(&self, name: &str, args: &Value) -> Outcome<Value> {
+            self.0.call(name, args)
+        }
+    }
+    impl Backend for Fixture {
+        fn complete(&self, _: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+            assert!(tools.iter().any(|tool| tool.name == RETRIEVE));
+            assert!(matches!(&turns[0], Turn::User(question) if question == QUESTION));
+            let mut reply = Reply {
+                text: String::new(),
+                calls: Vec::new(),
+                raw: Value::Null,
+                usage: Default::default(),
+                truncated: false,
+            };
+            if let Some(Turn::ToolResult {
+                content, is_error, ..
+            }) = turns.last()
+            {
+                assert!(!is_error);
+                let result = serde_json::from_str(content).unwrap();
+                assert_active_flight_practice(&result);
+                assert_eq!(result["memory_status"], "no_matching_shared_notes");
+                reply.text =
+                    "DIFF-02 flight practice is at 2 of 5, based on your Commander report.".into();
+            } else {
+                // Exercise the formerly ambiguous notes query even though the question asks about the active goal.
+                reply.calls.push(ToolCall {
+                    id: "objective-call".into(),
+                    name: RETRIEVE.into(),
+                    args: json!({"memory_query":"DIFF-02 flight practice"}),
+                });
+            }
+            Ok(reply)
+        }
+    }
+    let fixture = Fixture(memory);
+    let answer = nexus_ai::ask(
+        &fixture,
+        nexus_ai::SYSTEM_PROMPT,
+        &fixture,
+        &mut Vec::new(),
+        QUESTION.into(),
+        &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(5),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(answer.tools_used, [RETRIEVE]);
 }
 
 #[test]
@@ -400,6 +481,7 @@ fn destination_progress_clears_across_sessions_and_restores_with_arrivals() {
     // Reads must already reflect the live session while the worker snapshot still has old evidence.
     let unavailable = lookup(&previous.memory, &model, "Running travel");
     assert_eq!(unavailable["progress"], json!(null));
+    assert_eq!(unavailable["evidence_status"], "unavailable");
     assert_eq!(
         unavailable["progress_unavailable_reason"],
         Objective::ARRIVAL_UNAVAILABLE
@@ -520,15 +602,63 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
         )
         .unwrap();
     assert_eq!(result["objective"]["title"], "Public title");
+    assert_eq!(result["active_status"], "not_requested");
+    assert_eq!(result["title_status"], "found");
+    assert_eq!(result["memory_status"], "found");
+    assert_eq!(result["objective"]["evidence_status"], "unavailable");
     assert_eq!(result["notes"].as_array().unwrap().len(), 1);
     assert_eq!(
         ask.call(RETRIEVE, &json!({})).unwrap()["objective"]["title"],
         "Public title"
     );
+    let notes_only = ask
+        .call(RETRIEVE, &json!({"active":false,"memory_query":"prefer"}))
+        .unwrap();
+    assert_eq!(notes_only["active_status"], "not_requested");
+    assert_eq!(notes_only["notes"].as_array().unwrap().len(), 1);
+    assert!(notes_only.get("objective").is_none());
+    let combined = ask
+        .call(RETRIEVE, &json!({"active":true,"memory_query":"prefer"}))
+        .unwrap();
+    assert_eq!(combined["active_status"], "found");
+    assert_eq!(combined["objective"]["title"], "Public title");
+    assert_eq!(combined["notes"], notes_only["notes"]);
+    let missed_title = ask
+        .call(
+            RETRIEVE,
+            &json!({"title":"Missing","memory_query":"prefer"}),
+        )
+        .unwrap();
+    assert_eq!(missed_title["active_status"], "not_requested");
+    assert_eq!(missed_title["title_status"], "title_not_found");
+    assert_eq!(missed_title["notes"], notes_only["notes"]);
+    assert!(missed_title.get("objective").is_none());
+    let empty = AskMemory::new(&Memory::default(), None);
+    assert_eq!(
+        empty.call(RETRIEVE, &json!({})).unwrap()["active_status"],
+        "no_active_objective"
+    );
+    for reason in ["scope_not_ready", "storage_not_ready"] {
+        let unavailable = AskMemory::unavailable(reason);
+        assert_eq!(
+            unavailable
+                .specs()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>(),
+            [RETRIEVE]
+        );
+        let result = unavailable
+            .call(RETRIEVE, &json!({"memory_query":"prefer"}))
+            .unwrap();
+        assert_eq!(result["storage_status"], reason);
+        assert_eq!(result["active_status"], "unavailable");
+        assert_eq!(result["memory_status"], "unavailable");
+        assert!(result.get("objective").is_none());
+    }
+    assert!(ask.call(RETRIEVE, &json!({"active":"true"})).is_err());
     assert!(
-        ask.call(RETRIEVE, &json!({"memory_query":"prefer"}))
-            .unwrap()["objective"]
-            .is_null()
+        ask.call(RETRIEVE, &json!({"active":true,"title":"Public title"}))
+            .is_err()
     );
     assert!(!result.to_string().contains("Other title"));
     assert!(!result.to_string().contains("private plan"));

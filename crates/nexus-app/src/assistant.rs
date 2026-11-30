@@ -436,8 +436,8 @@ impl ToolHost for Guarded<'_> {
             return Vec::new();
         }
         let mut tools = self.tools.tools();
-        if self.memory.is_some() {
-            tools.extend(AskMemory::specs());
+        if let Some(memory) = self.memory {
+            tools.extend(memory.specs());
         }
         tools
     }
