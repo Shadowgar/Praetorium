@@ -640,3 +640,13 @@ The earlier large increases in GUI response time and timeouts did not recur. Med
 The existing REC-01, 01D-C, 01D-D, 01D-W and release obligations remain open where previously deferred.
 
 The locked Rust 1.100.0 Release build completed in 5m 39s from `4f9caa11377b98b176db339be7c31906f208442e`. Product version `0.1.0-alpha.3` and SHA-256 `877CF67D1AEE3F60111B140CCAC250043187C651D8DBD04A7B28F930D25ACB59` were verified at `C:\PraetoriumBuild\release\Praetorium.exe`. The accepted rollback hash matched its prior value. The isolated Market screenshot shows the **Isolated** badge and **EDDN reception is unavailable in isolated mode.** Normal launch uses `& 'C:\PraetoriumBuild\release\Praetorium.exe'`.
+
+### Crowded Galaxy map pins
+
+Codex P2 on PR #25 identified a fixed offset being reused when many ships share a projection. Map pin placement now checks each of nine candidate centres and places ships only where their targets fit within the viewport. If a visible ship has no free slot, the map offers **Stored ships** with six keyboard-selectable entries per page. The list includes every mapped stored ship in ship ID order. Selecting a ship opens its individual details and three-axis distance. Direct hits use the same positions as the drawn pins.
+
+All five focused map regressions passed with locked Rust 1.100.0. The new fixture includes 24 co-located ships, the current-location marker, two carrier pins and a route destination pin. It verifies distinct hits, overflow access to all 24 ship IDs, vertical distance and edge behavior across two camera and viewport configurations. The earlier map geometry and Layers keyboard checks also passed.
+
+The controlled performance comparison and the three owner passes are retained. The change acts only on stored-ship placement and the overflow picker. The measured synthetic history workload has no stored-ship cluster, so the comparison was not repeated. The four deferred owner map checks and Windows screen-reader verification remain open.
+
+The isolated Release smoke fixture rendered **Stored ships (24)** beside distinct ship markers and the displaced destination pin. Locked Rust 1.100.0 built the Release in 5m 24s from `41b0c97a6f7e19ba3db6520e0f06fe1ff773908c`. The executable at `C:\PraetoriumBuild\release\Praetorium.exe` reports version `0.1.0-alpha.3` and SHA-256 `093B354941C3309985FA7C7BFD714362AE9BDF853B491BA076C6E65AA2B09EF7`. Both the accepted alpha.3 rollback and the previous Phase 02 Release rollback were verified by hash.
