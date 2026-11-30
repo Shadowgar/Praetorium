@@ -533,7 +533,7 @@ cargo +1.100.0 test --locked -p nexus-app --bin Praetorium -- ask_and_mcp_use_th
 
 The runs above verified 19 distinct checks, with zero selected tests ignored. The first test group passed 7/7. The initial galaxy group passed the two boundary tests and exposed a fixture issue: Unix-epoch history was pruned at startup. Recent fixture history passed on the targeted retry. The seven-test application integration group initially had two fixture compilation errors (E0282 and E0271); explicit closure parameter types fixed them, then 7/7 passed. The overlay test passed when the shared market fixture failed because it assumed Shopping Trip used Find Commodity's one-hour filter. Shopping Trip uses 72 hours. The revised fixture uses a 96-hour-old quote and passed on retry. These failures required fixture corrections only. The two previously ignored live Spansh tests from 01D-D and the REC-01 live checks were outside this run.
 
-Recommend beginning Phase 02 after the owner confirms the local alpha.3 executable launches normally. Carry the listed gameplay, production-size migration and external approval checks into their applicable milestones.
+**Integration and owner acceptance.** Owner confirms normal launch and displayed 0.1.0-alpha.3 at `8c46c20`. Integrated PR #24, merge `601e12a`; hosted CI and Codex review passed. Reported locked Rust 1.100.0 Windows Release succeeded in 6m 00s; 19 distinct targeted checks passed, zero selected tests ignored. No production logic changes; initial failures were fixture-only. Phase 02 authorized; remaining gameplay, production-size migration, live history growth and external approval/release gates remain open.
 
 ## Upstream review opportunities
 

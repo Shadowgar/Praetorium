@@ -94,6 +94,8 @@ One requirement or coherent slice at a time. Original G2 identifiers and phase n
 
 - [x] G2-004: `shopping_trip_chains_the_stops_from_one_to_the_next` passed, including chained legs, known-zero credit budget and explicit hypothetical budget.
 
+- [x] **01D-W — Owner launch and integration acceptance.** Owner confirms normal launch and displayed 0.1.0-alpha.3 at `8c46c20`. Integrated PR #24, merge `601e12a`; hosted CI and Codex review passed. Reported locked Rust 1.100.0 Windows Release succeeded in 6m 00s; 19 distinct targeted checks passed, zero selected tests ignored. No production logic changes; initial failures were fixture-only. Phase 02 authorized; remaining gameplay, production-size migration, live history growth and external approval/release gates remain open.
+
 See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--consolidated-foundation-verification) for commands, results and carry-forward gates.
 
 - [ ] Exercise representative affected Windows gameplay journeys after the correction tranches: commander and journal updates, Market/Ask, navigation/carrier, exploration/exobiology, colonisation, fleet/fitting and interface recovery. Preserve isolated profiles, safe copies and existing service gates. Record the tested revision, observed results and outstanding limitations. Reuse valid prior evidence; do not repeat unrelated automated suites by default. Broader verification requires a concrete reason and owner authorization.
