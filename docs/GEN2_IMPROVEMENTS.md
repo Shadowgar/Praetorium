@@ -554,3 +554,99 @@ The smallest standalone reviews are Windows credential protection failure handli
 [b-position]: https://github.com/Shadowgar/Praetorium/commit/920d775bb7742549a2dd275861ee960390acb601
 [b-log]: https://github.com/Shadowgar/Praetorium/commit/eb8845ccd4c6815485dc934c838970e2a7bce352
 [b-head]: https://github.com/Shadowgar/Praetorium/commit/ffa123193f0167cc062ab2c7454898351666d563
+
+## Phase 02 performance and existing feature quality
+
+**Checkpoint.** Integrated base `7bf176492d26be9fe660ad70a5039f1e23722394` includes PR #24 via `601e12a`. Its implementation tip `8c46c20` is an ancestor of the base. Local and remote `verify/phase01d-w-foundation` branches were retired. PR #25 contains the unmerged Phase 02 alpha.3 candidate. The five-hour allowance was unavailable at the start and end.
+
+### G2-007 measured performance
+
+The accepted Windows executable at `8c46c20` supplied the application baseline. Both executables used isolated profiles on Windows 11 Home build 26300, an i7-11800H, 32 GiB RAM and an RTX 3060 Laptop GPU using DX12. The startup workload replayed 30,000 unique synthetic jumps and 20 file headers and login events across 10 files, approximately 5.3 MB. Each executable started once with a fresh profile, then four times with that profile and journal fixture reused. The warm values use the median. Window readiness means a visible window handle. The separate replay-ready measurement waits for the existing completion log. Polling adds up to roughly 15–20 ms to observed timestamps. This is a first-profile launch with an uncontrolled OS file cache.
+
+The incremental workload appended 6,000 synthetic jumps to the final journal, then alternated the Galaxy map window width 40 times in each of three trials. Read latency uses the process read-byte counter and includes the watcher's poll delay. The endpoint stops at process reads. Map responsiveness uses Windows message round-trip latency during the same workload, a proxy without GPU frame presentation or input-to-photon timing. CPU is expressed as a percentage of one logical processor. Idle CPU uses a three-second quiet sample after a three-second settling period. Startup CPU covers time from launching to detecting both startup markers, including sampling overhead. Memory is process working set after the settling and sampling windows.
+
+On the accepted build, every map frame built a selection record and cloned a name for each positioned visit, including history outside the viewport. The candidate combines pointer hit testing with the existing pass that paints visit dots and builds a selection record for at most the closest eligible visit. This removes the unconditional allocation-heavy traversal. The full visit set still contributes to map framing on demand, and the existing trail and visible dots still draw. The fixture did not justify changing journal replay, query services or database schema.
+
+| Measurement | Accepted alpha.3 | Phase 02 | Absolute and relative change | Limits |
+| --- | ---: | ---: | ---: | --- |
+| Visible window, first profile | 732.3 ms | 45.0 ms | -687.3 ms (-93.9%) | One sample each. OS cache and renderer startup vary. |
+| Visible window, warm | 43.5 ms | 39.2 ms | -4.3 ms (-10.0%) | Four samples. Difference is below the polling interval. |
+| Replay ready, first profile | 1379.5 ms | 694.0 ms | -685.5 ms (-49.7%) | One sample each, includes native startup. |
+| Replay ready, warm | 868.8 ms | 864.0 ms | -4.8 ms (-0.6%) | Four samples. Difference is below the polling interval. |
+| Replay rate, warm | 231437 jumps/s | 238892 jumps/s | +7455 jumps/s (+3.2%) | Core replay timer. Samples overlap. Replay code is unchanged. |
+| Incremental tail read | 63.7 ms | 129.8 ms | +66.1 ms (+103.8%) | Process I/O proxy includes the watcher's poll and probe delay. |
+| Galaxy map GUI message median | 105.2 ms | 181.0 ms | +75.7 ms (+72.0%) | Median of three 40-message trials. Includes resize and compositor contention. |
+| Galaxy map GUI message p95 | 303.2 ms | 310.1 ms | +6.9 ms (+2.3%) | Median of trial p95 values. Timed-out messages are capped near 300 ms. |
+| GUI message timeouts | 8 | 18 | +10 (+125.0%) | 120 messages per executable. Shared desktop and GPU. |
+| Active CPU, warm startup | 148.3% | 142.5% | -5.8 pp (-3.9%) | Process CPU, one logical processor equals 100%. |
+| Active CPU, journal burst and resize | 34.5% | 14.4% | -20.1 pp (-58.3%) | Variable wall time across trials and compositing waits. |
+| Idle CPU, warm map | 5.47% | 2.34% | -3.13 pp (-57.2%) | Short three-second quiet sample per run. |
+| Working set, warm | 455.2 MiB | 454.2 MiB | -1.0 MiB (-0.2%) | Process working set includes shared pages and driver allocations. |
+| Peak working set, warm | 485.6 MiB | 486.0 MiB | +0.4 MiB (+0.1%) | Peak during the run and settling window. |
+| Visit selection records per map frame | 30,000 | 0–1 | At least 29,999 fewer (99.997%) | Per-frame code-path count for the 30,000 positioned visits. |
+| Galaxy systems near / station market | 0.02 / 0.04 ms | Baseline only | — | Median local DB calls using the existing benchmark. |
+| Global commodity buy / 50 ly buy | 0.15 / 0.07 ms | Baseline only | — | Local calls. The 50 ly query remained at 0.07 ms median during writes. |
+| Trade routes, 60 ly search / 30 ly hop | 2.26 ms | Baseline only | — | Median local query. Production-size coverage remains open. |
+
+The local `nexus-galaxy` benchmark used a disposable database with 7,081 systems, 3,000 stations and 165,179 market rows before its write phase. The affected application workload was repeated against both executables. The map did less preparation work and sampled CPU was lower. The GUI response and tail-read metrics were worse on the candidate under the shared-desktop resize workload. The regular app shared the desktop and GPU during both runs. Treat the increase as unresolved and repeat under steadier conditions before drawing a causal conclusion. Frame presentation and model-application timing remain open. Raw measurements and fixture scripts are under `C:\PraetoriumBuild`.
+
+
+### G2-008 gameplay usability
+
+- **Accounts & sync and Settings.** Both open before journal replay finishes and with an empty or unreadable journal. Account names, protected API keys and preferences belong to the current profile. The page explains when commander context is required. Live controls respect the existing service approval, consent, isolation and source gates. Fixtures used disposable profiles, synthetic data and isolation.
+- **Navigation.** A route with blank or unrecognized fuel evidence reports it as unknown. The summary separates confirmed scoopable, confirmed non-scoopable and unknown stops. Missing classifications break a confirmed non-scoopable streak. The table and summary label unknown distances and show the sum of known legs when the total is incomplete.
+- **Market, Deals and exobiology.** Existing source, age, estimated-value, and empty/error distinctions were reviewed in the affected paths. The focused Deals check covers superseded results, a failed scan, and recovery. Market tile layout and multiple-open-market regressions passed. Live commander, source and carrier switching, and opening or pinning only current results still need their deferred interactive acceptance. Exobiology supercruise travel time and credits-per-hour ranking remain specialist work.
+
+### G2-034 Galaxy map and accessibility
+
+The painter and hit testing use the same centre for every marker, including displaced carrier, parked ship and destination pins. Pan, zoom and window resize share the current camera for painting and selection. Route, travel and asset distances use X, Y and Z. Landmarks with incomplete coordinates remain visible on the projection and report unknown distance. Tab focuses the map and named controls, arrow keys pan, and Enter from map search selects the first result. The sidebar, map controls and affected switches supply egui labels and states with visible focus. Platform screen-reader behavior remains open.
+
+Nine focused regressions passed on Windows with locked Rust 1.100.0. That includes camera round trips at two viewport sizes and scales, displaced marker hits with clipping, vertical distance and missing coordinates, mixed and unknown-only fuel evidence, superseded Deals results, Market tiles, and historical-journal publication safeguards. The egui keyboard fixture verified that Enter activates Layers and emits its named checkbox state. The first run of that fixture raised a headless texture cleanup error, which was corrected and the affected check passed on retry. Verification used focused checks.
+
+**Remaining gates.** Keep the outstanding REC-01, 01D-C, 01D-D and 01D-W obligations, production-size schema migration, sustained live history growth, platform accessibility, and authorization and release approval gates open. Continue public alpha preparation with owner acceptance and work on those gates. The focused closeout below records the controlled recheck of GUI response and tail reads.
+
+### Windows Release checkpoint
+
+The candidate was compiled and linked with locked Rust 1.100.0 (`0ef1bc386`) from source `3b35f07bb72165c195abcf52d7abde117730f4dd` in `C:\PraetoriumBuild`. Cargo exited 101 when the running Praetorium process locked the usual top-level executable. The linked Release output was staged separately and verified by version metadata, SHA-256 and isolated desktop runs. The previous executable and permanent profile remain available.
+
+- Candidate path `C:\PraetoriumBuild\phase02-3b35f07\Praetorium.exe`
+- Product version `0.1.0-alpha.3`
+- SHA-256 `6CFBBCE9E5B1270E07383C3B4E7DD597050C60A1CC4F4230CC99D4B1F05CC567`
+- Ordinary launch `& 'C:\PraetoriumBuild\phase02-3b35f07\Praetorium.exe'`
+- Previous verified executable `C:\PraetoriumBuild\rollback-phase02-alpha.3-8c46c20\Praetorium.exe`
+
+The desktop fixtures compared the accepted and candidate builds for empty-journal Accounts & sync and unknown-only Navigation. The candidate also rendered mixed fuel evidence, a displaced final map marker, populated commodity quotes, a seeded abnormal quote, an empty abnormal scan, a radius scan awaiting coordinates and exobiology with no samples. The original candidate's isolated Market footer still suggested enabling the live feed. The closeout below records the correction. Fixture captures are in `C:\PraetoriumBuild\phase02-fixtures`.
+
+### Focused acceptance and performance closeout
+
+The owner accepted Accounts & sync without a commander, Settings without a commander and Navigation fuel evidence on executable `3b35f07`. The four remaining Galaxy map owner checks were deferred. The five-hour allowance counters were unavailable.
+
+The recheck ran four baseline/candidate pairs in alternating order on the same Windows machine, with one Praetorium process at a time. Each trial used a fresh disposable profile and an identical copy of the 30,000-jump fixture. It appended the same 6,000-jump burst and sent 40 native GUI probes during width changes. The tail-read probe observed process I/O independently of the GUI probes at approximately 5 ms intervals, with a 3 s deadline. GUI messages used a 300 ms timeout. GUI p95 is pooled across 160 messages per build. Tail-read p95 is descriptive across four bursts per build. The probes measure tail reads and Windows UI message dispatch. Model-application latency and GPU presentation timing remain open.
+
+| Measurement | Baseline median | Candidate median | Baseline p95 | Candidate p95 | Timeouts, baseline / candidate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Incremental tail read | 104.48 ms | 110.30 ms | 114.86 ms | 112.69 ms | 0 of 4 / 0 of 4 |
+| GUI response during resize | 19.25 ms | 15.84 ms | 49.02 ms | 48.94 ms | 0 of 160 / 0 of 160 |
+
+The earlier large increases in GUI response time and timeouts did not recur. Median tail-read latency increased by 5.82 ms and p95 decreased by 2.17 ms. The four baseline tail reads ranged from 21.31 ms to 116.10 ms, consistent with the effect of the watcher's polling phase. This run established no reproducible performance regression. The Release follow-up changes only the isolated Market footer wording. Raw trials are in `C:\PraetoriumBuild\phase02-fixtures\closeout-paired\samples.json`.
+
+| Requirement | Local and owner evidence | Remaining verification |
+| --- | --- | --- |
+| G2-007 performance | Controlled recheck of the prior incremental and GUI workloads. Four paired trials and zero timeouts. | Production-size migration, sustained live history growth, and separate model-application and GPU presentation timing if used for release claims. |
+| G2-008 Accounts, Settings and Navigation | Owner passed all three workflows on `3b35f07`. The EDDN effective-reception regression passed. | Deferred interactive Market and Deals cases remain tracked. |
+| G2-008 isolated Market footer | The isolated footer uses the existing EDDN unavailable label. | The isolated desktop check passed on the standard Release executable. |
+| G2-034 Galaxy map and accessibility | All four retained map regressions passed, covering displaced marker hits and clipping, camera geometry across pan, zoom and resize, Y-axis distance and unknown coordinates, and keyboard activation with a named Layers checkbox. | Owner checks remain deferred for displaced marker selection, vertical distance, selection after pan/zoom/resize, and keyboard interaction. Windows screen-reader behavior remains unverified. |
+
+The existing REC-01, 01D-C, 01D-D, 01D-W and release obligations remain open where previously deferred.
+
+The locked Rust 1.100.0 Release build completed in 5m 39s from `4f9caa11377b98b176db339be7c31906f208442e`. Product version `0.1.0-alpha.3` and SHA-256 `877CF67D1AEE3F60111B140CCAC250043187C651D8DBD04A7B28F930D25ACB59` were verified at `C:\PraetoriumBuild\release\Praetorium.exe`. The accepted rollback hash matched its prior value. The isolated Market screenshot shows the **Isolated** badge and **EDDN reception is unavailable in isolated mode.** Normal launch uses `& 'C:\PraetoriumBuild\release\Praetorium.exe'`.
+
+### Crowded Galaxy map pins
+
+Codex P2 on PR #25 identified a fixed offset being reused when many ships share a projection. Map pin placement now checks each of nine candidate centres and places ships only where their targets fit within the viewport. If a visible ship has no free slot, the map offers **Stored ships** with six keyboard-selectable entries per page. The list includes every mapped stored ship in ship ID order. Selecting a ship opens its individual details and three-axis distance. Direct hits use the same positions as the drawn pins.
+
+All five focused map regressions passed with locked Rust 1.100.0. The new fixture includes 24 co-located ships, the current-location marker, two carrier pins and a route destination pin. It verifies distinct hits, overflow access to all 24 ship IDs, vertical distance and edge behavior across two camera and viewport configurations. The earlier map geometry and Layers keyboard checks also passed.
+
+The controlled performance comparison and the three owner passes are retained. The change acts only on stored-ship placement and the overflow picker. The measured synthetic history workload has no stored-ship cluster, so the comparison was not repeated. The four deferred owner map checks and Windows screen-reader verification remain open.
+
+The isolated Release smoke fixture rendered **Stored ships (24)** beside distinct ship markers and the displaced destination pin. Locked Rust 1.100.0 built the Release in 5m 24s from `41b0c97a6f7e19ba3db6520e0f06fe1ff773908c`. The executable at `C:\PraetoriumBuild\release\Praetorium.exe` reports version `0.1.0-alpha.3` and SHA-256 `093B354941C3309985FA7C7BFD714362AE9BDF853B491BA076C6E65AA2B09EF7`. Both the accepted alpha.3 rollback and the previous Phase 02 Release rollback were verified by hash.

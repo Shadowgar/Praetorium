@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- **G2-007:** Avoid cloning visited-system names and building the full selection list on every Galaxy map frame. Drawing keeps the same travelled systems and only the nearest travel dot needs a selection record.
+- **G2-008:** Open Settings and Accounts & sync while journals are loading or when no commander is loaded. Navigation shows confirmed scoopable and non-scoopable stops, unknown classifications and incomplete distance and fuel evidence.
+- **G2-034:** Select displaced Galaxy map pins at their drawn positions, use three-axis distances when coordinates are complete and add keyboard panning, named controls and focus indicators.
+
 ## [0.1.0-alpha.3] - 2026-11-29
 
 Owner-approved local foundation checkpoint. Includes integrated REC-01C–E and 01D-C/D corrections through PR #23. Owner accepted all eight 01D-D checks on the preceding 0.1.0-alpha.2 executable. Phase 01D-W records targeted verification, deferred gameplay checks and outstanding service approvals.
