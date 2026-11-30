@@ -3355,6 +3355,10 @@ fn status_bar(ui: &mut Ui, rect: egui::Rect, svc: &mut MarketService) -> bool {
             badge(&mut bar, if connected { "Live" } else { "Connecting" }, if connected { pal::GOOD } else { pal::WARN });
             text(&mut bar, line, pal::DIM);
         }
+        None if crate::launch::isolated() => {
+            badge(&mut bar, "Isolated", pal::GRAY);
+            text(&mut bar, crate::market::EddnReception::Isolated.label().into(), pal::DIM);
+        }
         None => {
             badge(&mut bar, "Feed off", pal::GRAY);
             text(&mut bar, "Turn on the live market feed in Accounts & sync for prices from all over the galaxy.".into(), pal::DIM);
