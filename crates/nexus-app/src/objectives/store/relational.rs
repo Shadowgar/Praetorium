@@ -26,6 +26,7 @@ pub(in crate::objectives) fn configure(conn: &Connection) -> Result<(), Error> {
     }
     conn.pragma_update(None, "synchronous", "EXTRA")?;
     conn.pragma_update(None, "secure_delete", true)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }
 
@@ -61,12 +62,24 @@ impl RelationalStore {
         Ok(Self(conn))
     }
 
+    #[cfg(test)]
     pub fn update(
         &mut self,
         scope: &Scope,
         edit: Option<(i64, Command)>,
         at: Timestamp,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+    ) -> Result<Snapshot, Error> {
+        self.update_checked(scope, edit, at, observe, || Ok(()))
+    }
+
+    pub(super) fn update_checked(
+        &mut self,
+        scope: &Scope,
+        edit: Option<(i64, Command)>,
+        at: Timestamp,
+        observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+        authorize_write: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Snapshot, Error> {
         let tx = self
             .0
@@ -97,6 +110,7 @@ impl RelationalStore {
         let observed = observe(&mut memory).map_err(Error::Rejected)?;
         let mut snapshot = Snapshot { revision, memory };
         if edited || observed {
+            authorize_write()?;
             snapshot.revision = revision.checked_add(1).ok_or_else(|| {
                 Error::Storage("Objective storage exhausted its revision counter.".into())
             })?;

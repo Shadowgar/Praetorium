@@ -1,4 +1,4 @@
-use super::store::{Error, Scope, Snapshot, Store};
+use super::store::{Error, OBJECTIVE_DB, ProfileStore, ROLLED_BACK, Scope, Snapshot};
 use super::{AskMemory, Command, Memory, Status};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use nexus_journal::Timestamp;
@@ -64,9 +64,12 @@ struct Work {
     edit: Option<(i64, Command)>,
 }
 
-struct Reply {
-    id: u64,
-    output: Result<(Snapshot, Observation), Error>,
+enum Reply {
+    Opened(Result<bool, String>),
+    Updated {
+        id: u64,
+        output: Result<(Snapshot, Observation, bool), Error>,
+    },
 }
 
 pub struct ObjectiveService {
@@ -83,21 +86,32 @@ pub struct ObjectiveService {
     refresh_at: Option<Instant>,
     issue: Option<String>,
     damaged: bool,
+    storage_issue: Option<String>,
+    read_only: bool,
 }
 
 impl ObjectiveService {
-    pub fn start(dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(dir: &Path, owns_profile: bool, wake: impl Fn() + Send + 'static) -> Self {
         let (send, work) = bounded::<Work>(1);
-        let (result, receive) = bounded(2);
-        let path = dir.join("objectives.sqlite3");
-        let worker = std::thread::Builder::new()
-            .name("objectives".into())
-            .spawn(move || {
-                run(path, work, result, wake);
-            })
-            .ok();
+        let (result, receive) = bounded(3);
+        let path = dir.join(OBJECTIVE_DB);
+        let worker = if owns_profile {
+            std::thread::Builder::new()
+                .name("objectives".into())
+                .spawn(move || run(path, work, result, wake))
+                .ok()
+        } else {
+            None
+        };
+        let storage_issue = worker.is_none().then(|| {
+            if owns_profile {
+                "Couldn't start objective storage. Restart Praetorium and try again."
+            } else {
+                "Objective storage requires exclusive access to this profile. Close the other Praetorium instance and restart."
+            }.into()
+        });
         Self {
-            send: Some(send),
+            send: worker.as_ref().map(|_| send),
             receive,
             worker,
             binding: None,
@@ -110,6 +124,8 @@ impl ObjectiveService {
             refresh_at: None,
             issue: None,
             damaged: false,
+            storage_issue,
+            read_only: false,
         }
     }
 
@@ -139,20 +155,34 @@ impl ObjectiveService {
             self.binding = binding;
         }
         while let Ok(reply) = self.receive.try_recv() {
-            if self.pending != Some(reply.id) {
+            let (id, output) = match reply {
+                Reply::Opened(Ok(read_only)) => {
+                    self.read_only = read_only;
+                    continue;
+                }
+                Reply::Opened(Err(message)) => {
+                    self.storage_issue = Some(message);
+                    continue;
+                }
+                Reply::Updated { id, output } => (id, output),
+            };
+            if self.pending != Some(id) {
                 continue;
             }
             self.pending = None;
-            self.damaged = matches!(reply.output, Err(Error::DamagedScope));
-            match reply.output {
-                Ok((snapshot, observed)) => {
+            self.damaged = matches!(output, Err(Error::DamagedScope));
+            match output {
+                Ok((snapshot, observed, read_only)) => {
+                    self.storage_issue = None;
+                    self.read_only = read_only;
                     self.issue = None;
                     self.snapshot = Some(snapshot);
                     self.observed = Some(observed);
                 }
                 Err(Error::Storage(message)) => {
                     self.snapshot = None;
-                    self.issue = Some(message);
+                    self.storage_issue = Some(message);
+                    self.issue = None;
                 }
                 Err(Error::DamagedScope) => {
                     self.snapshot = None;
@@ -163,7 +193,7 @@ impl ObjectiveService {
                 }
             }
         }
-        if self.pending.is_some() || self.issue.is_some() || self.binding.is_none() {
+        if self.pending.is_some() || self.issue().is_some() || self.binding.is_none() {
             return None;
         }
         let running = self.snapshot.as_ref().is_some_and(|s| {
@@ -234,7 +264,11 @@ impl ObjectiveService {
     }
 
     pub fn issue(&self) -> Option<&str> {
-        self.issue.as_deref()
+        self.storage_issue.as_deref().or(self.issue.as_deref())
+    }
+
+    pub fn read_only_notice(&self) -> Option<&'static str> {
+        self.read_only.then_some(ROLLED_BACK)
     }
 
     pub fn damaged(&self) -> bool {
@@ -246,7 +280,7 @@ impl ObjectiveService {
     }
 
     pub fn submit(&mut self, command: Command, live: &Arc<RwLock<Model>>, model: &Model) -> bool {
-        if !self.is_bound(model) {
+        if self.read_only || !self.is_bound(model) {
             return false;
         }
         let revision = match &self.snapshot {
@@ -298,7 +332,20 @@ impl Drop for ObjectiveService {
 }
 
 fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn()) {
-    let mut store = None;
+    let opened = ProfileStore::open(&path);
+    let (mut store, status) = match opened {
+        Ok(store) => {
+            let read_only = store.read_only();
+            (Some(store), Ok(read_only))
+        }
+        Err(error) => {
+            let message = error.message();
+            tracing::warn!("{message}");
+            (None, Err(message))
+        }
+    };
+    let _ = result.try_send(Reply::Opened(status));
+    wake();
     while let Ok(Work {
         binding,
         retired,
@@ -313,15 +360,13 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                     "Commander or journal source changed.".into(),
                 ));
             }
-            if store.is_none() {
-                store = Some(Store::open(&path)?);
-            }
-            let Some(store) = &mut store else {
-                unreachable!()
+            let store = match &mut store {
+                Some(store) => store,
+                slot => slot.insert(ProfileStore::open(&path)?),
             };
             let mut observed = None;
             let at = Timestamp::now();
-            let snapshot = store.update(&binding.scope, edit, at, |memory| {
+            let snapshot = store.update(&path, &binding.scope, edit, at, |memory| {
                 let model = model.read();
                 if retired.load(Ordering::Acquire) || !binding.matches(&model) {
                     return Err("Commander or journal source changed.".into());
@@ -332,6 +377,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
             Ok((
                 snapshot,
                 observed.ok_or_else(|| Error::Rejected("Commander state unavailable.".into()))?,
+                store.read_only(),
             ))
         })();
         if matches!(output, Err(Error::Storage(_))) {
@@ -342,7 +388,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
             wake();
             continue;
         }
-        let _ = result.try_send(Reply { id, output });
+        let _ = result.try_send(Reply::Updated { id, output });
         wake();
     }
 }

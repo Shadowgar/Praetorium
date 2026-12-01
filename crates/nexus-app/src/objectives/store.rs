@@ -4,12 +4,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 use std::time::Duration;
 
-// CORE-01A supplies the typed store without wiring it to the production worker.
-#[cfg_attr(not(test), allow(dead_code))]
-mod relational;
-// CORE-01 recovery is exercised by disposable fixtures and has no startup entry point.
-#[cfg_attr(not(test), allow(dead_code))]
 mod migration;
+mod relational;
+
+pub(super) const OBJECTIVE_DB: &str = "objectives.sqlite3";
 
 const APP_ID: i32 = 0x50524F42; // PROB
 const VERSION: i32 = 1;
@@ -40,6 +38,87 @@ pub(super) enum Error {
     Storage(String),
     DamagedScope,
     Rejected(String),
+}
+
+impl Error {
+    pub(super) fn message(self) -> String {
+        match self {
+            Self::Storage(message) | Self::Rejected(message) => message,
+            Self::DamagedScope => "A saved objective scope failed validation.".into(),
+        }
+    }
+}
+
+pub(super) enum StorageAction {
+    Migrate,
+    Recover,
+    Export,
+    RollbackOriginal,
+    RollbackLatest,
+}
+
+pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
+    migration::offline(profile, action)
+}
+
+pub(super) const ROLLED_BACK: &str = "Objectives and notes are read-only after rollback. Use the preserved previous Praetorium executable to resume editing.";
+
+pub(super) enum ProfileStore {
+    New,
+    Legacy(Store),
+    Relational(relational::RelationalStore),
+    RolledBack(Store),
+}
+
+impl ProfileStore {
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let selected = migration::startup(path).map_err(|error| {
+            Error::Storage(format!(
+                "{} Close Praetorium and follow the offline objective storage recovery procedure.",
+                error.message(),
+            ))
+        })?;
+        Ok(match selected {
+            migration::Startup::New => Self::New,
+            migration::Startup::Legacy(conn) => Self::Legacy(Store::legacy(conn)?),
+            migration::Startup::Relational(conn) => {
+                Self::Relational(relational::RelationalStore::open(conn)?)
+            }
+            migration::Startup::RolledBack(conn) => Self::RolledBack(Store(conn)),
+        })
+    }
+
+    pub fn read_only(&self) -> bool {
+        matches!(self, Self::RolledBack(_))
+    }
+
+    pub fn update(
+        &mut self,
+        path: &Path,
+        scope: &Scope,
+        edit: Option<(i64, Command)>,
+        at: Timestamp,
+        observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+    ) -> Result<Snapshot, Error> {
+        let authorize_write = || migration::check_write_space(path);
+        if matches!(self, Self::New) {
+            authorize_write()?;
+            *self = Self::Legacy(Store::initialize(path)?);
+        }
+        match self {
+            Self::Legacy(store) => store.update_checked(scope, edit, at, observe, authorize_write),
+            Self::Relational(store) => {
+                store.update_checked(scope, edit, at, observe, authorize_write)
+            }
+            Self::RolledBack(store) => {
+                if edit.is_some() {
+                    return Err(Error::Rejected(ROLLED_BACK.into()));
+                }
+                store.read_only(scope, observe)
+            }
+            Self::New => unreachable!("the store was initialized"),
+        }
+    }
 }
 
 impl From<rusqlite::Error> for Error {
@@ -83,56 +162,87 @@ fn encode_legacy(memory: &Memory) -> Result<Vec<u8>, Error> {
 pub(super) struct Store(Connection);
 
 impl Store {
+    #[cfg(test)]
     pub fn open(path: &Path) -> Result<Self, Error> {
-        // The application holds its normal profile-wide instance lock.
+        if path.exists() {
+            let conn = Connection::open(path)?;
+            let id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+            let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if id != APP_ID || version != VERSION {
+                return Err(Error::Storage(
+                    "Objective storage uses an unsupported format.".into(),
+                ));
+            }
+            return Self::legacy(conn);
+        }
+        Self::initialize(path)
+    }
+
+    fn initialize(path: &Path) -> Result<Self, Error> {
+        let mut create = std::fs::OpenOptions::new();
+        create.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let mut create = std::fs::OpenOptions::new();
-            match create.write(true).create_new(true).mode(0o600).open(path) {
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => {
-                    return Err(Error::Storage(
-                        "Couldn't create private objective storage.".into(),
-                    ));
-                }
-            }
+            create.mode(0o600);
         }
+        drop(
+            create
+                .open(path)
+                .map_err(|_| Error::Storage("Couldn't create private objective storage.".into()))?,
+        );
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_millis(750))?;
+        conn = Self::legacy(conn)?.0;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id: i32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if id == 0 && version == 0 {
-            let tables: i64 =
-                tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-            if tables != 0 {
-                return Err(Error::Storage(
-                    "Objective storage has an unknown format. The file was preserved.".into(),
-                ));
-            }
-            tx.execute_batch(V1_SCHEMA)?;
-            tx.pragma_update(None, "application_id", APP_ID)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-        } else if id != APP_ID || version != VERSION {
-            return Err(Error::Storage(
-                "Objective storage uses an unsupported format. The file was preserved.".into(),
-            ));
-        }
+        tx.execute_batch(V1_SCHEMA)?;
+        tx.pragma_update(None, "application_id", APP_ID)?;
+        tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
-        // SQLite's rollback journal recovers interrupted transactions. Delete overwritten payloads from freed pages.
+        Ok(Self(conn))
+    }
+
+    fn legacy(conn: Connection) -> Result<Self, Error> {
+        conn.busy_timeout(Duration::from_millis(750))?;
         conn.pragma_update(None, "synchronous", "EXTRA")?;
         conn.pragma_update(None, "secure_delete", true)?;
         Ok(Self(conn))
     }
 
+    fn read_only(
+        &self,
+        scope: &Scope,
+        observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+    ) -> Result<Snapshot, Error> {
+        let mut snapshot = match legacy_row(&self.0, scope)? {
+            Some((revision, data)) => Snapshot {
+                revision,
+                memory: decode_legacy(data.as_deref()).ok_or(Error::DamagedScope)?,
+            },
+            None => Snapshot::default(),
+        };
+        // Current-session observation still applies to the in-memory view.
+        observe(&mut snapshot.memory).map_err(Error::Rejected)?;
+        Ok(snapshot)
+    }
+
+    #[cfg(test)]
     pub fn update(
         &mut self,
         scope: &Scope,
         edit: Option<(i64, Command)>,
         at: Timestamp,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+    ) -> Result<Snapshot, Error> {
+        self.update_checked(scope, edit, at, observe, || Ok(()))
+    }
+
+    fn update_checked(
+        &mut self,
+        scope: &Scope,
+        edit: Option<(i64, Command)>,
+        at: Timestamp,
+        observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+        authorize_write: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Snapshot, Error> {
         let tx = self
             .0
@@ -160,6 +270,7 @@ impl Store {
         }
         let observed = observe(&mut memory).map_err(Error::Rejected)?;
         let revision = if edited || observed {
+            authorize_write()?;
             let data = encode_legacy(&memory)?;
             if revision == 0 {
                 let count: i64 =

@@ -7,7 +7,9 @@ use std::path::Path;
 pub(super) fn require_space(length: u64, available: u64) -> Result<(), Error> {
     let required = (2u64 << 30).saturating_add(length.saturating_mul(6));
     if available < required {
-        return Err(storage("Objective recovery has insufficient free space."));
+        return Err(storage(
+            "Objective storage has insufficient free space. Free disk space and try again.",
+        ));
     }
     Ok(())
 }
@@ -99,16 +101,15 @@ fn wide(path: &Path) -> Result<Vec<u16>, Error> {
 pub(super) fn free_space(parent: &Path) -> Result<u64, Error> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+        GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
     };
-    let parent = wide(parent)?;
+    let wide_parent = wide(parent)?;
     let mut root = vec![0u16; 32_768];
     let mut filesystem = [0u16; 32];
-    let mut available = 0;
     // SAFETY: all input paths are NUL terminated; writable buffers use their
     // declared sizes. Optional unused outputs are null.
     unsafe {
-        if GetVolumePathNameW(parent.as_ptr(), root.as_mut_ptr(), root.len() as u32) == 0 {
+        if GetVolumePathNameW(wide_parent.as_ptr(), root.as_mut_ptr(), root.len() as u32) == 0 {
             return Err(io_error(std::io::Error::last_os_error()));
         }
         // DRIVE_FIXED is 3. Reject remote and removable volumes.
@@ -130,12 +131,26 @@ pub(super) fn free_space(parent: &Path) -> Result<u64, Error> {
                 "Windows objective recovery requires a local NTFS volume.",
             ));
         }
-        if GetDiskFreeSpaceExW(parent.as_ptr(), &mut available, null_mut(), null_mut()) == 0 {
-            return Err(io_error(std::io::Error::last_os_error()));
-        }
+    }
+    available_space(parent)
+}
+
+#[cfg(windows)]
+pub(super) fn available_space(parent: &Path) -> Result<u64, Error> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let parent = wide(parent)?;
+    let mut available = 0;
+    // SAFETY: the input is NUL terminated and available is writable.
+    if unsafe { GetDiskFreeSpaceExW(parent.as_ptr(), &mut available, null_mut(), null_mut()) } == 0
+    {
+        return Err(io_error(std::io::Error::last_os_error()));
     }
     Ok(available)
 }
+
+#[cfg(unix)]
+pub(super) use free_space as available_space;
 
 #[cfg(unix)]
 pub(super) fn free_space(parent: &Path) -> Result<u64, Error> {

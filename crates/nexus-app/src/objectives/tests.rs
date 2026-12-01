@@ -179,6 +179,204 @@ fn restart_keeps_objective_evidence_and_isolates_commander_and_source() {
     );
 }
 
+#[test]
+fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
+    use parking_lot::RwLock;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    let fixture = Fixture::new("worker-startup");
+    let profile = fixture.0.canonicalize().unwrap();
+    let active = profile.join(store::OBJECTIVE_DB);
+    let source = profile.join("synthetic-journals");
+    let alternate = profile.join("other-synthetic-journals");
+    let offline = |action: &str| {
+        storage_cli(&[
+            OsString::from("--objective-storage"),
+            OsString::from(action),
+            profile.clone().into_os_string(),
+        ])
+    };
+    let version = || {
+        Connection::open(&active)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+            .unwrap()
+    };
+    let live = Arc::new(RwLock::new(Model::default()));
+    let load = |fid: &str| {
+        event(
+            &mut live.write(),
+            100,
+            "LoadGame",
+            &json!({"FID": fid, "Commander": fid}).to_string(),
+        );
+    };
+    load("F1");
+    let start = || {
+        let lock = crate::lock_instance(&profile).unwrap();
+        let (wake, ready) = mpsc::channel();
+        let service = ObjectiveService::start(&profile, true, move || {
+            let _ = wake.send(());
+        });
+        (lock, service, ready)
+    };
+    let read = |service: &mut ObjectiveService, ready: &mpsc::Receiver<()>, source: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let model = live.read();
+            service.tick(Some(source), &live, &model, Instant::now());
+            assert!(service.issue().is_none(), "{:?}", service.issue());
+            if let Some(memory) = service.local_memory(&model) {
+                return memory.clone();
+            }
+            drop(model);
+            ready
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+    };
+    let submit = |service: &mut ObjectiveService, command| {
+        assert!(service.submit(command, &live, &live.read()));
+    };
+    assert_eq!(offline("migrate"), Some(2));
+    assert!(!active.exists());
+    {
+        let (_lock, mut service, ready) = start();
+        assert!(read(&mut service, &ready, &source).objectives.is_empty());
+        assert_eq!(version(), 1);
+        submit(
+            &mut service,
+            Command::Create(draft("Synthetic startup", Criterion::Manual(5))),
+        );
+        let id = read(&mut service, &ready, &source).objectives[0].id;
+        submit(&mut service, Command::Select(id));
+        assert_eq!(read(&mut service, &ready, &source).active, Some(id));
+        submit(
+            &mut service,
+            Command::SaveNote(Note {
+                id: 0,
+                kind: NoteKind::Preference,
+                text: "Synthetic private note".into(),
+                share_with_ask: false,
+            }),
+        );
+        assert_eq!(read(&mut service, &ready, &source).notes.len(), 1);
+        assert_eq!(offline("migrate"), Some(2));
+        assert_eq!(version(), 1);
+    }
+    assert_eq!(offline("recover"), Some(2));
+    assert_eq!(version(), 1);
+    assert_eq!(offline("migrate"), Some(0));
+    assert_eq!(version(), 2);
+    {
+        let (_lock, mut service, ready) = start();
+        let memory = read(&mut service, &ready, &source);
+        let id = memory.active.unwrap();
+        assert_eq!(memory.notes[0].text, "Synthetic private note");
+        let mut native = crate::assistant::AssistantService::default();
+        let settings = crate::settings::AiSettings::default();
+        assert!(!settings.is_ready());
+        let model = live.read();
+        native.sync_scope(&settings, &model);
+        assert!(native.dispatch_native(
+            "What is my active objective?",
+            &model,
+            false,
+            service.local_memory(&model),
+        ));
+        let exchange = native.exchanges.last().unwrap();
+        assert!(
+            exchange
+                .answer
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains("Synthetic startup")
+        );
+        assert!(exchange.usage.as_ref().unwrap().provider.is_none());
+        drop(model);
+        let ask = service.ask_memory(&live.read());
+        let result = ask
+            .call(RETRIEVE, &json!({"memory_query": "Synthetic private note"}))
+            .unwrap();
+        assert_eq!(result["active_status"], "found");
+        assert!(!result.to_string().contains("Synthetic private note"));
+        submit(&mut service, Command::Report(id, 3));
+        let memory = read(&mut service, &ready, &source);
+        assert_eq!(
+            memory
+                .objective(id)
+                .unwrap()
+                .progress
+                .as_ref()
+                .unwrap()
+                .confirmed,
+            3
+        );
+        assert!(read(&mut service, &ready, &alternate).objectives.is_empty());
+        load("F2");
+        assert!(read(&mut service, &ready, &source).notes.is_empty());
+        load("F1");
+        assert_eq!(read(&mut service, &ready, &source).active, Some(id));
+    }
+    {
+        let (_lock, mut service, ready) = start();
+        let memory = read(&mut service, &ready, &source);
+        let id = memory.active.unwrap();
+        assert_eq!(
+            memory
+                .objective(id)
+                .unwrap()
+                .progress
+                .as_ref()
+                .unwrap()
+                .confirmed,
+            3
+        );
+        submit(&mut service, Command::Report(id, 4));
+        assert_eq!(
+            read(&mut service, &ready, &source)
+                .objective(id)
+                .unwrap()
+                .progress
+                .as_ref()
+                .unwrap()
+                .confirmed,
+            4
+        );
+    }
+    assert_eq!(offline("rollback-original"), Some(2));
+    assert_eq!(version(), 2);
+    assert_eq!(offline("export"), Some(0));
+    assert_eq!(offline("rollback-latest"), Some(0));
+    assert_eq!(version(), 1);
+    let before = std::fs::read(&active).unwrap();
+    {
+        let (_lock, mut service, ready) = start();
+        let memory = read(&mut service, &ready, &source);
+        let id = memory.active.unwrap();
+        assert_eq!(
+            memory
+                .objective(id)
+                .unwrap()
+                .progress
+                .as_ref()
+                .unwrap()
+                .confirmed,
+            4
+        );
+        assert!(service.read_only_notice().is_some());
+        assert!(!service.submit(Command::Report(id, 5), &live, &live.read()));
+    }
+    assert_eq!(std::fs::read(&active).unwrap(), before);
+    assert_eq!(offline("recover"), Some(0));
+    assert_eq!(version(), 1);
+}
+
 fn assert_active_flight_practice(result: &serde_json::Value) {
     assert_eq!(result["active_status"], "found");
     let objective = &result["objective"];
@@ -662,7 +860,12 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     );
     assert!(!result.to_string().contains("Other title"));
     assert!(!result.to_string().contains("private plan"));
-    let private_query = ask.call(RETRIEVE, &json!({"active":false,"memory_query":"private plan"})).unwrap();
+    let private_query = ask
+        .call(
+            RETRIEVE,
+            &json!({"active":false,"memory_query":"private plan"}),
+        )
+        .unwrap();
     assert!(!private_query.to_string().contains("Prefer my private plan"));
     assert!(ask.call(RETRIEVE, &json!({"dump_all":true})).is_err());
     assert!(

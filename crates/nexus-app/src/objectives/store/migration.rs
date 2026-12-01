@@ -1,8 +1,8 @@
-use super::relational;
 use super::{
     APP_ID, Error, MAX_SCOPES, Scope, Snapshot, V1_SCHEMA, VERSION, decode_legacy, encode_legacy,
     legacy_row,
 };
+use super::{OBJECTIVE_DB, StorageAction, relational};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
@@ -25,46 +25,82 @@ struct Files<'a> {
     backup: PathBuf,
     state: PathBuf,
     export: PathBuf,
-    _lock: File,
+    #[cfg(test)]
+    _lock: Option<File>,
     #[cfg(test)]
     available_override: Option<u64>,
 }
 
 impl<'a> Files<'a> {
-    fn lock(active: &'a Path) -> Result<Self, Error> {
-        let parent = active
+    fn new(active: &'a Path) -> Result<Self, Error> {
+        active
             .parent()
             .filter(|path| path.is_absolute())
-            .ok_or_else(|| {
-                storage("Objective recovery requires an explicit database directory.")
-            })?;
-        disk::free_space(parent)?;
-        let lock = crate::lock_instance(parent)
-            .ok_or_else(|| storage("Objective recovery requires exclusive profile ownership."))?;
+            .ok_or_else(inconsistent_state)?;
         Ok(Self {
             active,
             backup: suffixed(active, ".core01-v1-backup")?,
             state: suffixed(active, ".core01-state")?,
             export: suffixed(active, ".core01-v1-export")?,
-            _lock: lock,
+            #[cfg(test)]
+            _lock: None,
             #[cfg(test)]
             available_override: None,
         })
     }
 
-    fn check_space(&self) -> Result<(), Error> {
-        let mut largest = disk::regular_file(self.active)?.len();
-        for path in [&self.backup, &self.export] {
+    #[cfg(test)]
+    fn lock(active: &'a Path) -> Result<Self, Error> {
+        let mut files = Self::new(active)?;
+        let lock = crate::lock_instance(files.parent())
+            .ok_or_else(|| storage("Objective recovery requires exclusive profile ownership."))?;
+        files._lock = Some(lock);
+        Ok(files)
+    }
+
+    fn parent(&self) -> &Path {
+        self.active
+            .parent()
+            .expect("database directory was checked")
+    }
+
+    fn largest_file(&self) -> Result<u64, Error> {
+        let mut largest = 0;
+        for path in [self.active, &self.backup, &self.export] {
             if exists(path)? {
                 largest = largest.max(disk::regular_file(path)?.len());
             }
         }
+        Ok(largest)
+    }
+
+    fn check_space(&self) -> Result<(), Error> {
+        let largest = self.largest_file()?;
         #[cfg(test)]
         if let Some(available) = self.available_override {
             return disk::require_space(largest, available);
         }
-        let parent = self.active.parent().ok_or_else(inconsistent_state)?;
-        disk::require_space(largest, disk::free_space(parent)?)
+        disk::require_space(largest, disk::free_space(self.parent())?)
+    }
+
+    fn has_recovery_artifacts(&self) -> Result<bool, Error> {
+        for suffix in [
+            ".core01-v1-backup",
+            ".core01-v1-backup.part",
+            ".core01-state",
+            ".core01-state.part",
+            ".core01-v1-export",
+            ".core01-v1-export.part",
+            ".core01-v2-retained",
+            ".core01-v2-retained.part",
+            ".core01-swap.part",
+        ] {
+            let path = suffixed(self.active, suffix)?;
+            if exists(&path)? || has_sidecars(&path)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -77,8 +113,55 @@ fn suffixed(path: &Path, suffix: &str) -> Result<PathBuf, Error> {
     Ok(path.with_file_name(name))
 }
 
-// The worker must be stopped. This entry point is exercised only by fixtures.
-pub(super) fn migrate(active: &Path) -> Result<MigrationResult, Error> {
+// The caller acquired the normal profile instance lock before dispatch. No
+// settings, journal, worker, window or network service is started on this path.
+pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
+    let active = profile.join(OBJECTIVE_DB);
+    let files = Files::new(&active)?;
+    disk::free_space(profile)?;
+    disk::regular_file(&active)?;
+    match action {
+        StorageAction::Migrate | StorageAction::Recover => {
+            if matches!(action, StorageAction::Recover)
+                && !exists(&files.state)?
+                && !exists(&files.backup)?
+            {
+                return Err(storage(
+                    "No published objective migration or rollback recovery state was found.",
+                ));
+            }
+            if matches!(action, StorageAction::Migrate) && rollback::read_swap(&files)?.is_some() {
+                return Err(storage(
+                    "A rollback receipt exists. Use the offline recover command.",
+                ));
+            }
+            Ok(match migrate_locked(&files)? {
+                MigrationResult::Converted => "Objective storage converted and verified as V2.",
+                MigrationResult::VerifiedPending => {
+                    "Pending objective storage conversion verified as V2."
+                }
+                MigrationResult::AlreadyVerified => "V2 objective storage is already verified.",
+                MigrationResult::RolledBack => "Rollback verified. V1 objective storage is active.",
+            })
+        }
+        StorageAction::Export => {
+            reverse_export_locked(&files)?;
+            Ok("A verified V1 export is ready.")
+        }
+        StorageAction::RollbackOriginal | StorageAction::RollbackLatest => {
+            let mode = if matches!(action, StorageAction::RollbackOriginal) {
+                rollback::Rollback::OriginalCheckpoint
+            } else {
+                rollback::Rollback::LatestExport
+            };
+            rollback::rollback_locked(&files, mode)?;
+            Ok("Rollback verified. V1 objective storage is active.")
+        }
+    }
+}
+
+#[cfg(test)]
+fn migrate(active: &Path) -> Result<MigrationResult, Error> {
     let files = Files::lock(active)?;
     migrate_locked(&files)
 }
@@ -127,6 +210,94 @@ fn migrate_locked(files: &Files<'_>) -> Result<MigrationResult, Error> {
     convert(files.active)?;
     verify_and_mark(files, &state)?;
     Ok(MigrationResult::Converted)
+}
+
+pub(super) enum Startup {
+    New,
+    Legacy(Connection),
+    Relational(Connection),
+    RolledBack(Connection),
+}
+
+pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
+    let files = Files::new(active)?;
+    let recovering = files.has_recovery_artifacts()?;
+    if !exists(active)? {
+        if recovering || has_sidecars(active)? {
+            return Err(inconsistent_state());
+        }
+        return Ok(Startup::New);
+    }
+    disk::regular_file(active)?;
+    if !recovering {
+        // Keep normal legacy SQLite crash recovery. Verify capacity before
+        // SQLite can replay a journal, and reject a V2 file without its state.
+        if has_sidecars(active)? {
+            // Opening SQLite can replay a hot journal before inspecting its
+            // format. Only a known V1 header may take the ordinary path.
+            let mut header = [0; 72];
+            File::open(active)
+                .and_then(|mut file| file.read_exact(&mut header))
+                .map_err(io_error)?;
+            if &header[..16] != b"SQLite format 3\0"
+                || header[60..64] != VERSION.to_be_bytes()
+                || header[68..72] != APP_ID.to_be_bytes()
+            {
+                return Err(inconsistent_state());
+            }
+            replay_journal(active, || check_write_space(active))?;
+        }
+        let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        verify_format(&conn, VERSION)?;
+        return Ok(Startup::Legacy(conn));
+    }
+
+    let state = read_state(&files.state)?
+        .filter(|state| state.verified)
+        .ok_or_else(inconsistent_state)?;
+    open_backup(&files, &state)?;
+    let swap = rollback::read_swap(&files)?;
+    if let Some(swap) = swap {
+        rollback::verify_completed(&files, &state, &swap)?;
+        let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        return Ok(Startup::RolledBack(conn));
+    }
+    rollback::refuse_untracked_retained(&files)?;
+    for path in [&files.backup, &files.state] {
+        let staging = suffixed(path, ".part")?;
+        if exists(&staging)? || has_sidecars(&staging)? {
+            return Err(inconsistent_state());
+        }
+    }
+    for suffix in [".core01-v2-retained.part", ".core01-swap.part"] {
+        let staging = suffixed(active, suffix)?;
+        if exists(&staging)? || has_sidecars(&staging)? {
+            return Err(inconsistent_state());
+        }
+    }
+    if exists(&files.export)? {
+        let export = open_existing(&files.export, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify_format(&export, VERSION)?;
+    } else {
+        refuse_sidecars(&files.export)?;
+    }
+    let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    verify_format(&conn, relational::VERSION)?;
+    {
+        let tx = conn.unchecked_transaction()?;
+        for scope in scopes(&tx, relational::VERSION)? {
+            relational::read_scope(&tx, &scope)?;
+        }
+    }
+    Ok(Startup::Relational(conn))
+}
+
+pub(super) fn check_write_space(active: &Path) -> Result<(), Error> {
+    let files = Files::new(active)?;
+    disk::require_space(
+        files.largest_file()?,
+        disk::available_space(files.parent())?,
+    )
 }
 
 fn prepare_backup(files: &Files<'_>) -> Result<State, Error> {
@@ -195,7 +366,8 @@ fn verify_and_mark(files: &Files<'_>, state: &State) -> Result<(), Error> {
 
 // A stale published export can be refreshed explicitly. It stays in place
 // until the new export passes both typed comparisons.
-pub(super) fn reverse_export(active: &Path) -> Result<PathBuf, Error> {
+#[cfg(test)]
+fn reverse_export(active: &Path) -> Result<PathBuf, Error> {
     let files = Files::lock(active)?;
     reverse_export_locked(&files)?;
     Ok(files.export)
@@ -517,13 +689,20 @@ fn open_sqlite(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
 }
 
 fn recover_database(files: &Files<'_>, path: &Path) -> Result<(), Error> {
+    replay_journal(path, || files.check_space())
+}
+
+fn replay_journal(
+    path: &Path,
+    authorize_write: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
     disk::regular_file(path)?;
     refuse_wal(path)?;
     let journal = suffixed(path, "-journal")?;
     if !exists(&journal)? {
         return Ok(());
     }
-    files.check_space()?;
+    authorize_write()?;
     let cold = cold_journal(&journal)?;
     let conn = open_sqlite(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // Reading the database lets SQLite replay a hot rollback journal itself.
@@ -563,13 +742,20 @@ fn refuse_wal(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn refuse_sidecars(path: &Path) -> Result<(), Error> {
+fn has_sidecars(path: &Path) -> Result<bool, Error> {
     for suffix in ["-journal", "-wal", "-shm"] {
         if exists(&suffixed(path, suffix)?)? {
-            return Err(storage(
-                "Objective recovery found an outstanding SQLite sidecar.",
-            ));
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn refuse_sidecars(path: &Path) -> Result<(), Error> {
+    if has_sidecars(path)? {
+        return Err(storage(
+            "Objective recovery found an outstanding SQLite sidecar.",
+        ));
     }
     Ok(())
 }

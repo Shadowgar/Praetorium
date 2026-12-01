@@ -5,6 +5,7 @@ pub(in crate::objectives::store) enum Rollback {
     LatestExport,
 }
 
+#[cfg(test)]
 pub(in crate::objectives::store) fn rollback(active: &Path, mode: Rollback) -> Result<(), Error> {
     let files = Files::lock(active)?;
     rollback_locked(&files, mode)
@@ -66,6 +67,17 @@ pub(super) fn read_swap(files: &Files<'_>) -> Result<Option<Swap>, Error> {
         replacement_hash,
         done: done == 1,
     }))
+}
+
+pub(super) fn verify_completed(files: &Files<'_>, state: &State, swap: &Swap) -> Result<(), Error> {
+    if !swap.done {
+        return Err(inconsistent_state());
+    }
+    if swap.replacement_hash != state.backup_hash {
+        verified_file(&files.export, &swap.replacement_hash, VERSION)?;
+    }
+    verified_file(files.active, &swap.replacement_hash, VERSION)?;
+    verified_file(&retained_v2(files)?, &swap.source_hash, relational::VERSION)
 }
 
 pub(super) fn resume_if_recorded(files: &Files<'_>) -> Result<bool, Error> {

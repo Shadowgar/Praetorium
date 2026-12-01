@@ -234,8 +234,14 @@ fn resumes_pending_empty_store_and_rejects_missing_recovery_state() {
         let files = Files::lock(&active).unwrap();
         let state = prepare_backup(&files).unwrap();
         assert!(!state.verified);
+        let legacy_hash = hash(&active).unwrap();
+        assert!(startup(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), legacy_hash);
         convert(&active).unwrap();
         assert!(!read_state(&files.state).unwrap().unwrap().verified);
+        let converted_hash = hash(&active).unwrap();
+        assert!(startup(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), converted_hash);
     }
     assert_eq!(migrate(&active).unwrap(), MigrationResult::VerifiedPending);
     let export = reverse_export(&active).unwrap();
@@ -244,6 +250,10 @@ fn resumes_pending_empty_store_and_rejects_missing_recovery_state() {
     let state = suffixed(&active, ".core01-state").unwrap();
     fs::rename(&state, suffixed(&state, ".held").unwrap()).unwrap();
     assert!(migrate(&active).is_err());
+    assert!(startup(&active).is_err());
+    fs::rename(&active, suffixed(&active, ".held").unwrap()).unwrap();
+    assert!(startup(&active).is_err());
+    assert!(!exists(&active).unwrap());
 }
 
 #[test]
@@ -372,6 +382,32 @@ fn recovers_published_backup_before_state_creation_and_blocks_low_capacity() {
 }
 
 #[test]
+fn low_capacity_aborts_relational_update_without_changing_snapshot() {
+    let (fixture, old) = legacy("low-capacity-worker");
+    let active = fixture.db();
+    drop(old);
+    migrate(&active).unwrap();
+    let mut files = Files::lock(&active).unwrap();
+    files.available_override = Some(1);
+    let Startup::Relational(conn) = startup(&active).unwrap() else {
+        panic!("expected V2")
+    };
+    let before = hash(&active).unwrap();
+    let mut store = RelationalStore::open(conn).unwrap();
+    let key = scope("F100", "Journals");
+    let result = store.update_checked(
+        &key,
+        Some((0, Command::Create(draft(Criterion::Manual(5))))),
+        Timestamp(42),
+        |_| Ok(false),
+        || files.check_space(),
+    );
+    assert!(matches!(result, Err(Error::Storage(_))));
+    assert_eq!(read_new(&mut store, &key), Snapshot::default());
+    assert_eq!(hash(&active).unwrap(), before);
+}
+
+#[test]
 fn resumes_rollback_on_both_sides_of_replacement() {
     let (fixture, old) = legacy("rollback-pending");
     let active = fixture.db();
@@ -382,6 +418,8 @@ fn resumes_rollback_on_both_sides_of_replacement() {
     {
         let files = Files::lock(&active).unwrap();
         rollback::prepare(&files, &files.backup).unwrap();
+        assert!(startup(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), v2_hash);
     }
     #[cfg(windows)]
     {
@@ -407,11 +445,15 @@ fn resumes_rollback_on_both_sides_of_replacement() {
         let files = Files::lock(&active).unwrap();
         // Model a restart after the rename, before the final state commit.
         rollback::set_pending_for_test(&files).unwrap();
+        assert!(startup(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), original);
     }
     assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
     assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
+    assert!(matches!(startup(&active), Ok(Startup::RolledBack(_))));
     fs::write(&retained, b"corrupt").unwrap();
     assert!(migrate(&active).is_err());
+    assert!(startup(&active).is_err());
     assert_eq!(hash(&active).unwrap(), original);
 }
 
@@ -437,8 +479,9 @@ fn prepare_legacy_executable_profiles() {
     assert!(root.is_absolute());
     fs::create_dir(&root).unwrap();
     for (profile, mode) in [
-        ("pre-write", Rollback::OriginalCheckpoint),
-        ("post-write", Rollback::LatestExport),
+        ("startup", None),
+        ("pre-write", Some(Rollback::OriginalCheckpoint)),
+        ("post-write", Some(Rollback::LatestExport)),
     ] {
         let dir = root.join(profile);
         let journals = dir.join("journals");
@@ -467,6 +510,7 @@ fn prepare_legacy_executable_profiles() {
             .unwrap();
         insert(&old, &key, 7, &encode_legacy(&memory).unwrap());
         drop(old);
+        let Some(mode) = mode else { continue };
         migrate(&active).unwrap();
         if matches!(mode, Rollback::LatestExport) {
             let mut v2 = RelationalStore::open(Connection::open(&active).unwrap()).unwrap();
