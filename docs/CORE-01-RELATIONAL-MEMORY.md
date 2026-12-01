@@ -1,4 +1,4 @@
-# CORE-01 relational memory readiness
+# CORE-01 relational memory foundation
 
 ## Approved scope
 The owner approved the v2 schema, in-place transactional migration, and lossless rollback strategy with the safeguards below. This design covers the current objective store only. Local memory remains available through the verified commander scope regardless of model configuration or external consent. Retrieval expansion and new memory types require separate approval. CORE-01A implements the relational tables and typed projection. CORE-01B implements conversion and reverse export. CORE-01C adds recovery and atomic rollback for disposable synthetic databases. CORE-01D routes the production worker to the verified store and exposes the offline commands below. Real-profile activation requires separate owner approval.
@@ -109,3 +109,8 @@ After owner approval, implement in this order:
 4. Seek owner acceptance of the verified migration and rollback before any real-profile activation. A failed equivalence, privacy, interruption, reverse-export or capacity check blocks activation.
 
 Design basis: [memory types and validation](../crates/nexus-app/src/objectives.rs), [v1 SQLite store](../crates/nexus-app/src/objectives/store.rs), [scope and worker](../crates/nexus-app/src/objectives/service.rs), [Ask retrieval](../crates/nexus-app/src/objectives/ask.rs), [sharing settings](../crates/nexus-app/src/settings.rs), and [existing SQLite schema handling](../crates/nexus-galaxy/src/schema.rs).
+
+
+## Scoped integration (2026-12-01)
+
+PR #32 integrated at `b8c1dd25ae597f0c5d44a7e69fa6a21eac0a095a` from `f1cc9d11c3a54a70dc0b2170fe484be3b5a1cafa`. Final 24 focused tests and Windows Release reported passed; hosted compile and exact-head review cleared. The owner reported successful authorized migration of the selected active profile and all three gameplay checks passed (records preserved, native active-objective answer, edit retained after restart). This is scoped storage acceptance, not general intelligent retrieval acceptance. Preserve the explicit migration and recovery procedure for any other profile, current limits, original backup and rollback artifacts. Sudden power loss/device write-cache behavior and reactivation after subsequent legacy edits remain outside accepted scope. No version change or public executable distribution.
