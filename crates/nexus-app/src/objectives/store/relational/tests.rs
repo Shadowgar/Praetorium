@@ -73,6 +73,101 @@ fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
 }
 
 #[test]
+fn retrieval_reflects_edits_deletion_and_scope_across_reopen() {
+    let (fixture, mut store) = database("v2-retrieval");
+    let owner = primary();
+    let lookup = |snapshot: &Snapshot, query: &str| {
+        AskMemory::new(&snapshot.memory, None)
+            .call(RETRIEVE, &json!({"memory_query":query}))
+            .unwrap()
+    };
+    let created = edit(
+        &mut store,
+        &owner,
+        0,
+        Command::Create(draft("Aurora Sweep", Criterion::Manual(2))),
+    );
+    let id = created.memory.objectives[0].id;
+    let saved = edit(
+        &mut store,
+        &owner,
+        created.revision,
+        Command::SaveNote(note("Aurora Sweep route", true)),
+    );
+    let note_id = saved.memory.notes[0].id;
+    let objective_id = format!("objective:{id}");
+    let note_query = format!("note:{note_id}");
+    assert_eq!(
+        lookup(&saved, "Aurora Sweep")["related_objectives"][0]["id"],
+        id
+    );
+    assert_eq!(
+        lookup(&saved, &note_query)["notes"][0]["text"],
+        "Aurora Sweep route"
+    );
+
+    let changed = edit(
+        &mut store,
+        &owner,
+        saved.revision,
+        Command::Edit(id, draft("Lumen Circuit", Criterion::Manual(2))),
+    );
+    let mut updated_note = note("Lumen Circuit route", true);
+    updated_note.id = note_id;
+    let changed = edit(
+        &mut store,
+        &owner,
+        changed.revision,
+        Command::SaveNote(updated_note),
+    );
+    let expected = lookup(&changed, "Lumen Circuit");
+    assert_eq!(expected["related_objectives"][0]["id"], id);
+    assert_eq!(expected["notes"][0]["id"], note_id);
+    assert_eq!(
+        lookup(&changed, "Aurora Sweep")["memory_status"],
+        "no_matching_evidence"
+    );
+
+    drop(store);
+    let reopen = || RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    let mut store = reopen();
+    let restored = read(&mut store, &owner);
+    assert_eq!(lookup(&restored, "Lumen Circuit"), expected);
+    assert_eq!(
+        lookup(&restored, &objective_id)["related_objectives"][0]["title"],
+        "Lumen Circuit"
+    );
+    for other in [
+        scope("F101", &owner.source),
+        scope(&owner.fid, "/synthetic/Journals/Other"),
+    ] {
+        let snapshot = read(&mut store, &other);
+        for query in ["Lumen Circuit", &objective_id, &note_query] {
+            assert_eq!(
+                lookup(&snapshot, query)["memory_status"],
+                "no_matching_evidence"
+            );
+        }
+    }
+    let removed = edit(&mut store, &owner, restored.revision, Command::Delete(id));
+    let removed = edit(
+        &mut store,
+        &owner,
+        removed.revision,
+        Command::DeleteNote(note_id),
+    );
+    drop(store);
+    let deleted = read(&mut reopen(), &owner);
+    assert_eq!(deleted.revision, removed.revision);
+    for query in ["Lumen Circuit", &objective_id, &note_query] {
+        assert_eq!(
+            lookup(&deleted, query)["memory_status"],
+            "no_matching_evidence"
+        );
+    }
+}
+
+#[test]
 fn complete_typed_round_trip_after_reopen() {
     let (fixture, mut store) = database("v2-round-trip");
     let scope = primary();

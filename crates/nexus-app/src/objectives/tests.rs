@@ -6,6 +6,8 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 use std::path::PathBuf;
 
+mod retrieval;
+
 pub(super) struct Fixture(PathBuf);
 
 impl Fixture {
@@ -425,7 +427,8 @@ fn owner_question_uses_persisted_progress_and_evidence(memory: AskMemory) {
                 assert!(!is_error);
                 let result = serde_json::from_str(content).unwrap();
                 assert_active_flight_practice(&result);
-                assert_eq!(result["memory_status"], "no_matching_shared_notes");
+                assert_eq!(result["memory_status"], "found");
+                assert!(result["notes"].as_array().unwrap().is_empty());
                 reply.text =
                     "DIFF-02 flight practice is at 2 of 5, based on your Commander report.".into();
             } else {

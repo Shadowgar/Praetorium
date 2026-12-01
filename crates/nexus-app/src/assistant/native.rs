@@ -1,7 +1,8 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
+use crate::objectives::retrieval::{LookupResult, MemoryRetrieval};
 use nexus_journal::Timestamp;
-use nexus_model::Model;
+use nexus_model::{GameState, Model};
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,7 +71,7 @@ impl AssistantService {
                     }
                     Fact::FleetLocation(Some(_)) if self.model_ordinal_context => return false,
                     Fact::FleetLocation(index) => fleet_location(state, &self.native_roster, index),
-                    Fact::Objective => active_objective(memory),
+                    Fact::Objective => active_objective(memory, state),
                     _ => unreachable!(),
                 };
                 self.record_native(question, answer, native_evidence, started);
@@ -142,13 +143,14 @@ impl AssistantService {
     }
 }
 
-fn active_objective(memory: Option<&crate::objectives::Memory>) -> String {
-    let unknown = "I can't verify your active objective from local records yet.";
-    let Some(memory) = memory else { return unknown.into() };
-    let Some(id) = memory.active else { return "You have no active objective in local records.".into() };
-    memory.objective(id).map_or_else(|| unknown.into(), |objective| {
-        format!("Your active objective is {}.", objective.draft.title)
-    })
+fn active_objective(memory: Option<&crate::objectives::Memory>, state: &GameState) -> String {
+    match MemoryRetrieval::local(memory, Some(state)).active() {
+        LookupResult::Found(objective) => format!("Your active objective is {}.", objective.title),
+        LookupResult::NoMatch => "You have no active objective in local records.".into(),
+        LookupResult::Unavailable | LookupResult::Ambiguous(()) => {
+            "I can't verify your active objective from local records yet.".into()
+        }
+    }
 }
 
 const MAX_ROSTER: usize = 40;
@@ -314,6 +316,7 @@ pub(super) mod tests {
 
     #[test]
     fn native_dispatch_objective_is_local_and_distinguishes_unknown_from_absent() {
+        use crate::objectives::retrieval::{Evidence, SearchTarget};
         use crate::objectives::{Author, Draft, Memory, Objective, Status};
         let mut model = model_with_evidence(None, false);
         let settings = AiSettings::default();
@@ -330,6 +333,13 @@ pub(super) mod tests {
         });
         memory.active = Some(1);
         assert!(native_answer(&mut svc, &model, question, Some(&memory)).contains("Flight Practice"));
+        let retrieval = MemoryRetrieval::local(Some(&memory), model.active());
+        let LookupResult::Found(ranked) = retrieval.search("objective:1", SearchTarget::ObjectivesAndNotes).unwrap() else {
+            panic!("native objective evidence unavailable");
+        };
+        assert!(matches!(ranked.hits.as_slice(), [Evidence::Objective(objective)] if objective.title == "Flight Practice"));
+        assert!(svc.worker.is_none());
+        assert!(svc.exchanges.last().unwrap().usage.as_ref().unwrap().rounds.is_empty());
         model.set_source_generation(1);
         assert!(!native_answer(&mut svc, &model, question, Some(&memory)).contains("Flight Practice"));
         assert!(svc.conv.is_empty());

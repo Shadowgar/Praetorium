@@ -5,6 +5,7 @@ Independent semantic versions. Development milestones are not public releases. T
 ## Unreleased
 
 - Objective storage continues to use V1 on ordinary profiles until an explicit offline conversion verifies V2. Objectives reports storage problems and offers reload guidance. The offline command can recover an interrupted operation or roll back to a verified V1 copy.
+- Authorized Ask lookups rank saved objectives and shared notes by exact names and keywords, support stable record IDs, and report ambiguous or missing matches. Native intelligence uses the same retrieval engine for the active objective.
 
 - Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
 - Ask offers a smaller tool catalog for recognized current cargo sale questions at the start of a conversation. If the tools provide insufficient information, Ask can use the full authorized catalog when you resubmit the question.
