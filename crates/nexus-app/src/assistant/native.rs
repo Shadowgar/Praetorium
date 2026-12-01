@@ -64,7 +64,11 @@ impl AssistantService {
             let Some(state) = model.active() else { return true };
             if matches!(fact, Fact::Fleet | Fact::FleetLocation(_) | Fact::Objective) {
                 let answer = match fact {
-                    Fact::Fleet => fleet_roster(state, &mut self.native_roster),
+                    Fact::Fleet => {
+                        self.model_ordinal_context = false;
+                        fleet_roster(state, &mut self.native_roster)
+                    }
+                    Fact::FleetLocation(Some(_)) if self.model_ordinal_context => return false,
                     Fact::FleetLocation(index) => fleet_location(state, &self.native_roster, index),
                     Fact::Objective => active_objective(memory),
                     _ => unreachable!(),
@@ -281,14 +285,17 @@ mod tests {
         assert!(native_answer(&mut svc, &model, "Where is the 3rd ship?", None).contains("Location unknown"));
         assert!(native_answer(&mut svc, &model, "Where is that ship?", None).contains("Which ship"));
         assert!(native_answer(&mut svc, &model, "Where is the 12th ship?", None).contains("no ship at position 12"));
-        let (send, _) = super::super::tests::pending(&mut svc);
-        send.send(super::super::tests::done("1. Fixture 1\n2. Fixture 5")).unwrap();
-        svc.poll();
-        assert!(svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().contains("2. Fixture 5"));
-        assert!(!svc.conv.is_empty(), "the model exchange remains in conversation history");
-        let stale = native_answer(&mut svc, &model, "Where is the second ship?", None);
-        assert!(stale.contains("Ask to see your fleet first"));
-        assert!(!stale.contains("Fixture 2") && !stale.contains("Fixture 5"));
+        for earlier_native_roster in [true, false] {
+            if !earlier_native_roster { svc.clear(); }
+            let (send, _) = super::super::tests::pending(&mut svc);
+            send.send(super::super::tests::done("1. Fixture 1\n2. Fixture 5")).unwrap();
+            svc.poll();
+            assert!(svc.native_roster.is_empty());
+            assert!(!svc.conv.is_empty(), "the model exchange remains in conversation history");
+            let exchanges = svc.exchanges.len();
+            assert!(!svc.dispatch_native("Where is the second ship?", &model, false, None));
+            assert_eq!(svc.exchanges.len(), exchanges);
+        }
         native_answer(&mut svc, &model, "What ships do I own?", None);
         assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Fixture 1 (ID 1)"));
         svc.clear();

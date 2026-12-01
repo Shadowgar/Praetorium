@@ -152,6 +152,7 @@ pub struct AssistantService {
     generation: u64,
     conv: Vec<Turn>,
     native_roster: Vec<u64>,
+    model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
     objective_offer: Option<(ObjectiveOffer, Instant)>,
@@ -264,6 +265,7 @@ impl AssistantService {
         self.exchanges.clear();
         self.conv.clear();
         self.native_roster.clear();
+        self.model_ordinal_context = false;
         self.model = None;
     }
 
@@ -431,7 +433,9 @@ impl AssistantService {
                             Ok(a) => {
                                 // A model answer may introduce a different ordering even without a fleet tool call.
                                 self.native_roster.clear();
-                                if !a.tools_used.iter().any(|tool| matches!(tool.as_str(), crate::objectives::RETRIEVE | crate::objectives::PROPOSE)) {
+                                let replayable = !a.tools_used.iter().any(|tool| matches!(tool.as_str(), crate::objectives::RETRIEVE | crate::objectives::PROPOSE));
+                                self.model_ordinal_context = replayable && !turns.is_empty();
+                                if replayable {
                                     self.conv = turns;
                                 }
                                 last.answer = Some(Ok(a.text));
