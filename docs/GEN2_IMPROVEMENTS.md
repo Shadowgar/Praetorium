@@ -729,6 +729,17 @@ The owner reported two offered tools, one invocation, and two model requests on 
 
 The owner rejected the earlier model-assisted fleet flow after it displayed 11 known ships and then identified the fifth ship as the second at a reported 8,537 input tokens. Recognized fleet rosters and ordinal location follow-ups now use native dispatch. The assistant stores up to 40 displayed ship IDs in order for the verified conversation. A displayed model answer, scope change, or new conversation clears that ordering. An ordinal follow-up uses the authorized model path when the latest model exchange is available for replay. Otherwise Ask requests a fresh roster. Active-objective lookup uses the local objective snapshot and distinguishes unavailable data from confirmed absence. External sharing remains explicitly scoped and is controlled under Settings. Selective two-tool routing remains in use for recognized standalone cargo questions.
 
+### Contextual fleet and cargo follow-ups
+
+An exact jump-range question can use the ship ID at the requested position in the immediately preceding native roster. The fleet result must contain exactly that ID. The cargo refresh form requires a successful immediately preceding sale lookup and an unchanged nonempty sellable hold. A selected request substitutes compact evidence for prior replay on that request. The prior ordinary conversation remains available for later requests within the existing replay limits. Uncertain or compound questions continue through the full authorized catalog.
+
+| Mocked case | Tools, main → contextual | Schema bytes, main → contextual | First-round context bytes, main → contextual | Model rounds |
+| --- | ---: | ---: | ---: | ---: |
+| Fleet jump range | 28 → 2 | 17,935 → 1,243 | 72 → 235 | 2 → 2 |
+| Cargo sale refresh | 28 → 2 | 17,935 → 873 | 2,431 → 246 | 2 → 2 |
+
+The baseline fleet prompt lacked the native roster anchor. The scripted baseline used a different ID and the selected case used the displayed ID. Both cargo scripts returned the same station after looking up current evidence. Bytes are provider-neutral JSON fixture measurements before transport formatting. The cases exercise evidence and request shape and do not predict live model accuracy, tokens, or cost.
+
 
 ### PR #30 integrated acceptance (2026-12-01)
 

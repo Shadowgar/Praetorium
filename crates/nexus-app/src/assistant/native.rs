@@ -153,7 +153,7 @@ fn active_objective(memory: Option<&crate::objectives::Memory>) -> String {
 
 const MAX_ROSTER: usize = 40;
 
-fn ordinal(word: &str) -> Option<usize> {
+pub(super) fn ordinal(word: &str) -> Option<usize> {
     let words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"];
     if let Some(index) = words.iter().position(|item| *item == word) {
         return Some(index + 1);
@@ -165,6 +165,10 @@ fn ordinal(word: &str) -> Option<usize> {
         _ => match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" },
     };
     (n > 0 && suffix == expected).then_some(n)
+}
+
+pub(super) fn is_fleet_roster(question: &str) -> bool {
+    classify(question) == Some(Fact::Fleet)
 }
 
 fn fleet_roster(state: &nexus_model::GameState, roster: &mut Vec<u64>) -> String {
@@ -223,7 +227,7 @@ fn evidence_time(at: Timestamp) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::settings::AiSettings;
 
@@ -234,7 +238,7 @@ mod tests {
         ts
     }
 
-    fn model_with_evidence(balance: Option<i64>, arrival: bool) -> Model {
+    pub(in crate::assistant) fn model_with_evidence(balance: Option<i64>, arrival: bool) -> Model {
         let mut model = Model::default();
         let mut replay = |line: &str| replay_line(&mut model, line);
         let credit = balance.map_or_else(String::new, |value| format!(r#","Credits":{value}"#));

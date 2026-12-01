@@ -148,9 +148,7 @@ pub fn ask(
             if reply.truncated {
                 text.push_str("\n\n(The answer was cut short.)");
             }
-            while !draft.is_empty() && context_bytes(&draft) > MAX_HISTORY_BYTES {
-                drop_oldest(&mut draft);
-            }
+            bound_replay(&mut draft);
             *conv = draft;
             return Ok(Answer { text, tools_used: used, usage, truncated: reply.truncated });
         }
@@ -190,6 +188,14 @@ pub fn ask(
         }
     }
     Err(AiError::Limit("tool rounds"))
+}
+
+/// Apply the existing replay limits after combining complete exchanges.
+pub fn bound_replay(conv: &mut Vec<Turn>) {
+    trim_history(conv, MAX_HISTORY_QUESTIONS);
+    while !conv.is_empty() && context_bytes(conv) > MAX_HISTORY_BYTES {
+        drop_oldest(conv);
+    }
 }
 
 fn context_bytes(turns: &[Turn]) -> usize {

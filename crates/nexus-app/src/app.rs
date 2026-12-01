@@ -860,8 +860,7 @@ impl NexusApp {
                                 caller,
                                 budget: caller.budget(),
                             };
-                            let context = crate::ai_tools::context_line(gs);
-                            self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation,
+                            self.assistant.ask(question, self.settings.ai.provider(), tools, &model, navigation,
                                 || memory_enabled.then(|| self.objectives.ask_memory(&model)), ui.ctx());
                         }
                     }

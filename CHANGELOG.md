@@ -6,6 +6,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 - Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
 - Ask offers a smaller tool catalog for recognized current cargo sale questions at the start of a conversation. If the tools provide insufficient information, Ask can use the full authorized catalog when you resubmit the question.
+- Ask uses focused tools for supported jump-range follow-ups tied to a displayed fleet roster and sale refreshes for unchanged cargo.
 
 - Settings controls external objective and memory sharing for each commander, journal source, and model destination. Ask can retrieve the active objective locally without model setup. Local answers put journal evidence and calculation details under **Usage details**.
 - Ask answers recognized fleet questions and ordinal location follow-ups locally with zero model requests. It labels omitted records and last recorded or unknown locations.

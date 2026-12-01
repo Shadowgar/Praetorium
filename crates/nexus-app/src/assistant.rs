@@ -278,7 +278,7 @@ impl AssistantService {
         }
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, model: &Model, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
         let started = Instant::now();
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
@@ -289,15 +289,21 @@ impl AssistantService {
         {
             return;
         }
-        self.prepare_exchange();
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
-        let selection = Selection::recognize(
+        let contextual = if !text_only && question.len() <= MAX_QUESTION_BYTES {
+            self.contextual_selection(&question, model)
+        } else { None };
+        self.prepare_exchange();
+        let selection = contextual.as_ref().map(|(selection, _)| *selection).or_else(|| Selection::recognize(
             &question,
             !text_only && self.conv.is_empty() && self.exchanges.is_empty(),
-        );
-        let prompt = if cfg.kind == ProviderKind::OpenAi {
+        ));
+        let prompt = if let Some((_, evidence)) = &contextual {
+            nexus_ai::with_context(evidence, &question)
+        } else if cfg.kind == ProviderKind::OpenAi {
             question.clone()
         } else {
+            let context = model.active().map(crate::ai_tools::context_line).unwrap_or_default();
             nexus_ai::with_context(&context, &question)
         };
         let error = if !cfg.is_ready() {
@@ -333,6 +339,7 @@ impl AssistantService {
         tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
         ctx.request_repaint_after(QUESTION_TIMEOUT);
         let mut turns = self.conv.clone();
+        let prior = contextual.map(|_| std::mem::take(&mut turns));
         let (http, ctx, cached) = (self.http.clone(), ctx.clone(), self.model.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
@@ -372,6 +379,11 @@ impl AssistantService {
                 nexus_ai::SYSTEM_PROMPT
             };
             let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
+            if answer.is_ok() && !turns.is_empty() && let Some(mut prior) = prior {
+                prior.append(&mut turns);
+                nexus_ai::agent::bound_replay(&mut prior);
+                turns = prior;
+            }
             if host.current() {
                 send(Event::Done(answer, Some(model), turns, started.elapsed()));
             }
@@ -555,7 +567,10 @@ impl ToolHost for Guarded<'_> {
             self.memory.ok_or("Objective and memory access is off for this question.")?.call(name, args)
         } else {
             self.tools.validate_ask_args(name, args)?;
-            self.tools.call(name, args)
+            self.tools.call(name, args).and_then(|value| match self.selection {
+                Some(selection) => selection.check_result(name, value),
+                None => Ok(value),
+            })
         };
         if self.current() { result } else { Err("The conversation scope changed.".into()) }
     }
