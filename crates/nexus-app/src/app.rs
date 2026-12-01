@@ -284,7 +284,7 @@ impl NexusApp {
             market_ui,
             colo: Default::default(),
             assistant: if ov.demo && shot.is_some() { crate::assistant::AssistantService::demo() } else { Default::default() },
-            ask_ui: pages::ask::AskUi::new(ov.demo && shot.is_some(), shot.is_some() && ov.tab.as_deref() == Some("tools")),
+            ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
             ask_objectives: false,
             objectives,
             objective_ui: Default::default(),
@@ -823,10 +823,7 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
-                if !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some() {
-                    ui.add_enabled(!self.assistant.busy(), egui::Checkbox::new(&mut self.ask_objectives, "Allow objective and memory lookup for the next question"))
-                        .on_hover_text("Your Ask provider can receive objective details and notes you’ve marked for sharing. This permission clears when you send.");
-                }
+                let memory_allowed = !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some();
                 if let Some(offer) = self.assistant.objective_offer(&model, now) {
                     let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
@@ -846,29 +843,32 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, memory_allowed.then_some(&mut self.ask_objectives)) {
                     pages::ask::AskAction::Ask(question) => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
                             self.ask_objectives = false;
                         }
                         let include_objectives = std::mem::take(&mut self.ask_objectives);
-                        let memory = (include_objectives && !text_only && !crate::launch::isolated())
-                            .then(|| self.objectives.ask_memory(&model));
-                        let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
-                        let tools = crate::ai_tools::NexusTools {
-                            model: self.core.model.clone(),
-                            commander_scope: None,
-                            ask_work: None,
-                            db: self.market.db.clone(),
-                            index: self.core.index.clone(),
-                            spansh: self.spansh.clone(),
-                            rt: self.rt.handle().clone(),
-                            routes: Default::default(),
-                            caller,
-                            budget: caller.budget(),
-                        };
-                        let context = crate::ai_tools::context_line(gs);
-                        self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation, memory, ui.ctx());
+                        let live = self.live_run() && game_live(true, status.last_live, Some(gs));
+                        if !self.assistant.dispatch_native(&question, &model, live) {
+                            let memory = (include_objectives && !text_only && !crate::launch::isolated())
+                                .then(|| self.objectives.ask_memory(&model));
+                            let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
+                            let tools = crate::ai_tools::NexusTools {
+                                model: self.core.model.clone(),
+                                commander_scope: None,
+                                ask_work: None,
+                                db: self.market.db.clone(),
+                                index: self.core.index.clone(),
+                                spansh: self.spansh.clone(),
+                                rt: self.rt.handle().clone(),
+                                routes: Default::default(),
+                                caller,
+                                budget: caller.budget(),
+                            };
+                            let context = crate::ai_tools::context_line(gs);
+                            self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation, memory, ui.ctx());
+                        }
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {

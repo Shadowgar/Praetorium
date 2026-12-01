@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
+
+- Ask moves one-question objective and memory access to its toolbar and model limits to the capabilities panel. Local answers put journal evidence and calculation details under **Usage details**.
 - Ask adds expandable **Usage details** with the model, outcome, elapsed time, tool counts and provider-reported tokens for each request and the whole question. It distinguishes zero from unavailable counts.
 
 - **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. The Objectives page explains each target and shows progress sources with local times. Running travel objectives show unknown progress until a verified arrival in the current session. Ask distinguishes an absent active objective from other lookup outcomes and can propose an objective for local confirmation.

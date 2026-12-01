@@ -702,3 +702,10 @@ Individual live observations supplied with this assignment:
 | Corrected objective lookup | 8,540 | 6,016 | 153 |
 
 These observations were taken individually without experimental controls. Use them as reference points, with reasoning counts, elapsed times, and cost unavailable.
+
+
+### Native commander facts
+
+Ask answers current balance, current system, and the pair using verified commander journal and game evidence. Whole-question matching keeps historical, negated, ambiguous, and other compound requests on the existing model path. The local path uses zero provider requests and does not add turns to provider conversation history. Current evidence requires the relevant observation in a live, verified session. Missing evidence is unknown, and older evidence is labeled as last recorded.
+
+The version 1 evaluation fixture now includes executable native cases alongside its existing mocked accounting case. These checks measure routing and evidence behavior in synthetic sessions. Live model token savings and natural-language coverage beyond the supported forms have not been measured.

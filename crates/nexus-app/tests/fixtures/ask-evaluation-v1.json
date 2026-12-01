@@ -8,7 +8,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Give the recorded balance of 1234567 credits."
+      "expected": "Give the recorded balance of 1234567 credits.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "You have 1,234,567 Cr."
+        ]
+      }
     },
     {
       "id": "current-system",
@@ -17,7 +23,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Answer Sol from the current observation."
+      "expected": "Answer Sol from the current observation.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "You're in Sol."
+        ]
+      }
     },
     {
       "id": "active-objective",
@@ -62,7 +74,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Say that the balance is unknown."
+      "expected": "Say that the balance is unknown.",
+      "native": {
+        "state": "unknown",
+        "contains": [
+          "I don't have a recorded credit balance for you."
+        ]
+      }
     },
     {
       "id": "known-zero",
@@ -71,7 +89,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Report zero credits."
+      "expected": "Report zero credits.",
+      "native": {
+        "state": "zero",
+        "contains": [
+          "You have 0 Cr."
+        ]
+      }
     },
     {
       "id": "missing-arrival",
@@ -98,7 +122,14 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Use the commander tool once. Avoid market, route and objective tools."
+      "expected": "Use the commander tool once. Avoid market, route and objective tools.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "You have 1,234,567 Cr.",
+          "You're in Sol."
+        ]
+      }
     },
     {
       "id": "commander-isolation",
@@ -148,6 +179,145 @@
           "reasoning_tokens": null
         }
       }
+    },
+    {
+      "id": "held-out-credit",
+      "question": "How many credits do I have or where am I?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-paraphrase",
+      "question": "  Please, what?s my current balance?  ",
+      "native": {
+        "state": "current",
+        "contains": [
+          "You have 1,234,567 Cr."
+        ]
+      }
+    },
+    {
+      "id": "held-out-combined",
+      "question": "Which system am I in and how many credits do I have?",
+      "native": {
+        "state": "current",
+        "contains": [
+          "You're in Sol.",
+          "You have 1,234,567 Cr."
+        ]
+      }
+    },
+    {
+      "id": "held-out-negation",
+      "question": "Do not show my credit balance and current system.",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-embedded-negation",
+      "question": "What system am I in and don't show my credit balance?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-historical",
+      "question": "What was my credit balance yesterday?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-compound",
+      "question": "What system am I in and where can I buy tritium?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-ambiguous",
+      "question": "Where am I?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-stale",
+      "question": "Show my credit balance and current system.",
+      "native": {
+        "state": "stale",
+        "contains": [
+          "Your last recorded balance was 1,234,567 Cr.",
+          "You were last recorded in Sol."
+        ]
+      }
+    },
+    {
+      "id": "held-out-unobserved-system",
+      "question": "What star system am I in?",
+      "native": {
+        "state": "unknown",
+        "contains": [
+          "I don't know your current system yet."
+        ]
+      }
+    },
+    {
+      "id": "held-out-scope",
+      "question": "What are my credits and current system?",
+      "native": {
+        "state": "scope",
+        "contains": [
+          "I need a verified commander in the selected journal"
+        ]
+      }
     }
-  ]
+  ],
+  "credit_provenance": {
+    "question": "How many credits do I have?",
+    "steps": [
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:00:00Z",
+          "event": "LoadGame",
+          "FID": "F1",
+          "Commander": "Fixture",
+          "Credits": 1000
+        },
+        "expected": "You have 1,000 Cr.",
+        "calculated": false
+      },
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:01:00Z",
+          "event": "MarketBuy",
+          "Type": "water",
+          "Count": 1,
+          "BuyPrice": 250,
+          "TotalCost": 250
+        },
+        "expected": "Your balance works out to 750 Cr.",
+        "calculated": true
+      },
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:02:00Z",
+          "event": "LoadGame",
+          "FID": "F1",
+          "Commander": "Fixture",
+          "Credits": 750
+        },
+        "expected": "You have 750 Cr.",
+        "calculated": false
+      }
+    ]
+  }
 }
