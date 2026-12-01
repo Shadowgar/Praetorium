@@ -362,7 +362,7 @@ impl AssistantService {
             };
             send(Event::MeasurementModel(cfg.measurement_model(&model)));
             let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop), budget: &budget };
-            let backend = ScopedBackend { remote, host: &host };
+            let backend = ScopedBackend { remote, host: &host, fleet_answer: Default::default() };
             let system = if text_only {
                 "Answer in plain text. Gameplay observations and tools are unavailable in text-only mode. Do not infer current gameplay facts."
             } else {
@@ -370,7 +370,7 @@ impl AssistantService {
             };
             let mut answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
             if let (Some(question), Ok(completed)) = (fleet_question, &mut answer) {
-                match selective::fleet_answer(&turns) {
+                match backend.fleet_answer.take() {
                     Some(text) => {
                         completed.text = text;
                         completed.truncated = false;
@@ -567,6 +567,7 @@ impl ToolHost for Guarded<'_> {
 struct ScopedBackend<'a> {
     remote: Remote<'a>,
     host: &'a Guarded<'a>,
+    fleet_answer: std::cell::Cell<Option<String>>,
 }
 
 impl Backend for ScopedBackend<'_> {
@@ -587,10 +588,10 @@ impl Backend for ScopedBackend<'_> {
             return Err(AiError::Stopped);
         }
         let reply = reply?;
-        match self.host.selection {
-            Some(selection) => selection.validate(tools, turns, reply),
-            None => Ok(reply),
-        }
+        let Some(selection) = self.host.selection else { return Ok(reply) };
+        let reply = selection.validate(tools, turns, reply)?;
+        selection.capture_fleet_answer(turns, &reply, &self.fleet_answer);
+        Ok(reply)
     }
 }
 

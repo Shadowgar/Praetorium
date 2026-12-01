@@ -1,11 +1,25 @@
 //! Exact standalone question forms only. Keep modifiers and follow-ups on the full catalog.
 
 use nexus_ai::{AiError, Reply, ToolSpec, Turn};
+use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Selection(&'static str);
 
 impl Selection {
+    pub(super) fn capture_fleet_answer(
+        self,
+        turns: &[Turn],
+        reply: &Reply,
+        captured: &Cell<Option<String>>,
+    ) {
+        // The final backend round still sees the active tool results. The agent may
+        // discard the entire exchange before returning its smaller replay history.
+        if self.is_fleet() && reply.calls.is_empty() {
+            captured.set(fleet_answer(turns));
+        }
+    }
+
     pub(super) fn is_fleet(self) -> bool {
         self.0 == "fleet"
     }
@@ -216,7 +230,6 @@ mod tests {
         assert!(render(&value).is_none());
     }
     use std::{
-        cell::Cell,
         sync::atomic::AtomicBool,
         time::{Duration, Instant},
     };
@@ -226,6 +239,124 @@ mod tests {
         selection: Option<Selection>,
         tool: &'static str,
         evidence: String,
+    }
+
+    #[test]
+    fn fleet_roster_survives_oversized_exchange_and_supports_follow_up() {
+        struct FleetHost;
+        impl ToolHost for FleetHost {
+            fn tools(&self) -> Vec<ToolSpec> {
+                let mut tools = specs(Caller::Ask);
+                Selection("fleet").restrict(&mut tools);
+                tools
+            }
+
+            fn call(&self, name: &str, _: &Value) -> Result<Value, String> {
+                assert_eq!(name, "fleet");
+                Ok(json!({"ships_known": 2, "ships": [
+                    {"id": 1, "type": "Anaconda"}, {"id": 2, "type": "Cobra"}
+                ]}))
+            }
+        }
+
+        #[derive(Default)]
+        struct Model {
+            roster: Cell<Option<String>>,
+        }
+        impl Backend for Model {
+            fn complete(
+                &self,
+                _: &str,
+                tools: &[ToolSpec],
+                turns: &[Turn],
+            ) -> Result<Reply, AiError> {
+                let mut reply = Reply {
+                    text: String::new(),
+                    calls: Vec::new(),
+                    raw: json!({}),
+                    usage: Default::default(),
+                    truncated: false,
+                };
+                match turns {
+                    [Turn::User(_)] => {
+                        reply.calls.push(ToolCall {
+                            id: "1".into(),
+                            name: "fleet".into(),
+                            args: json!({}),
+                        });
+                        reply.raw = json!({"opaque": "x".repeat(40 * 1024)});
+                    }
+                    [
+                        Turn::User(_),
+                        Turn::Assistant { .. },
+                        Turn::ToolResult {
+                            is_error: false, ..
+                        },
+                    ] => {
+                        reply.text = "There are nine ships.".into();
+                    }
+                    [
+                        Turn::User(question),
+                        Turn::RenderedAnswer(roster),
+                        Turn::User(follow_up),
+                    ] => {
+                        assert_eq!(question, "What ships do I own?");
+                        assert_eq!(follow_up, "Which ship was listed second?");
+                        let second = roster
+                            .lines()
+                            .filter(|line| line.starts_with('•'))
+                            .nth(1)
+                            .unwrap();
+                        assert!(second.contains("Cobra"));
+                        reply.text = "Cobra".into();
+                        return Ok(reply);
+                    }
+                    other => panic!("unexpected history: {other:?}"),
+                }
+                let selection = Selection("fleet");
+                let reply = selection.validate(tools, turns, reply)?;
+                selection.capture_fleet_answer(turns, &reply, &self.roster);
+                Ok(reply)
+            }
+        }
+
+        let backend = Model::default();
+        let mut turns = Vec::new();
+        let question = "What ships do I own?";
+        let stop = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let answer = nexus_ai::ask(
+            &backend,
+            nexus_ai::SYSTEM_PROMPT,
+            &FleetHost,
+            &mut turns,
+            question.into(),
+            &stop,
+            deadline,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(answer.tools_used, ["fleet"]);
+        assert!(
+            turns.is_empty(),
+            "the successful exchange exceeded the replay budget"
+        );
+        let roster = backend.roster.take().unwrap();
+        assert!(roster.contains("2 known ships"));
+        assert!(!roster.contains("nine"));
+        keep_fleet_exchange(&mut turns, question.into(), &roster);
+        let follow_up = nexus_ai::ask(
+            &backend,
+            nexus_ai::SYSTEM_PROMPT,
+            &FleetHost,
+            &mut turns,
+            "Which ship was listed second?".into(),
+            &stop,
+            deadline,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(follow_up.text, "Cobra");
     }
 
     impl ToolHost for Host {
