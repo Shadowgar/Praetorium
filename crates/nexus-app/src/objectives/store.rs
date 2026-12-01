@@ -7,11 +7,21 @@ use std::time::Duration;
 // CORE-01A supplies the typed store without wiring it to the production worker.
 #[cfg_attr(not(test), allow(dead_code))]
 mod relational;
+// CORE-01B is exercised by disposable fixtures and has no startup entry point.
+#[cfg_attr(not(test), allow(dead_code))]
+mod migration;
 
 const APP_ID: i32 = 0x50524F42; // PROB
 const VERSION: i32 = 1;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_SCOPES: i64 = 128;
+const V1_SCHEMA: &str = "CREATE TABLE objective_memory (
+                    fid TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    data BLOB NOT NULL,
+                    PRIMARY KEY(fid, source)
+                ) STRICT, WITHOUT ROWID;";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
@@ -19,7 +29,7 @@ pub(super) struct Scope {
     pub source: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub revision: i64,
     pub memory: Memory,
@@ -40,6 +50,34 @@ impl From<rusqlite::Error> for Error {
             .map_or_else(|| "unexpected format".into(), |code| format!("{code:?}"));
         Self::Storage(format!("Objective storage is unavailable ({detail})."))
     }
+}
+
+fn legacy_row(
+    conn: &Connection,
+    scope: &Scope,
+) -> rusqlite::Result<Option<(i64, Option<Vec<u8>>)>> {
+    conn.query_row(
+        "SELECT revision, CASE WHEN length(data) <= ?3 THEN data END FROM objective_memory WHERE fid = ?1 AND source = ?2",
+        params![scope.fid, scope.source, MAX_BYTES as i64],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()
+}
+
+fn decode_legacy(data: Option<&[u8]>) -> Option<Memory> {
+    serde_json::from_slice::<Memory>(data?)
+        .ok()
+        .filter(|memory| memory.validate().is_ok())
+}
+
+fn encode_legacy(memory: &Memory) -> Result<Vec<u8>, Error> {
+    let data = serde_json::to_vec(memory)
+        .map_err(|_| Error::Rejected("Couldn't encode objective memory.".into()))?;
+    if data.len() > MAX_BYTES {
+        return Err(Error::Rejected(
+            "Objective memory reached its storage limit.".into(),
+        ));
+    }
+    Ok(data)
 }
 
 pub(super) struct Store(Connection);
@@ -74,15 +112,7 @@ impl Store {
                     "Objective storage has an unknown format. The file was preserved.".into(),
                 ));
             }
-            tx.execute_batch(
-                "CREATE TABLE objective_memory (
-                    fid TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    revision INTEGER NOT NULL CHECK(revision > 0),
-                    data BLOB NOT NULL,
-                    PRIMARY KEY(fid, source)
-                ) STRICT, WITHOUT ROWID;",
-            )?;
+            tx.execute_batch(V1_SCHEMA)?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else if id != APP_ID || version != VERSION {
@@ -108,22 +138,13 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let reset = matches!(edit, Some((_, Command::ResetScope)));
-        let row: Option<(i64, Option<Vec<u8>>)> = tx.query_row(
-            "SELECT revision, CASE WHEN length(data) <= ?3 THEN data END FROM objective_memory WHERE fid = ?1 AND source = ?2",
-            params![scope.fid, scope.source, MAX_BYTES as i64],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
+        let row = legacy_row(&tx, scope)?;
         let (revision, mut memory, damaged) = match row {
-            Some((revision, data)) => {
-                let parsed = data
-                    .as_deref()
-                    .and_then(|bytes| serde_json::from_slice::<Memory>(bytes).ok());
-                match parsed {
-                    Some(memory) if memory.validate().is_ok() => (revision, memory, false),
-                    _ if reset => (revision, Memory::default(), true),
-                    _ => return Err(Error::DamagedScope),
-                }
-            }
+            Some((revision, data)) => match decode_legacy(data.as_deref()) {
+                Some(memory) => (revision, memory, false),
+                _ if reset => (revision, Memory::default(), true),
+                _ => return Err(Error::DamagedScope),
+            },
             None => (0, Memory::default(), false),
         };
 
@@ -139,13 +160,7 @@ impl Store {
         }
         let observed = observe(&mut memory).map_err(Error::Rejected)?;
         let revision = if edited || observed {
-            let data = serde_json::to_vec(&memory)
-                .map_err(|_| Error::Rejected("Couldn't encode objective memory.".into()))?;
-            if data.len() > MAX_BYTES {
-                return Err(Error::Rejected(
-                    "Objective memory reached its storage limit.".into(),
-                ));
-            }
+            let data = encode_legacy(&memory)?;
             if revision == 0 {
                 let count: i64 =
                     tx.query_row("SELECT count(*) FROM objective_memory", [], |row| {

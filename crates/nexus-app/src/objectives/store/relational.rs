@@ -1,4 +1,4 @@
-use super::{APP_ID, Error, MAX_BYTES, MAX_SCOPES, Scope, Snapshot};
+use super::{APP_ID, Error, MAX_SCOPES, Scope, Snapshot, encode_legacy};
 use crate::objectives::{
     Author, Command, Criterion, Draft, EvidenceKind, HistoryEntry, HistoryKind, Id, MAX_HISTORY,
     MAX_NOTES, MAX_OBJECTIVES, MAX_PROPOSALS, MAX_STEPS, Memory, Note, NoteKind, Objective,
@@ -11,7 +11,7 @@ use rusqlite::{
 };
 use std::time::Duration;
 
-const VERSION: i32 = 2;
+pub(super) const VERSION: i32 = 2;
 
 // Call outside a transaction, on a connection that the caller exclusively owns.
 pub(in crate::objectives) fn configure(conn: &Connection) -> Result<(), Error> {
@@ -39,8 +39,7 @@ fn verify_foreign_keys(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-// Only installs the tables in the caller's transaction. Format markers and activation
-// belong to the future recovery workflow.
+// The migration sets the format marker after verifying the typed projection.
 pub(in crate::objectives) fn create_schema(tx: &Transaction<'_>) -> Result<(), Error> {
     verify_foreign_keys(tx)?;
     tx.execute_batch(include_str!("relational.sql"))?;
@@ -308,13 +307,7 @@ fn read_progress(row: &Row<'_>) -> Result<Option<Progress>, rusqlite::Error> {
 
 fn validate_memory(memory: &Memory) -> Result<(), Error> {
     memory.validate().map_err(Error::Rejected)?;
-    let data = serde_json::to_vec(memory)
-        .map_err(|_| Error::Rejected("Couldn't encode objective memory.".into()))?;
-    if data.len() > MAX_BYTES {
-        return Err(Error::Rejected(
-            "Objective memory reached its storage limit.".into(),
-        ));
-    }
+    encode_legacy(memory)?;
     Ok(())
 }
 
