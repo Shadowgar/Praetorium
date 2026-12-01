@@ -280,5 +280,44 @@
         ]
       }
     }
-  ]
+  ],
+  "credit_provenance": {
+    "question": "How many credits do I have?",
+    "steps": [
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:00:00Z",
+          "event": "LoadGame",
+          "FID": "F1",
+          "Commander": "Fixture",
+          "Credits": 1000
+        },
+        "expected": "Credit balance: 1000 Cr",
+        "calculated": false
+      },
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:01:00Z",
+          "event": "MarketBuy",
+          "Type": "water",
+          "Count": 1,
+          "BuyPrice": 250,
+          "TotalCost": 250
+        },
+        "expected": "Calculated credit balance: 750 Cr",
+        "calculated": true
+      },
+      {
+        "event": {
+          "timestamp": "2026-01-02T10:02:00Z",
+          "event": "LoadGame",
+          "FID": "F1",
+          "Commander": "Fixture",
+          "Credits": 750
+        },
+        "expected": "Credit balance: 750 Cr",
+        "calculated": false
+      }
+    ]
+  }
 }

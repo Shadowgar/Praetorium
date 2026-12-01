@@ -65,7 +65,17 @@ impl AssistantService {
                 }
                 let at = state.history.credit_observed_at;
                 let value = format!("{} Cr", state.cmdr.credits);
-                describe("Credit balance", &value, at, current(at))
+                let observed = evidence_time(at);
+                let fresh = current(at);
+                let qualification = if fresh { "" } else { " Current value is unconfirmed." };
+                if let Some(transaction) = state.history.credit_adjusted_at {
+                    let label = if fresh { "Calculated credit balance" } else { "Last calculated credit balance" };
+                    let transaction = evidence_time(transaction);
+                    format!("{label}: {value}. Based on the balance observed {observed} and journal transactions, last applied from {transaction}.{qualification}")
+                } else {
+                    let label = if fresh { "Credit balance" } else { "Last recorded credit balance" };
+                    format!("{label}: {value} (directly observed {observed}).{qualification}")
+                }
             };
             let system = || {
                 let location = &state.location;
@@ -98,12 +108,16 @@ impl AssistantService {
     }
 }
 
+fn evidence_time(at: Timestamp) -> String {
+    format!("{} local time", at.to_local_string("%d %b %Y, %H:%M:%S"))
+}
+
 fn describe(label: &str, value: &str, at: Timestamp, current: bool) -> String {
-    let time = at.to_local_string("%d %b %Y, %H:%M:%S");
+    let time = evidence_time(at);
     if current {
-        format!("{label}: {value} (evidence from {time} local time).")
+        format!("{label}: {value} (evidence from {time}).")
     } else {
-        format!("Last recorded {label_lower}: {value} ({time} local time). Current value is unconfirmed.", label_lower = label.to_lowercase())
+        format!("Last recorded {label_lower}: {value} ({time}). Current value is unconfirmed.", label_lower = label.to_lowercase())
     }
 }
 
@@ -112,14 +126,16 @@ mod tests {
     use super::*;
     use crate::settings::AiSettings;
 
-    fn model_with_evidence(balance: Option<i64>, arrival: bool) -> Model {
+    fn replay_line(model: &mut Model, line: &str) -> Timestamp {
         use nexus_journal::{Event, EventCtx, raw::scan_line};
+        let (ts, name) = scan_line(line).unwrap();
+        model.apply(&EventCtx { ts, name, line, live: false }, &Event::parse(name, line).unwrap(), &mut nexus_model::Alerts::disabled());
+        ts
+    }
+
+    fn model_with_evidence(balance: Option<i64>, arrival: bool) -> Model {
         let mut model = Model::default();
-        let mut alerts = nexus_model::Alerts::disabled();
-        let mut replay = |line: &str| {
-            let (ts, name) = scan_line(line).unwrap();
-            model.apply(&EventCtx { ts, name, line, live: false }, &Event::parse(name, line).unwrap(), &mut alerts);
-        };
+        let mut replay = |line: &str| replay_line(&mut model, line);
         let credit = balance.map_or_else(String::new, |value| format!(r#","Credits":{value}"#));
         replay(&format!(r#"{{"timestamp":"2026-01-01T10:00:00Z","event":"LoadGame","FID":"F1","Commander":"Fixture"{credit}}}"#));
         // An unchanged absolute observation still refreshes the evidence in the next session.
@@ -128,6 +144,39 @@ mod tests {
             replay(r#"{"timestamp":"2026-01-02T10:01:00Z","event":"Location","StarSystem":"Sol","SystemAddress":10477373803}"#);
         }
         model
+    }
+
+    #[test]
+    fn native_dispatch_balance_provenance() {
+        let suite: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ask-evaluation-v1.json")).unwrap();
+        let case = &suite["credit_provenance"];
+        let settings = AiSettings::default();
+        let mut svc = AssistantService::default();
+        let mut model = Model::default();
+        let question = case["question"].as_str().unwrap();
+        let mut absolute = Timestamp::default();
+        for step in case["steps"].as_array().unwrap() {
+            let ts = replay_line(&mut model, &step["event"].to_string());
+            svc.sync_scope(&settings, &model);
+            let calculated = step["calculated"].as_bool().unwrap();
+            if !calculated { absolute = ts; }
+            let history = &model.active().unwrap().history;
+            assert_eq!(history.credit_observed_at, absolute);
+            assert_eq!(history.credit_adjusted_at, calculated.then_some(ts));
+
+            assert!(svc.dispatch_native(question, &model, true));
+            let answer = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+            assert!(answer.starts_with(step["expected"].as_str().unwrap()), "{answer}");
+            assert_eq!(answer.contains("directly observed"), !calculated, "{answer}");
+            assert!(answer.contains(&evidence_time(absolute)), "{answer}");
+            assert!(answer.contains(&evidence_time(ts)), "{answer}");
+            assert!(!answer.contains("Current value is unconfirmed"), "{answer}");
+
+            assert!(svc.dispatch_native(question, &model, false));
+            let stale = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+            assert!(stale.starts_with(if calculated { "Last calculated credit balance" } else { "Last recorded credit balance" }), "{stale}");
+            assert!(stale.contains("Current value is unconfirmed"), "{stale}");
+        }
     }
 
     #[test]

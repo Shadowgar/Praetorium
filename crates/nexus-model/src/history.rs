@@ -163,6 +163,8 @@ pub struct History {
     pub credit_samples: Vec<(Timestamp, i64)>,
     /// Latest absolute balance observation, even when the balance was unchanged.
     pub credit_observed_at: Timestamp,
+    /// Most recent applied transaction since the absolute observation.
+    pub credit_adjusted_at: Option<Timestamp>,
     /// Time in the game, one span per session, oldest first.
     pub play: Vec<PlaySpan>,
     /// In the game now: journal lines extend the last span.
@@ -340,7 +342,8 @@ impl History {
     }
 
     pub fn credit_sample(&mut self, ts: Timestamp, credits: i64) {
-        self.credit_observed_at = self.credit_observed_at.max(ts);
+        self.credit_observed_at = ts;
+        self.credit_adjusted_at = None;
         if self.credit_samples.last().is_none_or(|(_, c)| *c != credits) {
             self.credit_samples.push((ts, credits));
         }

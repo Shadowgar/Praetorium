@@ -158,6 +158,7 @@ impl GameState {
         }
         self.history.ledger(ts, cat, amount, note);
         self.cmdr.credits += amount;
+        self.history.credit_adjusted_at = Some(ts);
         if cat != LedgerCategory::Transfer {
             self.session.record_money(amount);
         }
@@ -1805,6 +1806,7 @@ impl Model {
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
             gs.history.credit_observed_at = Timestamp::default();
+            gs.history.credit_adjusted_at = None;
             gs.history.deeds.clear();
             gs.objective_facts = ObjectiveFacts { inherited_samples: !gs.exobio.unsold.is_empty(), ..Default::default() };
             gs.fleet = Default::default();
