@@ -151,12 +151,12 @@ pub struct NexusApp {
 }
 
 impl NexusApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool) -> Self {
         crate::theme::install(&cc.egui_ctx);
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         let wake = cc.egui_ctx.clone();
-        let objectives = crate::objectives::ObjectiveService::start(&data_dir, move || wake.request_repaint());
+        let objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
         let settings_read_only = settings_problem.as_ref().is_some_and(|p| !p.can_save);
         let mut notices = Vec::new();
         if let Some(p) = settings_problem {
@@ -824,7 +824,9 @@ impl NexusApp {
                 let memory_enabled = !text_only && !crate::launch::isolated()
                     && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
                 if memory_enabled && let Some(offer) = self.assistant.objective_offer(&model, now) {
-                    let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
+                    let ready = !self.objectives.busy()
+                        && self.objectives.read_only_notice().is_none()
+                        && self.objectives.memory(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
                         && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
                     {

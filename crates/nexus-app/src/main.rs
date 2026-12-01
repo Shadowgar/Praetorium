@@ -132,6 +132,9 @@ fn desktop_entry_cli() -> Option<i32> {
 
 fn main() -> eframe::Result {
     let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = objectives::storage_cli(&launch_args) {
+        std::process::exit(code);
+    }
     let isolated = launch::initialize(&launch_args);
     // An AI agent started this copy to talk MCP on stdin and stdout (Settings › AI agents): no window, no lock, no log,
     // nothing but MCP on stdout. The running app does the work.
@@ -166,6 +169,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    let owns_profile = _instance.is_some();
     let log_file = std::fs::OpenOptions::new().create(true).append(true).open(data_dir.join("praetorium.log")).ok();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
     match log_file {
@@ -340,7 +344,7 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         identity::NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::NexusApp::new(cc, data_dir, start_page, shot, overrides)))),
+        Box::new(move |cc| Ok(Box::new(app::NexusApp::new(cc, data_dir, start_page, shot, overrides, owns_profile)))),
     );
     // A new version downloaded and waiting (the update banner): now that the window has closed and everything is
     // saved, it takes this one's place, and starts if the commander chose Restart now. The lock goes first, so the

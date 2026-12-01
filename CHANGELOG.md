@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objective storage continues to use V1 on ordinary profiles until an explicit offline conversion verifies V2. Objectives reports storage problems and offers reload guidance. The offline command can recover an interrupted operation or roll back to a verified V1 copy.
+
 - Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
 - Ask offers a smaller tool catalog for recognized current cargo sale questions at the start of a conversation. If the tools provide insufficient information, Ask can use the full authorized catalog when you resubmit the question.
 - Ask uses focused tools for supported jump-range follow-ups tied to a displayed fleet roster and sale refreshes for unchanged cargo.

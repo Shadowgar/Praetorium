@@ -8,6 +8,55 @@ mod tests;
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;
 
+/// Handle the explicit offline command before ordinary startup selects a profile.
+pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
+    use std::path::Path;
+    use store::StorageAction;
+
+    if !args.iter().any(|arg| arg == "--objective-storage") {
+        return None;
+    }
+    let result = (|| {
+        let [flag, operation, path] = args else {
+            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest> <absolute-profile-directory>.".into());
+        };
+        if flag != "--objective-storage" {
+            return Err("Run the objective storage command on its own.".into());
+        }
+        let action = match operation.to_str() {
+            Some("migrate") => StorageAction::Migrate,
+            Some("recover") => StorageAction::Recover,
+            Some("export") => StorageAction::Export,
+            Some("rollback-original") => StorageAction::RollbackOriginal,
+            Some("rollback-latest") => StorageAction::RollbackLatest,
+            _ => return Err("Unknown objective storage command.".into()),
+        };
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err("Select an existing profile by its absolute directory path.".into());
+        }
+        crate::settings::validate_profile_path(path).map_err(|error| error.to_string())?;
+        let profile = path.canonicalize().map_err(|_| "Could not open the selected profile directory.")?;
+        crate::settings::validate_profile_path(&profile).map_err(|error| error.to_string())?;
+        if !profile.is_dir() {
+            return Err("Select an existing profile directory.".into());
+        }
+        let _instance = crate::lock_instance(&profile)
+            .ok_or("Close all Praetorium instances using this profile, then try again.")?;
+        store::offline(&profile, action).map_err(store::Error::message)
+    })();
+    Some(match result {
+        Ok(message) => {
+            println!("{message}");
+            0
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            2
+        }
+    })
+}
+
 use nexus_journal::Timestamp;
 use nexus_model::GameState;
 use serde::{Deserialize, Serialize};
@@ -272,7 +321,7 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryKind {
     Created,
     Edited,
@@ -299,13 +348,13 @@ impl HistoryKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub at: Timestamp,
     pub change: HistoryKind,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Objective {
     pub id: Id,
     pub draft: Draft,
@@ -367,7 +416,7 @@ impl NoteKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub id: Id,
     pub kind: NoteKind,
@@ -375,7 +424,7 @@ pub struct Note {
     pub share_with_ask: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalDecision {
     pub id: Id,
     pub draft: Draft,
@@ -383,7 +432,7 @@ pub struct ProposalDecision {
     pub accepted_objective: Option<Id>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     pub active: Option<Id>,
     pub objectives: Vec<Objective>,

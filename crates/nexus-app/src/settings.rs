@@ -694,28 +694,28 @@ fn ordinary_data_dir(exe_dir: Option<&Path>, user_base: Option<PathBuf>) -> std:
     }
 }
 
+/// Reject legacy application profile paths, including canonicalized overrides.
+pub fn validate_profile_path(dir: &Path) -> std::io::Result<()> {
+    if dir.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        ["nexus-data", "EliteNexus", "Elite Nexus", "nexus-gen2-data", "EliteNexus-Gen2"]
+            .iter().any(|reserved| name.eq_ignore_ascii_case(&reserved))
+    }) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the previous application profile is reserved"));
+    }
+    Ok(())
+}
+
 fn checked_data_dir(path: PathBuf, scratch: bool) -> std::io::Result<PathBuf> {
-    // Preserve the earlier profiles, including overrides that redirect to a reserved directory.
-    let validate = |dir: &Path| {
-        if dir.components().any(|part| {
-            let name = part.as_os_str().to_string_lossy();
-            ["nexus-data", "EliteNexus", "Elite Nexus", "nexus-gen2-data", "EliteNexus-Gen2"]
-                .iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
-        }) {
-            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the previous application profile is reserved"))
-        } else {
-            Ok(())
-        }
-    };
     if path.as_os_str().is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty application data directory"));
     }
-    validate(&path)?;
+    validate_profile_path(&path)?;
     // A new directory under a junction or symlink must not be created in an earlier profile.
     for ancestor in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match ancestor.canonicalize() {
             Ok(existing) => {
-                validate(&existing)?;
+                validate_profile_path(&existing)?;
                 break;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -724,7 +724,7 @@ fn checked_data_dir(path: PathBuf, scratch: bool) -> std::io::Result<PathBuf> {
     }
     if scratch { std::fs::create_dir(&path)?; } else { std::fs::create_dir_all(&path)?; }
     let resolved = path.canonicalize()?;
-    validate(&resolved)?;
+    validate_profile_path(&resolved)?;
     if !is_writable(&resolved) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the Praetorium profile is read-only"));
     }

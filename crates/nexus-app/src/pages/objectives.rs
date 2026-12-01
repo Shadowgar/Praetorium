@@ -238,17 +238,24 @@ pub fn show(
     bound: bool,
     game: Option<&nexus_model::GameState>,
 ) -> Option<Action> {
+    if let Some(message) = service.issue() {
+        let reload = crate::widgets::card(ui, "Objective storage", |ui| {
+            ui.label(message);
+            bound && crate::widgets::button(ui, "Reload objectives and notes").clicked()
+        });
+        if reload {
+            return Some(Action::Reload);
+        }
+    } else if let Some(message) = service.read_only_notice() {
+        crate::widgets::card(ui, "Objective storage", |ui| {
+            ui.label(message);
+        });
+    }
     if !bound {
         ui.label(
             "Choose your Elite Dangerous journal folder and load your commander to use Objectives.",
         );
         return None;
-    }
-    if let Some(message) = service.issue() {
-        ui.label(message);
-        if ui.button("Reload objectives and notes").clicked() {
-            return Some(Action::Reload);
-        }
     }
     if service.busy() {
         ui.label("Loading or saving objectives and notes…");
@@ -266,7 +273,7 @@ pub fn show(
     }
     ui.add_enabled_ui(!service.busy(), |ui| {
         if let Some(memory) = memory {
-            return show_memory(ui, state, memory, game).map(Action::Write);
+            return show_memory(ui, state, memory, game, service.read_only_notice().is_none()).map(Action::Write);
         }
         if service.damaged()
             && ui
@@ -293,6 +300,7 @@ fn show_memory(
     state: &mut ObjectiveUi,
     memory: &Memory,
     game: Option<&nexus_model::GameState>,
+    editable: bool,
 ) -> Option<Command> {
     ui.label("Create a goal, then select it below to record or review progress. Choose one active objective for Ask to find.");
     ui.add_space(8.0);
@@ -312,7 +320,7 @@ fn show_memory(
         ui.label("No active objective selected.");
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.button("New objective").clicked() {
+        if editable && ui.button("New objective").clicked() {
             state.editor = Some(Editor::new(None, Draft::default()));
         }
         if !memory.objectives.is_empty() {
@@ -357,23 +365,29 @@ fn show_memory(
             objective,
             Some(objective.id) == memory.active,
             game,
+            editable,
         ) {
             return Some(command);
         }
-    } else {
+    } else if editable {
         ui.label("Create an objective to track your next goal.");
+    } else {
+        ui.label("No saved objectives.");
     }
     ui.separator();
     if let Some(command) = ui
-        .collapsing("Contextual memory", |ui| show_notes(ui, state, memory))
+        .collapsing("Contextual memory", |ui| show_notes(ui, state, memory, editable))
         .body_returned
         .flatten()
     {
         return Some(command);
     }
-    ui.collapsing("Manage saved data", |ui| manage_memory(ui, state, memory))
-        .body_returned
-        .flatten()
+    if editable {
+        return ui.collapsing("Manage saved data", |ui| manage_memory(ui, state, memory))
+            .body_returned
+            .flatten();
+    }
+    None
 }
 
 fn show_objective(
@@ -382,6 +396,7 @@ fn show_objective(
     objective: &Objective,
     active: bool,
     game: Option<&nexus_model::GameState>,
+    editable: bool,
 ) -> Option<Command> {
     let id = objective.id;
     ui.heading(&objective.draft.title);
@@ -430,7 +445,7 @@ fn show_objective(
             step.text
         ));
     }
-    if objective.status == Status::Running
+    if editable && objective.status == Status::Running
         && matches!(objective.draft.criterion, Criterion::Manual(_))
     {
         ui.add_space(8.0);
@@ -453,37 +468,39 @@ fn show_objective(
             return command;
         }
     }
-    ui.add_space(8.0);
-    let command = ui
-        .horizontal_wrapped(|ui| {
-            if ui.button("Edit").clicked() {
-                state.editor = Some(Editor::new(Some(id), objective.draft.clone()));
-            }
-            if objective.status == Status::Running {
-                if !active
-                    && ui
-                        .button("Set active")
-                        .on_hover_text(
-                            "Make this the default objective when you ask about your active goal.",
-                        )
-                        .clicked()
-                {
-                    return Some(Command::Select(id));
+    if editable {
+        ui.add_space(8.0);
+        let command = ui
+            .horizontal_wrapped(|ui| {
+                if ui.button("Edit").clicked() {
+                    state.editor = Some(Editor::new(Some(id), objective.draft.clone()));
                 }
-                if ui.button("Pause").clicked() {
-                    return Some(Command::SetStatus(id, Status::Paused));
+                if objective.status == Status::Running {
+                    if !active
+                        && ui
+                            .button("Set active")
+                            .on_hover_text(
+                                "Make this the default objective when you ask about your active goal.",
+                            )
+                            .clicked()
+                    {
+                        return Some(Command::Select(id));
+                    }
+                    if ui.button("Pause").clicked() {
+                        return Some(Command::SetStatus(id, Status::Paused));
+                    }
+                } else if objective.status == Status::Paused && ui.button("Resume").clicked() {
+                    return Some(Command::SetStatus(id, Status::Running));
                 }
-            } else if objective.status == Status::Paused && ui.button("Resume").clicked() {
-                return Some(Command::SetStatus(id, Status::Running));
-            }
-            if objective.status != Status::Completed && ui.button("Complete").clicked() {
-                return Some(Command::SetStatus(id, Status::Completed));
-            }
-            None
-        })
-        .inner;
-    if command.is_some() {
-        return command;
+                if objective.status != Status::Completed && ui.button("Complete").clicked() {
+                    return Some(Command::SetStatus(id, Status::Completed));
+                }
+                None
+            })
+            .inner;
+        if command.is_some() {
+            return command;
+        }
     }
     ui.collapsing("Objective history", |ui| {
         if objective.history.is_empty() {
@@ -507,13 +524,12 @@ fn show_objective(
             }
         }
     });
-    confirmation(
+    (editable && confirmation(
         ui,
         &mut state.confirm,
         Confirm::Delete(id),
         "Delete objective and history",
-    )
-    .then_some(Command::Delete(id))
+    )).then_some(Command::Delete(id))
 }
 
 fn draft_details(ui: &mut Ui, draft: &Draft) {
@@ -541,13 +557,15 @@ fn evidence(ui: &mut Ui, progress: &crate::objectives::Progress) {
     }
 }
 
-fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<Command> {
-    ui.label("Save preferences and decisions you want to remember, such as where you prefer to practise.");
+fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory, editable: bool) -> Option<Command> {
+    if editable {
+        ui.label("Save preferences and decisions you want to remember, such as where you prefer to practise.");
+    }
     ui.collapsing("How sharing with Ask works", |ui| {
         ui.label("Notes are saved on this computer. To let your Ask provider see a matching note, enable sharing on the note and allow objective and memory lookup for that question in Ask. Leave passwords and API keys out of notes.");
     });
     ui.add_space(6.0);
-    if ui.button("New note").clicked() {
+    if editable && ui.button("New note").clicked() {
         state.note = Some(Note {
             id: 0,
             kind: NoteKind::Preference,
@@ -591,7 +609,7 @@ fn show_notes(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory) -> Option<C
                 }
             ));
             ui.label(&note.text);
-            if ui.button("Edit note").clicked() {
+            if editable && ui.button("Edit note").clicked() {
                 state.note = Some(note.clone());
             }
         });
