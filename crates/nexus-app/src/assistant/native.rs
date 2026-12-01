@@ -57,7 +57,7 @@ impl AssistantService {
         let answer = if verified {
             let Some(state) = model.active() else { return true };
             let session_start = model.journal_session_start().max(state.cmdr.last_login);
-            let current = |at: Timestamp| live && state.game_running() && state.journal_login_in_session
+            let current = |at: Timestamp| live && state.game_running() && !state.at_main_menu && state.journal_login_in_session
                 && !session_start.is_zero() && at >= session_start;
             let balance = || {
                 if state.history.credit_samples.is_empty() {
@@ -144,6 +144,43 @@ mod tests {
             replay(r#"{"timestamp":"2026-01-02T10:01:00Z","event":"Location","StarSystem":"Sol","SystemAddress":10477373803}"#);
         }
         model
+    }
+
+    #[test]
+    fn native_dispatch_freshness_across_main_menu_and_login() {
+        let mut model = model_with_evidence(Some(1234567), true);
+        let mut svc = AssistantService::default();
+        let settings = AiSettings::default();
+        let mut ask = |model: &Model| {
+            svc.sync_scope(&settings, model);
+            assert!(svc.dispatch_native("Credit balance and current system", model, true));
+            svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().clone()
+        };
+
+        let active = ask(&model);
+        assert!(active.starts_with("Credit balance: 1234567 Cr"), "{active}");
+        assert!(active.contains("\n\nSystem: Sol"), "{active}");
+        assert!(!active.contains("unconfirmed"), "{active}");
+
+        replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Music","MusicTrack":"MainMenu"}"#);
+        assert!(model.active().unwrap().at_main_menu && model.active().unwrap().game_running());
+        let menu = ask(&model);
+        assert!(menu.starts_with("Last recorded credit balance: 1234567 Cr"), "{menu}");
+        assert!(menu.contains("\n\nLast recorded system: Sol"), "{menu}");
+        assert_eq!(menu.matches("Current value is unconfirmed.").count(), 2, "{menu}");
+
+        replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:03:00Z","event":"LoadGame","FID":"F1","Commander":"Fixture","Credits":0}"#);
+        assert!(!model.active().unwrap().at_main_menu);
+        let login = ask(&model);
+        assert!(login.starts_with("Credit balance: 0 Cr"), "{login}");
+        assert!(login.contains("\n\nLast recorded system: Sol"), "{login}");
+        assert_eq!(login.matches("Current value is unconfirmed.").count(), 1, "{login}");
+
+        replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:04:00Z","event":"Location","StarSystem":"Achenar","SystemAddress":1}"#);
+        let arrived = ask(&model);
+        assert!(arrived.starts_with("Credit balance: 0 Cr"), "{arrived}");
+        assert!(arrived.contains("\n\nSystem: Achenar"), "{arrived}");
+        assert!(!arrived.contains("unconfirmed"), "{arrived}");
     }
 
     #[test]
