@@ -67,16 +67,21 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
     if stop == "refusal" && text.is_empty() {
         text = v.pointer("/stop_details/explanation").and_then(Value::as_str).unwrap_or("The model declined to answer.").to_string();
     }
-    let u = |k: &str| v.get("usage")?.get(k)?.as_u64();
-    let cached = u("cache_read_input_tokens");
-    let usage = Usage { input_tokens: u("input_tokens").and_then(|input| input.checked_add(cached.unwrap_or(0))?.checked_add(u("cache_creation_input_tokens").unwrap_or(0))), output_tokens: u("output_tokens"), cached_tokens: cached };
+    let usage = parse_usage(v);
     let truncated = matches!(stop, "max_tokens" | "model_context_window_exceeded");
     Ok(Reply { text, calls, raw: Value::Array(content.clone()), usage, truncated })
 }
 
-pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+fn parse_usage(v: &Value) -> Usage {
+    let u = |k: &str| v.get("usage")?.get(k)?.as_u64();
+    let cached = u("cache_read_input_tokens");
+    Usage { input_tokens: u("input_tokens").and_then(|input| input.checked_add(cached.unwrap_or(0))?.checked_add(u("cache_creation_input_tokens").unwrap_or(0))), output_tokens: u("output_tokens"), cached_tokens: cached, reasoning_tokens: None }
+}
+
+pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
     let body = request_body(&remote.model, system, tools, turns);
     let v = remote.http.request(remote.rt, remote.cfg, "messages", Some(&body), remote.stop, remote.budget)?;
+    report(parse_usage(&v));
     parse_reply(&v)
 }
 
@@ -126,7 +131,7 @@ mod tests {
         assert_eq!(r.text, "Checking.");
         assert_eq!(r.calls[0].name, "commander");
         assert_eq!(r.calls[0].args["x"], 1);
-        assert_eq!(r.usage, Usage { input_tokens: Some(3050), output_tokens: Some(20), cached_tokens: Some(3000) });
+        assert_eq!(r.usage, Usage { input_tokens: Some(3050), output_tokens: Some(20), cached_tokens: Some(3000), reasoning_tokens: None });
         let v = json!({ "content": [], "stop_reason": "refusal", "stop_details": { "explanation": "Not allowed." } });
         assert_eq!(parse_reply(&v).unwrap().text, "Not allowed.");
     }

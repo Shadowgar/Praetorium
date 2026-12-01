@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask adds expandable **Usage details** with the model, outcome, elapsed time, tool counts and provider-reported tokens for each request and the whole question. It distinguishes zero from unavailable counts.
+
 - **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. The Objectives page explains each target and shows progress sources with local times. Running travel objectives show unknown progress until a verified arrival in the current session. Ask distinguishes an absent active objective from other lookup outcomes and can propose an objective for local confirmation.
 
 ## [0.1.0-alpha.4] - 2026-11-30

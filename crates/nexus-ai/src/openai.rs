@@ -79,19 +79,25 @@ pub(crate) fn parse_reply(v: &Value) -> Result<Reply, AiError> {
             calls.push(ToolCall { id, name, args });
         }
     }
-    let usage = Usage {
-        input_tokens: v.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
-        output_tokens: v.pointer("/usage/completion_tokens").and_then(Value::as_u64),
-        cached_tokens: v.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64),
-    };
+    let usage = parse_usage(v);
     let truncated = choice.get("finish_reason").and_then(Value::as_str) == Some("length");
     Ok(Reply { text, calls, raw, usage, truncated })
 }
 
-pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+fn parse_usage(v: &Value) -> Usage {
+    Usage {
+        input_tokens: v.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
+        output_tokens: v.pointer("/usage/completion_tokens").and_then(Value::as_u64),
+        cached_tokens: v.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64),
+        reasoning_tokens: v.pointer("/usage/completion_tokens_details/reasoning_tokens").and_then(Value::as_u64),
+    }
+}
+
+pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
     let cfg = remote.cfg;
     let body = request_body(cfg, &remote.model, system, tools, turns);
     let v = remote.http.request(remote.rt, cfg, "chat/completions", Some(&body), remote.stop, remote.budget)?;
+    report(parse_usage(&v));
     parse_reply(&v)
 }
 
@@ -143,14 +149,14 @@ mod tests {
         let v = json!({
             "choices": [{ "finish_reason": "tool_calls", "message": { "role": "assistant", "content": null,
                 "tool_calls": [{ "id": "", "type": "function", "function": { "name": "find_commodity", "arguments": "{\"commodity\":\"tritium\",\"mode\":\"buy\"}" } }] } }],
-            "usage": { "prompt_tokens": 1200, "completion_tokens": 40, "prompt_tokens_details": { "cached_tokens": 1000 } }
+            "usage": { "prompt_tokens": 1200, "completion_tokens": 40, "prompt_tokens_details": { "cached_tokens": 1000 }, "completion_tokens_details": { "reasoning_tokens": 12 } }
         });
         let r = parse_reply(&v).unwrap();
         assert_eq!(r.calls.len(), 1);
         assert_eq!(r.calls[0].id, "call_0", "missing id invented");
         assert_eq!(r.raw["tool_calls"][0]["id"], "call_0", "and written back for the resend");
         assert_eq!(r.calls[0].args["commodity"], "tritium");
-        assert_eq!(r.usage, Usage { input_tokens: Some(1200), output_tokens: Some(40), cached_tokens: Some(1000) });
+        assert_eq!(r.usage, Usage { input_tokens: Some(1200), output_tokens: Some(40), cached_tokens: Some(1000), reasoning_tokens: Some(12) });
         let v = json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "Sell at Jameson Memorial." } }] });
         let r = parse_reply(&v).unwrap();
         assert_eq!(r.text, "Sell at Jameson Memorial.");
