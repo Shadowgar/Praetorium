@@ -10,6 +10,8 @@ use nexus_ai::{AiError, Answer, Backend, Destination, ProviderConfig, ProviderHt
 use nexus_ai::agent::{MAX_QUESTION_BYTES, check_active};
 use nexus_ai::provider::QUESTION_TIMEOUT;
 use nexus_model::Model;
+
+mod native;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
@@ -30,7 +32,7 @@ pub struct Exchange {
 
 /// In-memory measurements only. No question text, tool parameters, or player data.
 pub struct QuestionUsage {
-    pub provider: ProviderKind,
+    pub provider: Option<ProviderKind>,
     pub model: Option<String>,
     pub tools_offered: Option<usize>,
     pub tools_invoked: usize,
@@ -40,7 +42,7 @@ pub struct QuestionUsage {
 
 impl QuestionUsage {
     fn new(provider: ProviderKind, model: Option<String>) -> Self {
-        Self { provider, model, tools_offered: None, tools_invoked: 0, rounds: Vec::new(), elapsed: Duration::ZERO }
+        Self { provider: Some(provider), model, tools_offered: None, tools_invoked: 0, rounds: Vec::new(), elapsed: Duration::ZERO }
     }
 
     fn record(&mut self, step: &Step) {
@@ -161,7 +163,7 @@ impl AssistantService {
             answer: Some(Ok("Yes. The exobiology planner (powered by Spansh) targets bodies that typically carry high-value biology such as **Stratum Tectonicas**, worth about 19 M Cr base or about 95 M Cr with the first-logged bonus.\n\nTo get the ×5 bonus:\n- Pick systems a little off the beaten path, where no commander has stamped their name.\n- When you scan a body with the FSS or DSS, check its footfall status before you land; bodies nobody has walked on in unpopulated systems qualify.\n  - Populated systems never pay the bonus, even when the body shows no footfall.\n\nOpen the Navigation page to plan the trip. Happy hunting!".into())),
             tools: vec!["system_bodies".into(), "knowledge".into()],
             usage: Some(QuestionUsage {
-                provider: ProviderKind::Gemini,
+                provider: Some(ProviderKind::Gemini),
                 model: s.model.clone(),
                 tools_offered: Some(12),
                 tools_invoked: 2,
@@ -259,23 +261,27 @@ impl AssistantService {
         self.model = None;
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
-        let started = Instant::now();
-        let question = question.trim().to_string();
-        let Some(scope) = self.scope.clone() else { return };
-        if self.busy() || self.draining() || question.is_empty() || !cfg.is_ready()
-            || scope.provider != cfg.kind || scope.destination != cfg.destination().ok()
-            || scope.model != cfg.model.trim()
-            || cfg.kind == ProviderKind::OpenAi && (scope.openai_enabled != cfg.openai_enabled || scope.openai_text_only != cfg.openai_text_only)
-        {
-            return;
-        }
+    fn prepare_exchange(&mut self) {
         self.proposal = None;
         self.objective_offer = None;
         const MAX_VISIBLE_EXCHANGES: usize = 24;
         if self.exchanges.len() >= MAX_VISIBLE_EXCHANGES {
             self.exchanges.remove(0);
         }
+    }
+
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
+        let started = Instant::now();
+        let question = question.trim().to_string();
+        let Some(scope) = self.scope.clone() else { return };
+        if self.busy() || self.draining() || question.is_empty()
+            || scope.provider != cfg.kind || scope.destination != cfg.destination().ok()
+            || scope.model != cfg.model.trim()
+            || cfg.kind == ProviderKind::OpenAi && (scope.openai_enabled != cfg.openai_enabled || scope.openai_text_only != cfg.openai_text_only)
+        {
+            return;
+        }
+        self.prepare_exchange();
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
         let memory = memory.filter(|_| !text_only);
         let prompt = if cfg.kind == ProviderKind::OpenAi {
@@ -283,7 +289,9 @@ impl AssistantService {
         } else {
             nexus_ai::with_context(&context, &question)
         };
-        let error = if !model_service_allowed(crate::launch::isolated(), &cfg) {
+        let error = if !cfg.is_ready() {
+            Some("Set up a model connection in Ask settings for questions beyond your credit balance and current system.".into())
+        } else if !model_service_allowed(crate::launch::isolated(), &cfg) {
             Some("Model connections are unavailable in isolated mode.".into())
         } else if prompt.len() > MAX_QUESTION_BYTES {
             Some(friendly(&AiError::Limit("question size (4 KiB including context)")))
@@ -676,7 +684,7 @@ mod tests {
             }
             let exchange = svc.exchanges.last().unwrap();
             let usage = exchange.usage.as_ref().unwrap();
-            assert_eq!(usage.provider, ProviderKind::OpenAi);
+            assert_eq!(usage.provider, Some(ProviderKind::OpenAi));
             assert_eq!(usage.model.as_deref(), Some("fixture-model"));
             assert_eq!(usage.tools_offered, expected["tools_offered"].as_u64().map(|n| n as usize));
             assert_eq!(usage.tools_invoked, if scenario == Scenario::Single { 0 } else {

@@ -1804,6 +1804,7 @@ impl Model {
             gs.cmdr.squadron_observed = false;
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
+            gs.history.credit_observed_at = Timestamp::default();
             gs.history.deeds.clear();
             gs.objective_facts = ObjectiveFacts { inherited_samples: !gs.exobio.unsold.is_empty(), ..Default::default() };
             gs.fleet = Default::default();

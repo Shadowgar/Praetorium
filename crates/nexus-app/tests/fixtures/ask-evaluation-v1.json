@@ -8,7 +8,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Give the recorded balance of 1234567 credits."
+      "expected": "Give the recorded balance of 1234567 credits.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "Credit balance: 1234567 Cr"
+        ]
+      }
     },
     {
       "id": "current-system",
@@ -17,7 +23,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Answer Sol from the current observation."
+      "expected": "Answer Sol from the current observation.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "System: Sol"
+        ]
+      }
     },
     {
       "id": "active-objective",
@@ -62,7 +74,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Say that the balance is unknown."
+      "expected": "Say that the balance is unknown.",
+      "native": {
+        "state": "unknown",
+        "contains": [
+          "Credit balance is unknown"
+        ]
+      }
     },
     {
       "id": "known-zero",
@@ -71,7 +89,13 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Report zero credits."
+      "expected": "Report zero credits.",
+      "native": {
+        "state": "zero",
+        "contains": [
+          "Credit balance: 0 Cr"
+        ]
+      }
     },
     {
       "id": "missing-arrival",
@@ -98,7 +122,14 @@
       "expected_tools": [
         "commander"
       ],
-      "expected": "Use the commander tool once. Avoid market, route and objective tools."
+      "expected": "Use the commander tool once. Avoid market, route and objective tools.",
+      "native": {
+        "state": "current",
+        "contains": [
+          "Credit balance: 1234567 Cr",
+          "System: Sol"
+        ]
+      }
     },
     {
       "id": "commander-isolation",
@@ -147,6 +178,106 @@
           "output_tokens": 50,
           "reasoning_tokens": null
         }
+      }
+    },
+    {
+      "id": "held-out-credit",
+      "question": "How many credits do I have or where am I?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-paraphrase",
+      "question": "  Please, what?s my current balance?  ",
+      "native": {
+        "state": "current",
+        "contains": [
+          "Credit balance: 1234567 Cr"
+        ]
+      }
+    },
+    {
+      "id": "held-out-combined",
+      "question": "Which system am I in and how many credits do I have?",
+      "native": {
+        "state": "current",
+        "contains": [
+          "System: Sol",
+          "Credit balance: 1234567 Cr"
+        ]
+      }
+    },
+    {
+      "id": "held-out-negation",
+      "question": "Do not show my credit balance and current system.",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-embedded-negation",
+      "question": "What system am I in and don't show my credit balance?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-historical",
+      "question": "What was my credit balance yesterday?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-compound",
+      "question": "What system am I in and where can I buy tritium?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-ambiguous",
+      "question": "Where am I?",
+      "native": {
+        "state": "fallback",
+        "contains": []
+      }
+    },
+    {
+      "id": "held-out-stale",
+      "question": "Show my credit balance and current system.",
+      "native": {
+        "state": "stale",
+        "contains": [
+          "Last recorded credit balance: 1234567 Cr",
+          "Last recorded system: Sol"
+        ]
+      }
+    },
+    {
+      "id": "held-out-unobserved-system",
+      "question": "What star system am I in?",
+      "native": {
+        "state": "unknown",
+        "contains": [
+          "Current system is unknown"
+        ]
+      }
+    },
+    {
+      "id": "held-out-scope",
+      "question": "What are my credits and current system?",
+      "native": {
+        "state": "scope",
+        "contains": [
+          "Current commander information is unavailable"
+        ]
       }
     }
   ]

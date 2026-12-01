@@ -161,6 +161,8 @@ pub struct History {
     pub ledger: Vec<LedgerEntry>,
     /// Absolute credit balance samples (LoadGame + live Status balance changes).
     pub credit_samples: Vec<(Timestamp, i64)>,
+    /// Latest absolute balance observation, even when the balance was unchanged.
+    pub credit_observed_at: Timestamp,
     /// Time in the game, one span per session, oldest first.
     pub play: Vec<PlaySpan>,
     /// In the game now: journal lines extend the last span.
@@ -338,6 +340,7 @@ impl History {
     }
 
     pub fn credit_sample(&mut self, ts: Timestamp, credits: i64) {
+        self.credit_observed_at = self.credit_observed_at.max(ts);
         if self.credit_samples.last().is_none_or(|(_, c)| *c != credits) {
             self.credit_samples.push((ts, credits));
         }

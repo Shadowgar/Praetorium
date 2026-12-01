@@ -18,17 +18,15 @@ pub struct AskUi {
     key_error: Option<String>,
     show_setup: bool,
     show_other: bool,
-    /// Screenshot runs (`--demo`): show the conversation without a configured provider.
-    pub preview: bool,
     /// What Ask can see and do, open.
     show_tools: bool,
 }
 
 impl AskUi {
-    /// `preview`: show the conversation without a configured provider (screenshot runs); `show_tools`: open what Ask can
+    /// `show_tools`: open what Ask can
     /// see and do (screenshot runs, `--tab tools`).
-    pub fn new(preview: bool, show_tools: bool) -> Self {
-        AskUi { preview, show_tools, ..Default::default() }
+    pub fn new(show_tools: bool) -> Self {
+        AskUi { show_tools, ..Default::default() }
     }
 }
 
@@ -37,6 +35,8 @@ pub enum AskAction {
     Ask(String),
     SettingsChanged,
 }
+
+const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?"];
 
 const SUGGESTIONS: &[&str] = &[
     "Where can I make the most money in the next hour?",
@@ -49,10 +49,10 @@ const SUGGESTIONS: &[&str] = &[
 const COLUMN: f32 = 820.0;
 
 pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
-    if (!ai.is_ready() && !st.preview) || st.show_setup {
+    if st.show_setup {
         return setup(ui, st, ai);
     }
-    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi)
+    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready())
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -97,7 +97,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     ScrollArea::vertical().id_salt("ask-setup").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(36.0);
         centered(ui, 520.0, |ui| {
-            hero(ui, "Ask Praetorium", "Ask about your current commander and available galaxy data. Questions go to the model service you choose.");
+            hero(ui, "Ask Praetorium", "Ask about your current commander and available galaxy data. Credit balance and current system are answered locally. Other questions use the model service you choose.");
             ui.add_space(22.0);
             widgets::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -223,7 +223,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                     }
                 });
             }
-            if ai.is_ready() && st.show_setup {
+            if st.show_setup {
                 ui.add_space(12.0);
                 if ui.button("Done").clicked() {
                     st.show_setup = false;
@@ -234,13 +234,15 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     action
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
     let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
-        ui.label(provider.label());
-        if let Some(m) = &svc.model {
+        ui.label(if ready { provider.label() } else { "Local answers" });
+        if !ready {
+            widgets::footnote(ui, "Open Ask settings to connect a model for other questions.");
+        } else if let Some(m) = &svc.model {
             widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
         } else {
             widgets::footnote(ui, "Configured · connection untested");
@@ -249,7 +251,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
                 st.show_setup = true;
             }
-            if !text_only && widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
+            if ready && !text_only && widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
                 st.show_tools = !st.show_tools;
             }
             if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
@@ -258,7 +260,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
     });
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
-    if st.show_tools && !text_only {
+    if ready && st.show_tools && !text_only {
         ui.add_space(6.0);
         ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
@@ -289,16 +291,16 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             centered(ui, COLUMN, |ui| {
                 if svc.exchanges.is_empty() {
                     ui.add_space(40.0);
-                    hero(ui, "What do you want to do, Commander?", if text_only { "OpenAI text-only mode is active." } else { "I can see your current ship, cargo and available market observations." });
+                    hero(ui, "What do you want to do, Commander?", if !ready { "Ask about your credit balance or current system." } else if text_only { "OpenAI text-only mode is active for model requests." } else { "I can see your current ship, cargo and available market observations." });
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| {
-                        for s in SUGGESTIONS.iter().filter(|_| !text_only) {
+                        for s in NATIVE_SUGGESTIONS.iter().chain(SUGGESTIONS.iter().filter(|_| ready && !text_only)) {
                             if ui.add_enabled_ui(!svc.draining(), |ui| widgets::chip(ui, s)).inner.clicked() {
                                 action = AskAction::Ask(s.to_string());
                             }
                             ui.add_space(2.0);
                         }
-                        if !st.show_tools && !text_only {
+                        if ready && !st.show_tools && !text_only {
                             ui.add_space(10.0);
                             let link = ui.add(Label::new(RichText::new(format!("{} What I can see and do", icon::LIST_CHECKS)).color(pal::ACCENT)).sense(Sense::click()));
                             if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -327,7 +329,12 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                                     });
                                 }
                                 Some(Ok(text)) => {
-                                    markdown(ui, text);
+                                    if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
+                                        widgets::footnote(ui, "Answered locally from your journal and game observations");
+                                        ui.add(Label::new(text).wrap());
+                                    } else {
+                                        markdown(ui, text);
+                                    }
                                     if !ex.tools.is_empty() {
                                         // Each source once, in the order first used: two tools can share one ("Spansh").
                                         let mut nouns: Vec<&str> = Vec::new();
@@ -412,8 +419,12 @@ fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
         Some(Err(_)) => "Failed",
         None => "Stopped",
     };
+    let Some(provider) = usage.provider else {
+        widgets::footnote(ui, &format!("Local answer / {:.3} s / 0 model requests", usage.elapsed.as_secs_f64()));
+        return;
+    };
     let model = usage.model.as_deref().unwrap_or("Unavailable");
-    widgets::footnote(ui, &format!("{} / {model} / {outcome} / {:.2} s", usage.provider.label(), usage.elapsed.as_secs_f64()));
+    widgets::footnote(ui, &format!("{} / {model} / {outcome} / {:.2} s", provider.label(), usage.elapsed.as_secs_f64()));
     let offered = usage.tools_offered.map_or_else(|| "unavailable".into(), |n| n.to_string());
     widgets::footnote(ui, &format!("Model requests: {} / Tools offered: {offered} / Tool calls run: {}", usage.rounds.len(), usage.tools_invoked));
 
