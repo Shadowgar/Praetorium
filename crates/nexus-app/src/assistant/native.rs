@@ -281,6 +281,16 @@ mod tests {
         assert!(native_answer(&mut svc, &model, "Where is the 3rd ship?", None).contains("Location unknown"));
         assert!(native_answer(&mut svc, &model, "Where is that ship?", None).contains("Which ship"));
         assert!(native_answer(&mut svc, &model, "Where is the 12th ship?", None).contains("no ship at position 12"));
+        let (send, _) = super::super::tests::pending(&mut svc);
+        send.send(super::super::tests::done("1. Fixture 1\n2. Fixture 5")).unwrap();
+        svc.poll();
+        assert!(svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().contains("2. Fixture 5"));
+        assert!(!svc.conv.is_empty(), "the model exchange remains in conversation history");
+        let stale = native_answer(&mut svc, &model, "Where is the second ship?", None);
+        assert!(stale.contains("Ask to see your fleet first"));
+        assert!(!stale.contains("Fixture 2") && !stale.contains("Fixture 5"));
+        native_answer(&mut svc, &model, "What ships do I own?", None);
+        assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Fixture 1 (ID 1)"));
         svc.clear();
         assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Ask to see your fleet first"));
         native_answer(&mut svc, &model, "What ships do I own?", None);

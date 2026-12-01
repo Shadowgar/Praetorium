@@ -429,6 +429,8 @@ impl AssistantService {
                         if let Some(usage) = &mut last.usage { usage.elapsed = elapsed; }
                         match answer {
                             Ok(a) => {
+                                // A model answer may introduce a different ordering even without a fleet tool call.
+                                self.native_roster.clear();
                                 if !a.tools_used.iter().any(|tool| matches!(tool.as_str(), crate::objectives::RETRIEVE | crate::objectives::PROPOSE)) {
                                     self.conv = turns;
                                 }
@@ -600,7 +602,7 @@ mod tests {
     use super::*;
     use crate::ai_tools::tool;
 
-    fn pending(svc: &mut AssistantService) -> (crossbeam_channel::Sender<Event>, Arc<AtomicBool>) {
+    pub(super) fn pending(svc: &mut AssistantService) -> (crossbeam_channel::Sender<Event>, Arc<AtomicBool>) {
         let (send, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
@@ -609,7 +611,7 @@ mod tests {
         (send, stop)
     }
 
-    fn done(text: &str) -> Event {
+    pub(super) fn done(text: &str) -> Event {
         Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())], Duration::from_millis(150))
     }
 
