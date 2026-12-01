@@ -7,7 +7,7 @@ use std::time::Duration;
 // CORE-01A supplies the typed store without wiring it to the production worker.
 #[cfg_attr(not(test), allow(dead_code))]
 mod relational;
-// CORE-01B is exercised by disposable fixtures and has no startup entry point.
+// CORE-01 recovery is exercised by disposable fixtures and has no startup entry point.
 #[cfg_attr(not(test), allow(dead_code))]
 mod migration;
 

@@ -1,3 +1,4 @@
+use super::rollback::{Rollback, rollback};
 use super::*;
 use crate::objectives::store::{Store, relational::RelationalStore};
 use crate::objectives::tests::Fixture;
@@ -194,6 +195,34 @@ fn migrates_all_scopes_and_exports_post_migration_edits() {
     for (scope, snapshot) in &expected {
         assert_eq!(read_legacy(&mut reopened, scope), *snapshot);
     }
+    drop(reopened);
+    assert!(rollback(&active, Rollback::OriginalCheckpoint).is_err());
+    // A later revision makes the staged export stale, even if the typed memory
+    // content did not change.
+    let conn = Connection::open(&active).unwrap();
+    conn.execute(
+        "UPDATE memory_scope SET revision = 43 WHERE fid = 'F100' AND revision = 42",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(rollback(&active, Rollback::LatestExport).is_err());
+    assert_eq!(hash(&export).unwrap(), export_hash);
+    assert!(!exists(&suffixed(&active, ".core01-v2-retained").unwrap()).unwrap());
+    reverse_export(&active).unwrap();
+    expected[0].1.revision = 43;
+    let latest = hash(&active).unwrap();
+    rollback(&active, Rollback::LatestExport).unwrap();
+    assert_eq!(hash(&backup).unwrap(), initial_hash);
+    assert_eq!(
+        hash(&suffixed(&active, ".core01-v2-retained").unwrap()).unwrap(),
+        latest
+    );
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
+    let mut reopened = Store::open(&active).unwrap();
+    for (scope, snapshot) in &expected {
+        assert_eq!(read_legacy(&mut reopened, scope), *snapshot);
+    }
 }
 
 #[test]
@@ -278,9 +307,392 @@ fn preserves_extreme_legacy_values_forward_and_blocks_lossy_reverse_export() {
         matches!(reverse_export(&active), Err(Error::Storage(message)) if message.contains("same typed"))
     );
     assert_eq!(hash(&active).unwrap(), before);
-    let staging = suffixed(&active, ".core01-v1-export").unwrap();
+    let staging = suffixed(&active, ".core01-v1-export.part").unwrap();
     let file = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert!(db_version(&file).is_err());
+}
+
+#[test]
+fn resumes_unpublished_backup_state_and_export() {
+    let (fixture, old) = legacy("interrupted-artifacts");
+    let active = fixture.db();
+    drop(old);
+    let original = hash(&active).unwrap();
+    let backup = suffixed(&active, ".core01-v1-backup").unwrap();
+    let backup_part = suffixed(&backup, ".part").unwrap();
+    fs::write(&backup_part, b"incomplete copy").unwrap();
+    let state = suffixed(&active, ".core01-state").unwrap();
+    let state_part = suffixed(&state, ".part").unwrap();
+    fs::write(&state_part, []).unwrap();
+    fs::write(suffixed(&state_part, "-journal").unwrap(), [0; 8]).unwrap();
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::Converted);
+    assert_eq!(hash(&backup).unwrap(), original);
+    let export_part = suffixed(&active, ".core01-v1-export.part").unwrap();
+    fs::write(&export_part, []).unwrap();
+    fs::write(suffixed(&export_part, "-journal").unwrap(), [0; 8]).unwrap();
+    let export = reverse_export(&active).unwrap();
+    assert!(
+        scopes(&Store::open(&export).unwrap().0, VERSION)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn recovers_published_backup_before_state_creation_and_blocks_low_capacity() {
+    let (fixture, old) = legacy("backup-before-state");
+    let active = fixture.db();
+    drop(old);
+    let original = hash(&active).unwrap();
+    let mut files = Files::lock(&active).unwrap();
+    files.available_override = Some(0);
+    assert!(
+        matches!(migrate_locked(&files), Err(Error::Storage(message)) if message.contains("insufficient"))
+    );
+    assert!(!exists(&files.backup).unwrap());
+    assert_eq!(hash(&active).unwrap(), original);
+    let part = suffixed(&files.backup, ".part").unwrap();
+    copy_stage(&active, &part, &original, VERSION).unwrap();
+    disk::publish(&part, &files.backup, false).unwrap();
+    drop(files);
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::Converted);
+    let mut files = Files::lock(&active).unwrap();
+    files.available_override = Some(0);
+    let v2_hash = hash(&active).unwrap();
+    assert!(
+        matches!(reverse_export_locked(&files), Err(Error::Storage(message)) if message.contains("insufficient"))
+    );
+    assert!(
+        matches!(rollback::rollback_locked(&files, Rollback::OriginalCheckpoint),
+        Err(Error::Storage(message)) if message.contains("insufficient"))
+    );
+    assert!(rollback::read_swap(&files).unwrap().is_none());
+    assert!(!exists(&files.export).unwrap());
+    assert_eq!(hash(&active).unwrap(), v2_hash);
+}
+
+#[test]
+fn resumes_rollback_on_both_sides_of_replacement() {
+    let (fixture, old) = legacy("rollback-pending");
+    let active = fixture.db();
+    drop(old);
+    let original = hash(&active).unwrap();
+    migrate(&active).unwrap();
+    let v2_hash = hash(&active).unwrap();
+    {
+        let files = Files::lock(&active).unwrap();
+        rollback::prepare(&files, &files.backup).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A third-party reader can block deletion on Windows. The failed
+        // replacement must leave the V2 pathname intact and pending.
+        let blocking = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&active)
+            .unwrap();
+        assert!(migrate(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), v2_hash);
+        drop(blocking);
+    }
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
+    let backup = suffixed(&active, ".core01-v1-backup").unwrap();
+    let retained = suffixed(&active, ".core01-v2-retained").unwrap();
+    assert_eq!(hash(&active).unwrap(), original);
+    assert_eq!(hash(&backup).unwrap(), original);
+    assert_eq!(hash(&retained).unwrap(), v2_hash);
+    {
+        let files = Files::lock(&active).unwrap();
+        // Model a restart after the rename, before the final state commit.
+        rollback::set_pending_for_test(&files).unwrap();
+    }
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::RolledBack);
+    fs::write(&retained, b"corrupt").unwrap();
+    assert!(migrate(&active).is_err());
+    assert_eq!(hash(&active).unwrap(), original);
+}
+
+#[test]
+fn rollback_restores_original_before_writes() {
+    let (fixture, old) = legacy("rollback-original");
+    let active = fixture.db();
+    let key = scope("F100", "Journals");
+    insert(&old, &key, 7, &encode_legacy(&Memory::default()).unwrap());
+    drop(old);
+    migrate(&active).unwrap();
+    rollback(&active, Rollback::OriginalCheckpoint).unwrap();
+    assert_eq!(
+        read_legacy(&mut Store::open(&active).unwrap(), &key).revision,
+        7
+    );
+}
+
+#[test]
+#[ignore = "creates isolated profiles for a manual legacy-executable check"]
+fn prepare_legacy_executable_profiles() {
+    let root = PathBuf::from(std::env::var_os("CORE01_COMPAT_FIXTURE_ROOT").unwrap());
+    assert!(root.is_absolute());
+    fs::create_dir(&root).unwrap();
+    for (profile, mode) in [
+        ("pre-write", Rollback::OriginalCheckpoint),
+        ("post-write", Rollback::LatestExport),
+    ] {
+        let dir = root.join(profile);
+        let journals = dir.join("journals");
+        fs::create_dir_all(&journals).unwrap();
+        let key = Scope {
+            fid: "F100".into(),
+            source: journals.canonicalize().unwrap().to_str().unwrap().into(),
+        };
+        fs::write(
+            journals.join("Journal.2026-12-01T120000.01.log"),
+            concat!(
+                "{\"timestamp\":\"2026-12-01T12:00:00Z\",\"event\":\"Fileheader\",\"part\":1}\n",
+                "{\"timestamp\":\"2026-12-01T12:00:01Z\",\"event\":\"LoadGame\",\"FID\":\"F100\",\"Commander\":\"Synthetic CORE01\"}\n",
+            ),
+        )
+        .unwrap();
+        let active = dir.join("objectives.sqlite3");
+        let old = Store::open(&active).unwrap();
+        let mut memory = Memory::default();
+        memory
+            .create(
+                Timestamp(42),
+                draft(Criterion::Manual(5)),
+                Author::Commander,
+            )
+            .unwrap();
+        insert(&old, &key, 7, &encode_legacy(&memory).unwrap());
+        drop(old);
+        migrate(&active).unwrap();
+        if matches!(mode, Rollback::LatestExport) {
+            let mut v2 = RelationalStore::open(Connection::open(&active).unwrap()).unwrap();
+            let mut edited = draft(Criterion::Manual(5));
+            edited.title = "Survey route after migration".into();
+            v2.update(
+                &key,
+                Some((7, Command::Edit(1, edited))),
+                Timestamp(43),
+                |_| Ok(false),
+            )
+            .unwrap();
+            drop(v2);
+            reverse_export(&active).unwrap();
+        }
+        rollback(&active, mode).unwrap();
+    }
+}
+
+#[test]
+fn measures_bounded_storage_peaks() {
+    use crate::objectives::{
+        MAX_HISTORY, MAX_NOTES, MAX_OBJECTIVES, MAX_PROPOSALS, MAX_STEPS, MAX_TEXT, MAX_TITLE,
+        ProposalDecision,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn measure(dir: &Path, action: impl FnOnce()) {
+        let stop = AtomicBool::new(false);
+        let peak = std::thread::scope(|scope| {
+            let sampler = scope.spawn(|| {
+                let mut peak = [0; 4];
+                loop {
+                    let mut sample = [0; 4];
+                    for entry in fs::read_dir(dir).unwrap().flatten() {
+                        if let Ok(meta) = entry.metadata() {
+                            let bytes = meta.len();
+                            let name = entry.file_name();
+                            let name = name.to_string_lossy();
+                            sample[0] += bytes;
+                            if name.ends_with("-journal") {
+                                sample[1] += bytes;
+                            }
+                            if name.ends_with(".part") {
+                                sample[2] += bytes;
+                            }
+                            if name == "objectives.sqlite3.core01-v1-export" {
+                                sample[3] += bytes;
+                            }
+                        }
+                    }
+                    for (peak, sample) in peak.iter_mut().zip(sample) {
+                        *peak = (*peak).max(sample);
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        return peak;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action));
+            stop.store(true, Ordering::Release);
+            let peak = sampler.join().unwrap();
+            if let Err(error) = result {
+                std::panic::resume_unwind(error);
+            }
+            peak
+        });
+        eprintln!("storage peak bytes [total, journals, staging, published export]: {peak:?}");
+    }
+
+    let (fixture, old) = legacy("storage-peak");
+    let active = fixture.db();
+    let large_draft = Draft {
+        title: "\"".repeat(MAX_TITLE),
+        description: "\"".repeat(MAX_TEXT),
+        constraints: "\"".repeat(MAX_TEXT),
+        criterion: Criterion::Manual(i64::MAX as u64),
+        steps: vec![
+            Step {
+                text: "\"".repeat(MAX_TITLE),
+                milestone: true,
+                done: true
+            };
+            MAX_STEPS
+        ],
+    };
+    let at = Timestamp(42);
+    let mut memory = Memory::default();
+    for _ in 0..MAX_OBJECTIVES {
+        let id = memory
+            .create(at, large_draft.clone(), Author::Commander)
+            .unwrap();
+        let objective = memory.objective_mut(id).unwrap();
+        for _ in 0..MAX_HISTORY {
+            objective.record(
+                at,
+                HistoryKind::Progress(Progress {
+                    confirmed: u64::MAX,
+                    estimate: Some(u64::MAX),
+                    source: EvidenceKind::CommanderReport,
+                    observed_at: Some(at),
+                }),
+            );
+        }
+    }
+    for _ in 0..MAX_NOTES {
+        memory
+            .apply(
+                Command::SaveNote(Note {
+                    id: 0,
+                    kind: NoteKind::Decision,
+                    text: "\"".repeat(MAX_TEXT),
+                    share_with_ask: false,
+                }),
+                at,
+            )
+            .unwrap();
+    }
+    for _ in 0..MAX_PROPOSALS {
+        memory.last_id += 1;
+        memory.proposals.push(ProposalDecision {
+            id: memory.last_id,
+            draft: large_draft.clone(),
+            at,
+            accepted_objective: None,
+        });
+    }
+    let mut payload = encode_legacy(&memory).unwrap();
+    eprintln!("canonical bytes per scope: {}", payload.len());
+    payload.resize(super::super::MAX_BYTES, b' ');
+    let tx = old.0.unchecked_transaction().unwrap();
+    for id in 1..=MAX_SCOPES {
+        tx.execute(
+            "INSERT INTO objective_memory VALUES (?1, ?2, ?3, ?4)",
+            params![format!("F{id}"), "/synthetic/storage", id, &payload],
+        )
+        .unwrap();
+    }
+    tx.execute_batch(
+        "PRAGMA secure_delete = OFF;
+        CREATE TABLE expanded (padding BLOB);
+        INSERT INTO expanded VALUES (zeroblob(67108864));
+        DROP TABLE expanded;",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(old);
+    let dir = active.parent().unwrap();
+    eprintln!(
+        "expanded V1 bytes: {}",
+        fs::metadata(&active).unwrap().len()
+    );
+    measure(dir, || {
+        migrate(&active).unwrap();
+    });
+    measure(dir, || {
+        reverse_export(&active).unwrap();
+    });
+    measure(dir, || {
+        rollback(&active, Rollback::LatestExport).unwrap();
+    });
+}
+
+#[test]
+fn crash_mid_conversion() {
+    let Some(path) = std::env::var_os("CORE01_TEST_CRASH_DB") else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    let files = Files::lock(&path).unwrap();
+    let state_only = std::env::var_os("CORE01_TEST_CRASH_STATE").is_some();
+    let target = if state_only { &files.state } else { &path };
+    let conn = open_existing(target, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    relational::configure(&conn).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    if state_only {
+        tx.execute("UPDATE migration_state SET verified = 1", [])
+            .unwrap();
+    } else {
+        relational::create_schema(&tx).unwrap();
+        tx.execute("DROP TABLE objective_memory", []).unwrap();
+        tx.pragma_update(None, "user_version", relational::VERSION)
+            .unwrap();
+    }
+    tx.cache_flush().unwrap();
+    std::process::exit(71);
+}
+
+#[test]
+fn replays_hot_conversion_journal_without_initializing_missing_store() {
+    let (fixture, old) = legacy("hot-conversion");
+    let active = fixture.db();
+    let key = scope("F100", "Journals");
+    insert(&old, &key, 9, &encode_legacy(&Memory::default()).unwrap());
+    drop(old);
+    {
+        let files = Files::lock(&active).unwrap();
+        prepare_backup(&files).unwrap();
+    }
+    let state_journal = suffixed(&active, ".core01-state-journal").unwrap();
+    let active_journal = suffixed(&active, "-journal").unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::crash_mid_conversion");
+    for (state_only, journal) in [(true, &state_journal), (false, &active_journal)] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", &test])
+            .env("CORE01_TEST_CRASH_DB", &active);
+        if state_only {
+            child.env("CORE01_TEST_CRASH_STATE", "1");
+        } else {
+            child.env_remove("CORE01_TEST_CRASH_STATE");
+        }
+        assert_eq!(child.status().unwrap().code(), Some(71));
+        assert!(!cold_journal(journal).unwrap());
+    }
+    assert_eq!(migrate(&active).unwrap(), MigrationResult::Converted);
+    assert!(!exists(&state_journal).unwrap());
+    assert!(!exists(&active_journal).unwrap());
+    let moved = suffixed(&active, ".held").unwrap();
+    fs::rename(&active, &moved).unwrap();
+    assert!(migrate(&active).is_err());
+    assert!(rollback(&active, Rollback::OriginalCheckpoint).is_err());
+    assert!(!exists(&active).unwrap());
+    assert!(exists(&moved).unwrap());
 }
 
 #[test]

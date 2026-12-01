@@ -5,15 +5,19 @@ use super::{
 };
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+mod disk;
+mod rollback;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MigrationResult {
     Converted,
     VerifiedPending,
     AlreadyVerified,
+    RolledBack,
 }
 
 struct Files<'a> {
@@ -22,16 +26,19 @@ struct Files<'a> {
     state: PathBuf,
     export: PathBuf,
     _lock: File,
+    #[cfg(test)]
+    available_override: Option<u64>,
 }
 
 impl<'a> Files<'a> {
     fn lock(active: &'a Path) -> Result<Self, Error> {
         let parent = active
             .parent()
-            .filter(|path| !path.as_os_str().is_empty())
+            .filter(|path| path.is_absolute())
             .ok_or_else(|| {
                 storage("Objective recovery requires an explicit database directory.")
             })?;
+        disk::free_space(parent)?;
         let lock = crate::lock_instance(parent)
             .ok_or_else(|| storage("Objective recovery requires exclusive profile ownership."))?;
         Ok(Self {
@@ -40,7 +47,24 @@ impl<'a> Files<'a> {
             state: suffixed(active, ".core01-state")?,
             export: suffixed(active, ".core01-v1-export")?,
             _lock: lock,
+            #[cfg(test)]
+            available_override: None,
         })
+    }
+
+    fn check_space(&self) -> Result<(), Error> {
+        let mut largest = disk::regular_file(self.active)?.len();
+        for path in [&self.backup, &self.export] {
+            if exists(path)? {
+                largest = largest.max(disk::regular_file(path)?.len());
+            }
+        }
+        #[cfg(test)]
+        if let Some(available) = self.available_override {
+            return disk::require_space(largest, available);
+        }
+        let parent = self.active.parent().ok_or_else(inconsistent_state)?;
+        disk::require_space(largest, disk::free_space(parent)?)
     }
 }
 
@@ -53,64 +77,76 @@ fn suffixed(path: &Path, suffix: &str) -> Result<PathBuf, Error> {
     Ok(path.with_file_name(name))
 }
 
-// The worker must be stopped. Paths come from disposable fixtures until recovery
-// orchestration and the production capacity gate have been implemented and accepted.
+// The worker must be stopped. This entry point is exercised only by fixtures.
 pub(super) fn migrate(active: &Path) -> Result<MigrationResult, Error> {
     let files = Files::lock(active)?;
-    let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    migrate_locked(&files)
+}
+
+fn migrate_locked(files: &Files<'_>) -> Result<MigrationResult, Error> {
+    disk::regular_file(files.active)?;
+    if rollback::resume_if_recorded(files)? {
+        return Ok(MigrationResult::RolledBack);
+    }
+    rollback::refuse_untracked_retained(files)?;
+    let state = load_state(files)?;
+    recover_database(files, files.active)?;
+    let conn = open_existing(files.active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let version = db_version(&conn)?;
     verify_format(&conn, version)?;
-    drop(conn);
 
-    let state = read_state(&files.state)?;
     if version == relational::VERSION {
         let state = state.ok_or_else(inconsistent_state)?;
         if state.verified {
-            open_backup(&files, &state)?;
+            open_backup(files, &state)?;
+            let tx = conn.unchecked_transaction()?;
+            for scope in scopes(&tx, version)? {
+                relational::read_scope(&tx, &scope)?;
+            }
             return Ok(MigrationResult::AlreadyVerified);
         }
-        verify_and_mark(&files, &state)?;
+        drop(conn);
+        verify_and_mark(files, &state)?;
         return Ok(MigrationResult::VerifiedPending);
     }
+    drop(conn);
 
+    files.check_space()?;
     let state = match state {
         Some(state) if !state.verified => {
-            open_backup(&files, &state)?;
-            if hash(active)? != state.backup_hash {
+            open_backup(files, &state)?;
+            if hash(files.active)? != state.backup_hash {
                 return Err(inconsistent_state());
             }
             state
         }
         Some(_) => return Err(inconsistent_state()),
-        None if exists(&files.backup)? => return Err(inconsistent_state()),
-        None => prepare_backup(&files)?,
+        None => prepare_backup(files)?,
     };
 
-    convert(active)?;
-    verify_and_mark(&files, &state)?;
+    convert(files.active)?;
+    verify_and_mark(files, &state)?;
     Ok(MigrationResult::Converted)
 }
 
 fn prepare_backup(files: &Files<'_>) -> Result<State, Error> {
+    refuse_sidecars(&files.backup)?;
     let source = open_existing(files.active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     for scope in scopes(&source, VERSION)? {
         read_v1(&source, &scope)?;
     }
     drop(source);
-    let mut backup = create_private(&files.backup)?;
-    io::copy(
-        &mut File::open(files.active).map_err(io_error)?,
-        &mut backup,
-    )
-    .map_err(io_error)?;
-    backup.sync_all().map_err(io_error)?;
-    drop(backup);
-    sync_parent(&files.backup)?;
     let state = State {
         backup_hash: hash(files.active)?,
         verified: false,
     };
+    if !exists(&files.backup)? {
+        let staging = suffixed(&files.backup, ".part")?;
+        copy_stage(files.active, &staging, &state.backup_hash, VERSION)?;
+        disk::publish(&staging, &files.backup, false)?;
+    }
     open_backup(files, &state)?;
+    disk::flush_file(&files.backup)?;
     create_state(&files.state, &state)?;
     Ok(state)
 }
@@ -140,6 +176,7 @@ fn verify_and_mark(files: &Files<'_>, state: &State) -> Result<(), Error> {
     verify_equivalence(&backup, &tx)?;
     tx.commit()?;
     drop(reopened);
+    disk::flush_file(files.active)?;
 
     let mut conn = open_existing(&files.state, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     relational::configure(&conn)?;
@@ -152,22 +189,48 @@ fn verify_and_mark(files: &Files<'_>, state: &State) -> Result<(), Error> {
         return Err(inconsistent_state());
     }
     tx.commit()?;
-    Ok(())
+    drop(conn);
+    disk::flush_file(&files.state)
 }
 
-// Stages a verified legacy database beside the source. The caller must keep both
-// binaries stopped. A failed export is left in place for diagnosis.
+// A stale published export can be refreshed explicitly. It stays in place
+// until the new export passes both typed comparisons.
 pub(super) fn reverse_export(active: &Path) -> Result<PathBuf, Error> {
     let files = Files::lock(active)?;
-    let state = read_state(&files.state)?
+    reverse_export_locked(&files)?;
+    Ok(files.export)
+}
+
+fn reverse_export_locked(files: &Files<'_>) -> Result<(), Error> {
+    let state = load_state(files)?
         .filter(|state| state.verified)
         .ok_or_else(inconsistent_state)?;
-    open_backup(&files, &state)?;
-    let mut source = open_existing(active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    open_backup(files, &state)?;
+    rollback::refuse_untracked_retained(files)?;
+    if rollback::read_swap(files)?.is_some() {
+        return Err(inconsistent_state());
+    }
+    recover_database(files, files.active)?;
+    files.check_space()?;
+    let mut source = open_existing(files.active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let snapshot = source.transaction()?;
     verify_format(&snapshot, relational::VERSION)?;
-    drop(create_private(&files.export)?);
-    let mut dest = open_existing(&files.export, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    refuse_sidecars(&files.export)?;
+    let refresh = exists(&files.export)?;
+    if refresh {
+        let prior = open_existing(&files.export, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify_format(&prior, VERSION)?;
+        if verify_equivalence(&prior, &snapshot).is_ok() {
+            return Err(storage("A current reverse export already exists."));
+        }
+        for scope in scopes(&prior, VERSION)? {
+            read_v1(&prior, &scope)?;
+        }
+    }
+    let staging = suffixed(&files.export, ".part")?;
+    reset_scratch(&staging)?;
+    drop(create_private(&staging)?);
+    let mut dest = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     relational::configure(&dest)?;
     let tx = dest.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(V1_SCHEMA)?;
@@ -187,12 +250,13 @@ pub(super) fn reverse_export(active: &Path) -> Result<PathBuf, Error> {
     verify_format(&tx, VERSION)?;
     tx.commit()?;
     drop(dest);
-    sync_parent(&files.export)?;
-    let reopened = open_existing(&files.export, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let reopened = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     verify_format(&reopened, VERSION)?;
     verify_equivalence(&reopened, &snapshot)?;
+    drop(reopened);
+    disk::publish(&staging, &files.export, refresh)?;
     snapshot.commit()?;
-    Ok(files.export)
+    Ok(())
 }
 
 fn scopes(conn: &Connection, version: i32) -> Result<Vec<Scope>, Error> {
@@ -285,9 +349,27 @@ fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
     }
     integrity(conn)?;
     if version == relational::VERSION {
+        let expected = Connection::open_in_memory()?;
+        expected.pragma_update(None, "foreign_keys", true)?;
+        let tx = expected.unchecked_transaction()?;
+        relational::create_schema(&tx)?;
+        if table_definitions(conn)? != table_definitions(&tx)? {
+            return Err(storage(
+                "Objective storage has unexpected relational table definitions.",
+            ));
+        }
         verify_links(conn)?;
     }
     Ok(())
+}
+
+fn table_definitions(conn: &Connection) -> Result<Vec<String>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+    )?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn verify_links(conn: &Connection) -> Result<(), Error> {
@@ -329,8 +411,10 @@ struct State {
 }
 
 fn create_state(path: &Path, state: &State) -> Result<(), Error> {
-    drop(create_private(path)?);
-    let mut conn = open_existing(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let staging = suffixed(path, ".part")?;
+    reset_scratch(&staging)?;
+    drop(create_private(&staging)?);
+    let mut conn = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     relational::configure(&conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -346,7 +430,18 @@ fn create_state(path: &Path, state: &State) -> Result<(), Error> {
     )?;
     tx.commit()?;
     drop(conn);
-    sync_parent(path)
+    let reopened = read_state(&staging)?.ok_or_else(inconsistent_state)?;
+    if reopened.verified || reopened.backup_hash != state.backup_hash {
+        return Err(inconsistent_state());
+    }
+    disk::publish(&staging, path, false)
+}
+
+fn load_state(files: &Files<'_>) -> Result<Option<State>, Error> {
+    if exists(&files.state)? {
+        recover_database(files, &files.state)?;
+    }
+    read_state(&files.state)
 }
 
 fn read_state(path: &Path) -> Result<Option<State>, Error> {
@@ -355,7 +450,16 @@ fn read_state(path: &Path) -> Result<Option<State>, Error> {
         return Ok(None);
     }
     let conn = open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    verify_tables(&conn, &["migration_state"])?;
+    let with_swap: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'rollback_state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if with_swap {
+        verify_tables(&conn, &["migration_state", "rollback_state"])?;
+    } else {
+        verify_tables(&conn, &["migration_state"])?;
+    }
     integrity(&conn)?;
     let (backup_hash, phase): (String, i64) = conn.query_row(
         "SELECT backup_hash, verified FROM migration_state WHERE id = 1
@@ -363,16 +467,17 @@ fn read_state(path: &Path) -> Result<Option<State>, Error> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if backup_hash.len() != 64
-        || !backup_hash.bytes().all(|b| b.is_ascii_hexdigit())
-        || !matches!(phase, 0 | 1)
-    {
+    if !valid_hash(&backup_hash) || !matches!(phase, 0 | 1) || (with_swap && phase != 1) {
         return Err(inconsistent_state());
     }
     Ok(Some(State {
         backup_hash,
         verified: phase == 1,
     }))
+}
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn open_backup(files: &Files<'_>, state: &State) -> Result<Connection, Error> {
@@ -385,15 +490,23 @@ fn open_backup(files: &Files<'_>, state: &State) -> Result<Connection, Error> {
 }
 
 fn open_existing(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
-    if !fs::symlink_metadata(path).map_err(io_error)?.is_file() {
-        return Err(storage(
-            "Objective recovery requires a regular database file.",
-        ));
-    }
+    disk::regular_file(path)?;
     refuse_sidecars(path)?;
+    open_sqlite(path, flags)
+}
+
+fn open_sqlite(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_millis(750))?;
+    if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+        conn.pragma_update(None, "synchronous", "EXTRA")?;
+    }
     conn.pragma_update(None, "foreign_keys", true)?;
+    let foreign_keys: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    if !foreign_keys {
+        return Err(inconsistent_state());
+    }
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     if journal != "delete" {
         return Err(storage(
@@ -401,6 +514,53 @@ fn open_existing(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
         ));
     }
     Ok(conn)
+}
+
+fn recover_database(files: &Files<'_>, path: &Path) -> Result<(), Error> {
+    disk::regular_file(path)?;
+    refuse_wal(path)?;
+    let journal = suffixed(path, "-journal")?;
+    if !exists(&journal)? {
+        return Ok(());
+    }
+    files.check_space()?;
+    let cold = cold_journal(&journal)?;
+    let conn = open_sqlite(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Reading the database lets SQLite replay a hot rollback journal itself.
+    integrity(&conn)?;
+    drop(conn);
+    if cold && exists(&journal)? && cold_journal(&journal)? {
+        fs::remove_file(&journal).map_err(io_error)?;
+    }
+    refuse_sidecars(path)
+}
+
+fn cold_journal(path: &Path) -> Result<bool, Error> {
+    const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let len = disk::regular_file(path)?.len();
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut header = [0; 8];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(io_error)?;
+    match header {
+        [0, 0, 0, 0, 0, 0, 0, 0] => Ok(true),
+        MAGIC => Ok(false),
+        _ => Err(inconsistent_state()),
+    }
+}
+
+fn refuse_wal(path: &Path) -> Result<(), Error> {
+    for suffix in ["-wal", "-shm"] {
+        if exists(&suffixed(path, suffix)?)? {
+            return Err(storage(
+                "Objective recovery found an unexpected SQLite WAL sidecar.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn refuse_sidecars(path: &Path) -> Result<(), Error> {
@@ -435,16 +595,41 @@ fn create_private(path: &Path) -> Result<File, Error> {
 }
 
 fn hash(path: &Path) -> Result<String, Error> {
+    disk::regular_file(path)?;
     nexus_update::sha256_reader(File::open(path).map_err(io_error)?).map_err(io_error)
 }
 
-fn sync_parent(_path: &Path) -> Result<(), Error> {
-    #[cfg(unix)]
-    {
-        let parent = _path.parent().ok_or_else(inconsistent_state)?;
-        File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(io_error)?;
+fn copy_stage(from: &Path, staging: &Path, expected: &str, version: i32) -> Result<(), Error> {
+    verified_file(from, expected, version)?;
+    reset_scratch(staging)?;
+    let mut dest = create_private(staging)?;
+    io::copy(&mut File::open(from).map_err(io_error)?, &mut dest).map_err(io_error)?;
+    dest.sync_all().map_err(io_error)?;
+    drop(dest);
+    verified_file(staging, expected, version)
+}
+
+fn verified_file(path: &Path, expected: &str, version: i32) -> Result<(), Error> {
+    let conn = open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if hash(path)? != expected {
+        return Err(inconsistent_state());
+    }
+    verify_format(&conn, version)
+}
+
+// Only unpublished, deterministically named scratch files are disposable.
+// A failed first transaction can leave its own rollback journal behind.
+fn reset_scratch(path: &Path) -> Result<(), Error> {
+    refuse_wal(path)?;
+    let journal = suffixed(path, "-journal")?;
+    if exists(&journal)? {
+        disk::regular_file(path)?;
+        disk::regular_file(&journal)?;
+        fs::remove_file(&journal).map_err(io_error)?;
+    }
+    if exists(path)? {
+        disk::regular_file(path)?;
+        fs::remove_file(path).map_err(io_error)?;
     }
     Ok(())
 }
