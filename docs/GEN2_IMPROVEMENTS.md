@@ -712,7 +712,7 @@ The version 1 evaluation fixture now includes executable native cases alongside 
 
 ### Selective Ask tools
 
-Standalone questions matching the fleet and current cargo sale forms offer the relevant tool and commander context from the existing authorized catalog. A question after any visible exchange, a question with conversation history, or a question with objective access uses the full authorized catalog. Selection relies on exact normalized forms. The assistant stops a selected turn if the model calls an unoffered tool or attempts to answer without a successful result from the primary tool. The commander can resubmit in the same conversation to use the full catalog.
+Standalone questions matching the fleet and current cargo sale forms offer the relevant tool and commander context from the existing authorized catalog. A question after a visible exchange or with conversation history uses the full authorized catalog. Persistent objective permission does not prevent selection, and selected turns take no objective snapshot. Ordinary turns retain conversation history with permission enabled. Turns that use the objective tools are excluded from provider replay. Selection relies on exact normalized forms. The assistant stops a selected turn if the model calls an unoffered tool or attempts to answer without a successful result from the primary tool. The commander can resubmit in the same conversation to use the full catalog.
 
 The synthetic Ask fixture compares these two cases against the full catalog for hosted and Local Ask permissions, with held-out questions covering ambiguous, contextual, compound, historical, and unrecognized forms. The evaluation uses scripted model replies. Live token usage, billing, and model answer quality remain unmeasured. The matching and fallback are specific to Praetorium Ask.
 
@@ -724,3 +724,5 @@ The synthetic Ask fixture compares these two cases against the full catalog for 
 | Selected cargo sale | 2 | 873 |
 
 Bytes measure the provider-neutral JSON catalog with names, descriptions, and parameter schemas. Both catalogs produced the same scripted outcome in each case, with one tool invocation and two mocked model rounds. All eight held-out questions stayed outside the selector. The off-catalog request test stopped after one mocked round. On Windows, Rust 1.100.0 passed all 13 tests under the assistant module filter using the locked dependencies.
+
+The owner reported two offered tools, one invocation, and two model requests on the earlier PR #30 Release candidate, with 3,022 input tokens, 166 output tokens, and 2.80 seconds elapsed. The reported count and roster disagreed. The follow-up renders a selected fleet answer from the local tool result, checks the known count against the displayed and omitted records, and labels unknown or last recorded locations. It excludes the provider's original fleet wording from replay. The corrected live flow awaits acceptance.

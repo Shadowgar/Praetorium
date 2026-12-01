@@ -110,7 +110,6 @@ pub struct NexusApp {
     /// The "Ask" assistant and its page state.
     assistant: crate::assistant::AssistantService,
     ask_ui: pages::ask::AskUi,
-    ask_objectives: bool,
     objectives: crate::objectives::ObjectiveService,
     objective_ui: pages::objectives::ObjectiveUi,
     /// AI agents on this computer, over MCP (Settings › AI agents; off by default), and their own Spansh client: one
@@ -285,7 +284,6 @@ impl NexusApp {
             colo: Default::default(),
             assistant: if ov.demo && shot.is_some() { crate::assistant::AssistantService::demo() } else { Default::default() },
             ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
-            ask_objectives: false,
             objectives,
             objective_ui: Default::default(),
             mcp,
@@ -823,8 +821,11 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
-                let memory_allowed = !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some();
-                if let Some(offer) = self.assistant.objective_offer(&model, now) {
+                let memory_scope = (!text_only && !crate::launch::isolated())
+                    .then(|| self.objectives.ask_scope(&model)).flatten()
+                    .map(|(fid, source)| (fid.to_owned(), source.to_owned()));
+                let memory_enabled = memory_scope.as_ref().map(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
+                if memory_enabled == Some(true) && let Some(offer) = self.assistant.objective_offer(&model, now) {
                     let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
                         && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
@@ -843,16 +844,11 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, memory_allowed.then_some(&mut self.ask_objectives)) {
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, memory_enabled) {
                     pages::ask::AskAction::Ask(question) => {
-                        if self.assistant.sync_scope(&self.settings.ai, &model) {
-                            self.ask_objectives = false;
-                        }
-                        let include_objectives = std::mem::take(&mut self.ask_objectives);
+                        self.assistant.sync_scope(&self.settings.ai, &model);
                         let live = self.live_run() && game_live(true, status.last_live, Some(gs));
                         if !self.assistant.dispatch_native(&question, &model, live) {
-                            let memory = (include_objectives && !text_only && !crate::launch::isolated())
-                                .then(|| self.objectives.ask_memory(&model));
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                             let tools = crate::ai_tools::NexusTools {
                                 model: self.core.model.clone(),
@@ -867,15 +863,25 @@ impl NexusApp {
                                 budget: caller.budget(),
                             };
                             let context = crate::ai_tools::context_line(gs);
-                            self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation, memory, ui.ctx());
+                            self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation,
+                                || (memory_enabled == Some(true)).then(|| self.objectives.ask_memory(&model)), ui.ctx());
                         }
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
                             self.ask_ui.input.clear();
-                            self.ask_objectives = false;
                         }
                         settings_changed = true;
+                    }
+                    pages::ask::AskAction::SetupDone => self.save_settings(),
+                    pages::ask::AskAction::MemoryChanged(enabled) => {
+                        if let Some((fid, source)) = memory_scope {
+                            self.settings.ai.set_memory_enabled(&fid, &source, enabled);
+                            if !enabled {
+                                self.assistant.retire_objective_context();
+                            }
+                            settings_changed = true;
+                        }
                     }
                     pages::ask::AskAction::None => {}
                 }
@@ -1095,7 +1101,6 @@ impl NexusApp {
             self.retire_navigation_results();
             self.assistant.replace_source();
             self.ask_ui.input.clear();
-            self.ask_objectives = false;
             self.objective_ui = Default::default();
             self.objectives.clear_scope();
             self.core = start_core(ctx, self.overrides.journal_dir.as_ref().or(self.settings.journal_dir.as_ref()), self.market.history_sink(), &self.settings);
@@ -1456,7 +1461,6 @@ impl eframe::App for NexusApp {
             }
             if epoch != self.objectives.scope_epoch() {
                 self.objective_ui = Default::default();
-                self.ask_objectives = false;
                 self.assistant.retire_objective_context();
             }
             self.sync_navigation_scope(&model);
@@ -1465,7 +1469,6 @@ impl eframe::App for NexusApp {
             }
             if self.assistant.sync_scope(&self.settings.ai, &model) {
                 self.ask_ui.input.clear();
-                self.ask_objectives = false;
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
             self.assistant.poll();

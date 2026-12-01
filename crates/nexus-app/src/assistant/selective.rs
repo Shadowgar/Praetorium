@@ -6,6 +6,10 @@ use nexus_ai::{AiError, Reply, ToolSpec, Turn};
 pub(super) struct Selection(&'static str);
 
 impl Selection {
+    pub(super) fn is_fleet(self) -> bool {
+        self.0 == "fleet"
+    }
+
     pub(super) fn recognize(question: &str, standalone: bool) -> Option<Self> {
         if !standalone || question.trim().contains(['\r', '\n']) {
             return None;
@@ -50,15 +54,98 @@ impl Selection {
             .calls
             .iter()
             .any(|call| !tools.iter().any(|tool| tool.name == call.name));
+        let partial_fleet = self.is_fleet()
+            && reply
+                .calls
+                .iter()
+                .any(|call| call.name == self.0 && call.args.get("ship").is_some());
         let missing_evidence = reply.calls.is_empty() && !reply.text.trim().is_empty()
             && !turns.iter().rev().take_while(|turn| !matches!(turn, Turn::User(_))).any(|turn| {
                 matches!(turn, Turn::ToolResult { name, is_error: false, .. } if name == self.0)
             });
-        if unavailable_call || missing_evidence {
+        if unavailable_call || partial_fleet || missing_evidence {
             return Err(AiError::InsufficientTools);
         }
         Ok(reply)
     }
+}
+
+pub(super) fn fleet_answer(turns: &[Turn]) -> Option<String> {
+    use serde_json::Value;
+    use std::fmt::Write;
+
+    let content = turns
+        .iter()
+        .rev()
+        .take_while(|turn| !matches!(turn, Turn::User(_)))
+        .find_map(|turn| match turn {
+            Turn::ToolResult {
+                name,
+                content,
+                is_error: false,
+                ..
+            } if name == "fleet" => Some(content),
+            _ => None,
+        })?;
+    let fleet: Value = serde_json::from_str(content).ok()?;
+    let ships = fleet["ships"].as_array()?;
+    let known = fleet["ships_known"].as_u64()?;
+    let omitted = fleet["ships_omitted"].as_u64().unwrap_or(0);
+    if (ships.len() as u64).checked_add(omitted)? != known {
+        return None;
+    }
+    let mut answer = format!(
+        "Your local fleet records show {known} known {}.",
+        if known == 1 { "ship" } else { "ships" }
+    );
+    if omitted > 0 {
+        write!(
+            answer,
+            " Showing {}. {omitted} known records were omitted for size.",
+            ships.len()
+        )
+        .ok()?;
+    }
+    let mut ids = std::collections::HashSet::new();
+    for ship in ships {
+        let id = ship["id"].as_u64()?;
+        if !ids.insert(id) {
+            return None;
+        }
+        let field = |value: &Value| {
+            value.as_str().map(|text| {
+                text.chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect::<String>()
+            })
+        };
+        let kind = field(&ship["type"])
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or_else(|| "Unknown ship type".into());
+        let name = field(&ship["name"]).filter(|name| !name.is_empty());
+        let ident = field(&ship["ident"]).unwrap_or_else(|| format!("ID {id}"));
+        let place = &ship["where"];
+        let location = [
+            field(&place["station"]),
+            field(&place["body"]),
+            field(&place["system"]),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+        let location = if location.is_empty() {
+            "Location unknown".into()
+        } else if place["in_transit"] == true {
+            format!("Recorded transfer destination: {location}")
+        } else {
+            format!("Last recorded location: {location}")
+        };
+        let name = name.map(|name| format!(" — {name}")).unwrap_or_default();
+        writeln!(answer, "\n• {kind}{name} ({ident}) · {location}").ok()?;
+    }
+    Some(answer)
 }
 
 #[cfg(test)]
@@ -68,6 +155,44 @@ mod tests {
     use crate::assistant::QuestionUsage;
     use nexus_ai::{Backend, ProviderKind, ToolCall, ToolHost};
     use serde_json::{Value, json};
+
+    #[test]
+    fn fleet_answer_uses_only_unique_local_records_and_labels_omissions() {
+        let mut value = json!({
+            "ships_known": 3, "ships_omitted": 1,
+            "ships": [
+                {"id": 2, "type": "Anaconda", "name": "Mule", "where": {"station": "Beta Hub", "system": "Beta"}},
+                {"id": 4, "type": "Cobra", "where": {"unknown": "Missing"}}
+            ]
+        });
+        let render = |value: &Value| {
+            fleet_answer(&[
+                Turn::User("What ships do I own?".into()),
+                Turn::ToolResult {
+                    call_id: "1".into(),
+                    name: "fleet".into(),
+                    content: value.to_string(),
+                    is_error: false,
+                },
+                Turn::Assistant {
+                    text: "You have eleven ships, including a Python.".into(),
+                    calls: Vec::new(),
+                    raw: json!({}),
+                },
+            ])
+        };
+        let answer = render(&value).unwrap();
+        assert!(answer.contains("3 known ships. Showing 2. 1 known records were omitted"));
+        assert_eq!(answer.matches('•').count(), 2);
+        assert!(answer.contains("Anaconda — Mule (ID 2) · Last recorded location: Beta Hub, Beta"));
+        assert!(answer.contains("Cobra (ID 4) · Location unknown"));
+        assert!(!answer.contains("Python"));
+        value["ships"][1]["id"] = json!(2);
+        assert!(render(&value).is_none());
+        value["ships"][1]["id"] = json!(4);
+        value["ships_known"] = json!(11);
+        assert!(render(&value).is_none());
+    }
     use std::{
         cell::Cell,
         sync::atomic::AtomicBool,

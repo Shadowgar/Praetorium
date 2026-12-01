@@ -34,6 +34,8 @@ pub enum AskAction {
     None,
     Ask(String),
     SettingsChanged,
+    SetupDone,
+    MemoryChanged(bool),
 }
 
 const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?"];
@@ -48,7 +50,7 @@ const SUGGESTIONS: &[&str] = &[
 /// Readable column width for the conversation.
 const COLUMN: f32 = 820.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, memory: Option<&mut bool>) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, memory: Option<bool>) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai);
     }
@@ -215,6 +217,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                 ui.add_space(12.0);
                 if widgets::button(ui, "Done").clicked() {
                     st.show_setup = false;
+                    action = AskAction::SetupDone;
                 }
             }
         });
@@ -222,7 +225,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     action
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, memory: Option<&mut bool>) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, memory: Option<bool>) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
     let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
@@ -238,14 +241,17 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
                 st.show_tools = !st.show_tools;
             }
-            if let Some(armed) = memory {
+            if let Some(mut allowed) = memory {
                 let enabled = ready && !svc.busy() && !svc.draining();
                 let explanation = if ready {
-                    "For the next question, your model provider may receive objective details and matching notes you marked for sharing. Permission clears when you send."
+                    "Allow this provider to look up objectives and matching notes marked for sharing when needed. This setting is saved for this commander and journal source."
                 } else {
                     "Connect a model in Ask settings to use objectives and shared notes in a question."
                 };
-                widgets::icon_toggle(ui, icon::BOOK_OPEN_TEXT, "Objective and memory access", explanation, armed, enabled);
+                widgets::icon_toggle(ui, icon::BOOK_OPEN_TEXT, "Objective and memory access", explanation, &mut allowed, enabled);
+                if Some(allowed) != memory {
+                    action = AskAction::MemoryChanged(allowed);
+                }
             }
             if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
                 svc.clear();

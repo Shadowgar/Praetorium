@@ -508,7 +508,7 @@ impl NexusTools {
                 format!("No ship matches \"{q}\". The commander's ships: {}{}.", list.join("; "), if more > 0 { format!("; and {more} more") } else { String::new() })
             });
         }
-        ships.sort_by_key(|s| (gs.fleet.current_ship_id != Some(s.id), std::cmp::Reverse(s.total_value())));
+        ships.sort_by_key(|s| (gs.fleet.current_ship_id != Some(s.id), std::cmp::Reverse(s.total_value()), s.id));
         // Where to look for what had to be left out: never "ask for one ship" to a question that named one.
         let ask_one = match (&query, ships.len()) {
             (Some(_), 1) => None,
@@ -542,7 +542,7 @@ impl NexusTools {
             if counts_only {
                 notes.push(format!("Too many engineered modules to list: engineered_count says how many each ship has{}.", then("; ")));
             }
-            let mut out = json!({ "commander": gs.cmdr.name, "ships": listed, "total_value_cr": gs.fleet.total_value() });
+            let mut out = json!({ "commander": gs.cmdr.name, "ships": listed, "ships_known": gs.fleet.ships.len(), "total_value_cr": gs.fleet.total_value() });
             if kept < ships.len() {
                 out["ships_omitted"] = (ships.len() - kept).into();
                 notes.push(format!("Ships left out (the least valuable) to fit{}.", then(": ")));

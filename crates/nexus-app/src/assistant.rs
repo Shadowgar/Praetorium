@@ -274,7 +274,7 @@ impl AssistantService {
         }
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
         let started = Instant::now();
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
@@ -287,10 +287,9 @@ impl AssistantService {
         }
         self.prepare_exchange();
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
-        let memory = memory.filter(|_| !text_only);
         let selection = Selection::recognize(
             &question,
-            !text_only && memory.is_none() && self.conv.is_empty() && self.exchanges.is_empty(),
+            !text_only && self.conv.is_empty() && self.exchanges.is_empty(),
         );
         let prompt = if cfg.kind == ProviderKind::OpenAi {
             question.clone()
@@ -314,6 +313,7 @@ impl AssistantService {
             self.status = None;
             return;
         }
+        let memory = available_memory(text_only, selection, memory);
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
@@ -328,8 +328,7 @@ impl AssistantService {
         let db_budget = nexus_galaxy::ReadBudget::new(5_000, stop.clone(), deadline);
         tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
         ctx.request_repaint_after(QUESTION_TIMEOUT);
-        // Objective access is authorized for a single question. Its tool results never enter reusable turns.
-        let mut turns = if memory.is_some() { Vec::new() } else { self.conv.clone() };
+        let mut turns = self.conv.clone();
         let (http, ctx, cached) = (self.http.clone(), ctx.clone(), self.model.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
@@ -368,7 +367,20 @@ impl AssistantService {
             } else {
                 nexus_ai::SYSTEM_PROMPT
             };
-            let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
+            let mut answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
+            if let (Some(selection), Ok(completed)) = (selection, &mut answer)
+                && selection.is_fleet()
+            {
+                match selective::fleet_answer(&turns) {
+                    Some(text) => {
+                        completed.text = text;
+                        completed.truncated = false;
+                        // The provider's raw reply can contain a different roster. Keep it out of replay.
+                        turns.clear();
+                    }
+                    None => answer = Err(AiError::InsufficientTools),
+                }
+            }
             if host.current() {
                 send(Event::Done(answer, Some(model), turns, started.elapsed()));
             }
@@ -428,7 +440,7 @@ impl AssistantService {
                         if let Some(usage) = &mut last.usage { usage.elapsed = elapsed; }
                         match answer {
                             Ok(a) => {
-                                if pending.objective.is_none() {
+                                if !a.tools_used.iter().any(|tool| matches!(tool.as_str(), crate::objectives::RETRIEVE | crate::objectives::PROPOSE)) {
                                     self.conv = turns;
                                 }
                                 last.answer = Some(Ok(a.text));
@@ -501,6 +513,10 @@ fn model_service_allowed(isolated: bool, cfg: &ProviderConfig) -> bool {
     !isolated && cfg.destination().is_ok()
 }
 
+fn available_memory(text_only: bool, selection: Option<Selection>, snapshot: impl FnOnce() -> Option<AskMemory>) -> Option<AskMemory> {
+    if text_only || selection.is_some() { None } else { snapshot() }
+}
+
 struct Guarded<'a> {
     tools: &'a NexusTools,
     stop: &'a AtomicBool,
@@ -541,7 +557,7 @@ impl ToolHost for Guarded<'_> {
             return Err("The tool is unavailable in this conversation.".into());
         }
         let result = if matches!(name, crate::objectives::RETRIEVE | crate::objectives::PROPOSE) {
-            self.memory.ok_or("Objective access was not enabled for this question.")?.call(name, args)
+            self.memory.ok_or("Objective and memory access is off for this question.")?.call(name, args)
         } else {
             self.tools.validate_ask_args(name, args)?;
             self.tools.call(name, args)
@@ -757,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn objectives_turns_are_single_question_and_offers_retire_on_scope_change() {
+    fn objective_tool_results_stay_out_of_replay_and_offers_retire_on_scope_change() {
         use crate::objectives::{Draft, ObjectiveOffer, PROPOSE, RETRIEVE};
         let (mut svc, mut model) = (AssistantService::default(), Model::default());
         let ai = AiSettings::default();
@@ -765,7 +781,11 @@ mod tests {
         svc.conv = vec![Turn::User("ordinary question".into())];
         let (send, _) = pending(&mut svc);
         svc.pending.as_mut().unwrap().objective = Some(Arc::new(Mutex::new(Some(ObjectiveOffer { draft: Draft::default() }))));
-        send.send(done("question with objectives")).unwrap();
+        let mut result = done("question with objectives");
+        if let Event::Done(Ok(answer), ..) = &mut result {
+            answer.tools_used = vec![RETRIEVE.into(), PROPOSE.into()];
+        }
+        send.send(result).unwrap();
         svc.poll();
         assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "ordinary question"));
         assert!(svc.objective_offer(&model, Instant::now()).is_some());
@@ -781,6 +801,24 @@ mod tests {
         svc.poll();
         assert!(stopped.load(Ordering::Acquire));
         assert!(svc.objective_offer(&model, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn persistent_memory_authorization_keeps_selection_and_ordinary_history() {
+        for question in ["What ships do I own?", "Where should I sell my cargo?"] {
+            let selection = Selection::recognize(question, true);
+            assert!(selection.is_some());
+            assert!(available_memory(false, selection, || panic!("selected turn read memory")).is_none());
+        }
+        assert!(available_memory(true, None, || panic!("text-only read memory")).is_none());
+        assert!(available_memory(false, None, || Some(AskMemory::default())).is_some());
+
+        let mut svc = AssistantService::default();
+        let (send, _) = pending(&mut svc);
+        svc.pending.as_mut().unwrap().objective = Some(Arc::default());
+        send.send(done("ordinary question")).unwrap();
+        svc.poll();
+        assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "ordinary question"));
     }
 
     #[test]
