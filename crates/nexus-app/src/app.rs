@@ -823,10 +823,7 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
-                if !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some() {
-                    ui.add_enabled(!self.assistant.busy(), egui::Checkbox::new(&mut self.ask_objectives, "Allow objective and memory lookup for the next question"))
-                        .on_hover_text("Your Ask provider can receive objective details and notes you’ve marked for sharing. This permission clears when you send.");
-                }
+                let memory_allowed = !text_only && !crate::launch::isolated() && self.objectives.memory(&model).is_some();
                 if let Some(offer) = self.assistant.objective_offer(&model, now) {
                     let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
@@ -846,7 +843,7 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, memory_allowed.then_some(&mut self.ask_objectives)) {
                     pages::ask::AskAction::Ask(question) => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
                             self.ask_objectives = false;

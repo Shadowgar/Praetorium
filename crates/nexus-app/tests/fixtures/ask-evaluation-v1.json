@@ -12,7 +12,7 @@
       "native": {
         "state": "current",
         "contains": [
-          "Credit balance: 1234567 Cr"
+          "You have 1,234,567 Cr."
         ]
       }
     },
@@ -27,7 +27,7 @@
       "native": {
         "state": "current",
         "contains": [
-          "System: Sol"
+          "You're in Sol."
         ]
       }
     },
@@ -78,7 +78,7 @@
       "native": {
         "state": "unknown",
         "contains": [
-          "Credit balance is unknown"
+          "I don't have a recorded credit balance for you."
         ]
       }
     },
@@ -93,7 +93,7 @@
       "native": {
         "state": "zero",
         "contains": [
-          "Credit balance: 0 Cr"
+          "You have 0 Cr."
         ]
       }
     },
@@ -126,8 +126,8 @@
       "native": {
         "state": "current",
         "contains": [
-          "Credit balance: 1234567 Cr",
-          "System: Sol"
+          "You have 1,234,567 Cr.",
+          "You're in Sol."
         ]
       }
     },
@@ -194,7 +194,7 @@
       "native": {
         "state": "current",
         "contains": [
-          "Credit balance: 1234567 Cr"
+          "You have 1,234,567 Cr."
         ]
       }
     },
@@ -204,8 +204,8 @@
       "native": {
         "state": "current",
         "contains": [
-          "System: Sol",
-          "Credit balance: 1234567 Cr"
+          "You're in Sol.",
+          "You have 1,234,567 Cr."
         ]
       }
     },
@@ -255,8 +255,8 @@
       "native": {
         "state": "stale",
         "contains": [
-          "Last recorded credit balance: 1234567 Cr",
-          "Last recorded system: Sol"
+          "Your last recorded balance was 1,234,567 Cr.",
+          "You were last recorded in Sol."
         ]
       }
     },
@@ -266,7 +266,7 @@
       "native": {
         "state": "unknown",
         "contains": [
-          "Current system is unknown"
+          "I don't know your current system yet."
         ]
       }
     },
@@ -276,7 +276,7 @@
       "native": {
         "state": "scope",
         "contains": [
-          "Current commander information is unavailable"
+          "I need a verified commander in the selected journal"
         ]
       }
     }
@@ -292,7 +292,7 @@
           "Commander": "Fixture",
           "Credits": 1000
         },
-        "expected": "Credit balance: 1000 Cr",
+        "expected": "You have 1,000 Cr.",
         "calculated": false
       },
       {
@@ -304,7 +304,7 @@
           "BuyPrice": 250,
           "TotalCost": 250
         },
-        "expected": "Calculated credit balance: 750 Cr",
+        "expected": "Your balance works out to 750 Cr.",
         "calculated": true
       },
       {
@@ -315,7 +315,7 @@
           "Commander": "Fixture",
           "Credits": 750
         },
-        "expected": "Credit balance: 750 Cr",
+        "expected": "You have 750 Cr.",
         "calculated": false
       }
     ]

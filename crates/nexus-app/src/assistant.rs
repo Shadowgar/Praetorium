@@ -26,6 +26,7 @@ pub struct Exchange {
     pub tools: Vec<String>,
     pub usage: Option<QuestionUsage>,
     pub usage_open: bool,
+    pub native_evidence: Vec<String>,
     /// The commander stopped it before it answered.
     pub stopped: bool,
 }
@@ -173,10 +174,10 @@ impl AssistantService {
                 ],
                 elapsed: Duration::from_millis(2340),
             }),
-            usage_open: false,
+            usage_open: false, native_evidence: Vec::new(),
             stopped: false,
         });
-        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: None, usage_open: false, stopped: false });
+        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
         s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
@@ -301,7 +302,7 @@ impl AssistantService {
         let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
         let mut usage = QuestionUsage::new(cfg.kind, cfg.measurement_model(&cfg.model));
         usage.elapsed = started.elapsed();
-        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, stopped: false });
+        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
@@ -582,7 +583,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
         svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
-        svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, stopped: false });
+        svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), stopped: false });
         (send, stop)
     }
 

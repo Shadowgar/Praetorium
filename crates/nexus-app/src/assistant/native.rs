@@ -54,43 +54,53 @@ impl AssistantService {
         }
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(model))
             && model.verified_fid().is_some();
+        let mut native_evidence = Vec::new();
         let answer = if verified {
             let Some(state) = model.active() else { return true };
             let session_start = model.journal_session_start().max(state.cmdr.last_login);
             let current = |at: Timestamp| live && state.game_running() && !state.at_main_menu && state.journal_login_in_session
                 && !session_start.is_zero() && at >= session_start;
-            let balance = || {
-                if state.history.credit_samples.is_empty() {
-                    return "Credit balance is unknown. No balance has been recorded.".into();
-                }
+            let mut answers = Vec::new();
+            if matches!(fact, Fact::Balance | Fact::Both) {
                 let at = state.history.credit_observed_at;
-                let value = format!("{} Cr", state.cmdr.credits);
-                let observed = evidence_time(at);
                 let fresh = current(at);
-                let qualification = if fresh { "" } else { " Current value is unconfirmed." };
-                if let Some(transaction) = state.history.credit_adjusted_at {
-                    let label = if fresh { "Calculated credit balance" } else { "Last calculated credit balance" };
-                    let transaction = evidence_time(transaction);
-                    format!("{label}: {value}. Based on the balance observed {observed} and journal transactions, last applied from {transaction}.{qualification}")
+                let value = crate::widgets::credits(state.cmdr.credits);
+                let answer = if state.history.credit_samples.is_empty() {
+                    native_evidence.push("The journal has no recorded credit balance.".into());
+                    "I don't have a recorded credit balance for you.".into()
+                } else if let Some(transaction) = state.history.credit_adjusted_at {
+                    native_evidence.push(format!(
+                        "Calculated from the balance recorded in your journal at {}. The last applied transaction was recorded at {}.",
+                        evidence_time(at), evidence_time(transaction),
+                    ));
+                    if fresh { format!("Your balance works out to {value}.") }
+                    else { format!("Your last calculated balance was {value}.") }
                 } else {
-                    let label = if fresh { "Credit balance" } else { "Last recorded credit balance" };
-                    format!("{label}: {value} (directly observed {observed}).{qualification}")
-                }
-            };
-            let system = || {
-                let location = &state.location;
-                if location.system.is_empty() || location.last_arrival.is_zero() {
-                    return "Current system is unknown. No arrival or location has been recorded.".into();
-                }
-                describe("System", &location.system, location.last_arrival, current(location.last_arrival) && state.journal_arrival_in_session && !location.hyperspace)
-            };
-            match fact {
-                Fact::Balance => balance(),
-                Fact::System => system(),
-                Fact::Both => format!("{}\n\n{}", balance(), system()),
+                    native_evidence.push(format!("Credit balance recorded directly in your journal at {}.", evidence_time(at)));
+                    if fresh { format!("You have {value}.") }
+                    else { format!("Your last recorded balance was {value}.") }
+                };
+                answers.push(answer);
             }
+            if matches!(fact, Fact::System | Fact::Both) {
+                let location = &state.location;
+                let at = location.last_arrival;
+                let answer = if location.system.is_empty() || at.is_zero() {
+                    native_evidence.push("The journal has no recorded arrival or location.".into());
+                    "I don't know your current system yet.".into()
+                } else {
+                    native_evidence.push(format!("System recorded in your journal at {}.", evidence_time(at)));
+                    if current(at) && state.journal_arrival_in_session && !location.hyperspace {
+                        format!("You're in {}.", location.system)
+                    } else {
+                        format!("You were last recorded in {}.", location.system)
+                    }
+                };
+                answers.push(answer);
+            }
+            answers.join("\n\n")
         } else {
-            "Current commander information is unavailable. Ask needs a verified commander in the selected journal.".into()
+            "I need a verified commander in the selected journal to answer that.".into()
         };
         self.prepare_exchange();
         self.exchanges.push(Exchange {
@@ -102,6 +112,7 @@ impl AssistantService {
                 rounds: Vec::new(), elapsed: started.elapsed(),
             }),
             usage_open: false,
+            native_evidence,
             stopped: false,
         });
         true
@@ -110,15 +121,6 @@ impl AssistantService {
 
 fn evidence_time(at: Timestamp) -> String {
     format!("{} local time", at.to_local_string("%d %b %Y, %H:%M:%S"))
-}
-
-fn describe(label: &str, value: &str, at: Timestamp, current: bool) -> String {
-    let time = evidence_time(at);
-    if current {
-        format!("{label}: {value} (evidence from {time}).")
-    } else {
-        format!("Last recorded {label_lower}: {value} ({time}). Current value is unconfirmed.", label_lower = label.to_lowercase())
-    }
 }
 
 #[cfg(test)]
@@ -158,29 +160,25 @@ mod tests {
         };
 
         let active = ask(&model);
-        assert!(active.starts_with("Credit balance: 1234567 Cr"), "{active}");
-        assert!(active.contains("\n\nSystem: Sol"), "{active}");
-        assert!(!active.contains("unconfirmed"), "{active}");
+        assert!(active.starts_with("You have 1,234,567 Cr."), "{active}");
+        assert!(active.contains("\n\nYou're in Sol."), "{active}");
 
         replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Music","MusicTrack":"MainMenu"}"#);
         assert!(model.active().unwrap().at_main_menu && model.active().unwrap().game_running());
         let menu = ask(&model);
-        assert!(menu.starts_with("Last recorded credit balance: 1234567 Cr"), "{menu}");
-        assert!(menu.contains("\n\nLast recorded system: Sol"), "{menu}");
-        assert_eq!(menu.matches("Current value is unconfirmed.").count(), 2, "{menu}");
+        assert!(menu.starts_with("Your last recorded balance was 1,234,567 Cr."), "{menu}");
+        assert!(menu.contains("\n\nYou were last recorded in Sol."), "{menu}");
 
         replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:03:00Z","event":"LoadGame","FID":"F1","Commander":"Fixture","Credits":0}"#);
         assert!(!model.active().unwrap().at_main_menu);
         let login = ask(&model);
-        assert!(login.starts_with("Credit balance: 0 Cr"), "{login}");
-        assert!(login.contains("\n\nLast recorded system: Sol"), "{login}");
-        assert_eq!(login.matches("Current value is unconfirmed.").count(), 1, "{login}");
+        assert!(login.starts_with("You have 0 Cr."), "{login}");
+        assert!(login.contains("\n\nYou were last recorded in Sol."), "{login}");
 
         replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:04:00Z","event":"Location","StarSystem":"Achenar","SystemAddress":1}"#);
         let arrived = ask(&model);
-        assert!(arrived.starts_with("Credit balance: 0 Cr"), "{arrived}");
-        assert!(arrived.contains("\n\nSystem: Achenar"), "{arrived}");
-        assert!(!arrived.contains("unconfirmed"), "{arrived}");
+        assert!(arrived.starts_with("You have 0 Cr."), "{arrived}");
+        assert!(arrived.contains("\n\nYou're in Achenar."), "{arrived}");
     }
 
     #[test]
@@ -202,17 +200,18 @@ mod tests {
             assert_eq!(history.credit_adjusted_at, calculated.then_some(ts));
 
             assert!(svc.dispatch_native(question, &model, true));
-            let answer = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
-            assert!(answer.starts_with(step["expected"].as_str().unwrap()), "{answer}");
-            assert_eq!(answer.contains("directly observed"), !calculated, "{answer}");
-            assert!(answer.contains(&evidence_time(absolute)), "{answer}");
-            assert!(answer.contains(&evidence_time(ts)), "{answer}");
-            assert!(!answer.contains("Current value is unconfirmed"), "{answer}");
+            let exchange = svc.exchanges.last().unwrap();
+            let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
+            let evidence = &exchange.native_evidence[0];
+            assert_eq!(answer, step["expected"].as_str().unwrap());
+            assert_eq!(evidence.starts_with("Calculated"), calculated, "{evidence}");
+            assert!(evidence.contains(&evidence_time(absolute)), "{evidence}");
+            assert!(evidence.contains(&evidence_time(ts)), "{evidence}");
+            assert!(!answer.contains(&evidence_time(absolute)), "{answer}");
 
             assert!(svc.dispatch_native(question, &model, false));
             let stale = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
-            assert!(stale.starts_with(if calculated { "Last calculated credit balance" } else { "Last recorded credit balance" }), "{stale}");
-            assert!(stale.contains("Current value is unconfirmed"), "{stale}");
+            assert!(stale.starts_with(if calculated { "Your last calculated balance" } else { "Your last recorded balance" }), "{stale}");
         }
     }
 
@@ -250,17 +249,18 @@ mod tests {
                 let state = model.active().unwrap();
                 let balance_at = state.history.credit_observed_at.to_local_string("%d %b %Y, %H:%M:%S");
                 let arrival_at = state.location.last_arrival.to_local_string("%d %b %Y, %H:%M:%S");
-                if answer.contains("Credit balance:") {
-                    assert!(answer.contains(&balance_at), "{id}: {answer}");
+                if answer.contains("You have") {
+                    assert!(exchange.native_evidence.iter().any(|line| line.contains(&balance_at)), "{id}");
                     assert_eq!(state.history.credit_samples.len(), 1);
                     assert_eq!(state.history.credit_observed_at, state.cmdr.last_login);
                 }
-                if answer.contains("System:") {
-                    assert!(answer.contains(&arrival_at), "{id}: {answer}");
+                if answer.contains("You're in") {
+                    assert!(exchange.native_evidence.iter().any(|line| line.contains(&arrival_at)), "{id}");
                 }
             }
             if state == "scope" {
-                assert!(!answer.contains("Sol") && !answer.contains("1234567"), "{id}");
+                assert!(exchange.native_evidence.is_empty(), "{id}");
+                assert!(!answer.contains("Sol") && !answer.contains("1,234,567"), "{id}");
             }
             let usage = exchange.usage.as_ref().unwrap();
             assert!(usage.provider.is_none() && usage.rounds.is_empty(), "{id}");
@@ -281,8 +281,8 @@ mod tests {
         assert!(svc.exchanges.is_empty());
         assert!(svc.dispatch_native("Credit balance and current system", &model, true));
         let answer = svc.exchanges[0].answer.as_ref().unwrap().as_ref().unwrap();
-        assert!(answer.contains("Credit balance: 9 Cr") && answer.contains("Current system is unknown"), "{answer}");
-        assert!(!answer.contains("1234567") && !answer.contains("Sol"));
+        assert!(answer.contains("You have 9 Cr.") && answer.contains("I don't know your current system yet."), "{answer}");
+        assert!(!answer.contains("1,234,567") && !answer.contains("Sol"));
         assert!(svc.worker.is_none() && svc.exchanges[0].usage.as_ref().unwrap().rounds.is_empty());
     }
 }

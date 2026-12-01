@@ -4,10 +4,10 @@
 use crate::assistant::{AssistantService, Exchange};
 use crate::secrets;
 use crate::settings::AiSettings;
-use crate::theme::{bold, display, pal, size};
+use crate::theme::{display, pal, size};
 use crate::widgets;
 use egui::text::LayoutJob;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, Ui, Vec2};
+use egui::{Align, FontId, Label, Layout, RichText, ScrollArea, TextEdit, TextFormat, Ui};
 use egui_phosphor::regular as icon;
 use nexus_ai::ProviderKind;
 
@@ -48,11 +48,11 @@ const SUGGESTIONS: &[&str] = &[
 /// Readable column width for the conversation.
 const COLUMN: f32 = 820.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, memory: Option<&mut bool>) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai);
     }
-    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready())
+    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready(), memory)
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -80,24 +80,12 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn hero(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.vertical_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(68.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 34.0, pal::ACCENT_BG);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::SPARKLE, FontId::proportional(32.0), pal::ACCENT);
-        ui.add_space(12.0);
-        ui.label(RichText::new(title).font(bold(26.0)).color(pal::TEXT));
-        ui.add_space(2.0);
-        ui.add(Label::new(RichText::new(subtitle).size(15.0).color(pal::DIM)).wrap());
-    });
-}
-
 fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     let mut action = AskAction::None;
     ScrollArea::vertical().id_salt("ask-setup").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(36.0);
         centered(ui, 520.0, |ui| {
-            hero(ui, "Ask Praetorium", "Ask about your current commander and available galaxy data. Credit balance and current system are answered locally. Other questions use the model service you choose.");
+            widgets::empty(ui, icon::GEAR_SIX, "Ask settings", "Connect a model for questions beyond your credit balance and current system.");
             ui.add_space(22.0);
             widgets::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -129,7 +117,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                     });
                     let status = ai.credential_status(&destination);
                     widgets::footnote(ui, &status.detail());
-                    if status != secrets::CredentialStatus::Missing && ui.small_button("Remove").clicked() {
+                    if status != secrets::CredentialStatus::Missing && widgets::button(ui, "Remove key").clicked() {
                         ai.remove_credential();
                         st.key_error = None;
                         action = AskAction::SettingsChanged;
@@ -165,7 +153,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                     ProviderKind::Local => "Questions go to the configured model address. Online lookup tools are disabled for Local.".to_string(),
                     ProviderKind::Custom => kept,
                 };
-                ui.add(Label::new(RichText::new(note).size(12.5).color(pal::FAINT)).wrap());
+                widgets::footnote(ui, &note);
             });
             ui.add_space(12.0);
             // Hidden depth: other providers, model, address.
@@ -225,7 +213,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
             }
             if st.show_setup {
                 ui.add_space(12.0);
-                if ui.button("Done").clicked() {
+                if widgets::button(ui, "Done").clicked() {
                     st.show_setup = false;
                 }
             }
@@ -234,25 +222,30 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     action
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, memory: Option<&mut bool>) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
     let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
         ui.label(if ready { provider.label() } else { "Local answers" });
-        if !ready {
-            widgets::footnote(ui, "Open Ask settings to connect a model for other questions.");
-        } else if let Some(m) = &svc.model {
+        if let Some(m) = svc.model.as_ref().filter(|_| ready) {
             widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
-        } else {
-            widgets::footnote(ui, "Configured · connection untested");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
                 st.show_setup = true;
             }
-            if ready && !text_only && widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
+            if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
                 st.show_tools = !st.show_tools;
+            }
+            if let Some(armed) = memory {
+                let enabled = ready && !svc.busy() && !svc.draining();
+                let explanation = if ready {
+                    "For the next question, your model provider may receive objective details and matching notes you marked for sharing. Permission clears when you send."
+                } else {
+                    "Connect a model in Ask settings to use objectives and shared notes in a question."
+                };
+                widgets::icon_toggle(ui, icon::BOOK_OPEN_TEXT, "Objective and memory access", explanation, armed, enabled);
             }
             if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
                 svc.clear();
@@ -260,28 +253,22 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
     });
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
-    if ready && st.show_tools && !text_only {
+    if st.show_tools {
         ui.add_space(6.0);
         ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
-                if capabilities(ui, caller) {
+                if capabilities(ui, caller, text_only, ready) {
                     st.show_tools = false;
                 }
             });
         });
         ui.add_space(6.0);
     }
-    let limit = if text_only {
-        "Text only · no gameplay context or tools · up to 256 output tokens"
-    } else {
-        "Questions up to 4 KiB including game context · older context expires · up to 2,048 output tokens per response"
-    };
-    widgets::footnote(ui, limit);
     if svc.draining() {
         widgets::footnote(ui, "Waiting for the previous task to finish stopping.");
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
     }
-    let input_h = 70.0;
+    let input_h = 82.0;
     ScrollArea::vertical()
         .id_salt("ask-chat")
         .max_height((ui.available_height() - input_h).max(120.0))
@@ -290,22 +277,19 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         .show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
                 if svc.exchanges.is_empty() {
-                    ui.add_space(40.0);
-                    hero(ui, "What do you want to do, Commander?", if !ready { "Ask about your credit balance or current system." } else if text_only { "OpenAI text-only mode is active for model requests." } else { "I can see your current ship, cargo and available market observations." });
-                    ui.add_space(20.0);
+                    widgets::empty(ui, icon::SPARKLE, "What do you want to do, Commander?", if !ready {
+                        "Ask about your credit balance or current system. Connect a model in Ask settings for other questions."
+                    } else if text_only {
+                        "Model requests use text-only mode."
+                    } else {
+                        "Ask about your ship, cargo or available market observations."
+                    });
                     ui.vertical_centered(|ui| {
                         for s in NATIVE_SUGGESTIONS.iter().chain(SUGGESTIONS.iter().filter(|_| ready && !text_only)) {
                             if ui.add_enabled_ui(!svc.draining(), |ui| widgets::chip(ui, s)).inner.clicked() {
                                 action = AskAction::Ask(s.to_string());
                             }
                             ui.add_space(2.0);
-                        }
-                        if ready && !st.show_tools && !text_only {
-                            ui.add_space(10.0);
-                            let link = ui.add(Label::new(RichText::new(format!("{} What I can see and do", icon::LIST_CHECKS)).color(pal::ACCENT)).sense(Sense::click()));
-                            if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                st.show_tools = true;
-                            }
                         }
                     });
                 }
@@ -315,22 +299,21 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                     question_bubble(ui, &ex.question, width);
                     ui.add_space(10.0);
                     ui.horizontal_top(|ui| {
-                        avatar(ui);
+                        ui.label(RichText::new(icon::SPARKLE).size(size::HEADLINE).color(pal::DIM));
                         ui.vertical(|ui| {
                             ui.set_width(width - 44.0);
                             match &ex.answer {
                                 None if ex.stopped => {
-                                    ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::FAINT));
+                                    ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::DIM));
                                 }
                                 None => {
                                     ui.horizontal(|ui| {
-                                        typing(ui);
+                                        ui.spinner();
                                         ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::DIM));
                                     });
                                 }
                                 Some(Ok(text)) => {
                                     if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                        widgets::footnote(ui, "Answered locally from your journal and game observations");
                                         ui.add(Label::new(text).wrap());
                                     } else {
                                         markdown(ui, text);
@@ -344,7 +327,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                                             }
                                         }
                                         ui.add_space(2.0);
-                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(12.0).color(pal::FAINT));
+                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::DIM));
                                     }
                                 }
                                 Some(Err(e)) => {
@@ -360,7 +343,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
                     && (ex.stopped || matches!(ex.answer, Some(Err(_))))
-                    && ui.small_button("Edit last question and retry").clicked()
+                    && widgets::button(ui, "Edit last question and retry").clicked()
                 {
                     st.input.clone_from(&ex.question);
                 }
@@ -369,42 +352,30 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
     ui.add_space(8.0);
     centered(ui, COLUMN, |ui| {
-        Frame::new()
-            .fill(pal::CARD)
-            .stroke(Stroke::new(1.0, pal::BORDER))
-            .corner_radius(CornerRadius::same(24))
-            .inner_margin(Margin { left: 18, right: 6, top: 6, bottom: 6 })
-            .shadow(egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(80) })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 44.0).max(120.0);
-                    let field = ui.add_sized(
-                        [w, 34.0],
-                        TextEdit::singleline(&mut st.input).char_limit(nexus_ai::agent::MAX_QUESTION_BYTES).frame(Frame::new().inner_margin(Margin::symmetric(2, 4))).hint_text("Ask anything").font(FontId::proportional(15.5)).vertical_align(Align::Center),
-                    );
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let busy = svc.busy();
-                    let ready = !busy && !svc.draining() && !st.input.trim().is_empty();
-                    // Send, or Stop while the assistant works.
-                    let (rect, send) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                    let (fill, glyph, col) = match (busy, ready) {
-                        (true, _) => (pal::ACCENT, icon::STOP, pal::ON_ACCENT),
-                        (false, true) => (pal::ACCENT, icon::ARROW_UP, pal::ON_ACCENT),
-                        (false, false) => (pal::CARD_HI, icon::ARROW_UP, pal::FAINT),
-                    };
-                    ui.painter().circle_filled(rect.center(), 17.0, fill);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), col);
-                    if busy {
-                        if send.on_hover_text("Stop").clicked() {
-                            svc.stop();
-                        }
-                    } else if (enter || send.clicked()) && ready {
+        widgets::card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 82.0).max(0.0);
+                let field = ui.add_sized(
+                    [width, 30.0],
+                    TextEdit::singleline(&mut st.input)
+                        .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
+                        .hint_text("Ask a question"),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if svc.busy() {
+                    if widgets::button(ui, "Stop").clicked() {
+                        svc.stop();
+                    }
+                } else {
+                    let can_send = !svc.draining() && !st.input.trim().is_empty();
+                    let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
+                    if can_send && (enter || send.clicked()) {
                         action = AskAction::Ask(std::mem::take(&mut st.input));
                         field.request_focus();
                     }
-                });
+                }
             });
+        });
     });
     action
 }
@@ -421,6 +392,9 @@ fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
     };
     let Some(provider) = usage.provider else {
         widgets::footnote(ui, &format!("Local answer / {:.3} s / 0 model requests", usage.elapsed.as_secs_f64()));
+        for evidence in &exchange.native_evidence {
+            widgets::footnote(ui, evidence);
+        }
         return;
     };
     let model = usage.model.as_deref().unwrap_or("Unavailable");
@@ -493,7 +467,7 @@ pub(crate) fn confirm_route(ui: &mut Ui, route: &crate::pages::navigation::Plann
     }).inner
 }
 
-fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller) -> bool {
+fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, ready: bool) -> bool {
     use crate::ai_tools::{Caller, TOOLS, Tool};
     let groups: [(&str, Pick, &str); 2] = [
         ("Reads your game and Praetorium's own database", |t| t.read_only && !t.online, "Searches cover available local observations."),
@@ -506,7 +480,18 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller) -> bool {
             ui.label(RichText::new("What I can see and do").font(display(size::HEADLINE)).color(pal::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| closed = widgets::icon_button(ui, icon::X, "Close").clicked());
         });
-        ui.add(Label::new(RichText::new("Every answer comes from these tools, and the line under it names the ones it used. Hover over one for what the model is told about it.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        widgets::footnote(ui, "Ask answers credit balance and current system questions from your journal.");
+        let output = if text_only { nexus_ai::TEXT_ONLY_OUTPUT_TOKENS } else { nexus_ai::agent::MAX_OUTPUT_TOKENS };
+        widgets::footnote(ui, &format!(
+            "Questions can use up to {} KiB, including any game context. Model responses can use up to {} output tokens.",
+            nexus_ai::agent::MAX_QUESTION_BYTES / 1024, nexus_data::names::group_digits(i64::from(output)),
+        ));
+        if !ready || text_only {
+            if text_only {
+                widgets::footnote(ui, "Text-only model requests exclude gameplay context and tools.");
+            }
+            return;
+        }
         let cols = if ui.available_width() > 620.0 { 2 } else { 1 };
         for (heading, pick, note) in groups {
             let tools: Vec<&Tool> = TOOLS.iter().filter(|t| t.available_to(caller) && pick(t)).collect();
@@ -514,7 +499,7 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller) -> bool {
                 continue;
             }
             ui.add_space(12.0);
-            ui.label(RichText::new(heading).font(display(size::CALLOUT)).color(pal::ACCENT));
+            ui.label(RichText::new(heading).font(display(size::CALLOUT)).color(pal::TEXT));
             ui.columns(cols, |c| {
                 for (i, t) in tools.iter().enumerate() {
                     // Plain top-down: the columns' own layout would justify the text.
@@ -539,35 +524,14 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller) -> bool {
     closed
 }
 
-fn avatar(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 15.0, pal::ACCENT_BG);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::SPARKLE, FontId::proportional(15.0), pal::ACCENT);
-    ui.add_space(4.0);
-}
-
-/// The commander's question: an accent bubble on the right, wrapping at 75 % of the column.
+/// The commander's question, aligned to the right of the conversation.
 fn question_bubble(ui: &mut Ui, text: &str, width: f32) {
-    let max_w = (width * 0.75).max(220.0);
-    let galley = ui.painter().layout(text.to_owned(), FontId::proportional(15.0), pal::ON_ACCENT, max_w - 30.0);
-    let size = galley.size() + Vec2::new(30.0, 20.0);
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(19), pal::ACCENT);
-        ui.painter().galley(rect.min + Vec2::new(15.0, 10.0), galley, pal::ON_ACCENT);
+        widgets::card_frame().show(ui, |ui| {
+            ui.set_max_width((width * 0.75 - 36.0).max(0.0));
+            ui.add(Label::new(RichText::new(text).size(size::BODY)).wrap());
+        });
     });
-}
-
-/// Three pulsing dots while the assistant works, as in Messages.
-fn typing(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), Sense::hover());
-    let t = ui.input(|i| i.time) as f32;
-    for i in 0..3 {
-        let phase = (t * 4.0 - i as f32 * 0.7).sin() * 0.5 + 0.5;
-        let c = egui::pos2(rect.left() + 10.0 + i as f32 * 12.0, rect.center().y);
-        ui.painter().circle_filled(c, 3.5, pal::DIM.gamma_multiply(0.35 + 0.65 * phase));
-    }
-    ui.ctx().request_repaint();
 }
 
 /// Simple Markdown: headings, bullet and numbered lists (hanging indent), **bold**.
@@ -589,7 +553,7 @@ fn markdown(ui: &mut Ui, text: &str) {
         } else {
             (false, trimmed, None)
         };
-        let size = if heading { 17.0 } else { 15.0 };
+        let size = if heading { size::TITLE3 } else { size::BODY };
         let mut job = LayoutJob::default();
         let normal = TextFormat { font_id: if heading { display(size) } else { FontId::proportional(size) }, color: pal::TEXT, line_height: Some(size * 1.42), ..Default::default() };
         let strong = TextFormat { font_id: display(size), color: pal::TEXT, line_height: Some(size * 1.42), ..Default::default() };
@@ -607,7 +571,7 @@ fn markdown(ui: &mut Ui, text: &str) {
             Some(m) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(level * 16.0 + 2.0);
-                    ui.add_sized([16.0, size * 1.42], Label::new(RichText::new(m).size(size).color(pal::ACCENT)));
+                    ui.add_sized([16.0, size * 1.42], Label::new(RichText::new(m).size(size).color(pal::DIM)));
                     ui.add(Label::new(job).wrap());
                 });
             }
