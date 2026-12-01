@@ -306,6 +306,7 @@ impl AssistantService {
             None
         };
         let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
+        let fleet_question = selection.filter(|selection| selection.is_fleet()).map(|_| question.clone());
         let mut usage = QuestionUsage::new(cfg.kind, cfg.measurement_model(&cfg.model));
         usage.elapsed = started.elapsed();
         self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
@@ -368,15 +369,12 @@ impl AssistantService {
                 nexus_ai::SYSTEM_PROMPT
             };
             let mut answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
-            if let (Some(selection), Ok(completed)) = (selection, &mut answer)
-                && selection.is_fleet()
-            {
+            if let (Some(question), Ok(completed)) = (fleet_question, &mut answer) {
                 match selective::fleet_answer(&turns) {
                     Some(text) => {
                         completed.text = text;
                         completed.truncated = false;
-                        // The provider's raw reply can contain a different roster. Keep it out of replay.
-                        turns.clear();
+                        selective::keep_fleet_exchange(&mut turns, question, &completed.text);
                     }
                     None => answer = Err(AiError::InsufficientTools),
                 }

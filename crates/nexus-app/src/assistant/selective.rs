@@ -70,6 +70,11 @@ impl Selection {
     }
 }
 
+pub(super) fn keep_fleet_exchange(turns: &mut Vec<Turn>, question: String, answer: &str) {
+    // Selected fleet turns start a new conversation. Replay only what the commander saw.
+    *turns = vec![Turn::User(question), Turn::RenderedAnswer(answer.into())];
+}
+
 pub(super) fn fleet_answer(turns: &[Turn]) -> Option<String> {
     use serde_json::Value;
     use std::fmt::Write;
@@ -187,6 +192,23 @@ mod tests {
         assert!(answer.contains("Anaconda — Mule (ID 2) · Last recorded location: Beta Hub, Beta"));
         assert!(answer.contains("Cobra (ID 4) · Location unknown"));
         assert!(!answer.contains("Python"));
+        let question = "What ships do I own?";
+        let mut history = vec![Turn::Assistant {
+            text: "Eleven ships".into(),
+            calls: Vec::new(),
+            raw: json!({"raw": "Python"}),
+        }];
+        keep_fleet_exchange(&mut history, question.into(), &answer);
+        history.push(Turn::User("Which ship was listed second?".into()));
+        assert!(matches!(&history[..],
+            [Turn::User(original), Turn::RenderedAnswer(roster), Turn::User(follow_up)]
+            if original == question && roster == &answer && follow_up.contains("second")
+        ));
+        let roster = answer
+            .lines()
+            .filter(|line| line.starts_with('•'))
+            .collect::<Vec<_>>();
+        assert!(roster[0].contains("Anaconda") && roster[1].contains("Cobra"));
         value["ships"][1]["id"] = json!(2);
         assert!(render(&value).is_none());
         value["ships"][1]["id"] = json!(4);

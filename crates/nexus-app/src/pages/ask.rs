@@ -244,7 +244,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             if let Some(mut allowed) = memory {
                 let enabled = ready && !svc.busy() && !svc.draining();
                 let explanation = if ready {
-                    "Allow this provider to look up objectives and matching notes marked for sharing when needed. This setting is saved for this commander and journal source."
+                    "Authorize this provider to look up objectives and matching notes marked for sharing. Access stays on for this commander and journal source until you turn it off."
                 } else {
                     "Connect a model in Ask settings to use objectives and shared notes in a question."
                 };

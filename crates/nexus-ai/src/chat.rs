@@ -24,6 +24,8 @@ pub enum Turn {
     /// A model reply. `raw` is the message exactly as the provider returned it and is resent
     /// verbatim: providers attach hidden reasoning/signature data that must come back unchanged.
     Assistant { text: String, calls: Vec<ToolCall>, raw: Value },
+    /// An authoritative answer rendered by the host, with no provider or tool metadata.
+    RenderedAnswer(String),
     ToolResult { call_id: String, name: String, content: String, is_error: bool },
 }
 

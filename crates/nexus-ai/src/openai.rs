@@ -12,6 +12,7 @@ pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tool
         match t {
             Turn::User(s) => messages.push(json!({ "role": "user", "content": s })),
             Turn::Assistant { raw, .. } => messages.push(raw.clone()),
+            Turn::RenderedAnswer(text) => messages.push(json!({"role": "assistant", "content": text})),
             Turn::ToolResult { call_id, content, .. } => messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": content })),
         }
     }

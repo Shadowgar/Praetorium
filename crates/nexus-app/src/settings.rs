@@ -108,6 +108,7 @@ pub struct AiSettings {
     pub openai_enabled: bool,
     pub openai_text_only: bool,
     memory_disabled: Vec<MemoryScope>,
+    memory_authorized: Vec<MemoryScope>,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
     pub agents: bool,
 }
@@ -124,18 +125,21 @@ mod ai_credential_tests {
         ai.model = "fixture-model".into();
         ai.openai_enabled = true;
         ai.bind("synthetic-key").unwrap();
-        assert!(ai.memory_enabled("F1", "journal-a"));
+        assert!(!ai.memory_enabled("F1", "journal-a"));
+        ai.set_memory_enabled("F1", "journal-a", true);
+        let authorized: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert!(authorized.memory_enabled("F1", "journal-a"));
         ai.set_memory_enabled("F1", "journal-a", false);
 
         let mut reloaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
         assert!(reloaded.is_ready());
         assert_eq!(reloaded.model, "fixture-model");
         assert!(!reloaded.memory_enabled("F1", "journal-a"));
-        assert!(reloaded.memory_enabled("F2", "journal-a"));
-        assert!(reloaded.memory_enabled("F1", "journal-b"));
+        assert!(!authorized.memory_enabled("F2", "journal-a"));
+        assert!(!authorized.memory_enabled("F1", "journal-b"));
         reloaded.provider = Custom;
         reloaded.base_url = "https://models.example.invalid/v1".into();
-        assert!(reloaded.memory_enabled("F1", "journal-a"));
+        assert!(!reloaded.memory_enabled("F1", "journal-a"));
         assert!(!reloaded.is_ready());
         reloaded.provider = OpenAi;
         assert!(!reloaded.memory_enabled("F1", "journal-a"));
@@ -225,9 +229,10 @@ impl std::fmt::Debug for AiSettings {
 impl AiSettings {
     pub fn memory_enabled(&self, fid: &str, source: &str) -> bool {
         self.destination().is_ok_and(|destination| {
-            !self.memory_disabled.iter().any(|scope| {
+            let matches = |scope: &MemoryScope| {
                 scope.destination == destination && scope.fid == fid && scope.source == source
-            })
+            };
+            self.memory_authorized.iter().any(matches) && !self.memory_disabled.iter().any(matches)
         })
     }
 
@@ -237,6 +242,8 @@ impl AiSettings {
         self.memory_disabled.retain(|entry| entry != &scope);
         if !enabled {
             self.memory_disabled.push(scope);
+        } else if !self.memory_authorized.contains(&scope) {
+            self.memory_authorized.push(scope);
         }
     }
 
