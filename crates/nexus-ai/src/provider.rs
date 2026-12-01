@@ -279,6 +279,8 @@ pub enum AiError {
     Limit(&'static str),
     #[error("no model available")]
     NoModel,
+    #[error("the tools offered for this question did not provide enough information")]
+    InsufficientTools,
     /// The commander stopped the question.
     #[error("stopped")]
     Stopped,

@@ -709,3 +709,18 @@ These observations were taken individually without experimental controls. Use th
 Ask answers current balance, current system, and the pair using verified commander journal and game evidence. Whole-question matching keeps historical, negated, ambiguous, and other compound requests on the existing model path. The local path uses zero provider requests and does not add turns to provider conversation history. Current evidence requires the relevant observation in a live, verified session. Missing evidence is unknown, and older evidence is labeled as last recorded.
 
 The version 1 evaluation fixture now includes executable native cases alongside its existing mocked accounting case. These checks measure routing and evidence behavior in synthetic sessions. Live model token savings and natural-language coverage beyond the supported forms have not been measured.
+
+### Selective Ask tools
+
+Standalone questions matching the fleet and current cargo sale forms offer the relevant tool and commander context from the existing authorized catalog. A question after any visible exchange, a question with conversation history, or a question with objective access uses the full authorized catalog. Selection relies on exact normalized forms. The assistant stops a selected turn if the model calls an unoffered tool or attempts to answer without a successful result from the primary tool. The commander can resubmit in the same conversation to use the full catalog.
+
+The synthetic Ask fixture compares these two cases against the full catalog for hosted and Local Ask permissions, with held-out questions covering ambiguous, contextual, compound, historical, and unrecognized forms. The evaluation uses scripted model replies. Live token usage, billing, and model answer quality remain unmeasured. The matching and fallback are specific to Praetorium Ask.
+
+| Catalog | Tools | Serialized schema bytes per round |
+| --- | ---: | ---: |
+| Full Ask | 28 | 17,935 |
+| Full Local Ask | 21 | 11,477 |
+| Selected fleet | 2 | 1,243 |
+| Selected cargo sale | 2 | 873 |
+
+Bytes measure the provider-neutral JSON catalog with names, descriptions, and parameter schemas. Both catalogs produced the same scripted outcome in each case, with one tool invocation and two mocked model rounds. All eight held-out questions stayed outside the selector. The off-catalog request test stopped after one mocked round. On Windows, Rust 1.100.0 passed all 13 tests under the assistant module filter using the locked dependencies.

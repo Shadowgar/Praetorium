@@ -12,6 +12,9 @@ use nexus_ai::provider::QUESTION_TIMEOUT;
 use nexus_model::Model;
 
 mod native;
+mod selective;
+
+use selective::Selection;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
@@ -285,6 +288,10 @@ impl AssistantService {
         self.prepare_exchange();
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
         let memory = memory.filter(|_| !text_only);
+        let selection = Selection::recognize(
+            &question,
+            !text_only && memory.is_none() && self.conv.is_empty() && self.exchanges.is_empty(),
+        );
         let prompt = if cfg.kind == ProviderKind::OpenAi {
             question.clone()
         } else {
@@ -330,7 +337,7 @@ impl AssistantService {
                 ctx.request_repaint();
             };
             let budget = RequestBudget::new(deadline);
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref() };
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref(), selection };
             if !host.current() {
                 return;
             }
@@ -500,6 +507,7 @@ struct Guarded<'a> {
     scope: &'a ConversationScope,
     text_only: bool,
     memory: Option<&'a AskMemory>,
+    selection: Option<Selection>,
 }
 
 impl Guarded<'_> {
@@ -521,6 +529,9 @@ impl ToolHost for Guarded<'_> {
         let mut tools = self.tools.tools();
         if let Some(memory) = self.memory {
             tools.extend(memory.specs());
+        }
+        if let Some(selection) = self.selection {
+            selection.restrict(&mut tools);
         }
         tools
     }
@@ -558,7 +569,14 @@ impl Backend for ScopedBackend<'_> {
             return Err(AiError::Limit("database work"));
         }
         let reply = self.remote.complete_reported(system, tools, turns, report);
-        if self.host.current() { reply } else { Err(AiError::Stopped) }
+        if !self.host.current() {
+            return Err(AiError::Stopped);
+        }
+        let reply = reply?;
+        match self.host.selection {
+            Some(selection) => selection.validate(tools, turns, reply),
+            None => Ok(reply),
+        }
     }
 }
 
@@ -568,6 +586,7 @@ fn friendly(e: &AiError) -> String {
         AiError::Status { code: 429, .. } => "The service reported a rate or quota limit. Check your provider account before retrying.".into(),
         AiError::Status { code: 404, .. } => "The configured model or service address was not found.".into(),
         AiError::NoModel => "No model is available for this service.".into(),
+        AiError::InsufficientTools => "The tools offered for this question didn't provide enough information. Send the question again to use the full tool catalog.".into(),
         AiError::Http(m) => format!("Can't reach the model service: {m}"),
         other => other.to_string(),
     }

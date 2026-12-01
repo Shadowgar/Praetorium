@@ -5,6 +5,7 @@ Independent semantic versions. Development milestones are not public releases. T
 ## Unreleased
 
 - Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
+- Ask offers a smaller tool catalog for recognized fleet and current cargo sale questions at the start of a conversation. If the tools provide insufficient information, Ask can use the full authorized catalog when you resubmit the question.
 
 - Ask moves one-question objective and memory access to its toolbar and model limits to the capabilities panel. Local answers put journal evidence and calculation details under **Usage details**.
 - Ask adds expandable **Usage details** with the model, outcome, elapsed time, tool counts and provider-reported tokens for each request and the whole question. It distinguishes zero from unavailable counts.
