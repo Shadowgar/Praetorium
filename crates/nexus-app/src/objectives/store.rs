@@ -179,26 +179,16 @@ impl Store {
     }
 
     fn initialize(path: &Path) -> Result<Self, Error> {
-        let mut create = std::fs::OpenOptions::new();
-        create.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            create.mode(0o600);
-        }
-        drop(
-            create
-                .open(path)
-                .map_err(|_| Error::Storage("Couldn't create private objective storage.".into()))?,
-        );
-        let mut conn = Connection::open(path)?;
-        conn = Self::legacy(conn)?.0;
+        Self::legacy(migration::initialize_legacy(path)?)
+    }
+
+    fn initialize_schema(conn: &mut Connection) -> Result<(), Error> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(V1_SCHEMA)?;
         tx.pragma_update(None, "application_id", APP_ID)?;
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
-        Ok(Self(conn))
+        Ok(())
     }
 
     fn legacy(conn: Connection) -> Result<Self, Error> {

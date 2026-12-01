@@ -787,3 +787,64 @@ fn invalid_input_rolls_back_and_failed_post_commit_equivalence_stays_pending() {
     drop(conn);
     assert_eq!(migrate(&active).unwrap(), MigrationResult::VerifiedPending);
 }
+
+#[test]
+fn interrupted_initialization_rebuilds_stage_and_restarts_as_v1() {
+    for committed in [false, true] {
+        let fixture = Fixture::new(if committed {
+            "init-committed"
+        } else {
+            "init-incomplete"
+        });
+        let active = fixture.db();
+        let _lock = Files::lock(&active).unwrap();
+        let staging = suffixed(&active, ".init.part").unwrap();
+        drop(create_private(&staging).unwrap());
+        if committed {
+            let mut conn = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            Store::initialize_schema(&mut conn).unwrap();
+        } else {
+            fs::write(
+                suffixed(&staging, "-journal").unwrap(),
+                b"interrupted scratch",
+            )
+            .unwrap();
+        }
+
+        assert!(matches!(startup(&active), Ok(Startup::New)));
+        assert!(!active.exists());
+        drop(initialize_legacy(&active).unwrap());
+        assert!(matches!(startup(&active), Ok(Startup::Legacy(_))));
+        let before = hash(&active).unwrap();
+        assert!(initialize_legacy(&active).is_err());
+        assert_eq!(hash(&active).unwrap(), before);
+    }
+}
+
+#[test]
+fn interrupted_initialization_preserves_recovery_artifacts_and_invalid_canonical_files() {
+    let fixture = Fixture::new("init-blocked");
+    let active = fixture.db();
+    let files = Files::lock(&active).unwrap();
+    let staging = suffixed(&active, ".init.part").unwrap();
+    fs::write(&staging, b"scratch").unwrap();
+    for artifact in [
+        &files.backup,
+        &files.state,
+        &suffixed(&active, ".core01-v2-retained").unwrap(),
+    ] {
+        fs::write(artifact, b"recovery evidence").unwrap();
+        assert!(startup(&active).is_err());
+        assert!(initialize_legacy(&active).is_err());
+        assert!(!active.exists());
+        assert_eq!(fs::read(artifact).unwrap(), b"recovery evidence");
+        fs::remove_file(artifact).unwrap();
+    }
+    for invalid in [b"damaged database".as_slice(), b"".as_slice()] {
+        fs::write(&active, invalid).unwrap();
+        assert!(startup(&active).is_err());
+        assert!(initialize_legacy(&active).is_err());
+        assert_eq!(fs::read(&active).unwrap(), invalid);
+        assert_eq!(fs::read(&staging).unwrap(), b"scratch");
+    }
+}

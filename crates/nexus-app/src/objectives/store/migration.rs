@@ -219,6 +219,25 @@ pub(super) enum Startup {
     RolledBack(Connection),
 }
 
+pub(super) fn initialize_legacy(active: &Path) -> Result<Connection, Error> {
+    // Recheck the canonical path and recovery artifacts under the profile lock
+    // before touching the scratch file. Only this unpublished file can be rebuilt.
+    if !matches!(startup(active)?, Startup::New) {
+        return Err(inconsistent_state());
+    }
+    let staging = suffixed(active, ".init.part")?;
+    reset_scratch(&staging)?;
+    drop(create_private(&staging)?);
+    let mut conn = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::Store::initialize_schema(&mut conn)?;
+    drop(conn);
+    let verified = open_existing(&staging, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    verify_format(&verified, VERSION)?;
+    drop(verified);
+    disk::publish_initial(&staging, active)?;
+    open_existing(active, OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
 pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
     let files = Files::new(active)?;
     let recovering = files.has_recovery_artifacts()?;

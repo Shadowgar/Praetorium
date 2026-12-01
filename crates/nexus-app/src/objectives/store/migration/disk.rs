@@ -57,6 +57,27 @@ pub(super) fn publish(from: &Path, to: &Path, replace: bool) -> Result<(), Error
     Ok(())
 }
 
+#[cfg(windows)]
+pub(super) fn publish_initial(from: &Path, to: &Path) -> Result<(), Error> {
+    publish(from, to, false)
+}
+
+#[cfg(unix)]
+pub(super) fn publish_initial(from: &Path, to: &Path) -> Result<(), Error> {
+    let parent = to.parent().ok_or_else(inconsistent_state)?;
+    if from.parent() != Some(parent) {
+        return Err(inconsistent_state());
+    }
+    flush_file(from)?;
+    // A hard link publishes the verified inode atomically and fails if the
+    // destination exists. Keep the canonical link durable before removing scratch.
+    fs::hard_link(from, to).map_err(io_error)?;
+    let dir = fs::File::open(parent).map_err(io_error)?;
+    dir.sync_all().map_err(io_error)?;
+    fs::remove_file(from).map_err(io_error)?;
+    dir.sync_all().map_err(io_error)
+}
+
 #[cfg(unix)]
 fn rename(from: &Path, to: &Path, replace: bool) -> Result<(), Error> {
     if !replace && super::exists(to)? {
