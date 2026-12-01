@@ -41,6 +41,8 @@ pub struct SettingsCtx<'a> {
     pub update: &'a mut crate::update::Updater,
     /// A run that follows the game (not a test run): only then do updates check by themselves.
     pub live: bool,
+    pub memory_scope: Option<(&'a str, &'a str)>,
+    pub memory_sharing_changed: bool,
 }
 
 /// What the Settings page keeps between frames: the folder fields and what checking a folder found.
@@ -79,6 +81,23 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     }
     cx.ui.shown_pass = Some(pass);
     cards(ui, 2, 420.0, |c| {
+        c.add(|ui| {
+            section(ui, "Cognitive Core");
+            group(ui, |g| {
+                let ai = &mut cx.settings.ai;
+                if let Some((fid, source)) = cx.memory_scope {
+                    let mut enabled = ai.memory_enabled(fid, source);
+                    let label = format!("Share with {}", ai.provider.label());
+                    if g.switch(&mut enabled, &label, "Allow this model destination to look up objectives and notes marked for sharing for the current commander and journal source.") {
+                        ai.set_memory_enabled(fid, source, enabled);
+                        cx.memory_sharing_changed = true;
+                        cx.changed = true;
+                    }
+                } else {
+                    g.row("External memory sharing", "Requires a verified commander and an authorized gameplay model.", |_| {});
+                }
+            });
+        });
         c.add(|ui| {
             let s = &mut *cx.settings;
             section(ui, "Voice and alerts");

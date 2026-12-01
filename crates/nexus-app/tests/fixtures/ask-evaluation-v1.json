@@ -283,7 +283,6 @@
   ],
   "selective_tools": {
     "matched": [
-      {"question": "What ships do I own?", "tool": "fleet", "evidence": "Anaconda"},
       {"question": "Where should I sell my cargo?", "tool": "sell_my_cargo", "evidence": "Beta Hub"}
     ],
     "held_out": [

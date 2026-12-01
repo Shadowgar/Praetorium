@@ -194,7 +194,7 @@ pub fn ask(
 
 fn context_bytes(turns: &[Turn]) -> usize {
     turns.iter().map(|turn| match turn {
-        Turn::User(text) | Turn::RenderedAnswer(text) => text.len(),
+        Turn::User(text) => text.len(),
         Turn::Assistant { text, calls, raw } => text.len() + raw.to_string().len()
             + calls.iter().map(|call| call.id.len() + call.name.len() + call.args.to_string().len()).sum::<usize>(),
         Turn::ToolResult { call_id, name, content, .. } => call_id.len() + name.len() + content.len(),

@@ -35,10 +35,9 @@ pub enum AskAction {
     Ask(String),
     SettingsChanged,
     SetupDone,
-    MemoryChanged(bool),
 }
 
-const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?"];
+const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?", "What ships do I own?", "What is my active objective?"];
 
 const SUGGESTIONS: &[&str] = &[
     "Where can I make the most money in the next hour?",
@@ -50,11 +49,11 @@ const SUGGESTIONS: &[&str] = &[
 /// Readable column width for the conversation.
 const COLUMN: f32 = 820.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, memory: Option<bool>) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai);
     }
-    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready(), memory)
+    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready())
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -87,7 +86,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     ScrollArea::vertical().id_salt("ask-setup").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(36.0);
         centered(ui, 520.0, |ui| {
-            widgets::empty(ui, icon::GEAR_SIX, "Ask settings", "Connect a model for questions beyond your credit balance and current system.");
+            widgets::empty(ui, icon::GEAR_SIX, "Ask settings", "Connect a model for questions beyond the local answers.");
             ui.add_space(22.0);
             widgets::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -225,7 +224,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     action
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, memory: Option<bool>) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
     let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
@@ -240,18 +239,6 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             }
             if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
                 st.show_tools = !st.show_tools;
-            }
-            if let Some(mut allowed) = memory {
-                let enabled = ready && !svc.busy() && !svc.draining();
-                let explanation = if ready {
-                    "Authorize this provider to look up objectives and matching notes marked for sharing. Access stays on for this commander and journal source until you turn it off."
-                } else {
-                    "Connect a model in Ask settings to use objectives and shared notes in a question."
-                };
-                widgets::icon_toggle(ui, icon::BOOK_OPEN_TEXT, "Objective and memory access", explanation, &mut allowed, enabled);
-                if Some(allowed) != memory {
-                    action = AskAction::MemoryChanged(allowed);
-                }
             }
             if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
                 svc.clear();
@@ -284,7 +271,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             centered(ui, COLUMN, |ui| {
                 if svc.exchanges.is_empty() {
                     widgets::empty(ui, icon::SPARKLE, "What do you want to do, Commander?", if !ready {
-                        "Ask about your credit balance or current system. Connect a model in Ask settings for other questions."
+                        "Ask about your credit balance, current system, fleet, or active objective. Connect a model for other questions."
                     } else if text_only {
                         "Model requests use text-only mode."
                     } else {
@@ -486,7 +473,7 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
             ui.label(RichText::new("What I can see and do").font(display(size::HEADLINE)).color(pal::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| closed = widgets::icon_button(ui, icon::X, "Close").clicked());
         });
-        widgets::footnote(ui, "Ask answers credit balance and current system questions from your journal.");
+        widgets::footnote(ui, "Ask can answer credit balance, current system, fleet, and active objective questions from local records.");
         let output = if text_only { nexus_ai::TEXT_ONLY_OUTPUT_TOKENS } else { nexus_ai::agent::MAX_OUTPUT_TOKENS };
         widgets::footnote(ui, &format!(
             "Questions can use up to {} KiB, including any game context. Model responses can use up to {} output tokens.",

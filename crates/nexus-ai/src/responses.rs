@@ -18,7 +18,6 @@ fn request_body(
     for turn in turns {
         match turn {
             Turn::User(text) => input.push(json!({"role": "user", "content": text})),
-            Turn::RenderedAnswer(text) => input.push(json!({"role": "assistant", "content": text})),
             Turn::Assistant { raw, .. } => {
                 input.extend(raw.as_array().ok_or_else(malformed)?.iter().cloned())
             }
@@ -315,26 +314,6 @@ mod tests {
             assert_eq!(reply.calls[0].id, "call_1");
             assert_eq!(reply.calls[0].args, expected);
         }
-    }
-
-    #[test]
-    fn rendered_fleet_follow_up_replays_plain_assistant_text_for_each_provider() {
-        let roster = "• Anaconda (ID 2)\n• Cobra (ID 4)";
-        let follow_up = "Which ship was listed second?";
-        let turns = [
-            Turn::User("What ships do I own?".into()),
-            Turn::RenderedAnswer(roster.into()),
-            Turn::User(follow_up.into()),
-        ];
-        let cfg = crate::ProviderConfig::new(crate::ProviderKind::Local, String::new(), String::new());
-        let expected = json!([
-            {"role":"user","content":"What ships do I own?"},
-            {"role":"assistant","content":roster},
-            {"role":"user","content":follow_up}
-        ]);
-        assert_eq!(request_body("fixture", "", &[], &turns, false).unwrap()["input"], expected);
-        assert_eq!(crate::openai::request_body(&cfg, "fixture", "", &[], &turns)["messages"].as_array().unwrap()[1..], expected.as_array().unwrap()[..]);
-        assert_eq!(crate::anthropic::request_body("fixture", "", &[], &turns)["messages"], expected);
     }
 
     #[test]

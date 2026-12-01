@@ -151,6 +151,7 @@ pub struct AssistantService {
     source_generation: u64,
     generation: u64,
     conv: Vec<Turn>,
+    native_roster: Vec<u64>,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
     objective_offer: Option<(ObjectiveOffer, Instant)>,
@@ -262,6 +263,7 @@ impl AssistantService {
         self.generation = self.generation.wrapping_add(1);
         self.exchanges.clear();
         self.conv.clear();
+        self.native_roster.clear();
         self.model = None;
     }
 
@@ -297,7 +299,7 @@ impl AssistantService {
             nexus_ai::with_context(&context, &question)
         };
         let error = if !cfg.is_ready() {
-            Some("Set up a model connection in Ask settings for questions beyond your credit balance and current system.".into())
+            Some("Set up a model connection in Ask settings for questions that need a model.".into())
         } else if !model_service_allowed(crate::launch::isolated(), &cfg) {
             Some("Model connections are unavailable in isolated mode.".into())
         } else if prompt.len() > MAX_QUESTION_BYTES {
@@ -306,7 +308,6 @@ impl AssistantService {
             None
         };
         let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
-        let fleet_question = selection.filter(|selection| selection.is_fleet()).map(|_| question.clone());
         let mut usage = QuestionUsage::new(cfg.kind, cfg.measurement_model(&cfg.model));
         usage.elapsed = started.elapsed();
         self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
@@ -362,23 +363,13 @@ impl AssistantService {
             };
             send(Event::MeasurementModel(cfg.measurement_model(&model)));
             let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop), budget: &budget };
-            let backend = ScopedBackend { remote, host: &host, fleet_answer: Default::default() };
+            let backend = ScopedBackend { remote, host: &host };
             let system = if text_only {
                 "Answer in plain text. Gameplay observations and tools are unavailable in text-only mode. Do not infer current gameplay facts."
             } else {
                 nexus_ai::SYSTEM_PROMPT
             };
-            let mut answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
-            if let (Some(question), Ok(completed)) = (fleet_question, &mut answer) {
-                match backend.fleet_answer.take() {
-                    Some(text) => {
-                        completed.text = text;
-                        completed.truncated = false;
-                        selective::keep_fleet_exchange(&mut turns, question, &completed.text);
-                    }
-                    None => answer = Err(AiError::InsufficientTools),
-                }
-            }
+            let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
             if host.current() {
                 send(Event::Done(answer, Some(model), turns, started.elapsed()));
             }
@@ -567,7 +558,6 @@ impl ToolHost for Guarded<'_> {
 struct ScopedBackend<'a> {
     remote: Remote<'a>,
     host: &'a Guarded<'a>,
-    fleet_answer: std::cell::Cell<Option<String>>,
 }
 
 impl Backend for ScopedBackend<'_> {
@@ -589,9 +579,7 @@ impl Backend for ScopedBackend<'_> {
         }
         let reply = reply?;
         let Some(selection) = self.host.selection else { return Ok(reply) };
-        let reply = selection.validate(tools, turns, reply)?;
-        selection.capture_fleet_answer(turns, &reply, &self.fleet_answer);
-        Ok(reply)
+        selection.validate(tools, turns, reply)
     }
 }
 
@@ -804,7 +792,7 @@ mod tests {
 
     #[test]
     fn persistent_memory_authorization_keeps_selection_and_ordinary_history() {
-        for question in ["What ships do I own?", "Where should I sell my cargo?"] {
+        for question in ["Where can I sell my cargo?", "Where should I sell my cargo?"] {
             let selection = Selection::recognize(question, true);
             assert!(selection.is_some());
             assert!(available_memory(false, selection, || panic!("selected turn read memory")).is_none());

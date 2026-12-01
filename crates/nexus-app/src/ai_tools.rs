@@ -31,6 +31,7 @@ use tokio::runtime::Handle;
 mod bodies;
 mod buy;
 mod cmdr;
+pub(crate) use cmdr::{fleet_order, whereabouts};
 mod engineering;
 
 pub struct NexusTools {

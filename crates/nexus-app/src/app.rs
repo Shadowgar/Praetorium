@@ -821,11 +821,9 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
-                let memory_scope = (!text_only && !crate::launch::isolated())
-                    .then(|| self.objectives.ask_scope(&model)).flatten()
-                    .map(|(fid, source)| (fid.to_owned(), source.to_owned()));
-                let memory_enabled = memory_scope.as_ref().map(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
-                if memory_enabled == Some(true) && let Some(offer) = self.assistant.objective_offer(&model, now) {
+                let memory_enabled = !text_only && !crate::launch::isolated()
+                    && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
+                if memory_enabled && let Some(offer) = self.assistant.objective_offer(&model, now) {
                     let ready = !self.objectives.busy() && self.objectives.memory(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
                         && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
@@ -844,11 +842,11 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, memory_enabled) {
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
                     pages::ask::AskAction::Ask(question) => {
                         self.assistant.sync_scope(&self.settings.ai, &model);
                         let live = self.live_run() && game_live(true, status.last_live, Some(gs));
-                        if !self.assistant.dispatch_native(&question, &model, live) {
+                        if !self.assistant.dispatch_native(&question, &model, live, self.objectives.local_memory(&model)) {
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                             let tools = crate::ai_tools::NexusTools {
                                 model: self.core.model.clone(),
@@ -864,7 +862,7 @@ impl NexusApp {
                             };
                             let context = crate::ai_tools::context_line(gs);
                             self.assistant.ask(question, self.settings.ai.provider(), tools, context, navigation,
-                                || (memory_enabled == Some(true)).then(|| self.objectives.ask_memory(&model)), ui.ctx());
+                                || memory_enabled.then(|| self.objectives.ask_memory(&model)), ui.ctx());
                         }
                     }
                     pages::ask::AskAction::SettingsChanged => {
@@ -874,15 +872,6 @@ impl NexusApp {
                         settings_changed = true;
                     }
                     pages::ask::AskAction::SetupDone => self.save_settings(),
-                    pages::ask::AskAction::MemoryChanged(enabled) => {
-                        if let Some((fid, source)) = memory_scope {
-                            self.settings.ai.set_memory_enabled(&fid, &source, enabled);
-                            if !enabled {
-                                self.assistant.retire_objective_context();
-                            }
-                            settings_changed = true;
-                        }
-                    }
                     pages::ask::AskAction::None => {}
                 }
             }
@@ -1039,6 +1028,13 @@ impl NexusApp {
         if settings_page {
             self.page_header(ui, "Settings", "");
         }
+        let ai = &self.settings.ai;
+        let memory_scope = if settings_page && !crate::launch::isolated() && ai.is_ready()
+            && !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
+        {
+            self.objectives.ask_scope(&self.core.model.read())
+                .map(|(fid, source)| (fid.to_owned(), source.to_owned()))
+        } else { None };
         let mut cx = pages::settings::SettingsCtx {
             settings: &mut self.settings,
             ui: &mut self.settings_ui,
@@ -1055,6 +1051,8 @@ impl NexusApp {
             agents: self.mcp.status(),
             update: &mut self.update,
             live: self.overrides.journal_dir.is_none() && self.shot.is_none(),
+            memory_scope: memory_scope.as_ref().map(|(fid, source)| (fid.as_str(), source.as_str())),
+            memory_sharing_changed: false,
         };
         // Scrolls: with the settings banner above it, a short window would otherwise cut off the folder's buttons.
         egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]).show(ui, |ui| {
@@ -1069,6 +1067,9 @@ impl NexusApp {
             }
         });
         let (changed, test_voice, restart) = (cx.changed, cx.test_voice, cx.restart_core);
+        if cx.memory_sharing_changed {
+            self.assistant.retire_objective_context();
+        }
         if cx.refresh_voices {
             self.speaker.refresh_voices();
         }

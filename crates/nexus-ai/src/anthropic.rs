@@ -19,7 +19,6 @@ pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns:
         match t {
             Turn::User(s) => messages.push(json!({ "role": "user", "content": s })),
             Turn::Assistant { raw, .. } => messages.push(json!({ "role": "assistant", "content": raw })),
-            Turn::RenderedAnswer(text) => messages.push(json!({"role": "assistant", "content": text})),
             Turn::ToolResult { call_id, content, is_error, .. } => {
                 let block = json!({ "type": "tool_result", "tool_use_id": call_id, "content": content, "is_error": is_error });
                 // All results of one assistant turn go into a single user message.

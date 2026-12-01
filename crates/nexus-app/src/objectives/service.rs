@@ -199,6 +199,13 @@ impl ObjectiveService {
         Some((&binding.scope.fid, &binding.scope.source))
     }
 
+    pub fn local_memory(&self, model: &Model) -> Option<&Memory> {
+        if self.pending.is_some() || self.issue.is_some() {
+            return None;
+        }
+        self.memory(model)
+    }
+
     pub fn ask_memory(&self, model: &Model) -> AskMemory {
         if !self.is_bound(model) {
             return AskMemory::unavailable("scope_not_ready");
