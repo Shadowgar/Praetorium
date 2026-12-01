@@ -1,0 +1,398 @@
+use super::*;
+use crate::objectives::tests::Fixture;
+use crate::objectives::{AskMemory, RETRIEVE};
+use serde_json::json;
+
+fn database(name: &str) -> (Fixture, RelationalStore) {
+    let fixture = Fixture::new(name);
+    let mut conn = Connection::open(fixture.db()).unwrap();
+    configure(&conn).unwrap();
+    let tx = conn.transaction().unwrap();
+    create_schema(&tx).unwrap();
+    tx.pragma_update(None, "application_id", APP_ID).unwrap();
+    tx.pragma_update(None, "user_version", VERSION).unwrap();
+    tx.commit().unwrap();
+    (fixture, RelationalStore::open(conn).unwrap())
+}
+
+fn scope(fid: &str, source: &str) -> Scope {
+    Scope {
+        fid: fid.into(),
+        source: source.into(),
+    }
+}
+
+fn primary() -> Scope {
+    scope("F100", "/synthetic/Journals/Élite")
+}
+
+fn draft(title: &str, criterion: Criterion) -> Draft {
+    Draft {
+        title: title.into(),
+        description: "Description\nwith a second line".into(),
+        constraints: "Keep the original wording".into(),
+        criterion,
+        steps: vec![
+            Step {
+                text: "Survey".into(),
+                milestone: false,
+                done: true,
+            },
+            Step {
+                text: "Return".into(),
+                milestone: true,
+                done: false,
+            },
+        ],
+    }
+}
+
+fn note(text: &str, share_with_ask: bool) -> Note {
+    Note {
+        id: 0,
+        kind: if share_with_ask {
+            NoteKind::Preference
+        } else {
+            NoteKind::Decision
+        },
+        text: text.into(),
+        share_with_ask,
+    }
+}
+
+fn edit(store: &mut RelationalStore, scope: &Scope, rev: i64, command: Command) -> Snapshot {
+    store
+        .update(scope, Some((rev, command)), Timestamp(-20), |_| Ok(false))
+        .unwrap()
+}
+
+fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
+    store
+        .update(scope, None, Timestamp::ZERO, |_| Ok(false))
+        .unwrap()
+}
+
+#[test]
+fn complete_typed_round_trip_after_reopen() {
+    let (fixture, mut store) = database("v2-round-trip");
+    let scope = primary();
+    let mut memory = Memory::default();
+    let criteria = [
+        Criterion::CreditBalance(i64::MAX as u64),
+        Criterion::ScannedSystems(12),
+        Criterion::ExobiologyEarnings(45),
+        Criterion::Destination("Lalande 21185".into()),
+        Criterion::Manual(4),
+    ];
+    let sources = [
+        EvidenceKind::BalanceSnapshot,
+        EvidenceKind::FullSystemScan,
+        EvidenceKind::VistaGenomicsSale,
+        EvidenceKind::JournalArrival,
+        EvidenceKind::CommanderReport,
+    ];
+    for (criterion, source) in criteria.into_iter().zip(sources) {
+        let id = memory
+            .create(
+                Timestamp(10),
+                draft(source.label(), criterion),
+                Author::Commander,
+            )
+            .unwrap();
+        let objective = memory.objective_mut(id).unwrap();
+        objective.record(Timestamp(10), HistoryKind::Edited);
+        objective.record(Timestamp(10), HistoryKind::Selected);
+        for status in [Status::Running, Status::Paused, Status::Completed] {
+            objective.record(Timestamp(-5), HistoryKind::Status(status));
+        }
+        objective.update(
+            Timestamp(-10),
+            Progress {
+                confirmed: if id == 1 { 0 } else { u64::MAX },
+                estimate: match id {
+                    1 => Some(0),
+                    2 => None,
+                    _ => Some(u64::MAX),
+                },
+                source,
+                observed_at: match id {
+                    1 => Some(Timestamp::ZERO),
+                    2 => None,
+                    _ => Some(Timestamp(i64::MIN)),
+                },
+            },
+        );
+    }
+    memory.active = Some(1);
+    memory.objectives[1].status = Status::Paused;
+    memory.objectives[2].status = Status::Completed;
+    memory.objectives.swap(0, 4);
+    for note in [
+        note("Prefer private coordinates", false),
+        note("Prefer public summaries", true),
+    ] {
+        memory
+            .apply(Command::SaveNote(note), Timestamp::ZERO)
+            .unwrap();
+    }
+    for accept in [true, false] {
+        let draft = draft("Proposed route", Criterion::Destination("Sol".into()));
+        memory
+            .apply(
+                Command::DecideProposal { draft, accept },
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+    }
+    let model_id = memory.proposals[0].accepted_objective.unwrap();
+    memory.objective_mut(model_id).unwrap().draft.title = "Edited route".into();
+    memory.notes[0].id = u64::MAX - 3;
+    memory.last_id = u64::MAX;
+    let expected = Snapshot {
+        revision: i64::MAX,
+        memory,
+    };
+    let tx = store.0.transaction().unwrap();
+    write_scope(&tx, &scope, &expected).unwrap();
+    tx.commit().unwrap();
+    drop(store);
+
+    assert!(matches!(
+        super::super::Store::open(&fixture.db()),
+        Err(Error::Storage(_))
+    ));
+    let mut reopened = RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    let tx = reopened.0.transaction().unwrap();
+    let actual = read_scope(&tx, &scope).unwrap();
+    assert_eq!(actual.revision, expected.revision);
+    assert_eq!(actual.memory, expected.memory);
+    assert!(
+        actual
+            .memory
+            .objective(4)
+            .unwrap()
+            .current_progress(None)
+            .is_none()
+    );
+    for (key, expected) in [
+        ("foreign_keys", 1),
+        ("secure_delete", 1),
+        ("synchronous", 3),
+    ] {
+        let actual: i64 = tx.pragma_query_value(None, key, |row| row.get(0)).unwrap();
+        assert_eq!(actual, expected);
+    }
+    assert!(
+        tx.prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query([])
+            .unwrap()
+            .next()
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().unwrap();
+    assert!(matches!(
+        reopened.update(
+            &scope,
+            Some((i64::MAX, Command::ResetScope)),
+            Timestamp::ZERO,
+            |_| Ok(false)
+        ),
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(read(&mut reopened, &scope).revision, i64::MAX);
+}
+
+#[test]
+fn commands_conflicts_isolation_and_private_notes() {
+    let (_fixture, mut store) = database("v2-commands");
+    let main = primary();
+    assert_eq!(read(&mut store, &main).revision, 0);
+    let manual = draft("Synthetic route", Criterion::Manual(2));
+    let mut run = |rev, command| edit(&mut store, &main, rev, command);
+    assert_eq!(
+        run(
+            0,
+            Command::DecideProposal {
+                draft: manual.clone(),
+                accept: true
+            }
+        )
+        .revision,
+        1
+    );
+    run(1, Command::Select(1));
+    assert_eq!(
+        run(2, Command::Report(1, 0))
+            .memory
+            .objective(1)
+            .unwrap()
+            .progress
+            .as_ref()
+            .unwrap()
+            .confirmed,
+        0
+    );
+    assert_eq!(
+        run(3, Command::SetStatus(1, Status::Paused)).memory.active,
+        None
+    );
+    run(
+        4,
+        Command::SaveNote(note("Prefer private coordinates", false)),
+    );
+    run(5, Command::SaveNote(note("Prefer public summaries", true)));
+    assert!(matches!(
+        store.update(
+            &main,
+            Some((5, Command::ResetScope)),
+            Timestamp::ZERO,
+            |_| panic!("stale edit observed")
+        ),
+        Err(Error::Rejected(_))
+    ));
+    assert!(matches!(
+        store.update(
+            &main,
+            Some((6, Command::Delete(1))),
+            Timestamp::ZERO,
+            |_| Err("scope retired".into())
+        ),
+        Err(Error::Rejected(_))
+    ));
+    let snapshot = read(&mut store, &main);
+    assert_eq!(snapshot.revision, 6);
+    assert_eq!(snapshot.memory.notes[0].text, "Prefer private coordinates");
+    let lookup = AskMemory::new(&snapshot.memory, None)
+        .call(RETRIEVE, &json!({"active":false,"memory_query":"prefer"}))
+        .unwrap();
+    assert_eq!(lookup["notes"].as_array().unwrap().len(), 1);
+    assert!(lookup.to_string().contains("Prefer public summaries"));
+    assert!(!lookup.to_string().contains("private coordinates"));
+
+    for other in [
+        scope("F101", &main.source),
+        scope(&main.fid, "/synthetic/journals/Élite"),
+        scope(&main.fid, "/synthetic/Journals/E\u{301}lite"),
+    ] {
+        assert_eq!(read(&mut store, &other).revision, 0);
+        let snapshot = edit(&mut store, &other, 0, Command::Create(manual.clone()));
+        assert_eq!(snapshot.memory.objectives[0].id, 1);
+        assert!(snapshot.memory.notes.is_empty());
+        assert_eq!(snapshot.memory.active, None);
+    }
+    assert_eq!(read(&mut store, &main).revision, 6);
+    let after_delete = edit(&mut store, &main, 6, Command::Delete(1));
+    assert!(after_delete.memory.proposals.is_empty());
+    let reset = edit(&mut store, &main, 7, Command::ResetScope);
+    assert_eq!(reset.memory.last_id, 4);
+    let recreated = edit(&mut store, &main, 8, Command::Create(manual));
+    assert_eq!(recreated.memory.objectives[0].id, 5);
+}
+
+#[test]
+fn rejects_sql_constraints_and_damaged_projection_without_losing_allocator() {
+    let (_fixture, mut store) = database("v2-constraints");
+    let scope = primary();
+    edit(
+        &mut store,
+        &scope,
+        0,
+        Command::Create(draft("Route", Criterion::Manual(1))),
+    );
+    edit(
+        &mut store,
+        &scope,
+        1,
+        Command::SaveNote(note("Local only", false)),
+    );
+    for sql in [
+        "UPDATE memory_scope SET last_id = X'0001'",
+        "UPDATE memory_record SET target_number = 1 WHERE kind = 'objective'",
+        "UPDATE memory_record SET status = NULL WHERE kind = 'objective'",
+        "UPDATE memory_record SET observed_at = 0 WHERE kind = 'objective'",
+        "UPDATE memory_record SET share_with_ask = 2 WHERE kind = 'note'",
+        "UPDATE memory_record SET accepted_objective_id = id WHERE kind = 'note'",
+        "UPDATE draft_step SET done = -1",
+        "UPDATE objective_history SET change_kind = 'progress'",
+    ] {
+        assert_eq!(
+            store.0.execute(sql, []).unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{sql}"
+        );
+    }
+    let tx = store.0.transaction().unwrap();
+    tx.execute("UPDATE memory_scope SET active_id = ?1", [Unsigned(100)])
+        .unwrap();
+    assert_eq!(
+        tx.commit().unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert!(read(&mut store, &scope).memory.active.is_none());
+
+    let tx = store.0.transaction().unwrap();
+    let mut bad = read_scope(&tx, &scope).unwrap();
+    bad.memory.active = Some(2);
+    assert!(matches!(
+        write_scope(&tx, &scope, &bad),
+        Err(Error::Rejected(_))
+    ));
+    let mut bad = read_scope(&tx, &scope).unwrap();
+    bad.memory.objectives[0].draft.steps[0].text = "x".repeat(101);
+    assert!(matches!(
+        write_scope(&tx, &scope, &bad),
+        Err(Error::Rejected(_))
+    ));
+    let mut bad = read_scope(&tx, &scope).unwrap();
+    bad.memory
+        .objectives
+        .resize(MAX_OBJECTIVES + 1, bad.memory.objectives[0].clone());
+    assert!(matches!(
+        write_scope(&tx, &scope, &bad),
+        Err(Error::Rejected(_))
+    ));
+    tx.commit().unwrap();
+
+    store
+        .0
+        .execute("UPDATE draft_step SET position = 4 WHERE position = 1", [])
+        .unwrap();
+    assert!(matches!(
+        store.update(&scope, None, Timestamp::ZERO, |_| Ok(false)),
+        Err(Error::DamagedScope)
+    ));
+    let reset = edit(&mut store, &scope, -1, Command::ResetScope);
+    assert_eq!(reset.revision, 3);
+    assert_eq!(reset.memory.last_id, 2);
+    assert!(reset.memory.objectives.is_empty());
+}
+
+#[test]
+fn scope_capacity_allows_existing_edits_and_rejects_new_scope() {
+    let (_fixture, mut store) = database("v2-capacity");
+    let primary = primary();
+    for idx in 0..MAX_SCOPES {
+        let key = scope(&format!("F{idx}"), &primary.source);
+        edit(&mut store, &key, 0, Command::ResetScope);
+    }
+    assert_eq!(read(&mut store, &primary).revision, 1); // F100 exists.
+    edit(
+        &mut store,
+        &primary,
+        1,
+        Command::SaveNote(note("Still local", false)),
+    );
+    let other = scope("Fnew", &primary.source);
+    assert!(matches!(
+        store.update(
+            &other,
+            Some((0, Command::ResetScope)),
+            Timestamp::ZERO,
+            |_| Ok(false)
+        ),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(read(&mut store, &other).revision, 0);
+}

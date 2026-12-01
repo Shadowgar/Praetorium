@@ -6,10 +6,10 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 use std::path::PathBuf;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "praetorium-objectives-{}-{name}",
             std::process::id()
@@ -18,7 +18,7 @@ impl Fixture {
         Self(path)
     }
 
-    fn db(&self) -> PathBuf {
+    pub(super) fn db(&self) -> PathBuf {
         self.0.join("objectives.sqlite3")
     }
 }

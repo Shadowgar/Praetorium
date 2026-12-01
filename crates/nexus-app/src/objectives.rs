@@ -272,7 +272,7 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryKind {
     Created,
     Edited,
@@ -299,13 +299,13 @@ impl HistoryKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub at: Timestamp,
     pub change: HistoryKind,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Objective {
     pub id: Id,
     pub draft: Draft,
@@ -367,7 +367,7 @@ impl NoteKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub id: Id,
     pub kind: NoteKind,
@@ -375,7 +375,7 @@ pub struct Note {
     pub share_with_ask: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalDecision {
     pub id: Id,
     pub draft: Draft,
@@ -383,7 +383,7 @@ pub struct ProposalDecision {
     pub accepted_objective: Option<Id>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     pub active: Option<Id>,
     pub objectives: Vec<Objective>,

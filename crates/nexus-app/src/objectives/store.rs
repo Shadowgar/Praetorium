@@ -4,6 +4,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 use std::time::Duration;
 
+// CORE-01A supplies the typed store without wiring it to the production worker.
+#[cfg_attr(not(test), allow(dead_code))]
+mod relational;
+
 const APP_ID: i32 = 0x50524F42; // PROB
 const VERSION: i32 = 1;
 const MAX_BYTES: usize = 1024 * 1024;
