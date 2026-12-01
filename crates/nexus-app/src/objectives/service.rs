@@ -230,7 +230,7 @@ impl ObjectiveService {
     }
 
     pub fn local_memory(&self, model: &Model) -> Option<&Memory> {
-        if self.pending.is_some() || self.issue.is_some() {
+        if self.pending.is_some() || self.issue().is_some() {
             return None;
         }
         self.memory(model)
@@ -240,10 +240,7 @@ impl ObjectiveService {
         if !self.is_bound(model) {
             return AskMemory::unavailable("scope_not_ready");
         }
-        if self.pending.is_some() || self.issue.is_some() {
-            return AskMemory::unavailable("storage_not_ready");
-        }
-        match self.memory(model) {
+        match self.local_memory(model) {
             Some(memory) => AskMemory::new(memory, model.active()),
             None => AskMemory::unavailable("storage_not_ready"),
         }
