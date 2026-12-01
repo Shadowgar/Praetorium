@@ -194,6 +194,18 @@ impl ObjectiveService {
         self.snapshot.as_ref().map(|snapshot| &snapshot.memory)
     }
 
+    pub fn ask_scope(&self, model: &Model) -> Option<(&str, &str)> {
+        let binding = self.binding.as_ref().filter(|binding| binding.matches(model))?;
+        Some((&binding.scope.fid, &binding.scope.source))
+    }
+
+    pub fn local_memory(&self, model: &Model) -> Option<&Memory> {
+        if self.pending.is_some() || self.issue.is_some() {
+            return None;
+        }
+        self.memory(model)
+    }
+
     pub fn ask_memory(&self, model: &Model) -> AskMemory {
         if !self.is_bound(model) {
             return AskMemory::unavailable("scope_not_ready");

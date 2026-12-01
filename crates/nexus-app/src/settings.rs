@@ -83,6 +83,13 @@ struct SavedCredential {
     sealed: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MemoryScope {
+    destination: nexus_ai::Destination,
+    fid: String,
+    source: String,
+}
+
 /// Which model answers Ask questions. Credentials are persisted by normalized destination.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -100,6 +107,8 @@ pub struct AiSettings {
     pub base_url: String,
     pub openai_enabled: bool,
     pub openai_text_only: bool,
+    memory_disabled: Vec<MemoryScope>,
+    memory_authorized: Vec<MemoryScope>,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
     pub agents: bool,
 }
@@ -107,6 +116,36 @@ pub struct AiSettings {
 #[cfg(test)]
 mod ai_credential_tests {
     use super::*;
+
+    #[test]
+    fn persistent_model_and_memory_permissions_are_scope_specific() {
+        use nexus_ai::ProviderKind::{Custom, OpenAi};
+        let mut ai = AiSettings::default();
+        ai.provider = OpenAi;
+        ai.model = "fixture-model".into();
+        ai.openai_enabled = true;
+        ai.bind("synthetic-key").unwrap();
+        assert!(!ai.memory_enabled("F1", "journal-a"));
+        ai.set_memory_enabled("F1", "journal-a", true);
+        let authorized: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert!(authorized.memory_enabled("F1", "journal-a"));
+        ai.set_memory_enabled("F1", "journal-a", false);
+
+        let mut reloaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert!(reloaded.is_ready());
+        assert_eq!(reloaded.model, "fixture-model");
+        assert!(!reloaded.memory_enabled("F1", "journal-a"));
+        assert!(!authorized.memory_enabled("F2", "journal-a"));
+        assert!(!authorized.memory_enabled("F1", "journal-b"));
+        reloaded.provider = Custom;
+        reloaded.base_url = "https://models.example.invalid/v1".into();
+        assert!(!reloaded.memory_enabled("F1", "journal-a"));
+        assert!(!reloaded.is_ready());
+        reloaded.provider = OpenAi;
+        assert!(!reloaded.memory_enabled("F1", "journal-a"));
+        reloaded.set_memory_enabled("F1", "journal-a", true);
+        assert!(reloaded.memory_enabled("F1", "journal-a"));
+    }
 
     #[test]
     fn legacy_key_requires_rebinding() {
@@ -188,6 +227,26 @@ impl std::fmt::Debug for AiSettings {
 }
 
 impl AiSettings {
+    pub fn memory_enabled(&self, fid: &str, source: &str) -> bool {
+        self.destination().is_ok_and(|destination| {
+            let matches = |scope: &MemoryScope| {
+                scope.destination == destination && scope.fid == fid && scope.source == source
+            };
+            self.memory_authorized.iter().any(matches) && !self.memory_disabled.iter().any(matches)
+        })
+    }
+
+    pub fn set_memory_enabled(&mut self, fid: &str, source: &str, enabled: bool) {
+        let Ok(destination) = self.destination() else { return };
+        let scope = MemoryScope { destination, fid: fid.into(), source: source.into() };
+        self.memory_disabled.retain(|entry| entry != &scope);
+        if !enabled {
+            self.memory_disabled.push(scope);
+        } else if !self.memory_authorized.contains(&scope) {
+            self.memory_authorized.push(scope);
+        }
+    }
+
     pub fn destination(&self) -> Result<nexus_ai::Destination, nexus_ai::AiError> {
         nexus_ai::Destination::new(self.provider, &self.base_url)
     }

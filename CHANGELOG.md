@@ -5,8 +5,10 @@ Independent semantic versions. Development milestones are not public releases. T
 ## Unreleased
 
 - Ask answers current credit balance and system questions locally, including when no model is configured. It labels last recorded facts when the current value is unconfirmed.
+- Ask offers a smaller tool catalog for recognized current cargo sale questions at the start of a conversation. If the tools provide insufficient information, Ask can use the full authorized catalog when you resubmit the question.
 
-- Ask moves one-question objective and memory access to its toolbar and model limits to the capabilities panel. Local answers put journal evidence and calculation details under **Usage details**.
+- Settings controls external objective and memory sharing for each commander, journal source, and model destination. Ask can retrieve the active objective locally without model setup. Local answers put journal evidence and calculation details under **Usage details**.
+- Ask answers recognized fleet questions and ordinal location follow-ups locally with zero model requests. It labels omitted records and last recorded or unknown locations.
 - Ask adds expandable **Usage details** with the model, outcome, elapsed time, tool counts and provider-reported tokens for each request and the whole question. It distinguishes zero from unavailable counts.
 
 - **G2-013:** Save commander objectives, progress evidence, preferences and decisions in the local profile. The Objectives page explains each target and shows progress sources with local times. Running travel objectives show unknown progress until a verified arrival in the current session. Ask distinguishes an absent active objective from other lookup outcomes and can propose an objective for local confirmation.

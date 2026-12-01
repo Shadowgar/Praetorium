@@ -5,7 +5,7 @@ use nexus_model::Model;
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Fact { Balance, System, Both }
+enum Fact { Balance, System, Both, Objective, Fleet, FleetLocation(Option<usize>) }
 
 fn fact(phrase: &str) -> Option<Fact> {
     match phrase {
@@ -20,7 +20,12 @@ fn fact(phrase: &str) -> Option<Fact> {
         | "show my current system" | "current system" => Some(Fact::System),
         "what are my credits and current system" | "what are my credit balance and current system"
         | "show my credit balance and current system" | "credit balance and current system" => Some(Fact::Both),
-        _ => None,
+        "what is my active objective" | "what's my active objective" | "show my active objective"
+        | "what am i working on" => Some(Fact::Objective),
+        "what ships do i own" | "which ships do i own" | "show me my fleet" | "list my ships" => Some(Fact::Fleet),
+        "where is that ship" | "where is the other ship" => Some(Fact::FleetLocation(None)),
+        _ => phrase.strip_prefix("where is the ").and_then(|rest| rest.strip_suffix(" ship"))
+            .and_then(ordinal).map(|position| Fact::FleetLocation(Some(position))),
     }
 }
 
@@ -43,7 +48,7 @@ fn classify(question: &str) -> Option<Fact> {
 
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
-    pub(crate) fn dispatch_native(&mut self, question: &str, model: &Model, live: bool) -> bool {
+    pub(crate) fn dispatch_native(&mut self, question: &str, model: &Model, live: bool, memory: Option<&crate::objectives::Memory>) -> bool {
         if question.len() > nexus_ai::agent::MAX_QUESTION_BYTES {
             return false;
         }
@@ -57,6 +62,20 @@ impl AssistantService {
         let mut native_evidence = Vec::new();
         let answer = if verified {
             let Some(state) = model.active() else { return true };
+            if matches!(fact, Fact::Fleet | Fact::FleetLocation(_) | Fact::Objective) {
+                let answer = match fact {
+                    Fact::Fleet => {
+                        self.model_ordinal_context = false;
+                        fleet_roster(state, &mut self.native_roster)
+                    }
+                    Fact::FleetLocation(Some(_)) if self.model_ordinal_context => return false,
+                    Fact::FleetLocation(index) => fleet_location(state, &self.native_roster, index),
+                    Fact::Objective => active_objective(memory),
+                    _ => unreachable!(),
+                };
+                self.record_native(question, answer, native_evidence, started);
+                return true;
+            }
             let session_start = model.journal_session_start().max(state.cmdr.last_login);
             let current = |at: Timestamp| live && state.game_running() && !state.at_main_menu && state.journal_login_in_session
                 && !session_start.is_zero() && at >= session_start;
@@ -102,6 +121,11 @@ impl AssistantService {
         } else {
             "I need a verified commander in the selected journal to answer that.".into()
         };
+        self.record_native(question, answer, native_evidence, started);
+        true
+    }
+
+    fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
             question: question.trim().into(),
@@ -115,8 +139,83 @@ impl AssistantService {
             native_evidence,
             stopped: false,
         });
-        true
     }
+}
+
+fn active_objective(memory: Option<&crate::objectives::Memory>) -> String {
+    let unknown = "I can't verify your active objective from local records yet.";
+    let Some(memory) = memory else { return unknown.into() };
+    let Some(id) = memory.active else { return "You have no active objective in local records.".into() };
+    memory.objective(id).map_or_else(|| unknown.into(), |objective| {
+        format!("Your active objective is {}.", objective.draft.title)
+    })
+}
+
+const MAX_ROSTER: usize = 40;
+
+fn ordinal(word: &str) -> Option<usize> {
+    let words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"];
+    if let Some(index) = words.iter().position(|item| *item == word) {
+        return Some(index + 1);
+    }
+    let (digits, suffix) = word.split_at_checked(word.len().checked_sub(2)?)?;
+    let n: usize = digits.parse().ok()?;
+    let expected = match n % 100 {
+        11..=13 => "th",
+        _ => match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" },
+    };
+    (n > 0 && suffix == expected).then_some(n)
+}
+
+fn fleet_roster(state: &nexus_model::GameState, roster: &mut Vec<u64>) -> String {
+    use std::fmt::Write;
+    let mut ships: Vec<_> = state.fleet.ships.values().collect();
+    ships.sort_by_key(|ship| crate::ai_tools::fleet_order(state, ship));
+    let known = ships.len();
+    let mut answer = format!("Your local fleet records show {known} known {}.", if known == 1 { "ship" } else { "ships" });
+    if known > MAX_ROSTER {
+        let _ = write!(answer, " Showing the first {MAX_ROSTER}. {} records are omitted.", known - MAX_ROSTER);
+    }
+    roster.clear();
+    let now = Timestamp::now();
+    for (index, ship) in ships.into_iter().take(MAX_ROSTER).enumerate() {
+        roster.push(ship.id);
+        let _ = write!(answer, "\n{}. {} · {}", index + 1, ship_label(ship), ship_location(state, ship, now));
+    }
+    answer
+}
+
+fn fleet_location(state: &nexus_model::GameState, roster: &[u64], ordinal: Option<usize>) -> String {
+    if roster.is_empty() {
+        return "Ask to see your fleet first so I can use its displayed order.".into();
+    }
+    let Some(ordinal) = ordinal else { return "Which ship in the displayed fleet roster did you mean?".into() };
+    let Some(id) = roster.get(ordinal - 1) else { return format!("The displayed roster has no ship at position {ordinal}.") };
+    let Some(ship) = state.fleet.ships.get(id) else { return format!("Ship ID {id} from position {ordinal} is no longer in your known fleet.") };
+    format!("Ship {ordinal} was {}. {}.", ship_label(ship), ship_location(state, ship, Timestamp::now()))
+}
+
+fn visible_field(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_control()).take(100).collect()
+}
+
+fn ship_label(ship: &nexus_model::fleet::Ship) -> String {
+    let kind = visible_field(&ship.type_name);
+    let kind = if kind.is_empty() { "Unknown ship type" } else { &kind };
+    let name = visible_field(&ship.name);
+    let ident = visible_field(&ship.ident);
+    let name = if name.is_empty() { String::new() } else { format!(" — {name}") };
+    let ident = if ident.is_empty() { String::new() } else { format!("{ident}, ") };
+    format!("{kind}{name} ({ident}ID {})", ship.id)
+}
+
+fn ship_location(state: &nexus_model::GameState, ship: &nexus_model::fleet::Ship, now: Timestamp) -> String {
+    let place = crate::ai_tools::whereabouts(state, ship, now);
+    let location = ["station", "body", "system"].into_iter().filter_map(|key| place[key].as_str())
+        .map(visible_field).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+    if location.is_empty() { "Location unknown".into() }
+    else if place["in_transit"] == true { format!("Recorded transfer destination: {location}") }
+    else { format!("Last recorded location: {location}") }
 }
 
 fn evidence_time(at: Timestamp) -> String {
@@ -148,6 +247,90 @@ mod tests {
         model
     }
 
+    fn native_answer(svc: &mut AssistantService, model: &Model, question: &str, memory: Option<&crate::objectives::Memory>) -> String {
+        assert!(svc.dispatch_native(question, model, false, memory));
+        let exchange = svc.exchanges.last().unwrap();
+        let usage = exchange.usage.as_ref().unwrap();
+        assert_eq!(usage.tools_offered, Some(0));
+        assert_eq!(usage.tools_invoked, 0);
+        assert!(usage.provider.is_none() && usage.rounds.is_empty());
+        assert!(!svc.busy());
+        exchange.answer.as_ref().unwrap().as_ref().unwrap().clone()
+    }
+
+    #[test]
+    fn native_dispatch_fleet_tracks_displayed_order_and_resets_scope() {
+        use nexus_model::fleet::Ship;
+        let mut model = model_with_evidence(None, false);
+        let fleet = &mut model.active_mut().unwrap().fleet;
+        for id in 1..=11 {
+            let mut ship = Ship::new(id, "sidewinder");
+            ship.name = format!("Fixture {id}");
+            if id == 2 {
+                ship.location.system = Some("Beta".into());
+                ship.location.station = Some("Beta Hub".into());
+            }
+            fleet.ships.insert(id, ship);
+        }
+        fleet.current_ship_id = Some(1);
+        let settings = AiSettings::default();
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&settings, &model);
+        let roster = native_answer(&mut svc, &model, "What ships do I own?", None);
+        assert!(roster.contains("11 known ships"));
+        assert!(roster.lines().nth(2).unwrap().contains("Fixture 2 (ID 2)"));
+        model.active_mut().unwrap().fleet.current_ship_id = Some(5);
+        let second = native_answer(&mut svc, &model, "Where is the second ship?", None);
+        assert!(second.contains("Fixture 2 (ID 2)") && second.contains("Last recorded location: Beta Hub, Beta"));
+        assert!(native_answer(&mut svc, &model, "Where is the 3rd ship?", None).contains("Location unknown"));
+        assert!(native_answer(&mut svc, &model, "Where is that ship?", None).contains("Which ship"));
+        assert!(native_answer(&mut svc, &model, "Where is the 12th ship?", None).contains("no ship at position 12"));
+        for earlier_native_roster in [true, false] {
+            if !earlier_native_roster { svc.clear(); }
+            let (send, _) = super::super::tests::pending(&mut svc);
+            send.send(super::super::tests::done("1. Fixture 1\n2. Fixture 5")).unwrap();
+            svc.poll();
+            assert!(svc.native_roster.is_empty());
+            assert!(!svc.conv.is_empty(), "the model exchange remains in conversation history");
+            let exchanges = svc.exchanges.len();
+            assert!(!svc.dispatch_native("Where is the second ship?", &model, false, None));
+            assert_eq!(svc.exchanges.len(), exchanges);
+        }
+        native_answer(&mut svc, &model, "What ships do I own?", None);
+        assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Fixture 1 (ID 1)"));
+        svc.clear();
+        assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Ask to see your fleet first"));
+        native_answer(&mut svc, &model, "What ships do I own?", None);
+        replay_line(&mut model, r#"{"timestamp":"2026-01-03T10:00:00Z","event":"LoadGame","FID":"F2","Commander":"Other"}"#);
+        assert!(!native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Beta"));
+        assert!(svc.sync_scope(&settings, &model));
+        assert!(native_answer(&mut svc, &model, "Where is the second ship?", None).contains("Ask to see your fleet first"));
+        assert!(svc.conv.is_empty());
+    }
+
+    #[test]
+    fn native_dispatch_objective_is_local_and_distinguishes_unknown_from_absent() {
+        use crate::objectives::{Author, Draft, Memory, Objective, Status};
+        let mut model = model_with_evidence(None, false);
+        let settings = AiSettings::default();
+        assert!(!settings.is_ready());
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&settings, &model);
+        let mut memory = Memory::default();
+        let question = "What is my active objective?";
+        assert!(native_answer(&mut svc, &model, question, None).contains("can't verify"));
+        assert!(native_answer(&mut svc, &model, question, Some(&memory)).contains("no active objective"));
+        memory.objectives.push(Objective {
+            id: 1, draft: Draft { title: "Flight Practice".into(), ..Default::default() },
+            author: Author::Commander, status: Status::Running, progress: None, history: Vec::new(),
+        });
+        memory.active = Some(1);
+        assert!(native_answer(&mut svc, &model, question, Some(&memory)).contains("Flight Practice"));
+        model.set_source_generation(1);
+        assert!(!native_answer(&mut svc, &model, question, Some(&memory)).contains("Flight Practice"));
+        assert!(svc.conv.is_empty());
+    }
+
     #[test]
     fn native_dispatch_freshness_across_main_menu_and_login() {
         let mut model = model_with_evidence(Some(1234567), true);
@@ -155,7 +338,7 @@ mod tests {
         let settings = AiSettings::default();
         let mut ask = |model: &Model| {
             svc.sync_scope(&settings, model);
-            assert!(svc.dispatch_native("Credit balance and current system", model, true));
+            assert!(svc.dispatch_native("Credit balance and current system", model, true, None));
             svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().clone()
         };
 
@@ -199,7 +382,7 @@ mod tests {
             assert_eq!(history.credit_observed_at, absolute);
             assert_eq!(history.credit_adjusted_at, calculated.then_some(ts));
 
-            assert!(svc.dispatch_native(question, &model, true));
+            assert!(svc.dispatch_native(question, &model, true, None));
             let exchange = svc.exchanges.last().unwrap();
             let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
             let evidence = &exchange.native_evidence[0];
@@ -209,7 +392,7 @@ mod tests {
             assert!(evidence.contains(&evidence_time(ts)), "{evidence}");
             assert!(!answer.contains(&evidence_time(absolute)), "{answer}");
 
-            assert!(svc.dispatch_native(question, &model, false));
+            assert!(svc.dispatch_native(question, &model, false, None));
             let stale = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
             assert!(stale.starts_with(if calculated { "Your last calculated balance" } else { "Your last recorded balance" }), "{stale}");
         }
@@ -233,7 +416,7 @@ mod tests {
             if state == "scope" {
                 model.set_source_generation(1);
             }
-            let handled = svc.dispatch_native(case["question"].as_str().unwrap(), &model, state != "stale");
+            let handled = svc.dispatch_native(case["question"].as_str().unwrap(), &model, state != "stale", None);
             assert_eq!(handled, state != "fallback", "{id}");
             assert!(svc.worker.is_none() && !svc.busy() && svc.conv.is_empty(), "{id}");
             if !handled {
@@ -271,7 +454,7 @@ mod tests {
         let mut model = model_with_evidence(Some(1234567), true);
         let mut svc = AssistantService::default();
         svc.sync_scope(&settings, &model);
-        assert!(svc.dispatch_native("Credit balance", &model, true));
+        assert!(svc.dispatch_native("Credit balance", &model, true, None));
         let line = r#"{"timestamp":"2026-01-02T11:00:00Z","event":"LoadGame","FID":"F2","Commander":"Other Fixture","Credits":9}"#;
         let (ts, name) = nexus_journal::raw::scan_line(line).unwrap();
         model.apply(&nexus_journal::EventCtx { ts, name, line, live: false },
@@ -279,7 +462,7 @@ mod tests {
         assert_eq!(model.verified_fid(), Some("F2"));
         assert!(svc.sync_scope(&settings, &model));
         assert!(svc.exchanges.is_empty());
-        assert!(svc.dispatch_native("Credit balance and current system", &model, true));
+        assert!(svc.dispatch_native("Credit balance and current system", &model, true, None));
         let answer = svc.exchanges[0].answer.as_ref().unwrap().as_ref().unwrap();
         assert!(answer.contains("You have 9 Cr.") && answer.contains("I don't know your current system yet."), "{answer}");
         assert!(!answer.contains("1,234,567") && !answer.contains("Sol"));

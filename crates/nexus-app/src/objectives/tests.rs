@@ -662,6 +662,8 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     );
     assert!(!result.to_string().contains("Other title"));
     assert!(!result.to_string().contains("private plan"));
+    let private_query = ask.call(RETRIEVE, &json!({"active":false,"memory_query":"private plan"})).unwrap();
+    assert!(!private_query.to_string().contains("Prefer my private plan"));
     assert!(ask.call(RETRIEVE, &json!({"dump_all":true})).is_err());
     assert!(
         ask.call(RETRIEVE, &json!({"memory_query":"a".repeat(3000)}))

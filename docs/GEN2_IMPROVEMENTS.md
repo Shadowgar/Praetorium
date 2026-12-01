@@ -709,3 +709,22 @@ These observations were taken individually without experimental controls. Use th
 Ask answers current balance, current system, and the pair using verified commander journal and game evidence. Whole-question matching keeps historical, negated, ambiguous, and other compound requests on the existing model path. The local path uses zero provider requests and does not add turns to provider conversation history. Current evidence requires the relevant observation in a live, verified session. Missing evidence is unknown, and older evidence is labeled as last recorded.
 
 The version 1 evaluation fixture now includes executable native cases alongside its existing mocked accounting case. These checks measure routing and evidence behavior in synthetic sessions. Live model token savings and natural-language coverage beyond the supported forms have not been measured.
+
+### Selective Ask tools
+
+The initial selective implementation offered the relevant tool and commander context for standalone fleet and current cargo sale questions. A question after a visible exchange or with conversation history uses the full authorized catalog. Persistent objective permission does not prevent selection, and selected turns take no objective snapshot. Ordinary turns retain conversation history with permission enabled. Turns that use the objective tools are excluded from provider replay. Selection relies on exact normalized forms. The assistant stops a selected turn if the model calls an unoffered tool or attempts to answer without a successful result from the primary tool. The commander can resubmit in the same conversation to use the full catalog.
+
+The initial synthetic Ask evaluation compared these two cases against the full catalog for hosted and Local Ask permissions, with held-out questions covering ambiguous, contextual, compound, historical, and unrecognized forms. The evaluation uses scripted model replies. Live token usage, billing, and model answer quality remain unmeasured. The matching and fallback are specific to Praetorium Ask.
+
+| Catalog | Tools | Serialized schema bytes per round |
+| --- | ---: | ---: |
+| Full Ask | 28 | 17,935 |
+| Full Local Ask | 21 | 11,477 |
+| Selected fleet | 2 | 1,243 |
+| Selected cargo sale | 2 | 873 |
+
+Bytes measure the provider-neutral JSON catalog with names, descriptions, and parameter schemas. Both catalogs produced the same scripted outcome in each case, with one tool invocation and two mocked model rounds. All eight held-out questions stayed outside the selector. The off-catalog request test stopped after one mocked round. On Windows, Rust 1.100.0 passed all 13 tests under the assistant module filter using the locked dependencies.
+
+The owner reported two offered tools, one invocation, and two model requests on the earlier PR #30 Release candidate, with 3,022 input tokens, 166 output tokens, and 2.80 seconds elapsed. The reported count and roster disagreed. The follow-up renders a selected fleet answer from the local tool result, checks the known count against the displayed and omitted records, and labels unknown or last recorded locations. Provider history carries the original question and displayed roster as ordinary text. Objective access requires an explicit grant for the verified commander, journal source, and model destination and stays on until switched off. The corrected live flow awaits acceptance.
+
+The owner rejected the earlier model-assisted fleet flow after it displayed 11 known ships and then identified the fifth ship as the second at a reported 8,537 input tokens. Recognized fleet rosters and ordinal location follow-ups now use native dispatch. The assistant stores up to 40 displayed ship IDs in order for the verified conversation. A displayed model answer, scope change, or new conversation clears that ordering. An ordinal follow-up uses the authorized model path when the latest model exchange is available for replay. Otherwise Ask requests a fresh roster. Active-objective lookup uses the local objective snapshot and distinguishes unavailable data from confirmed absence. External sharing remains explicitly scoped and is controlled under Settings. Selective two-tool routing remains in use for recognized standalone cargo questions.

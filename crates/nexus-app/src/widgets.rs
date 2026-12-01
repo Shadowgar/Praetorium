@@ -800,26 +800,6 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     resp.on_hover_text(tip)
 }
 
-/// A toolbar toggle with a visible selection and a permission explanation on hover or keyboard focus.
-pub fn icon_toggle(ui: &mut Ui, icon: &str, label: &str, explanation: &str, selected: &mut bool, enabled: bool) {
-    let mut response = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(size::TITLE3))
-        .selected(*selected)
-        .frame_when_inactive(*selected)
-        .corner_radius(CornerRadius::same(255))
-        .min_size(Vec2::splat(30.0)));
-    if response.clicked() {
-        *selected = !*selected;
-        response.mark_changed();
-    }
-    let state = if *selected { "On" } else { "Off" };
-    let description = format!("{label} ({state}). {explanation}");
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, *selected, &description));
-    if response.has_focus() {
-        response.show_tooltip_text(&description);
-    }
-    response.on_hover_text(&description).on_disabled_hover_text(&description);
-}
-
 /// A selectable pill (filters): accent when selected.
 pub fn pill(ui: &mut Ui, selected: bool, text: &str) -> Response {
     let (fill, col) = if selected { (pal::ACCENT, pal::ON_ACCENT) } else { (pal::CARD_HI, pal::TEXT) };

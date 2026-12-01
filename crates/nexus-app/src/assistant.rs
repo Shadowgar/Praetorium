@@ -12,6 +12,9 @@ use nexus_ai::provider::QUESTION_TIMEOUT;
 use nexus_model::Model;
 
 mod native;
+mod selective;
+
+use selective::Selection;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
@@ -148,6 +151,8 @@ pub struct AssistantService {
     source_generation: u64,
     generation: u64,
     conv: Vec<Turn>,
+    native_roster: Vec<u64>,
+    model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
     objective_offer: Option<(ObjectiveOffer, Instant)>,
@@ -259,6 +264,8 @@ impl AssistantService {
         self.generation = self.generation.wrapping_add(1);
         self.exchanges.clear();
         self.conv.clear();
+        self.native_roster.clear();
+        self.model_ordinal_context = false;
         self.model = None;
     }
 
@@ -271,7 +278,7 @@ impl AssistantService {
         }
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: Option<AskMemory>, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, context: String, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
         let started = Instant::now();
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
@@ -284,14 +291,17 @@ impl AssistantService {
         }
         self.prepare_exchange();
         let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
-        let memory = memory.filter(|_| !text_only);
+        let selection = Selection::recognize(
+            &question,
+            !text_only && self.conv.is_empty() && self.exchanges.is_empty(),
+        );
         let prompt = if cfg.kind == ProviderKind::OpenAi {
             question.clone()
         } else {
             nexus_ai::with_context(&context, &question)
         };
         let error = if !cfg.is_ready() {
-            Some("Set up a model connection in Ask settings for questions beyond your credit balance and current system.".into())
+            Some("Set up a model connection in Ask settings for questions that need a model.".into())
         } else if !model_service_allowed(crate::launch::isolated(), &cfg) {
             Some("Model connections are unavailable in isolated mode.".into())
         } else if prompt.len() > MAX_QUESTION_BYTES {
@@ -307,6 +317,7 @@ impl AssistantService {
             self.status = None;
             return;
         }
+        let memory = available_memory(text_only, selection, memory);
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
@@ -321,8 +332,7 @@ impl AssistantService {
         let db_budget = nexus_galaxy::ReadBudget::new(5_000, stop.clone(), deadline);
         tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
         ctx.request_repaint_after(QUESTION_TIMEOUT);
-        // Objective access is authorized for a single question. Its tool results never enter reusable turns.
-        let mut turns = if memory.is_some() { Vec::new() } else { self.conv.clone() };
+        let mut turns = self.conv.clone();
         let (http, ctx, cached) = (self.http.clone(), ctx.clone(), self.model.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
@@ -330,7 +340,7 @@ impl AssistantService {
                 ctx.request_repaint();
             };
             let budget = RequestBudget::new(deadline);
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref() };
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref(), selection };
             if !host.current() {
                 return;
             }
@@ -421,7 +431,11 @@ impl AssistantService {
                         if let Some(usage) = &mut last.usage { usage.elapsed = elapsed; }
                         match answer {
                             Ok(a) => {
-                                if pending.objective.is_none() {
+                                // A model answer may introduce a different ordering even without a fleet tool call.
+                                self.native_roster.clear();
+                                let replayable = !a.tools_used.iter().any(|tool| matches!(tool.as_str(), crate::objectives::RETRIEVE | crate::objectives::PROPOSE));
+                                self.model_ordinal_context = replayable && !turns.is_empty();
+                                if replayable {
                                     self.conv = turns;
                                 }
                                 last.answer = Some(Ok(a.text));
@@ -494,12 +508,17 @@ fn model_service_allowed(isolated: bool, cfg: &ProviderConfig) -> bool {
     !isolated && cfg.destination().is_ok()
 }
 
+fn available_memory(text_only: bool, selection: Option<Selection>, snapshot: impl FnOnce() -> Option<AskMemory>) -> Option<AskMemory> {
+    if text_only || selection.is_some() { None } else { snapshot() }
+}
+
 struct Guarded<'a> {
     tools: &'a NexusTools,
     stop: &'a AtomicBool,
     scope: &'a ConversationScope,
     text_only: bool,
     memory: Option<&'a AskMemory>,
+    selection: Option<Selection>,
 }
 
 impl Guarded<'_> {
@@ -522,6 +541,9 @@ impl ToolHost for Guarded<'_> {
         if let Some(memory) = self.memory {
             tools.extend(memory.specs());
         }
+        if let Some(selection) = self.selection {
+            selection.restrict(&mut tools);
+        }
         tools
     }
 
@@ -530,7 +552,7 @@ impl ToolHost for Guarded<'_> {
             return Err("The tool is unavailable in this conversation.".into());
         }
         let result = if matches!(name, crate::objectives::RETRIEVE | crate::objectives::PROPOSE) {
-            self.memory.ok_or("Objective access was not enabled for this question.")?.call(name, args)
+            self.memory.ok_or("Objective and memory access is off for this question.")?.call(name, args)
         } else {
             self.tools.validate_ask_args(name, args)?;
             self.tools.call(name, args)
@@ -558,7 +580,12 @@ impl Backend for ScopedBackend<'_> {
             return Err(AiError::Limit("database work"));
         }
         let reply = self.remote.complete_reported(system, tools, turns, report);
-        if self.host.current() { reply } else { Err(AiError::Stopped) }
+        if !self.host.current() {
+            return Err(AiError::Stopped);
+        }
+        let reply = reply?;
+        let Some(selection) = self.host.selection else { return Ok(reply) };
+        selection.validate(tools, turns, reply)
     }
 }
 
@@ -568,6 +595,7 @@ fn friendly(e: &AiError) -> String {
         AiError::Status { code: 429, .. } => "The service reported a rate or quota limit. Check your provider account before retrying.".into(),
         AiError::Status { code: 404, .. } => "The configured model or service address was not found.".into(),
         AiError::NoModel => "No model is available for this service.".into(),
+        AiError::InsufficientTools => "The tools offered for this question didn't provide enough information. Send the question again to use the full tool catalog.".into(),
         AiError::Http(m) => format!("Can't reach the model service: {m}"),
         other => other.to_string(),
     }
@@ -578,7 +606,7 @@ mod tests {
     use super::*;
     use crate::ai_tools::tool;
 
-    fn pending(svc: &mut AssistantService) -> (crossbeam_channel::Sender<Event>, Arc<AtomicBool>) {
+    pub(super) fn pending(svc: &mut AssistantService) -> (crossbeam_channel::Sender<Event>, Arc<AtomicBool>) {
         let (send, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
@@ -587,7 +615,7 @@ mod tests {
         (send, stop)
     }
 
-    fn done(text: &str) -> Event {
+    pub(super) fn done(text: &str) -> Event {
         Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())], Duration::from_millis(150))
     }
 
@@ -738,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn objectives_turns_are_single_question_and_offers_retire_on_scope_change() {
+    fn objective_tool_results_stay_out_of_replay_and_offers_retire_on_scope_change() {
         use crate::objectives::{Draft, ObjectiveOffer, PROPOSE, RETRIEVE};
         let (mut svc, mut model) = (AssistantService::default(), Model::default());
         let ai = AiSettings::default();
@@ -746,7 +774,11 @@ mod tests {
         svc.conv = vec![Turn::User("ordinary question".into())];
         let (send, _) = pending(&mut svc);
         svc.pending.as_mut().unwrap().objective = Some(Arc::new(Mutex::new(Some(ObjectiveOffer { draft: Draft::default() }))));
-        send.send(done("question with objectives")).unwrap();
+        let mut result = done("question with objectives");
+        if let Event::Done(Ok(answer), ..) = &mut result {
+            answer.tools_used = vec![RETRIEVE.into(), PROPOSE.into()];
+        }
+        send.send(result).unwrap();
         svc.poll();
         assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "ordinary question"));
         assert!(svc.objective_offer(&model, Instant::now()).is_some());
@@ -762,6 +794,24 @@ mod tests {
         svc.poll();
         assert!(stopped.load(Ordering::Acquire));
         assert!(svc.objective_offer(&model, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn persistent_memory_authorization_keeps_selection_and_ordinary_history() {
+        for question in ["Where can I sell my cargo?", "Where should I sell my cargo?"] {
+            let selection = Selection::recognize(question, true);
+            assert!(selection.is_some());
+            assert!(available_memory(false, selection, || panic!("selected turn read memory")).is_none());
+        }
+        assert!(available_memory(true, None, || panic!("text-only read memory")).is_none());
+        assert!(available_memory(false, None, || Some(AskMemory::default())).is_some());
+
+        let mut svc = AssistantService::default();
+        let (send, _) = pending(&mut svc);
+        svc.pending.as_mut().unwrap().objective = Some(Arc::default());
+        send.send(done("ordinary question")).unwrap();
+        svc.poll();
+        assert!(matches!(&svc.conv[..], [Turn::User(text)] if text == "ordinary question"));
     }
 
     #[test]

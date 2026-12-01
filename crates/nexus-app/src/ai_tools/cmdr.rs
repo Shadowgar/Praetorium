@@ -54,7 +54,7 @@ fn module(m: &ShipModule) -> Value {
 
 /// Where a ship is, as far as the journal tells: the ship being flown is where the commander is, unless they stepped
 /// out of it and went on by taxi or in another commander's ship.
-fn whereabouts(gs: &GameState, s: &Ship, now: Timestamp) -> Value {
+pub(crate) fn whereabouts(gs: &GameState, s: &Ship, now: Timestamp) -> Value {
     let place = |l: &ShipLocation| json!({ "system": l.system, "station": l.station, "body": l.body });
     let mut v = match gs.ship_place(s) {
         ShipPlace::WithYou => {
@@ -80,6 +80,10 @@ fn whereabouts(gs: &GameState, s: &Ship, now: Timestamp) -> Value {
     };
     strip_nulls(&mut v);
     v
+}
+
+pub(crate) fn fleet_order(gs: &GameState, ship: &Ship) -> (bool, std::cmp::Reverse<i64>, u64) {
+    (gs.fleet.current_ship_id != Some(ship.id), std::cmp::Reverse(ship.total_value()), ship.id)
 }
 
 /// How much of a ship `ship` writes out.
@@ -508,7 +512,7 @@ impl NexusTools {
                 format!("No ship matches \"{q}\". The commander's ships: {}{}.", list.join("; "), if more > 0 { format!("; and {more} more") } else { String::new() })
             });
         }
-        ships.sort_by_key(|s| (gs.fleet.current_ship_id != Some(s.id), std::cmp::Reverse(s.total_value())));
+        ships.sort_by_key(|s| fleet_order(gs, s));
         // Where to look for what had to be left out: never "ask for one ship" to a question that named one.
         let ask_one = match (&query, ships.len()) {
             (Some(_), 1) => None,
@@ -542,7 +546,7 @@ impl NexusTools {
             if counts_only {
                 notes.push(format!("Too many engineered modules to list: engineered_count says how many each ship has{}.", then("; ")));
             }
-            let mut out = json!({ "commander": gs.cmdr.name, "ships": listed, "total_value_cr": gs.fleet.total_value() });
+            let mut out = json!({ "commander": gs.cmdr.name, "ships": listed, "ships_known": gs.fleet.ships.len(), "total_value_cr": gs.fleet.total_value() });
             if kept < ships.len() {
                 out["ships_omitted"] = (ships.len() - kept).into();
                 notes.push(format!("Ships left out (the least valuable) to fit{}.", then(": ")));
