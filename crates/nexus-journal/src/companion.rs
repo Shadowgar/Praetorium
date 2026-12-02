@@ -179,7 +179,7 @@ impl GuiFocus {
 #[serde(default)]
 pub struct StatusFuel {
     #[serde(rename = "FuelMain")]
-    pub main: f64,
+    pub main: Option<f64>,
     #[serde(rename = "FuelReservoir")]
     pub reservoir: f64,
 }
@@ -649,7 +649,7 @@ mod tests {
         assert!(!st.has(flags::SUPERCRUISE));
         assert_eq!(st.balance, Some(3_889_591_046));
         assert_eq!(st.destination.as_ref().unwrap().name, "TCG BARBAROS KFK-L3V");
-        assert_eq!(st.fuel.unwrap().main, 64.0);
+        assert_eq!(st.fuel.unwrap().main, Some(64.0));
     }
 
     #[test]

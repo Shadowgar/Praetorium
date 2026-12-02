@@ -179,6 +179,9 @@ pub struct ShipMeasurements {
     pub cargo_capacity: Option<u32>,
     pub hull_health: Option<f64>,
     pub fuel: Option<f64>,
+    pub fuel_current: bool,
+    pub(crate) fuel_own_cockpit: bool,
+    fuel_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -211,12 +214,31 @@ impl Fleet {
         self.current_ship_id = id;
     }
 
-    pub(crate) fn observe_fuel(&mut self, fuel: f64) {
-        self.fuel_main = fuel;
-        self.measurements.fuel = (self.current_ship_id.is_some() && fuel.is_finite() && fuel >= 0.0).then_some(fuel);
+    /// Records evidence once the caller has verified the commander's own main ship.
+    pub(crate) fn observe_dashboard_fuel(&mut self, fuel: Option<f64>, ts: Timestamp) {
+        let evidence = &mut self.measurements;
+        if self.current_ship_id.is_none() || ts.is_zero() || ts < evidence.since || ts < evidence.fuel_at {
+            return;
+        }
+        evidence.fuel_at = ts;
+        evidence.fuel_current = false;
+        if let Some(fuel) = fuel.filter(|fuel| fuel.is_finite() && *fuel >= 0.0) {
+            evidence.fuel = Some(fuel);
+            evidence.fuel_current = true;
+        }
     }
 
-    pub fn on_load_game(&mut self, l: &ev::LoadGame) {
+    pub(crate) fn dashboard_fuel_context(&mut self, own_cockpit: bool, ts: Timestamp) {
+        if ts < self.measurements.fuel_at {
+            return;
+        }
+        self.measurements.fuel_own_cockpit = own_cockpit;
+        if !own_cockpit {
+            self.observe_dashboard_fuel(None, ts);
+        }
+    }
+
+    pub fn on_load_game(&mut self, l: &ev::LoadGame, ts: Timestamp) {
         let (Some(id), Some(ship)) = (l.ship_id, l.ship.as_deref()) else { return };
         // On foot / in a taxi or a dropship the "Ship" is a suit or a taxi hull (adder_taxi, vulture_taxi…): ignore
         // those. Not "dropship": the Federal Dropship and Assault Ship (federation_dropship…) are ships of one's own.
@@ -227,6 +249,7 @@ impl Fleet {
         // Logged in aboard it.
         self.left_at = None;
         self.current_ship_id = Some(id);
+        self.measurements.fuel_own_cockpit = true;
         let s = self.ships.entry(id).or_insert_with(|| Ship::new(id, ship));
         if let Some(n) = &l.ship_name {
             s.name = n.trim().to_string();
@@ -235,7 +258,8 @@ impl Fleet {
             s.ident = i.clone();
         }
         if let Some(f) = l.fuel_level {
-            self.observe_fuel(f);
+            self.fuel_main = f;
+            self.observe_dashboard_fuel(Some(f), ts);
         }
     }
 
@@ -472,7 +496,7 @@ mod tests {
         let loadout = nexus_journal::events::Loadout { ship: "sidewinder".into(), ship_id: 7, ..Default::default() };
         let ts = nexus_journal::Timestamp(100);
         fleet.select_ship(Some(7), ts);
-        fleet.observe_fuel(0.0);
+        fleet.observe_dashboard_fuel(Some(0.0), ts);
         fleet.on_loadout(&loadout, r#"{"FuelCapacity":{}}"#, ts);
         assert_eq!(fleet.measurements.fuel_capacity, None);
         assert_eq!(fleet.measurements.cargo_capacity, None);

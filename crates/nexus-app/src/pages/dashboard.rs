@@ -86,15 +86,16 @@ fn ship(ui: &mut Ui, gs: &GameState) {
         ui.add_space(8.0);
         let evidence = &gs.fleet.measurements;
         let unknown = || ("Not known yet".to_owned(), None);
-        let fuel = match (evidence.fuel_capacity, evidence.fuel) {
-            (Some(0.0), _) => ("0 t capacity".to_owned(), None),
-            (Some(cap), Some(level)) => {
+        let fuel = match (evidence.fuel_capacity, evidence.fuel, evidence.fuel_current) {
+            (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
+            (Some(cap), Some(level), true) => {
                 let fraction = (level / cap) as f32;
                 let color = if fraction < 0.25 { pal::BAD } else if fraction < 0.5 { pal::WARN } else { pal::CYAN };
                 (format!("{level:.1} / {cap:.0} t"), Some((fraction, color)))
             }
-            (Some(cap), None) => (format!("{cap:.0} t capacity"), None),
-            (None, _) => unknown(),
+            (Some(cap), Some(level), false) => (format!("Last known {level:.1} / {cap:.0} t"), None),
+            (Some(cap), None, _) => (format!("{cap:.0} t capacity"), None),
+            (None, _, _) => unknown(),
         };
         let hull = evidence.hull_health.map_or_else(unknown, |health| {
             let color = if health < 0.5 { pal::BAD } else { pal::GOOD };
