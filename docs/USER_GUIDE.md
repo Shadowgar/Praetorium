@@ -399,3 +399,6 @@ Praetorium targets native macOS (Apple Silicon and Intel), next to Elite Dangero
   its own, where other apps' windows don't show: run the game in a window.
 * **Updates** are [disabled](#updates). Rebuilding and replacing the Praetorium bundle leaves its profile in
   `~/Library/Application Support/Praetorium`.
+
+
+The CORE-UX01A workflow is integrated within scoped owner acceptance. Personalized goal interpretation, more compact presentation and incremental-goal readiness are the next development assignment; existing saved objectives still use the five measurements described above. Incremental earnings are not currently supported. The upcoming assignment does not change the installed version until verified and accepted.

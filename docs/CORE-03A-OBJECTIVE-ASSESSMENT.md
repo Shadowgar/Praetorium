@@ -48,3 +48,8 @@ PR #36 integrated at `5326598ff520e0d0cbc469415109c1913d9eee61` after owner appr
 ## Functional review checkpoint (2026-12-02)
 
 The owner has identified a usability and goal-to-plan gap during normal gameplay. See [Objectives functional review](CORE-OBJECTIVES-FUNCTIONAL-REVIEW.md). The current typed assessment/preview contract remains accepted within scope. CORE-UX01A clarifies existing behavior and controls; CORE-UX01B will be scoped separately for actual goal interpretation and plan integration. CORE-03C is held, not deleted. No automatic actions, persistence/schema changes or external-sharing expansion are authorized.
+
+
+## CORE-UX01A integration and CORE-UX01B scope (2026-12-02)
+
+PR #37 integrated at `18fd2a3144eb6452b58930f9275348f134689a0a` following scoped owner acceptance. CORE-UX01B extends existing typed plan proposals with one bounded goal-purpose adapter using existing exploration/exobiology evidence and a local goal-to-draft review path. Keep prerequisite truth distinct from player conditions, and evidence refresh distinct from gameplay action. Compact presentation only; incremental goals readiness design, no storage change. See BACKLOG.md and the functional review. CORE-03C stays held.
