@@ -1585,7 +1585,9 @@ impl GameState {
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
         // A snapshot has to identify a main-ship cockpit and follow the current journal context.
         // A taxi or another commander's ship can report the main-ship bit as well.
-        if st.timestamp >= self.last_event && st.timestamp >= self.fleet.measurements.since {
+        // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
+        // than the scope boundary, even when a journal event has already confirmed the cockpit.
+        if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
             let own_cockpit = st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
                 && !st.has2(flags2::ON_FOOT | flags2::IN_TAXI | flags2::IN_MULTICREW
@@ -1996,6 +1998,29 @@ mod dashboard_fuel_tests {
     }
 
     #[test]
+    fn dashboard_fuel_rejects_same_second_status_but_preserves_journal_evidence() {
+        let mut model = Model::default();
+        let main = flags::IN_MAIN_SHIP;
+        let zero = r#","Fuel":{"FuelMain":0}"#;
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":4.0}"#;
+
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "ShipyardSwap", r#"{"ShipType":"cobra_mk_iii","ShipID":8,"StoreShipID":7}"#);
+        status(&mut model, 11, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
+        journal(&mut model, 11, "ReservoirReplenished", r#"{"FuelMain":2.0}"#);
+        status(&mut model, 11, main, 0, "");
+        assert_eq!(reading(&model), (Some(2.0), true));
+
+        journal(&mut model, 20, "LoadGame", login);
+        status(&mut model, 20, main, 0, zero);
+        assert_eq!(reading(&model), (Some(4.0), true));
+        journal(&mut model, 21, "FuelScoop", r#"{"Total":5.0}"#);
+        status(&mut model, 21, main, 0, zero);
+        assert_eq!(reading(&model), (Some(0.0), true));
+    }
+
+    #[test]
     fn dashboard_fuel_distinguishes_partial_zero_and_prior_ship_or_session_evidence() {
         let mut model = Model::default();
         let main = flags::IN_MAIN_SHIP;
@@ -2020,6 +2045,8 @@ mod dashboard_fuel_tests {
 
         journal(&mut model, 20, "Loadout", r#"{"Ship":"sidewinder","ShipID":8}"#);
         status(&mut model, 19, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
+        status(&mut model, 20, main, 0, zero);
         assert_eq!(reading(&model), (None, false));
         status(&mut model, 21, main, 0, zero);
         assert_eq!(reading(&model), (Some(0.0), true));
