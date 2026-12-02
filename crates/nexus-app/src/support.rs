@@ -1,4 +1,4 @@
-//! The support card: at each start, a small sheet over the main window with the GitHub Sponsors and Buy Me a Coffee
+//! The support card: at ordinary startup unless dismissed, a small sheet over the main window with the GitHub Sponsors and Buy Me a Coffee
 //! buttons. It can be closed after a 10-second countdown, and nothing closes it before then (not Esc, not a click
 //! outside). Only in the main window: never on the overlay, in VR or in a test run, and it never takes focus from
 //! the game.
@@ -21,19 +21,18 @@ const COFFEE_YELLOW: Color32 = Color32::from_rgb(0xff, 0xdd, 0x00);
 
 /// Whether the card opens at this start: at every start of a run that follows the game, never in a test run
 /// (`--screenshot`, `--journal-dir`), and not when an update's Restart now started this run (`restarted`: the same
-/// sitting, seconds later). The one place that decides it: stable releases will later skip it for supporters, and
-/// that check goes here.
-pub fn wanted(live_run: bool, restarted: bool) -> bool {
-    live_run && !restarted
+/// sitting, seconds later). A saved dismissal also skips the reminder.
+fn wanted(live_run: bool, restarted: bool, dismissed: bool) -> bool {
+    live_run && !restarted && !dismissed
 }
 
 /// The card for this start, if it opens: `wanted`, or in a screenshot run `--tab support` (the countdown running) or
 /// `--tab support-close` (the countdown over, Close showing).
-pub fn at_start(live_run: bool, restarted: bool, shot_tab: Option<&str>) -> Option<Card> {
+pub fn at_start(live_run: bool, restarted: bool, dismissed: bool, shot_tab: Option<&str>) -> Option<Card> {
     match shot_tab {
         Some(t) if t.eq_ignore_ascii_case("support") => Some(Card::default()),
         Some(t) if t.eq_ignore_ascii_case("support-close") => Some(Card::finished()),
-        _ if wanted(live_run, restarted) => Some(Card::default()),
+        _ if wanted(live_run, restarted, dismissed) => Some(Card::default()),
         _ => None,
     }
 }
@@ -86,16 +85,23 @@ impl Countdown {
 #[derive(Default)]
 pub struct Card {
     countdown: Countdown,
+    dismiss: bool,
+    pub save_failed: bool,
+}
+
+pub enum Close {
+    ThisTime,
+    Dismiss,
 }
 
 impl Card {
     /// A card whose countdown is already over (screenshots of the Close button).
     fn finished() -> Self {
-        Card { countdown: Countdown { seen: WAIT, last: None } }
+        Card { countdown: Countdown { seen: WAIT, last: None }, ..Default::default() }
     }
 
-    /// Draws the card; true once Close was clicked.
-    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+    /// Returns the selected action when Close is clicked.
+    pub fn show(&mut self, ctx: &egui::Context, can_save: bool) -> Option<Close> {
         // Drawn means not minimised (the window draws nothing then); in front means focused (unknown counts as yes).
         let in_front = ctx.input(|i| i.viewport().focused.unwrap_or(true) && i.viewport().minimized != Some(true));
         self.countdown.tick(Instant::now(), in_front);
@@ -106,7 +112,7 @@ impl Card {
             // drawing (coming to the front repaints by itself).
             ctx.request_repaint_after(Duration::from_millis(33));
         }
-        let mut closed = false;
+        let mut closed = None;
         // The modal's own close requests (Esc, a click outside) are ignored: only Close closes it.
         let _ = egui::Modal::new(egui::Id::new("support"))
             .frame(egui::Frame::new().fill(pal::SIDEBAR).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28)))
@@ -135,6 +141,13 @@ impl Card {
                 ui.add_space(20.0);
                 ui.separator();
                 ui.add_space(10.0);
+                ui.add_enabled_ui(can_save, |ui| {
+                    ui.checkbox(&mut self.dismiss, "I supported");
+                    widgets::footnote(ui, "Do not show this support reminder again.");
+                });
+                if self.save_failed {
+                    ui.colored_label(pal::WARN, "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
+                }
                 ui.horizontal(|ui| {
                     ui.set_min_height(30.0);
                     // Room on the right for the countdown or Close, whichever is wider.
@@ -147,7 +160,9 @@ impl Card {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if done {
-                            closed = widgets::primary_button(ui, "Close").clicked();
+                            if widgets::primary_button(ui, "Close").clicked() {
+                                closed = Some(if can_save && self.dismiss { Close::Dismiss } else { Close::ThisTime });
+                            }
                         } else {
                             ring(ui, &countdown);
                             ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::DIM));
@@ -384,13 +399,15 @@ mod tests {
 
     #[test]
     fn opens_at_every_live_start_and_never_in_a_test_run() {
-        assert!(at_start(true, false, None).is_some(), "a live run");
-        assert!(at_start(true, true, None).is_none(), "the restart an update's Restart now made");
-        assert!(at_start(false, false, None).is_none(), "a test run (--screenshot, --journal-dir)");
-        assert!(at_start(false, false, Some("history")).is_none(), "another page's tab");
-        let running = at_start(false, false, Some("support")).expect("--tab support");
+        assert!(at_start(true, false, true, None).is_none());
+        assert!(!Card::default().dismiss);
+        assert!(at_start(true, false, false, None).is_some(), "a live run");
+        assert!(at_start(true, true, false, None).is_none(), "the restart an update's Restart now made");
+        assert!(at_start(false, false, false, None).is_none(), "a test run (--screenshot, --journal-dir)");
+        assert!(at_start(false, false, false, Some("history")).is_none(), "another page's tab");
+        let running = at_start(false, false, false, Some("support")).expect("--tab support");
         assert_eq!(running.countdown.seconds(), 10, "its countdown starts when it's seen");
-        let over = at_start(false, false, Some("support-close")).expect("--tab support-close");
+        let over = at_start(false, false, true, Some("support-close")).expect("--tab support-close");
         assert!(over.countdown.done(), "Close showing");
     }
 }

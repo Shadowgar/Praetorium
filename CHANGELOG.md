@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Galaxy Map uses verified three-dimensional coordinates for its landmarks, including Shinrarta Dezhra, and shows Colonia once.
+- Dashboard waits for current loadout and quantity evidence before showing fuel and cargo meters. Confirmed zero capacity is shown explicitly.
+- Fleet's loadout planner gives module lists room to scroll near the bottom of short windows.
+- The startup support reminder can be dismissed for future starts and restored under Settings › About. The original developer and contributor acknowledgments and both donation links are still available on the reminder.
+
 - Objectives can turn an explicit goal into an editable local draft. The compact progress view and native Ask share conditional guidance for supported exploration and exobiology goals, using available journal evidence and existing tools.
 
 - Objectives explains all five measurements with examples and offers **Save and make active**. Players can tick off tasks from the objective’s checklist and review saved conditions, measured progress, a next action and an expandable basic workflow.

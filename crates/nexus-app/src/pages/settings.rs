@@ -43,6 +43,9 @@ pub struct SettingsCtx<'a> {
     pub live: bool,
     pub memory_scope: Option<(&'a str, &'a str)>,
     pub memory_sharing_changed: bool,
+    pub can_save_support: bool,
+    pub restore_support: bool,
+    pub support_restore_failed: bool,
 }
 
 /// What the Settings page keeps between frames: the folder fields and what checking a folder found.
@@ -238,6 +241,17 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 g.row("Praetorium project", "Source, development history and issue reporting.", |ui| {
                     ui.hyperlink_to("Project repository", crate::identity::REPOSITORY);
                 });
+                if cx.settings.support_reminder_dismissed {
+                    g.row("Startup support reminder", "Restore the reminder for ordinary starts.", |ui| {
+                        cx.restore_support = ui
+                            .add_enabled_ui(cx.can_save_support, |ui| widgets::button(ui, "Reenable reminder"))
+                            .inner
+                            .clicked();
+                    });
+                    if cx.support_restore_failed {
+                        g.content(|ui| { ui.colored_label(crate::theme::pal::WARN, "Could not restore the reminder. Check that the profile is writable and try again."); });
+                    }
+                }
                 g.row("Support the original Elite Nexus", "GitHub Sponsors for CMDR Alka Uruskan.", |ui| {
                     ui.hyperlink_to(format!("{} Sponsor {}", icon::HEART, icon::ARROW_SQUARE_OUT), SPONSOR_URL).on_hover_text(SPONSOR_URL);
                 });

@@ -258,7 +258,7 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
-                self.fleet.current_ship_id = None;
+                self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
                 self.mining.end_session();
@@ -421,7 +421,7 @@ impl GameState {
                 self.session.distance_ly += dist;
                 self.session.systems_visited += 1;
                 if let Some(f) = a.fuel_level {
-                    self.fleet.fuel_main = f;
+                    self.fleet.observe_fuel(f);
                 }
                 self.exobio.on_system(a.system_address);
                 self.exploration.enter_system(a.system_address, &a.star_system, a.star_pos, ts);
@@ -570,7 +570,7 @@ impl GameState {
                 // Back aboard their own ship (not an SRV, a taxi or another commander's ship): it's where they are.
                 if !e.srv && !e.taxi && !e.multicrew {
                     if let Some(id) = e.id.filter(|id| self.fleet.ships.contains_key(id)) {
-                        self.fleet.current_ship_id = Some(id);
+                        self.fleet.select_ship(Some(id), ts);
                     }
                     self.fleet.left_at = None;
                 }
@@ -635,12 +635,12 @@ impl GameState {
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
-            Event::FuelScoop(f) => self.fleet.fuel_main = f.total,
+            Event::FuelScoop(f) => self.fleet.observe_fuel(f.total),
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
             }
             Event::ReservoirReplenished(r) => {
-                self.fleet.fuel_main = r.fuel_main;
+                self.fleet.observe_fuel(r.fuel_main);
                 self.fleet.fuel_reservoir = r.fuel_reservoir;
             }
             Event::Died(d) => {
@@ -699,7 +699,7 @@ impl GameState {
                 }
             }
             Event::ShipyardNew(n) => {
-                self.fleet.on_shipyard_new(n);
+                self.fleet.on_shipyard_new(n, ts);
                 self.history.new_ship(n.new_ship_id, &n.ship_type);
             }
             Event::ShipyardSell(s) => {
@@ -1563,7 +1563,7 @@ impl GameState {
             self.mining.on_target(n.map(|n| SiteKey { system_address: d.system, body_id: d.body, location: Some(n) }));
         }
         if let Some(f) = st.fuel {
-            self.fleet.fuel_main = f.main;
+            self.fleet.observe_fuel(f.main);
             self.fleet.fuel_reservoir = f.reservoir;
         }
         if let Some(b) = st.balance {
@@ -1866,7 +1866,7 @@ impl Model {
             if new_scope {
                 gs.history.logout();
                 gs.history.set_aboard(ctx.ts, None, None);
-                gs.fleet.current_ship_id = None;
+                gs.fleet.select_ship(None, ctx.ts);
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
                 gs.depot_docking_in_scope = false;
