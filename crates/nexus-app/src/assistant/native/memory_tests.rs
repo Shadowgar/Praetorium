@@ -1,0 +1,359 @@
+use super::super::AssistantService;
+use super::tests::{model_with_evidence, replay_line};
+use crate::objectives::{Author, Criterion, Draft, Memory, Note, NoteKind, Objective, Status};
+use crate::settings::AiSettings;
+use nexus_model::Model;
+
+const PRIVATE: &str = "Mining preference: synthetic private flight marker";
+
+fn fixture() -> Memory {
+    let mut memory = Memory::default();
+    for (id, title) in [
+        (1, "Mining Practice"),
+        (2, "Mining Practice"),
+        (3, "Survey Sol"),
+        (4, "Survey Debris"),
+    ] {
+        memory.objectives.push(Objective {
+            id,
+            draft: Draft {
+                title: title.into(),
+                constraints: format!("Use training ship {id}"),
+                criterion: Criterion::Destination("Sol".into()),
+                ..Draft::default()
+            },
+            author: Author::Commander,
+            status: Status::Running,
+            progress: None,
+            history: Vec::new(),
+        });
+    }
+    memory.active = Some(1);
+    for (id, kind, text, share_with_ask) in [
+        (5, NoteKind::Preference, PRIVATE, false),
+        (
+            6,
+            NoteKind::Decision,
+            "Mining only on practice nights",
+            true,
+        ),
+        (
+            7,
+            NoteKind::Preference,
+            "Use a quiet station for surveys",
+            true,
+        ),
+    ] {
+        memory.notes.push(Note {
+            id,
+            kind,
+            text: text.into(),
+            share_with_ask,
+        });
+    }
+    memory
+}
+
+fn native(
+    svc: &mut AssistantService,
+    model: &Model,
+    memory: Option<(&Memory, i64)>,
+    question: &str,
+) -> String {
+    svc.submit_question(question.into(), model, false, memory, |_, _| {
+        panic!("model fallback for {question}")
+    });
+    let exchange = svc.exchanges.last().unwrap();
+    let usage = exchange.usage.as_ref().unwrap();
+    assert!(usage.provider.is_none() && usage.rounds.is_empty());
+    assert_eq!((usage.tools_offered, usage.tools_invoked), (Some(0), 0));
+    assert!(!svc.busy());
+    exchange.answer.as_ref().unwrap().as_ref().unwrap().clone()
+}
+
+#[test]
+fn native_memory_ask_reads_scoped_records_without_a_provider() {
+    let model = model_with_evidence(None, false);
+    let ai = AiSettings::default();
+    assert!(!ai.is_ready());
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&ai, &model);
+    let memory = fixture();
+    let snapshot = Some((&memory, 1));
+    for (question, expected) in [
+        ("Please list my saved preferences.", "note:5"),
+        ("What is my preference for mining?", PRIVATE),
+        ("Which decisions have I saved about mining?", "note:6"),
+        ("Show me the stored decisions related to mining", "note:6"),
+        ("What do you remember about quiet station?", "note:7"),
+        (
+            "Look up the saved objective called \"Survey Sol\"",
+            "objective:3",
+        ),
+        ("Find the objective named survey sol", "objective:3"),
+        ("Tell me about note:5", PRIVATE),
+        ("Show saved decisions note:5", "No matching"),
+        ("Find objective:999", "No matching"),
+        (
+            "List saved preferences about xylophones",
+            "No saved records",
+        ),
+        ("Show the active objective", "objective:1"),
+        ("What about that objective?", "Use training ship 1"),
+        (
+            "objective:3",
+            "Progress unavailable without a verified journal arrival",
+        ),
+    ] {
+        let answer = native(&mut svc, &model, snapshot, question);
+        assert!(answer.contains(expected), "{question}: {answer}");
+    }
+    assert!(
+        svc.exchanges.last().unwrap().native_evidence[0]
+            .contains("objective saved by the commander")
+    );
+    let long = format!("List my preferences about {}", "é".repeat(51));
+    assert!(native(&mut svc, &model, snapshot, &long).contains("100 bytes"));
+    let all = native(&mut svc, &model, snapshot, "List saved objectives");
+    assert!(all.contains("More matches") && !all.contains("objective:4"));
+    assert!(
+        native(&mut svc, &model, snapshot, "What about the fourth one?")
+            .contains("No saved record was displayed")
+    );
+    assert!(native(&mut svc, &model, None, "Show my saved preferences").contains("unavailable"));
+    assert!(svc.conv.is_empty() && svc.worker.is_none());
+
+    for question in [
+        "Did I reach my objective destination?",
+        "What is my active objective, how much progress have I made, and how do you know?",
+        "What objective should I pursue next?",
+        "Propose an objective for practicing landing",
+    ] {
+        let mut fell_back = false;
+        svc.submit_question(question.into(), &model, false, snapshot, |_, _| {
+            fell_back = true
+        });
+        assert!(fell_back, "existing model route for {question}");
+    }
+}
+
+#[test]
+fn native_memory_ask_revalidates_anchors_and_refuses_unsupported_intents() {
+    let mut model = model_with_evidence(None, false);
+    let ai = AiSettings::default();
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&ai, &model);
+    let mut memory = fixture();
+    let list = "Show saved objectives named Mining Practice";
+    let second = "Tell me more about the second one";
+    let generic = "Tell me more about it";
+    let initial = Some((&memory, 1));
+    let answer = native(&mut svc, &model, initial, list);
+    assert!(
+        answer.contains("More than one saved record")
+            && answer.contains("1. Objective (objective:1)")
+            && answer.contains("2. Objective (objective:2)")
+    );
+    assert!(native(&mut svc, &model, initial, generic).contains("Which saved record"));
+    native(&mut svc, &model, initial, list);
+    assert!(native(&mut svc, &model, initial, second).contains("Use training ship 2"));
+    // Only the detail just shown is now eligible.
+    assert!(native(&mut svc, &model, initial, generic).contains("objective:2"));
+    native(&mut svc, &model, initial, list);
+    memory.objectives[1].draft.title = "Revised Mining Practice".into();
+    assert!(native(&mut svc, &model, Some((&memory, 2)), second).contains("Saved memory changed"));
+    assert!(
+        native(
+            &mut svc,
+            &model,
+            Some((&memory, 2)),
+            "Tell me more about objective:2"
+        )
+        .contains("Revised Mining Practice")
+    );
+    memory.objectives.remove(1);
+    let snapshot = Some((&memory, 3));
+    assert!(native(&mut svc, &model, snapshot, generic).contains("no longer in your saved memory"));
+    assert!(native(&mut svc, &model, snapshot, "objective:2").contains("No matching"));
+    native(&mut svc, &model, snapshot, "note:5");
+    native(&mut svc, &model, snapshot, "Credit balance");
+    assert!(native(&mut svc, &model, snapshot, generic).contains("Look up a saved record first"));
+    native(&mut svc, &model, snapshot, "note:5");
+    svc.clear();
+    assert!(native(&mut svc, &model, snapshot, generic).contains("Look up a saved record first"));
+    let unchanged = memory.clone();
+    for question in [
+        "Show my preferences about mining and tell me where to buy tritium",
+        "Show my preferences and credit balance",
+        "What do you remember about mining and where should I go?",
+        "Don't show saved decisions about mining",
+        "Show saved preferences about mining except the first one",
+        "What were my saved mining preferences yesterday?",
+        "Delete note:5",
+        "Save this as my preference",
+        "Tell me about it and send it to my model",
+    ] {
+        native(&mut svc, &model, snapshot, "note:5");
+        let answer = native(&mut svc, &model, snapshot, question);
+        assert!(
+            answer.contains("isn’t supported") && !answer.contains(PRIVATE),
+            "{question}: {answer}"
+        );
+    }
+    assert_eq!(memory, unchanged);
+    native(&mut svc, &model, snapshot, "note:5");
+    model.set_source_generation(1);
+    assert!(native(&mut svc, &model, snapshot, generic).contains("verified commander"));
+    assert!(svc.sync_scope(&ai, &model));
+    assert!(native(&mut svc, &model, None, "note:5").contains("unavailable"));
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-03T10:00:00Z","event":"LoadGame","FID":"F2","Commander":"Other"}"#,
+    );
+    assert!(svc.sync_scope(&ai, &model));
+    let other = Memory::default();
+    assert!(native(&mut svc, &model, Some((&other, 3)), "note:5").contains("No matching"));
+}
+
+#[test]
+fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire() {
+    use crate::ai_tools::{Caller, NexusTools};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut ai = AiSettings::default();
+    ai.provider = nexus_ai::ProviderKind::Local;
+    ai.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    ai.model = "fixture".into();
+    assert!(ai.is_ready());
+    let model = parking_lot::RwLock::new(model_with_evidence(None, false));
+    let model = Arc::new(model);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut svc = AssistantService::default();
+    let live = model.read();
+    svc.sync_scope(&ai, &live);
+    let memory = fixture();
+    let snapshot = Some((&memory, 1));
+    let private_question = "Show local preferences about synthetic private flight marker";
+    assert!(native(&mut svc, &live, snapshot, private_question).contains(PRIVATE));
+    assert!(
+        native(
+            &mut svc,
+            &live,
+            snapshot,
+            "Share that preference with the model"
+        )
+        .contains("isn’t supported")
+    );
+    assert!(!svc.busy() && svc.worker.is_none() && svc.conv.is_empty());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    for question in ["Tell me about neutron stars", "Tell me more about it"] {
+        let server = std::thread::spawn({
+            let listener = listener.try_clone().unwrap();
+            move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(error) => panic!("fixture request failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse().unwrap());
+                    }
+                }
+                let mut request = vec![0; length.unwrap()];
+                reader.read_exact(&mut request).unwrap();
+                let reply = r#"{"choices":[{"message":{"content":"Fixture answer"}}],"usage":{"prompt_tokens":13,"completion_tokens":2}}"#;
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+                String::from_utf8(request).unwrap()
+            }
+        });
+        svc.submit_question(question.into(), &live, false, snapshot, |svc, question| {
+            let caller = Caller::for_provider(ai.provider);
+            let tools = NexusTools {
+                model: model.clone(),
+                commander_scope: None,
+                ask_work: None,
+                db: None,
+                index: Default::default(),
+                spansh: nexus_spansh::Spansh::new(),
+                rt: rt.handle().clone(),
+                routes: Default::default(),
+                caller,
+                budget: caller.budget(),
+            };
+            svc.ask(
+                question,
+                ai.provider(),
+                tools,
+                &live,
+                None,
+                || None,
+                &egui::Context::default(),
+            );
+        });
+        let request = server.join().unwrap();
+        assert!(request.contains(question));
+        assert!(
+            !request.contains("synthetic private flight marker") && !request.contains("note:5")
+        );
+        if question.starts_with("Tell me more") {
+            assert!(request.contains("Fixture answer"));
+        }
+        svc.worker.take().unwrap().join().unwrap();
+        svc.poll();
+        let exchange = svc.exchanges.last().unwrap();
+        assert_eq!(
+            exchange.answer.as_ref().unwrap().as_deref(),
+            Ok("Fixture answer")
+        );
+        assert_eq!(exchange.usage.as_ref().unwrap().rounds.len(), 1);
+    }
+    assert!(
+        native(
+            &mut svc,
+            &live,
+            snapshot,
+            "What about the first preference?"
+        )
+        .contains("Look up a saved record first")
+    );
+}

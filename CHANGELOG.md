@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask can find saved objectives, preferences and decisions locally by topic, name or record ID, including private notes. Follow-ups use the records shown in the preceding local answer. Local lookups use zero model requests and stay out of provider history.
+
 - Objective storage continues to use V1 on ordinary profiles until an explicit offline conversion verifies V2. Objectives reports storage problems and offers reload guidance. The offline command can recover an interrupted operation or roll back to a verified V1 copy.
 - Authorized Ask lookups rank saved objectives and shared notes by exact names and keywords, support stable record IDs, and report ambiguous or missing matches. Native intelligence uses the same retrieval engine for the active objective.
 

@@ -283,12 +283,13 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
         assert!(!settings.is_ready());
         let model = live.read();
         native.sync_scope(&settings, &model);
-        assert!(native.dispatch_native(
-            "What is my active objective?",
+        native.submit_question(
+            "What is my active objective?".into(),
             &model,
             false,
-            service.local_memory(&model),
-        ));
+            service.native_memory(&model),
+            |_, _| panic!("active objective should be answered locally"),
+        );
         let exchange = native.exchanges.last().unwrap();
         assert!(
             exchange
@@ -300,6 +301,24 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
                 .contains("Synthetic startup")
         );
         assert!(exchange.usage.as_ref().unwrap().provider.is_none());
+        native.submit_question(
+            "Show local preferences about synthetic".into(),
+            &model,
+            false,
+            service.native_memory(&model),
+            |_, _| panic!("private notes should be answered locally"),
+        );
+        let exchange = native.exchanges.last().unwrap();
+        assert!(
+            exchange
+                .answer
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains("Synthetic private note")
+        );
+        assert!(exchange.usage.as_ref().unwrap().rounds.is_empty());
         drop(model);
         let ask = service.ask_memory(&live.read());
         let result = ask

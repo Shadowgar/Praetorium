@@ -848,7 +848,7 @@ impl NexusApp {
                     pages::ask::AskAction::Ask(question) => {
                         self.assistant.sync_scope(&self.settings.ai, &model);
                         let live = self.live_run() && game_live(true, status.last_live, Some(gs));
-                        if !self.assistant.dispatch_native(&question, &model, live, self.objectives.local_memory(&model)) {
+                        self.assistant.submit_question(question, &model, live, self.objectives.native_memory(&model), |assistant, question| {
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                             let tools = crate::ai_tools::NexusTools {
                                 model: self.core.model.clone(),
@@ -862,9 +862,9 @@ impl NexusApp {
                                 caller,
                                 budget: caller.budget(),
                             };
-                            self.assistant.ask(question, self.settings.ai.provider(), tools, &model, navigation,
+                            assistant.ask(question, self.settings.ai.provider(), tools, &model, navigation,
                                 || memory_enabled.then(|| self.objectives.ask_memory(&model)), ui.ctx());
-                        }
+                        });
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
@@ -1463,6 +1463,7 @@ impl eframe::App for NexusApp {
             }
             if epoch != self.objectives.scope_epoch() {
                 self.objective_ui = Default::default();
+                self.assistant.invalidate_native_memory();
                 self.assistant.retire_objective_context();
             }
             self.sync_navigation_scope(&model);
