@@ -409,9 +409,7 @@ fn objective_assessment_native_matches_selected_detail_without_model_requests() 
         }
     }
     model.active_mut().unwrap().exobio.cleared = Some(nexus_journal::Timestamp(1));
-    memory.objectives[0].draft = crate::objectives::goal::interpret(
-        "Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat",
-    ).unwrap();
+    memory.objectives[0].draft = crate::objectives::goal::exploration_fortune_fixture();
     let snapshot = Some((&memory, 15));
     let AssessmentResult::Assessed(detail) = assess(
         snapshot,

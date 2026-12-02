@@ -36,9 +36,7 @@ fn objective_plan_exploration_fortune_revalidates_local_gameplay_evidence() {
     let mut model = Model::default();
     event(&mut model, 1, "LoadGame", LOGIN);
     event(&mut model, 2, "Location", SOL);
-    let goal = super::super::goal::interpret(
-        "Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat, prioritize high-value biology, sell regularly",
-    ).unwrap();
+    let goal = super::super::goal::exploration_fortune_fixture();
     let mut snapshot = save(&mut store, &owner, 0, Command::CreateActive(goal));
     let advance = |plan: &PlanProposal| {
         plan.step_text(

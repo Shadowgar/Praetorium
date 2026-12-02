@@ -1279,7 +1279,7 @@ mod tests {
         memory.active = Some(1);
         memory.objectives.push(Objective {
             id: 1,
-            draft: interpret("Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat").unwrap(),
+            draft: crate::objectives::goal::exploration_fortune_fixture(),
             author: Author::Commander,
             status: Status::Running,
             progress: None,

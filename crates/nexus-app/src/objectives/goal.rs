@@ -164,7 +164,8 @@ pub(super) fn domain(text: &str) -> Option<Domain> {
         | "exploration/exobiology"
         | "exobiology and exploration"
         | "explore and do exobiology"
-        | "earn through exploration and exobiology" => Some(Domain::Both),
+        | "earn through exploration and exobiology"
+        | "earn credits through exploration and exobiology" => Some(Domain::Both),
         _ => None,
     }
 }
@@ -193,6 +194,21 @@ pub(super) fn named_area(place: &str) -> bool {
                     | "after"
             )
         })
+}
+
+#[cfg(test)]
+pub(crate) fn exploration_fortune_fixture() -> Draft {
+    Draft {
+        title: "Build my exploration fortune".into(),
+        criterion: Criterion::CreditBalance(7_000_000_000),
+        description: "Earn credits through exploration and exobiology around Colonia.".into(),
+        constraints: "Avoid combat. Prioritize high-value biological discoveries. Sell biological data regularly.".into(),
+        steps: vec![super::Step {
+            text: "Check the equipment".into(),
+            milestone: false,
+            done: false,
+        }],
+    }
 }
 
 #[cfg(test)]
@@ -268,7 +284,14 @@ mod tests {
                 "{goal}"
             );
         }
+        assert_eq!(
+            domain(&exploration_fortune_fixture().description),
+            Some(Domain::Both)
+        );
         for purpose in [
+            "Do not earn credits through exploration and exobiology around Colonia.",
+            "Earn credits through exploration and exobiology around Colonia or elsewhere.",
+            "Earn credits through exploration and exobiology around Colonia, but avoid exobiology.",
             "No exobiology",
             "Explore without exobiology",
             "Exploration or exobiology",

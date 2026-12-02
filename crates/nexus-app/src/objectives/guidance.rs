@@ -240,19 +240,41 @@ impl Action {
 fn understood_conditions(conditions: &str) -> bool {
     let lower = conditions.to_ascii_lowercase();
     lower
-        .split([',', ';', '\n'])
+        .split([',', ';', '.', '\n'])
         .flat_map(|clause| clause.split(" and "))
         .all(|clause| {
-            let clause = clause.trim().trim_end_matches('.');
+            let clause = clause.trim();
             matches!(
                 clause,
                 "" | "avoid combat"
                     | "prioritize high-value biology"
+                    | "prioritize high-value biological discoveries"
                     | "prioritize high-value exobiology"
                     | "sell regularly"
                     | "sell data regularly"
+                    | "sell biological data regularly"
             ) || ["stay near ", "stay around "]
                 .iter()
                 .any(|prefix| clause.strip_prefix(prefix).is_some_and(named_area))
         })
+}
+
+#[cfg(test)]
+#[test]
+fn objective_conditions_accept_supported_reminders_only() {
+    use super::goal::exploration_fortune_fixture;
+    assert!(understood_conditions(
+        &exploration_fortune_fixture().constraints
+    ));
+    assert!(understood_conditions(
+        "Stay near Colonia. Avoid combat and sell data regularly."
+    ));
+    for conditions in [
+        "Avoid combat. Do not sell biological data regularly.",
+        "Avoid combat. Seek out combat.",
+        "Avoid combat or sell biological data regularly.",
+        "Avoid combat. Sell biological data only if prices are high.",
+    ] {
+        assert!(!understood_conditions(conditions), "{conditions}");
+    }
 }
