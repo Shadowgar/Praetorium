@@ -57,6 +57,22 @@ Before each specialist package, establish a per-ID matrix, baseline and measurab
 
 **Storage management.** Use one persistent active target (`C:\PraetoriumBuild` on Windows) and one ordinary playable executable plus necessary verified rollback binaries/data. Check C: and target-volume free space before substantial builds; warn below 50 GB (decimal), prefer at least 100 GB on C:, and stop if estimated peak demand makes the build unsafe. Separate experimental outputs on D: only with owner authorization. Retire obsolete verification artifacts only after integration/acceptance, dependency and evidence checks, and explicit owner deletion approval. Never automatically delete caches, profiles, evidence or toolchains; no routine `cargo clean`. Record space and any blockers; avoid duplicating targets.
 
+## Shared Cognitive Core — approved mission lifecycle (2026-12-02)
+
+The commander defines the mission; Praetorium generates, monitors and adapts the plan; the commander performs gameplay. The remaining shared Core prioritizes functional intelligence rather than further manual checklist or presentation polish.
+
+| Sequence | Shared capability |
+| --- | --- |
+| Revised CORE-03C | Automatic bounded mission generation and evidence-based alternatives, using existing exploration/exobiology services first |
+| CORE-03D | Accepted-plan persistence and journal-driven task completion |
+| CORE-03/07 | Meaningful-event revalidation, recovery and dynamic replanning |
+| CORE-06/09 | Decision-to-outcome linkage, reward/time/cost reconciliation and measured performance |
+| CORE-09/10 | Integrated representative mission, restart continuity, native zero-request operation, safety and owner acceptance |
+
+Reuse existing typed evidence, Objective/PlanProposal, journal/model, SQLite, domain services and optional authorized model adapters. Do not duplicate the planning or state engine. Manual confirmation is reserved for unobservable outcomes or protected decisions; gameplay remains commander-controlled. The market comparison adapter remains a planned consumer, now scheduled for P04 or separately approved foundation work. No specialist algorithms are presumed complete by the Core proof.
+
+PR #38 awaits separate scoped technical foundation integration approval; it is not acceptance of finished mission intelligence. Queued maintenance and each Core slice require separate authorization. All 181 requirements, P01–P12 order, per-ID gameplay acceptance, full redesign hold, release gates and version policy are unchanged. No implementation or release authorized by this planning update.
+
 ## Delivery approach
 
 Work through one bounded requirement or coherent slice at a time, using the risk-based checks in [AGENTS.md](AGENTS.md). Phase 01D-W retains representative end-to-end gameplay coverage, but does not automatically repeat every unit test, toolchain or platform. Phase 02 uses measurements to identify actual bottlenecks and quality defects rather than speculative refactoring. Full cross-platform verification is reserved for an explicitly authorized acceptance need.
