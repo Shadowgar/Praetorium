@@ -38,7 +38,7 @@ fn objective_plan_all_five_criteria_keep_evidence_and_goal_specific_steps() {
         (
             Criterion::CreditBalance(2000),
             EvidenceKind::BalanceSnapshot,
-            "balance snapshot",
+            "confirm your balance",
         ),
         (
             Criterion::ScannedSystems(2),

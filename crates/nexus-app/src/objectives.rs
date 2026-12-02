@@ -101,15 +101,43 @@ impl Criterion {
         }
     }
 
-    pub fn summary(&self) -> String {
+    pub(crate) fn amount(&self, value: u64) -> String {
+        let value = nexus_data::names::group_unsigned(value);
+        if matches!(self, Self::CreditBalance(_) | Self::ExobiologyEarnings(_)) {
+            format!("{value} Cr")
+        } else {
+            value
+        }
+    }
+
+    pub(crate) fn measurement(&self) -> &'static str {
         match self {
-            Self::CreditBalance(target) => format!("Reach a credit balance of {target} Cr"),
-            Self::ScannedSystems(target) => format!("Fully survey {target} systems in total"),
-            Self::ExobiologyEarnings(target) => {
-                format!("Earn {target} Cr in total from Vista Genomics sales")
+            Self::CreditBalance(_) => {
+                "Uses the last balance confirmed by the game. It includes credits you already have."
+            }
+            Self::ScannedSystems(_) => {
+                "Counts full surveys in the loaded journals, including surveys before you saved this goal."
+            }
+            Self::ExobiologyEarnings(_) => {
+                "Counts Vista Genomics sales in the loaded journals, including earlier sales. Unsold samples are separate."
+            }
+            Self::Destination(_) => {
+                "Uses your latest verified arrival in the current game session."
+            }
+            Self::Manual(_) => "Uses the total you enter yourself.",
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let target = self.amount(self.target());
+        match self {
+            Self::CreditBalance(_) => format!("Reach a credit balance of {target}"),
+            Self::ScannedSystems(_) => format!("Fully survey {target} systems in total"),
+            Self::ExobiologyEarnings(_) => {
+                format!("Reach {target} in total Vista Genomics sales")
             }
             Self::Destination(place) => format!("Arrive in {place}"),
-            Self::Manual(target) => format!("Report a total of {target} completed"),
+            Self::Manual(_) => format!("Report a total of {target} completed"),
         }
     }
 }
@@ -153,7 +181,7 @@ impl EvidenceKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::CommanderReport => "Commander report",
-            Self::BalanceSnapshot => "Game balance snapshot",
+            Self::BalanceSnapshot => "Game-confirmed balance record",
             Self::FullSystemScan => "Full system survey recorded in journal",
             Self::VistaGenomicsSale => "Vista Genomics sale recorded in journal",
             Self::JournalArrival => "Journal arrival",
@@ -341,11 +369,18 @@ impl HistoryKind {
             Self::Selected => "Selected as active".into(),
             Self::Status(status) => status.label().into(),
             Self::Progress(progress) => {
-                format!(
-                    "Recorded {} · {}",
-                    progress.confirmed,
-                    progress.source.label()
-                )
+                let amount = nexus_data::names::group_unsigned(progress.confirmed);
+                let source = progress.source.label();
+                match progress.source {
+                    EvidenceKind::BalanceSnapshot | EvidenceKind::VistaGenomicsSale => {
+                        format!("{amount} Cr · {source}")
+                    }
+                    EvidenceKind::JournalArrival if progress.confirmed > 0 => {
+                        "Recorded arrival matched the destination".into()
+                    }
+                    EvidenceKind::JournalArrival => "Recorded arrival elsewhere".into(),
+                    _ => format!("{amount} · {source}"),
+                }
             }
         }
     }
@@ -447,7 +482,9 @@ pub struct Memory {
 #[derive(Clone, Debug)]
 pub enum Command {
     Create(Draft),
+    CreateActive(Draft),
     Edit(Id, Draft),
+    SetStepDone(Id, usize, bool),
     Select(Id),
     SetStatus(Id, Status),
     Report(Id, u64),
@@ -537,10 +574,24 @@ impl Memory {
         Ok(id)
     }
 
+    fn select(&mut self, id: Id, at: Timestamp) -> Outcome<()> {
+        let objective = self.objective_mut(id)?;
+        if objective.status != Status::Running {
+            return Err("Only running objectives can be selected.".into());
+        }
+        objective.record(at, HistoryKind::Selected);
+        self.active = Some(id);
+        Ok(())
+    }
+
     fn apply(&mut self, command: Command, at: Timestamp) -> Outcome<()> {
         match command {
             Command::Create(draft) => {
                 self.create(at, draft, Author::Commander)?;
+            }
+            Command::CreateActive(draft) => {
+                let id = self.create(at, draft, Author::Commander)?;
+                self.select(id, at)?;
             }
             Command::Edit(id, draft) => {
                 draft.validate()?;
@@ -556,14 +607,19 @@ impl Memory {
                 objective.draft = draft;
                 objective.record(at, HistoryKind::Edited);
             }
-            Command::Select(id) => {
+            Command::SetStepDone(id, index, done) => {
                 let objective = self.objective_mut(id)?;
-                if objective.status != Status::Running {
-                    return Err("Only running objectives can be selected.".into());
+                let step = objective
+                    .draft
+                    .steps
+                    .get_mut(index)
+                    .ok_or("This checklist task no longer exists.")?;
+                if step.done != done {
+                    step.done = done;
+                    objective.record(at, HistoryKind::Edited);
                 }
-                objective.record(at, HistoryKind::Selected);
-                self.active = Some(id);
             }
+            Command::Select(id) => self.select(id, at)?,
             Command::SetStatus(id, status) => {
                 let objective = self.objective_mut(id)?;
                 if objective.status == Status::Completed {

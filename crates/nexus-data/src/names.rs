@@ -59,8 +59,12 @@ pub fn is_colonisation_ship(raw_station_name: &str) -> bool {
 
 /// Thousands-separated credits, e.g. `12 345 678 Cr` -> "12,345,678".
 pub fn group_digits(v: i64) -> String {
-    let neg = v < 0;
-    let digits = v.unsigned_abs().to_string();
+    let grouped = group_unsigned(v.unsigned_abs());
+    if v < 0 { format!("-{grouped}") } else { grouped }
+}
+
+pub fn group_unsigned(v: u64) -> String {
+    let digits = v.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -68,7 +72,7 @@ pub fn group_digits(v: i64) -> String {
         }
         out.push(ch);
     }
-    if neg { format!("-{out}") } else { out }
+    out
 }
 
 /// Compact credits: 3.89 B, 12.3 M, 450 k.

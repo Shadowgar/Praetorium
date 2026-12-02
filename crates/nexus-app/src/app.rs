@@ -549,9 +549,26 @@ impl NexusApp {
         {
             let model = self.core.model.read();
             let gs = model.active();
-            if let Some(gs) = gs {
-                let cr = if narrow { widgets::short_credits(gs.cmdr.credits) } else { widgets::credits(gs.cmdr.credits) };
-                items.push(CapItem::new(cr, pal::GOLD, true).tip("Credit balance"));
+            if gs.is_some() {
+                use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
+                let live = self.live_run() && game_live(true, status.last_live, gs);
+                if let Some(balance) = BalanceEvidence::capture(AssessmentEvidence::capture(&model, live)) {
+                    let value = balance.tracked.map_or(balance.confirmed, |(tracked, _)| tracked);
+                    let cr = if narrow { widgets::short_credits(value) } else { widgets::credits(value) };
+                    let label = if balance.tracked.is_some() { format!("{cr} est.") } else { cr };
+                    let at = balance.confirmed_at.to_local_string("%d %b %Y, %H:%M:%S");
+                    let mut tip = format!("{} ({at})", balance.confirmed_text());
+                    if let (Some(tracked), Some((_, at))) = (balance.tracked_text(), balance.tracked) {
+                        let transaction_at = at.to_local_string("%d %b %Y, %H:%M:%S");
+                        tip.push_str(&format!("\n{tracked}\nLast applied transaction · {transaction_at}"));
+                    }
+                    if let Some(freshness) = balance.freshness_text() {
+                        tip.push_str(&format!("\n{freshness}"));
+                    }
+                    items.push(CapItem::new(label, pal::GOLD, true).tip(tip));
+                } else {
+                    items.push(CapItem::new("Balance unavailable".into(), pal::DIM, false).tip("A verified game-confirmed balance is needed."));
+                }
             }
             if let Some((connected, per_min)) = self.market.feed_state() {
                 let text = match (connected, narrow) {
@@ -788,6 +805,8 @@ impl NexusApp {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();
+                        } else {
+                            self.objective_ui.submission_failed();
                         }
                     }
                     Some(pages::objectives::Action::Reload) => self.objectives.reload(&self.core.model),
@@ -825,13 +844,13 @@ impl NexusApp {
                 let memory_enabled = !text_only && !crate::launch::isolated()
                     && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
                 if memory_enabled && let Some(offer) = self.assistant.objective_offer(&model, now) {
-                    let ready = !self.objectives.busy()
-                        && self.objectives.read_only_notice().is_none()
-                        && self.objectives.memory(&model).is_some();
+                    let ready = self.objectives.read_only_notice().is_none()
+                        && self.objectives.local_snapshot(&model).is_some();
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
                         && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
                     {
                         self.assistant.dismiss_objective_offer();
+                        self.objective_ui.proposal_submitted(accept);
                         self.page = Page::Objectives;
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));

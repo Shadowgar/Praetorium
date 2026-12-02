@@ -255,7 +255,7 @@
       "native": {
         "state": "stale",
         "contains": [
-          "Your last recorded balance was 1,234,567 Cr.",
+          "Your last game-confirmed balance was 1,234,567 Cr.",
           "You were last recorded in Sol."
         ]
       }
@@ -319,7 +319,7 @@
           "BuyPrice": 250,
           "TotalCost": 250
         },
-        "expected": "Your balance works out to 750 Cr.",
+        "expected": "Last tracked balance (estimate) · 750 Cr (250 Cr below the game-confirmed balance). Last game-confirmed balance · 1,000 Cr.",
         "calculated": true
       },
       {

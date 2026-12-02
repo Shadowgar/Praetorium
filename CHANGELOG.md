@@ -4,9 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-- Objectives can preview a short local plan with ordered steps, progress evidence and prerequisites that still need verification.
-
-- Objectives shows a next step based on the saved target and available evidence. Ask can assess the active objective locally and show the same progress, uncertainty and next step with zero model requests.
+- Objectives explains all five measurements with examples and offers **Save and make active**. Players can tick off tasks from the objective’s checklist and review saved conditions, measured progress, a next action and an expandable basic workflow.
+- Objectives distinguishes the last game-confirmed balance and shortfall from tracked balance estimates and estimated amounts remaining. The toolbar and local Ask answers use the same balance evidence.
+- Ask proposals explain the target and how it is measured before a player accepts it or records a rejection.
 
 - Ask can find saved objectives, preferences and decisions locally by topic, name or record ID, including private notes. Follow-ups use the records shown in the preceding local answer. Local lookups use zero model requests and stay out of provider history.
 

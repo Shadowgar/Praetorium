@@ -117,14 +117,14 @@ fn objective_assessment_uses_all_five_criteria_and_uncounted_estimates() {
     assert!(
         credit
             .progress_text()
-            .contains("1000 Cr below the balance target")
+            .contains("Confirmed shortfall · 1,000 Cr")
     );
     let offline = selected(&snapshot, 1, &model, false);
-    assert!(offline.progress_text().starts_with("Last recorded"));
+    assert!(offline.balance_freshness_text().is_some());
     assert!(
         offline
             .next_text()
-            .starts_with("Verify a current credit balance")
+            .contains("log back into Elite Dangerous")
     );
     assert!(
         selected(&snapshot, 2, &model, true)
@@ -191,7 +191,11 @@ fn objective_assessment_uses_all_five_criteria_and_uncounted_estimates() {
         r#"{"Commander":"Test","FID":"F1","Credits":0}"#,
     );
     let repeated = selected(&snapshot, 1, &model, true);
-    assert!(repeated.progress_text().starts_with("Confirmed balance"));
+    assert!(
+        repeated
+            .progress_text()
+            .starts_with("Last game-confirmed balance")
+    );
     assert_eq!(
         repeated.progress.unwrap().recorded.observed_at,
         Some(Timestamp(10))
@@ -312,4 +316,143 @@ fn objective_assessment_preserves_saved_revision_and_manual_checklist_flags() {
         ),
         AssessmentResult::MissingObjective
     ));
+}
+
+#[test]
+fn balance_estimate_never_replaces_confirmed_progress_or_frozen_evidence() {
+    let mut model = Model::default();
+    event(&mut model, 1, "LoadGame", LOGIN);
+    let mut memory = Memory::default();
+    memory
+        .apply(
+            Command::Create(draft(
+                "Exploration fund",
+                Criterion::CreditBalance(7_000_000_000),
+            )),
+            Timestamp(1),
+        )
+        .unwrap();
+    let id = memory.objectives[0].id;
+    fn balance_assessment<'a>(memory: &'a Memory, model: &Model, live: bool) -> Assessment<'a> {
+        let AssessmentResult::Assessed(result) = assess(
+            Some((memory, 1)),
+            Selection::Selected(memory.objectives[0].id),
+            AssessmentEvidence::capture(model, live),
+        ) else {
+            panic!("expected verified assessment");
+        };
+        result
+    }
+
+    event(
+        &mut model,
+        2,
+        "MarketSell",
+        r#"{"Type":"water","Count":1,"SellPrice":100,"TotalSale":100}"#,
+    );
+    assert!(
+        balance_assessment(&memory, &model, true).balance.is_none(),
+        "a transaction alone lacks a confirmed baseline"
+    );
+
+    event(
+        &mut model,
+        3,
+        "LoadGame",
+        r#"{"Commander":"Test","FID":"F1","Credits":5983929424}"#,
+    );
+    memory.observe(Timestamp(3), model.active().unwrap());
+    event(
+        &mut model,
+        4,
+        "LoadGame",
+        r#"{"Commander":"Test","FID":"F1","Credits":5983929424}"#,
+    );
+    assert!(!memory.observe(Timestamp(4), model.active().unwrap()));
+    let saved = memory.objective(id).unwrap();
+    assert_eq!(
+        saved.history.len(),
+        2,
+        "equal balance refresh should not add a history entry"
+    );
+    let equal = balance_assessment(&memory, &model, true);
+    assert_eq!(
+        equal.progress.as_ref().unwrap().recorded.observed_at,
+        Some(Timestamp(4))
+    );
+    assert!(equal.tracked_balance_text().is_none());
+    assert!(equal.balance_freshness_text().is_none());
+
+    event(
+        &mut model,
+        5,
+        "MarketSell",
+        r#"{"Type":"water","Count":1,"SellPrice":109774341,"TotalSale":109774341}"#,
+    );
+    assert!(!memory.observe(Timestamp(5), model.active().unwrap()));
+    let offline = balance_assessment(&memory, &model, false);
+    assert!(offline.progress_text().contains("1,016,070,576 Cr"));
+    let tracked = offline.tracked_balance_text().unwrap();
+    for value in ["6,093,703,765 Cr", "109,774,341 Cr above", "906,296,235 Cr"] {
+        assert!(tracked.contains(value), "{tracked}");
+    }
+    assert!(offline.balance_freshness_text().is_some());
+    assert_eq!(offline.balance.unwrap().tracked.unwrap().1, Timestamp(5));
+    assert_eq!(offline.progress.unwrap().recorded.confirmed, 5_983_929_424);
+
+    event(
+        &mut model,
+        6,
+        "MarketBuy",
+        r#"{"Type":"water","Count":1,"BuyPrice":109774341,"TotalCost":109774341}"#,
+    );
+    assert!(
+        balance_assessment(&memory, &model, true)
+            .tracked_balance_text()
+            .unwrap()
+            .contains("same as the game-confirmed balance")
+    );
+    event(
+        &mut model,
+        7,
+        "MarketSell",
+        r#"{"Type":"water","Count":1,"SellPrice":2000000000,"TotalSale":2000000000}"#,
+    );
+    let above_target = balance_assessment(&memory, &model, true);
+    assert!(
+        above_target
+            .tracked_balance_text()
+            .unwrap()
+            .contains("Estimated remaining · 0 Cr")
+    );
+    assert!(
+        above_target
+            .next_text()
+            .contains("log back into Elite Dangerous")
+    );
+    assert_eq!(above_target.objective.status, Status::Running);
+
+    for status in [Status::Paused, Status::Completed] {
+        memory
+            .apply(Command::SetStatus(id, status), Timestamp(7))
+            .unwrap();
+        event(
+            &mut model,
+            8,
+            "LoadGame",
+            r#"{"Commander":"Test","FID":"F1","Credits":9000000000}"#,
+        );
+        assert!(!memory.observe(Timestamp(8), model.active().unwrap()));
+        let frozen = balance_assessment(&memory, &model, true);
+        assert!(frozen.tracked_balance_text().is_none());
+        assert!(
+            frozen
+                .progress_text()
+                .starts_with("Saved game-confirmed balance")
+        );
+        assert_eq!(
+            frozen.progress.unwrap().recorded.observed_at,
+            Some(Timestamp(3))
+        );
+    }
 }

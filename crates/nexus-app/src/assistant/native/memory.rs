@@ -401,11 +401,23 @@ fn show_assessment(
         objective.draft.criterion.summary(),
         assessment.progress_text(),
     );
+    if let Some(tracked) = assessment.tracked_balance_text() {
+        let _ = write!(answer, "\n{tracked}");
+    }
+    if let Some((_, at)) = assessment.balance.and_then(|balance| balance.tracked) {
+        evidence.push(format!("Last transaction applied to the tracked estimate · {}", evidence_time(at)));
+    }
+    if let Some(freshness) = assessment.balance_freshness_text() {
+        let _ = write!(answer, "\n{freshness}");
+    }
     if let Some(estimate) = assessment.estimate_text() {
         let _ = write!(answer, "\n{estimate}");
     }
+    if !objective.draft.description.trim().is_empty() {
+        let _ = write!(answer, "\nPurpose\n{}", objective.draft.description);
+    }
     if !objective.draft.constraints.trim().is_empty() {
-        let _ = write!(answer, "\nConditions to verify\n{}", objective.draft.constraints);
+        let _ = write!(answer, "\nYour conditions\n{}", objective.draft.constraints);
     }
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
@@ -558,14 +570,20 @@ fn show_record(
                 let _ = write!(answer, "\nConstraints — {}", objective.constraints);
             }
             if let Some(progress) = &objective.progress {
-                let _ = write!(
-                    answer,
-                    "\nConfirmed progress — {} of {}",
-                    progress.confirmed,
-                    objective.criterion.target()
-                );
+                let criterion = &objective.criterion;
+                let label = match criterion {
+                    crate::objectives::Criterion::CreditBalance(_) => "Saved game-confirmed balance",
+                    crate::objectives::Criterion::Manual(_) => "Commander-reported progress",
+                    _ => "Recorded progress",
+                };
+                if let crate::objectives::Criterion::Destination(place) = criterion {
+                    let result = if progress.confirmed == 0 { "was elsewhere" } else { "matched the target" };
+                    let _ = write!(answer, "\nRecorded arrival {result} · {place}.");
+                } else {
+                    let _ = write!(answer, "\n{label} · {} of {}", criterion.amount(progress.confirmed), criterion.amount(criterion.target()));
+                }
                 if let Some(estimate) = progress.estimate {
-                    let _ = write!(answer, " (estimate {estimate})");
+                    let _ = write!(answer, "\nUnsold sample estimate · {}", criterion.amount(estimate));
                 }
                 let mut source = format!("Progress for {id} — {}", progress.source.label());
                 if let Some(at) = progress.observed_at {
