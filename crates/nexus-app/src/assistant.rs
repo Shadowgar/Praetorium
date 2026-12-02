@@ -152,6 +152,7 @@ pub struct AssistantService {
     generation: u64,
     conv: Vec<Turn>,
     native_roster: Vec<u64>,
+    native_memory: Option<native::memory::Anchor>,
     model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
@@ -265,16 +266,28 @@ impl AssistantService {
         self.exchanges.clear();
         self.conv.clear();
         self.native_roster.clear();
+        self.native_memory = None;
         self.model_ordinal_context = false;
         self.model = None;
     }
 
     fn prepare_exchange(&mut self) {
+        self.native_memory = None;
         self.proposal = None;
         self.objective_offer = None;
         const MAX_VISIBLE_EXCHANGES: usize = 24;
         if self.exchanges.len() >= MAX_VISIBLE_EXCHANGES {
             self.exchanges.remove(0);
+        }
+    }
+
+    pub(crate) fn submit_question(
+        &mut self, question: String, model: &Model, live: bool,
+        snapshot: Option<(&crate::objectives::Memory, i64)>,
+        fallback: impl FnOnce(&mut Self, String),
+    ) {
+        if !question.trim().is_empty() && !self.dispatch_native(&question, model, live, snapshot) {
+            fallback(self, question);
         }
     }
 

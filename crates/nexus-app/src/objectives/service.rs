@@ -236,6 +236,10 @@ impl ObjectiveService {
         self.memory(model)
     }
 
+    pub(crate) fn native_memory(&self, model: &Model) -> Option<(&Memory, i64)> {
+        Some((self.local_memory(model)?, self.snapshot.as_ref()?.revision))
+    }
+
     pub fn ask_memory(&self, model: &Model) -> AskMemory {
         if !self.is_bound(model) {
             return AskMemory::unavailable("scope_not_ready");

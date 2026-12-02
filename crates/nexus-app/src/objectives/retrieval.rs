@@ -63,9 +63,18 @@ pub(crate) enum LookupResult<T, A = ()> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum EvidenceId {
+pub(crate) enum EvidenceId {
     Objective(Id),
     Note(Id),
+}
+
+impl std::fmt::Display for EvidenceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Objective(id) => write!(f, "objective:{id}"),
+            Self::Note(id) => write!(f, "note:{id}"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -74,11 +83,18 @@ pub(crate) enum Evidence<'a> {
     Note(&'a NoteEvidence),
 }
 
-impl Evidence<'_> {
-    fn id(self) -> EvidenceId {
+impl<'a> Evidence<'a> {
+    pub(crate) fn id(self) -> EvidenceId {
         match self {
             Self::Objective(objective) => EvidenceId::Objective(objective.id),
             Self::Note(note) => EvidenceId::Note(note.id),
+        }
+    }
+
+    fn name(self) -> &'a str {
+        match self {
+            Self::Objective(objective) => &objective.title,
+            Self::Note(note) => &note.text,
         }
     }
 
@@ -131,7 +147,9 @@ pub(crate) type SearchResult<'a> = LookupResult<RankedEvidence<'a>, RankedEviden
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchTarget {
     ObjectivesAndNotes,
+    Objectives,
     Notes,
+    NoteKind(NoteKind),
 }
 
 #[derive(Default)]
@@ -218,30 +236,82 @@ impl MemoryRetrieval {
         }
     }
 
+    fn candidates(&self, target: SearchTarget) -> impl Iterator<Item = Evidence<'_>> {
+        self.objectives
+            .iter()
+            .filter(move |_| {
+                matches!(
+                    target,
+                    SearchTarget::ObjectivesAndNotes | SearchTarget::Objectives
+                )
+            })
+            .map(Evidence::Objective)
+            .chain(
+                self.notes
+                    .iter()
+                    .filter(move |note| match target {
+                        SearchTarget::Objectives => false,
+                        SearchTarget::NoteKind(kind) => note.kind == kind,
+                        _ => true,
+                    })
+                    .map(Evidence::Note),
+            )
+    }
+
+    pub(crate) fn record(
+        &self,
+        id: EvidenceId,
+        target: SearchTarget,
+    ) -> LookupResult<Evidence<'_>> {
+        if self.unavailable.is_some() {
+            return LookupResult::Unavailable;
+        }
+        self.candidates(target)
+            .find(|entry| entry.id() == id)
+            .map_or(LookupResult::NoMatch, LookupResult::Found)
+    }
+
+    pub(crate) fn list(&self, target: SearchTarget, name: Option<&str>) -> SearchResult<'_> {
+        if self.unavailable.is_some() {
+            return LookupResult::Unavailable;
+        }
+        let mut hits: Vec<_> = self
+            .candidates(target)
+            .filter(|entry| name.is_none_or(|name| entry.name().eq_ignore_ascii_case(name)))
+            .collect();
+        hits.sort_unstable_by_key(|entry| entry.id());
+        let ambiguous = name.is_some() && hits.len() > 1;
+        let truncated = hits.len() > MAX_HITS;
+        hits.truncate(MAX_HITS);
+        let result = RankedEvidence { hits, truncated };
+        if result.hits.is_empty() {
+            LookupResult::NoMatch
+        } else if ambiguous {
+            LookupResult::Ambiguous(result)
+        } else {
+            LookupResult::Found(result)
+        }
+    }
+
     pub(crate) fn search(&self, text: &str, target: SearchTarget) -> Outcome<SearchResult<'_>> {
         validate_text(text, MAX_TITLE, true)?;
         if self.unavailable.is_some() {
             return Ok(LookupResult::Unavailable);
         }
-        let mut candidates = self
-            .objectives
-            .iter()
-            .filter(move |_| target == SearchTarget::ObjectivesAndNotes)
-            .map(Evidence::Objective)
-            .chain(self.notes.iter().map(Evidence::Note));
         if let Some(id) = record_id(text) {
-            return Ok(candidates.find(|entry| entry.id() == id).map_or(
-                LookupResult::NoMatch,
-                |entry| {
+            return Ok(self
+                .candidates(target)
+                .find(|entry| entry.id() == id)
+                .map_or(LookupResult::NoMatch, |entry| {
                     LookupResult::Found(RankedEvidence {
                         hits: vec![entry],
                         truncated: false,
                     })
-                },
-            ));
+                }));
         }
         let query = Query::new(text);
-        let mut ranked: Vec<_> = candidates
+        let mut ranked: Vec<_> = self
+            .candidates(target)
             .filter_map(|entry| Some((entry.rank(&query)?, entry)))
             .collect();
         // Stable IDs break ties without suggesting recency or supersession.
@@ -270,7 +340,7 @@ impl MemoryRetrieval {
     }
 }
 
-pub(super) fn record_id(text: &str) -> Option<EvidenceId> {
+pub(crate) fn record_id(text: &str) -> Option<EvidenceId> {
     let (kind, id) = text.trim().split_once(':')?;
     let id = id.parse().ok()?;
     if kind.eq_ignore_ascii_case("objective") {

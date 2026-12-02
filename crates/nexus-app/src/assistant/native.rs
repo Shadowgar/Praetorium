@@ -1,9 +1,12 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
-use crate::objectives::retrieval::{LookupResult, MemoryRetrieval};
 use nexus_journal::Timestamp;
-use nexus_model::{GameState, Model};
+use nexus_model::Model;
 use std::time::Instant;
+
+pub(super) mod memory;
+#[cfg(test)]
+mod memory_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact { Balance, System, Both, Objective, Fleet, FleetLocation(Option<usize>) }
@@ -49,21 +52,37 @@ fn classify(question: &str) -> Option<Fact> {
 
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
-    pub(crate) fn dispatch_native(&mut self, question: &str, model: &Model, live: bool, memory: Option<&crate::objectives::Memory>) -> bool {
-        if question.len() > nexus_ai::agent::MAX_QUESTION_BYTES {
-            return false;
-        }
+    pub(crate) fn dispatch_native(&mut self, question: &str, model: &Model, live: bool, snapshot: Option<(&crate::objectives::Memory, i64)>) -> bool {
         let started = Instant::now();
-        let Some(fact) = classify(question) else { return false };
         if self.busy() || self.draining() {
             return true;
         }
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(model))
             && model.verified_fid().is_some();
+        let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
+        let fact = within_limit.then(|| classify(question)).flatten();
+        let memory_intent = if fact == Some(Fact::Objective) {
+            Some(memory::Intent::Active)
+        } else if fact.is_none() && within_limit {
+            let after_model = self.model_ordinal_context && self.exchanges.last().is_some_and(|exchange| {
+                exchange.usage.as_ref().is_some_and(|usage| usage.provider.is_some())
+                    && matches!(exchange.answer, Some(Ok(_)))
+            });
+            memory::parse(question, self.native_memory.is_some(), !after_model)
+        } else {
+            None
+        };
+        if let Some(intent) = memory_intent {
+            let (answer, evidence, anchor) = memory::answer(intent, self.native_memory.as_ref(), verified, snapshot, model.active());
+            self.record_native(question, answer, evidence, started);
+            self.native_memory = Some(anchor);
+            return true;
+        }
+        let Some(fact) = fact else { return false };
         let mut native_evidence = Vec::new();
         let answer = if verified {
             let Some(state) = model.active() else { return true };
-            if matches!(fact, Fact::Fleet | Fact::FleetLocation(_) | Fact::Objective) {
+            if matches!(fact, Fact::Fleet | Fact::FleetLocation(_)) {
                 let answer = match fact {
                     Fact::Fleet => {
                         self.model_ordinal_context = false;
@@ -71,7 +90,6 @@ impl AssistantService {
                     }
                     Fact::FleetLocation(Some(_)) if self.model_ordinal_context => return false,
                     Fact::FleetLocation(index) => fleet_location(state, &self.native_roster, index),
-                    Fact::Objective => active_objective(memory, state),
                     _ => unreachable!(),
                 };
                 self.record_native(question, answer, native_evidence, started);
@@ -126,6 +144,12 @@ impl AssistantService {
         true
     }
 
+    pub(crate) fn invalidate_native_memory(&mut self) {
+        if let Some(anchor) = &mut self.native_memory {
+            *anchor = memory::Anchor::default();
+        }
+    }
+
     fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
@@ -140,16 +164,6 @@ impl AssistantService {
             native_evidence,
             stopped: false,
         });
-    }
-}
-
-fn active_objective(memory: Option<&crate::objectives::Memory>, state: &GameState) -> String {
-    match MemoryRetrieval::local(memory, Some(state)).active() {
-        LookupResult::Found(objective) => format!("Your active objective is {}.", objective.title),
-        LookupResult::NoMatch => "You have no active objective in local records.".into(),
-        LookupResult::Unavailable | LookupResult::Ambiguous(()) => {
-            "I can't verify your active objective from local records yet.".into()
-        }
     }
 }
 
@@ -233,7 +247,7 @@ pub(super) mod tests {
     use super::*;
     use crate::settings::AiSettings;
 
-    fn replay_line(model: &mut Model, line: &str) -> Timestamp {
+    pub(super) fn replay_line(model: &mut Model, line: &str) -> Timestamp {
         use nexus_journal::{Event, EventCtx, raw::scan_line};
         let (ts, name) = scan_line(line).unwrap();
         model.apply(&EventCtx { ts, name, line, live: false }, &Event::parse(name, line).unwrap(), &mut nexus_model::Alerts::disabled());
@@ -254,7 +268,7 @@ pub(super) mod tests {
     }
 
     fn native_answer(svc: &mut AssistantService, model: &Model, question: &str, memory: Option<&crate::objectives::Memory>) -> String {
-        assert!(svc.dispatch_native(question, model, false, memory));
+        assert!(svc.dispatch_native(question, model, false, memory.map(|memory| (memory, 0))));
         let exchange = svc.exchanges.last().unwrap();
         let usage = exchange.usage.as_ref().unwrap();
         assert_eq!(usage.tools_offered, Some(0));
@@ -316,7 +330,7 @@ pub(super) mod tests {
 
     #[test]
     fn native_dispatch_objective_is_local_and_distinguishes_unknown_from_absent() {
-        use crate::objectives::retrieval::{Evidence, SearchTarget};
+        use crate::objectives::retrieval::{Evidence, LookupResult, MemoryRetrieval, SearchTarget};
         use crate::objectives::{Author, Draft, Memory, Objective, Status};
         let mut model = model_with_evidence(None, false);
         let settings = AiSettings::default();
