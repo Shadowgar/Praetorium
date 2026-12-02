@@ -19,3 +19,8 @@ CORE-03A returns one suggested action or verification requirement. General depen
 1. With a disposable fixture profile and verified journal, view a running manual objective with recorded progress, one marked-done step and one open step. In Objectives, check the commander-reported total, the first open step and the saved conditions. Make it active in the fixture, then ask **What's the next step for my active objective?**. The total, conditions and suggestion should agree. **Usage details** should report zero model requests.
 2. Pause or complete the fixture objective. The detail should retain its recorded evidence and show the appropriate status guidance. Ask should report no active objective when there is no other selection.
 3. View a running destination objective after a new login without an arrival. Both surfaces should report unavailable arrival evidence until the selected journal records an arrival. A historical destination match must not complete the target.
+
+
+## Scoped integration and next assignment (2026-12-02)
+
+PR #35 integrated at `0d005b395c180e84af857b9c1fa0e0db7b377fab` following owner approval. Screenshot evidence confirms manual-objective missing-progress and checklist assessment parity, no-active handling and zero model requests. Other criteria were exercised in focused fixtures, not separately accepted live. CORE-03B implements a bounded read-only preview contract with scoped revisioned proposals, evidence-qualified prerequisites, validated acyclic dependencies and revalidation; persistence, execution, broad alternative scoring and automatic replan remain deferred. See BACKLOG.md for exact scope. The focused fixture acceptance examples above are not a requirement to repeat already accepted technical tests.
