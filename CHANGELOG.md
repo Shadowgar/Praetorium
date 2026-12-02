@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objectives can turn an explicit goal into an editable local draft. The compact progress view and native Ask share conditional guidance for supported exploration and exobiology goals, using available journal evidence and existing tools.
+
 - Objectives explains all five measurements with examples and offers **Save and make active**. Players can tick off tasks from the objective’s checklist and review saved conditions, measured progress, a next action and an expandable basic workflow.
 - Objectives distinguishes the last game-confirmed balance and shortfall from tracked balance estimates and estimated amounts remaining. The toolbar and local Ask answers use the same balance evidence.
 - Ask proposals explain the target and how it is measured before a player accepts it or records a rejection.

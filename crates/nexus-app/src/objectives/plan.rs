@@ -1,6 +1,7 @@
 use super::assessment::{
     AssessedProgress, AssessmentEvidence, AssessmentResult, EvidenceState, Selection, assess,
 };
+use super::guidance::Guidance;
 use super::store::Scope;
 use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
 use nexus_journal::Timestamp;
@@ -77,6 +78,7 @@ impl<'a> PlanInput<'a> {
             progress: assessment.progress,
             arrival,
             balance_adjusted_at,
+            guidance: assessment.guidance,
         };
         let (state, prerequisites, mut steps) = workflow(&revision);
         validate_and_order(&prerequisites, &mut steps)?;
@@ -119,6 +121,7 @@ struct ProposalRevision {
     progress: Option<AssessedProgress>,
     arrival: Option<String>,
     balance_adjusted_at: Option<Timestamp>,
+    guidance: Option<Guidance>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,6 +140,15 @@ impl PlanProposal {
 
     pub(crate) fn progress(&self) -> Option<&AssessedProgress> {
         self.revision.progress.as_ref()
+    }
+
+    pub(crate) fn step_text(&self, step: &PlanStep) -> String {
+        if step.action == Action::GoalGuidance
+            && let Some(guidance) = &self.revision.guidance
+        {
+            return guidance.text(self.goal());
+        }
+        step.action.text(self.goal()).into()
     }
 }
 
@@ -173,6 +185,7 @@ pub(crate) enum Action {
     ReviewConditions,
     VerifyBaseline,
     Advance,
+    GoalGuidance,
     VerifyProgress,
     ReviewTarget,
 }
@@ -193,17 +206,19 @@ impl Action {
             (Self::VerifyBaseline, _) => {
                 "Load your commander’s journals so Praetorium can count your progress."
             }
-            (Self::Advance, Criterion::CreditBalance(_)) => {
+            (Self::Advance | Self::GoalGuidance, Criterion::CreditBalance(_)) => {
                 "Carry out the activity you intend for this goal and follow your saved conditions."
             }
-            (Self::Advance, Criterion::ScannedSystems(_)) => "Fully survey another system.",
-            (Self::Advance, Criterion::ExobiologyEarnings(_)) => {
+            (Self::Advance | Self::GoalGuidance, Criterion::ScannedSystems(_)) => {
+                "Fully survey another system."
+            }
+            (Self::Advance | Self::GoalGuidance, Criterion::ExobiologyEarnings(_)) => {
                 "Review samples available to sell and decide what to take to Vista Genomics."
             }
-            (Self::Advance, Criterion::Destination(_)) => {
+            (Self::Advance | Self::GoalGuidance, Criterion::Destination(_)) => {
                 "Review your route to the saved destination before deciding whether to travel."
             }
-            (Self::Advance, Criterion::Manual(_)) => {
+            (Self::Advance | Self::GoalGuidance, Criterion::Manual(_)) => {
                 "Review your checklist or choose the next task for your goal."
             }
             (Self::VerifyProgress, Criterion::CreditBalance(_)) => {
@@ -314,7 +329,11 @@ fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<P
     } else {
         steps.push(PlanStep {
             id: 3,
-            action: Action::Advance,
+            action: if revision.guidance.is_some() {
+                Action::GoalGuidance
+            } else {
+                Action::Advance
+            },
             after: preparation,
             requires: required,
         });

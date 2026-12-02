@@ -423,6 +423,12 @@ fn show_assessment(
         let _ = write!(answer, "\n{summary}");
     }
     let _ = write!(answer, "\nNext step · {}", assessment.next_text());
+    if assessment.guidance.is_some() && let Some(notice) = assessment.evidence_notice() {
+        let _ = write!(answer, "\nEvidence update · {notice}");
+    }
+    if let Some(notice) = assessment.guidance.as_ref().and_then(|guidance| guidance.evidence_notice()) {
+        let _ = write!(answer, "\nJournal evidence · {notice}");
+    }
     answer
 }
 

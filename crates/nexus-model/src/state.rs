@@ -126,9 +126,15 @@ pub struct GameState {
 }
 
 impl GameState {
+    /// Sample list whose ownership does not rely on a provisional commander name.
+    pub fn objective_sample_records(&self) -> Option<&[crate::exobio::BioRecord]> {
+        (!self.objective_facts.inherited_samples).then_some(self.exobio.unsold.as_slice())
+    }
+
     pub fn objective_sample_estimate(&self) -> Option<i64> {
-        (!self.objective_facts.inherited_samples && self.exobio.doubtful_sales().next().is_none())
-            .then(|| self.exobio.unsold_value())
+        self.objective_sample_records()
+            .filter(|_| self.exobio.doubtful_sales().next().is_none())
+            .map(|_| self.exobio.unsold_value())
     }
 
     pub fn apply_header(&mut self, h: &ev::Fileheader) {
