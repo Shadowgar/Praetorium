@@ -1,3 +1,4 @@
+use super::plan::PlanInput;
 use super::store::{Error, OBJECTIVE_DB, ProfileStore, ROLLED_BACK, Scope, Snapshot};
 use super::{AskMemory, Command, Memory, Status};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
@@ -238,6 +239,16 @@ impl ObjectiveService {
 
     pub(crate) fn local_snapshot(&self, model: &Model) -> Option<(&Memory, i64)> {
         Some((self.local_memory(model)?, self.snapshot.as_ref()?.revision))
+    }
+
+    pub(crate) fn plan_input<'a>(&'a self, model: &'a Model, live: bool) -> Option<PlanInput<'a>> {
+        Some(PlanInput::new(
+            &self.binding.as_ref()?.scope,
+            self.scope_epoch,
+            self.local_snapshot(model)?,
+            model,
+            live,
+        ))
     }
 
     pub fn ask_memory(&self, model: &Model) -> AskMemory {

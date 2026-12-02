@@ -32,14 +32,14 @@ impl Drop for Fixture {
     }
 }
 
-fn scope(fid: &str, source: &str) -> Scope {
+pub(super) fn scope(fid: &str, source: &str) -> Scope {
     Scope {
         fid: fid.into(),
         source: source.into(),
     }
 }
 
-fn draft(title: &str, criterion: Criterion) -> Draft {
+pub(super) fn draft(title: &str, criterion: Criterion) -> Draft {
     Draft {
         title: title.into(),
         criterion,
@@ -47,7 +47,7 @@ fn draft(title: &str, criterion: Criterion) -> Draft {
     }
 }
 
-fn event(model: &mut Model, at: i64, name: &str, line: &str) {
+pub(super) fn event(model: &mut Model, at: i64, name: &str, line: &str) {
     let ctx = EventCtx {
         ts: Timestamp(at),
         name,

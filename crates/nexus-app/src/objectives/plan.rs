@@ -1,0 +1,416 @@
+use super::assessment::{
+    AssessedProgress, AssessmentEvidence, AssessmentResult, EvidenceState, Selection, assess,
+};
+use super::store::Scope;
+use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
+use nexus_journal::Timestamp;
+use nexus_model::Model;
+
+const MAX_PLAN_STEPS: usize = 5;
+const MAX_PREREQUISITES: usize = 3;
+
+#[derive(Clone, Copy)]
+pub(crate) struct PlanInput<'a> {
+    scope: &'a Scope,
+    epoch: u64,
+    snapshot: (&'a Memory, i64),
+    model: &'a Model,
+    live: bool,
+}
+
+impl<'a> PlanInput<'a> {
+    pub(super) fn new(
+        scope: &'a Scope,
+        epoch: u64,
+        snapshot: (&'a Memory, i64),
+        model: &'a Model,
+        live: bool,
+    ) -> Self {
+        Self {
+            scope,
+            epoch,
+            snapshot,
+            model,
+            live,
+        }
+    }
+
+    pub(crate) fn assess(self, selection: Selection) -> AssessmentResult<'a> {
+        let snapshot =
+            (self.model.verified_fid() == Some(self.scope.fid.as_str())).then_some(self.snapshot);
+        assess(
+            snapshot,
+            selection,
+            AssessmentEvidence::capture(self.model, self.live),
+        )
+    }
+
+    pub(crate) fn generate(self, id: Id) -> Result<PlanProposal, PlanError> {
+        let AssessmentResult::Assessed(assessment) = self.assess(Selection::Selected(id)) else {
+            return Err(PlanError::Unavailable);
+        };
+        let objective = assessment.objective;
+        if id == 0 || assessment.revision < 0 || objective.draft.validate().is_err() {
+            return Err(PlanError::InvalidObjective);
+        }
+        let game = self.model.active();
+        let (arrival, balance_adjusted_at) = match (&objective.draft.criterion, objective.status) {
+            (Criterion::Destination(_), Status::Running) if assessment.progress.is_some() => {
+                let arrival = game
+                    .map(|game| game.location.system.as_str())
+                    .unwrap_or_default();
+                if arrival.len() > MAX_TEXT {
+                    return Err(PlanError::ExcessiveInput);
+                }
+                (Some(arrival.to_owned()), None)
+            }
+            (Criterion::CreditBalance(_), Status::Running) => {
+                (None, game.and_then(|game| game.history.credit_adjusted_at))
+            }
+            _ => (None, None),
+        };
+        let revision = ProposalRevision {
+            objective_revision: assessment.revision,
+            goal: objective.draft.clone(),
+            author: objective.author,
+            status: objective.status,
+            progress: assessment.progress,
+            arrival,
+            balance_adjusted_at,
+        };
+        let (state, prerequisites, mut steps) = workflow(&revision);
+        validate_and_order(&prerequisites, &mut steps)?;
+        Ok(PlanProposal {
+            id: ProposalId {
+                scope: self.scope.clone(),
+                epoch: self.epoch,
+                objective: id,
+            },
+            revision,
+            state,
+            prerequisites,
+            steps,
+        })
+    }
+
+    /// Compare the exact bounded payload, including evidence that can change between storage reads.
+    pub(crate) fn is_current(self, proposal: &PlanProposal) -> bool {
+        self.epoch == proposal.id.epoch
+            && self.scope == &proposal.id.scope
+            && self.snapshot.1 == proposal.revision.objective_revision
+            && self.generate(proposal.id.objective).as_ref() == Ok(proposal)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProposalId {
+    scope: Scope,
+    epoch: u64,
+    objective: Id,
+}
+
+/// The revision is an exact value, so freshness never relies on a truncated hash.
+#[derive(Debug, PartialEq, Eq)]
+struct ProposalRevision {
+    objective_revision: i64,
+    goal: Draft,
+    author: Author,
+    status: Status,
+    progress: Option<AssessedProgress>,
+    arrival: Option<String>,
+    balance_adjusted_at: Option<Timestamp>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PlanProposal {
+    id: ProposalId,
+    revision: ProposalRevision,
+    pub(crate) state: PlanState,
+    pub(crate) prerequisites: Vec<Prerequisite>,
+    pub(crate) steps: Vec<PlanStep>,
+}
+
+impl PlanProposal {
+    pub(crate) fn goal(&self) -> &Draft {
+        &self.revision.goal
+    }
+
+    pub(crate) fn progress(&self) -> Option<&AssessedProgress> {
+        self.revision.progress.as_ref()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanState {
+    Paused,
+    Completed,
+    NeedsVerification,
+    ReadyForReview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fact {
+    Baseline,
+    SavedConditions,
+    TargetReached,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrerequisiteState {
+    Satisfied,
+    Unmet,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prerequisite {
+    pub(crate) fact: Fact,
+    pub(crate) state: PrerequisiteState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    ReviewConditions,
+    VerifyBaseline,
+    Advance,
+    VerifyProgress,
+    ReviewTarget,
+}
+
+impl Action {
+    pub(crate) fn text(self, goal: &Draft) -> &'static str {
+        match (self, &goal.criterion) {
+            (Self::ReviewConditions, _) => "Verify your saved conditions before proceeding.",
+            (Self::VerifyBaseline, Criterion::CreditBalance(_)) => {
+                "Check for a current balance snapshot in the selected game data."
+            }
+            (Self::VerifyBaseline, Criterion::Destination(_)) => {
+                "Check for a verified arrival in the current journal session."
+            }
+            (Self::VerifyBaseline, Criterion::Manual(_)) => {
+                "Record your total completed so far in Objectives."
+            }
+            (Self::VerifyBaseline, _) => "Check that the selected journal records are available.",
+            (Self::Advance, Criterion::CreditBalance(_)) => {
+                "Choose an activity that fits your objective and saved conditions."
+            }
+            (Self::Advance, Criterion::ScannedSystems(_)) => "Fully survey another system.",
+            (Self::Advance, Criterion::ExobiologyEarnings(_)) => {
+                "Review samples available to sell and decide what to take to Vista Genomics."
+            }
+            (Self::Advance, Criterion::Destination(_)) => {
+                "Review your route to the saved destination before deciding whether to travel."
+            }
+            (Self::Advance, Criterion::Manual(_)) => {
+                "Review your checklist or choose the next task for your goal."
+            }
+            (Self::VerifyProgress, Criterion::CreditBalance(_)) => {
+                "Compare the next balance snapshot with your target."
+            }
+            (Self::VerifyProgress, Criterion::ScannedSystems(_)) => {
+                "Check that the full survey was recorded, then compare the total with your target."
+            }
+            (Self::VerifyProgress, Criterion::ExobiologyEarnings(_)) => {
+                "Check journaled Vista Genomics sale proceeds against your target."
+            }
+            (Self::VerifyProgress, Criterion::Destination(_)) => {
+                "Check for a journal arrival that matches your saved destination."
+            }
+            (Self::VerifyProgress, Criterion::Manual(_)) => {
+                "Update your reported total after the task and compare it with your target."
+            }
+            (Self::ReviewTarget, _) => "Review the recorded target and your conditions.",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PlanStep {
+    pub(crate) id: u8,
+    pub(crate) action: Action,
+    pub(crate) after: Vec<u8>,
+    pub(crate) requires: Vec<Fact>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PlanError {
+    Unavailable,
+    InvalidObjective,
+    ExcessiveInput,
+    InvalidId,
+    DuplicateId,
+    MissingReference,
+    DuplicateReference,
+    Cycle,
+}
+
+fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<PlanStep>) {
+    match revision.status {
+        Status::Paused => return (PlanState::Paused, Vec::new(), Vec::new()),
+        Status::Completed => return (PlanState::Completed, Vec::new(), Vec::new()),
+        Status::Running => {}
+    }
+    let observed = revision.progress.as_ref().filter(|progress| {
+        !matches!(
+            revision.goal.criterion,
+            Criterion::CreditBalance(_) | Criterion::Destination(_)
+        ) || progress.state == EvidenceState::CurrentJournal
+    });
+    let baseline = observed.map_or(PrerequisiteState::Unknown, |_| PrerequisiteState::Satisfied);
+    let target = observed.map_or(PrerequisiteState::Unknown, |progress| {
+        if progress.recorded.confirmed >= revision.goal.criterion.target() {
+            PrerequisiteState::Satisfied
+        } else {
+            PrerequisiteState::Unmet
+        }
+    });
+    let mut prerequisites = vec![
+        Prerequisite {
+            fact: Fact::Baseline,
+            state: baseline,
+        },
+        Prerequisite {
+            fact: Fact::TargetReached,
+            state: target,
+        },
+    ];
+    let mut steps = Vec::new();
+    let mut preparation = Vec::new();
+    let mut required = vec![Fact::Baseline];
+    let has_conditions = !revision.goal.constraints.trim().is_empty();
+    if has_conditions {
+        prerequisites.push(Prerequisite {
+            fact: Fact::SavedConditions,
+            state: PrerequisiteState::Unknown,
+        });
+        steps.push(PlanStep {
+            id: 1,
+            action: Action::ReviewConditions,
+            after: vec![],
+            requires: vec![],
+        });
+        preparation.push(1);
+        required.push(Fact::SavedConditions);
+    }
+    if baseline == PrerequisiteState::Unknown {
+        steps.push(PlanStep {
+            id: 2,
+            action: Action::VerifyBaseline,
+            after: vec![],
+            requires: vec![],
+        });
+        preparation.push(2);
+    }
+    if target == PrerequisiteState::Satisfied {
+        required.push(Fact::TargetReached);
+        steps.push(PlanStep {
+            id: 5,
+            action: Action::ReviewTarget,
+            after: preparation,
+            requires: required,
+        });
+    } else {
+        steps.push(PlanStep {
+            id: 3,
+            action: Action::Advance,
+            after: preparation,
+            requires: required,
+        });
+        steps.push(PlanStep {
+            id: 4,
+            action: Action::VerifyProgress,
+            after: vec![3],
+            requires: vec![],
+        });
+        steps.push(PlanStep {
+            id: 5,
+            action: Action::ReviewTarget,
+            after: vec![4],
+            requires: vec![Fact::TargetReached],
+        });
+    }
+    let state = if baseline == PrerequisiteState::Unknown || has_conditions {
+        PlanState::NeedsVerification
+    } else {
+        PlanState::ReadyForReview
+    };
+    (state, prerequisites, steps)
+}
+
+fn validate_and_order(
+    prerequisites: &[Prerequisite],
+    steps: &mut Vec<PlanStep>,
+) -> Result<(), PlanError> {
+    if steps.len() > MAX_PLAN_STEPS || prerequisites.len() > MAX_PREREQUISITES {
+        return Err(PlanError::ExcessiveInput);
+    }
+    let mut facts = Vec::new();
+    for prerequisite in prerequisites {
+        if facts.contains(&prerequisite.fact) {
+            return Err(PlanError::DuplicateId);
+        }
+        facts.push(prerequisite.fact);
+    }
+    let mut ids = Vec::new();
+    for step in steps.iter() {
+        if !(1..=MAX_PLAN_STEPS as u8).contains(&step.id) {
+            return Err(PlanError::InvalidId);
+        }
+        if ids.contains(&step.id) {
+            return Err(PlanError::DuplicateId);
+        }
+        ids.push(step.id);
+    }
+    for step in steps.iter() {
+        validate_references(&step.after, &ids)?;
+        validate_references(&step.requires, &facts)?;
+    }
+
+    // Always choose the lowest available ID. Keep the input intact if ordering fails.
+    let mut ordered = Vec::with_capacity(steps.len());
+    while ordered.len() < steps.len() {
+        let next = steps
+            .iter()
+            .filter(|step| {
+                !ordered.contains(&step.id) && step.after.iter().all(|id| ordered.contains(id))
+            })
+            .map(|step| step.id)
+            .min()
+            .ok_or(PlanError::Cycle)?;
+        ordered.push(next);
+    }
+    steps.sort_by_key(|step| ordered.iter().position(|id| *id == step.id));
+    Ok(())
+}
+
+fn validate_references<T: PartialEq>(references: &[T], known: &[T]) -> Result<(), PlanError> {
+    if references.len() > known.len() {
+        return Err(PlanError::ExcessiveInput);
+    }
+    for (index, reference) in references.iter().enumerate() {
+        if !known.contains(reference) {
+            return Err(PlanError::MissingReference);
+        }
+        if references[..index].contains(reference) {
+            return Err(PlanError::DuplicateReference);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests/plan.rs"]
+mod tests;
+
+#[cfg(test)]
+pub(crate) fn fixture_input<'a>(
+    memory: &'a Memory,
+    revision: i64,
+    model: &'a Model,
+) -> PlanInput<'a> {
+    static SCOPE: std::sync::LazyLock<Scope> = std::sync::LazyLock::new(|| Scope {
+        fid: "F1".into(),
+        source: "fixture".into(),
+    });
+    PlanInput::new(&SCOPE, 1, (memory, revision), model, false)
+}
