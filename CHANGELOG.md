@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objectives shows a next step based on the saved target and available evidence. Ask can assess the active objective locally and show the same progress, uncertainty and next step with zero model requests.
+
 - Ask can find saved objectives, preferences and decisions locally by topic, name or record ID, including private notes. Follow-ups use the records shown in the preceding local answer. Local lookups use zero model requests and stay out of provider history.
 
 - Objective storage continues to use V1 on ordinary profiles until an explicit offline conversion verifies V2. Objectives reports storage problems and offers reload guidance. The offline command can recover an interrupted operation or roll back to a verified V1 copy.

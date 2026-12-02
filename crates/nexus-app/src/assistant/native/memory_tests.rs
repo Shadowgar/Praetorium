@@ -244,6 +244,8 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
     let snapshot = Some((&memory, 1));
     let private_question = "Show local preferences about synthetic private flight marker";
     assert!(native(&mut svc, &live, snapshot, private_question).contains(PRIVATE));
+    let assessment_question = "What's the next step for my active objective?";
+    assert!(native(&mut svc, &live, snapshot, assessment_question).contains("Use training ship 1"));
     assert!(
         native(
             &mut svc,
@@ -334,6 +336,8 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
         assert!(request.contains(question));
         assert!(
             !request.contains("synthetic private flight marker") && !request.contains("note:5")
+                && !request.contains("Use training ship 1")
+                && !request.contains(assessment_question)
         );
         if question.starts_with("Tell me more") {
             assert!(request.contains("Fixture answer"));
@@ -356,4 +360,77 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
         )
         .contains("Look up a saved record first")
     );
+}
+
+#[test]
+fn objective_assessment_native_matches_selected_detail_without_model_requests() {
+    use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
+
+    let model = model_with_evidence(Some(0), true);
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&AiSettings::default(), &model);
+    let mut memory = fixture();
+
+    for criterion in [
+        Criterion::CreditBalance(500),
+        Criterion::ScannedSystems(3),
+        Criterion::ExobiologyEarnings(1000),
+        Criterion::Destination("Sol".into()),
+        Criterion::Manual(2),
+    ] {
+        memory.objectives[0].draft.criterion = criterion;
+        let snapshot = Some((&memory, 14));
+        let AssessmentResult::Assessed(detail) = assess(
+            snapshot,
+            Selection::Selected(1),
+            AssessmentEvidence::capture(&model, false),
+        ) else {
+            panic!("expected selected objective");
+        };
+        for question in [
+            "Show my active objective assessment",
+            "What is the progress on my active objective?",
+            "What's the next step for my active objective?",
+        ] {
+            let answer = native(&mut svc, &model, snapshot, question);
+            for expected in [
+                detail.progress_text(),
+                detail.next_text(),
+                "objective:1".into(),
+                detail.objective.draft.constraints.clone(),
+            ] {
+                assert!(answer.contains(&expected), "{question}: {answer}");
+            }
+            let evidence = &svc.exchanges.last().unwrap().native_evidence;
+            assert!(evidence[0].contains("revision 14"));
+            if let Some(source) = detail.evidence_source() {
+                assert!(evidence[1].contains(source));
+            }
+        }
+    }
+    let question = "Show my active objective progress";
+    assert!(native(&mut svc, &model, None, question).contains("unavailable"));
+    memory.active = None;
+    assert!(
+        native(&mut svc, &model, Some((&memory, 15)), question).contains("no active objective")
+    );
+    assert!(native(&mut svc, &Model::default(), None, question).contains("verified commander"));
+    assert!(svc.conv.is_empty() && svc.worker.is_none());
+}
+
+#[test]
+fn objective_assessment_grammar_requires_the_whole_active_objective_request() {
+    use super::memory::{Intent, parse};
+
+    for question in [
+        "Show my active objective progress and my balance",
+        "What's the next step for my active objective, including jump costs?",
+        "Assess every saved objective",
+        "What objective should I pursue next?",
+    ] {
+        assert!(
+            !matches!(parse(question, false, true), Some(Intent::AssessActive)),
+            "{question}"
+        );
+    }
 }
