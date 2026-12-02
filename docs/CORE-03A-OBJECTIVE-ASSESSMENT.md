@@ -43,3 +43,8 @@ A future acceptance flow must submit the specific proposal ID and exact revision
 ## CORE-03B scoped integration; CORE-03C comparison (2026-12-02)
 
 PR #36 integrated at `5326598ff520e0d0cbc469415109c1913d9eee61` after owner approval. Populated manual-objective preview screenshot establishes scoped acceptance of ordered steps and unknown prerequisites; other criteria and freshness remain fixture-tested. CORE-03C adds a reusable evidence-based comparison contract, initially exercised against existing single-stop cargo-sale candidates, not a new specialist package. Compare comparable metrics, preserve missing evidence and hard prerequisites, expose conditional Pareto trade-offs rather than inventing scores or time/earnings estimates. Existing PlanProposal preview and revision contract remain intact. See BACKLOG.md for exact assignment. Future objective-specific candidate generators can supply this comparison service; no unverified feasibility or automatic execution is implied.
+
+
+## Functional review checkpoint (2026-12-02)
+
+The owner has identified a usability and goal-to-plan gap during normal gameplay. See [Objectives functional review](CORE-OBJECTIVES-FUNCTIONAL-REVIEW.md). The current typed assessment/preview contract remains accepted within scope. CORE-UX01A clarifies existing behavior and controls; CORE-UX01B will be scoped separately for actual goal interpretation and plan integration. CORE-03C is held, not deleted. No automatic actions, persistence/schema changes or external-sharing expansion are authorized.
