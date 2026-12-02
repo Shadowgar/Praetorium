@@ -783,7 +783,8 @@ impl NexusApp {
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                match pages::objectives::show(ui, &mut self.objective_ui, self.objectives.memory(&model), &self.objectives, self.objectives.is_bound(&model), model.active()) {
+                let live = self.live_run() && game_live(true, status.last_live, Some(gs));
+                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();
@@ -848,7 +849,7 @@ impl NexusApp {
                     pages::ask::AskAction::Ask(question) => {
                         self.assistant.sync_scope(&self.settings.ai, &model);
                         let live = self.live_run() && game_live(true, status.last_live, Some(gs));
-                        self.assistant.submit_question(question, &model, live, self.objectives.native_memory(&model), |assistant, question| {
+                        self.assistant.submit_question(question, &model, live, self.objectives.local_snapshot(&model), |assistant, question| {
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                             let tools = crate::ai_tools::NexusTools {
                                 model: self.core.model.clone(),

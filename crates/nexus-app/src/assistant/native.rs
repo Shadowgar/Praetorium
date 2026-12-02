@@ -1,5 +1,6 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
+use crate::objectives::assessment::AssessmentEvidence;
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 use std::time::Instant;
@@ -73,7 +74,13 @@ impl AssistantService {
             None
         };
         if let Some(intent) = memory_intent {
-            let (answer, evidence, anchor) = memory::answer(intent, self.native_memory.as_ref(), verified, snapshot, model.active());
+            let (answer, evidence, anchor) = memory::answer(
+                intent,
+                self.native_memory.as_ref(),
+                verified,
+                snapshot,
+                AssessmentEvidence::capture(model, live),
+            );
             self.record_native(question, answer, evidence, started);
             self.native_memory = Some(anchor);
             return true;

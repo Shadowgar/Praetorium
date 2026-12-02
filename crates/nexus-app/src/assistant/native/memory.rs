@@ -4,7 +4,7 @@ use crate::objectives::retrieval::{
     Evidence, EvidenceId, LookupResult, MemoryRetrieval, SearchTarget, record_id,
 };
 use crate::objectives::{Author, MAX_TITLE, Memory, NoteKind, validate_text};
-use nexus_model::GameState;
+use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
 use std::fmt::Write;
 
 use SearchTarget::{NoteKind as NotesOf, Objectives, ObjectivesAndNotes as All};
@@ -17,6 +17,7 @@ pub(in crate::assistant) struct Anchor {
 
 pub(super) enum Intent<'a> {
     Active,
+    AssessActive,
     Lookup(SearchTarget, Lookup<'a>),
     Reference(Option<usize>, SearchTarget),
     Unsupported,
@@ -276,10 +277,27 @@ fn read(mut input: &str, local_followup: bool) -> Option<Intent<'_>> {
     }
     let owned = eat(&mut input, &["my", "the"]);
     let saved = eat(&mut input, &["saved", "stored", "local"]);
-    if command && eat(&mut input, &["active"]) {
-        return input
-            .eq_ignore_ascii_case("objective")
-            .then_some(Intent::Active);
+    if command {
+        let mut tail = input;
+        if eat(&mut tail, &["active"]) {
+            if !eat(&mut tail, &["objective"]) {
+                return None;
+            }
+            if tail.is_empty() {
+                return Some(Intent::Active);
+            }
+            return assessment_topic(tail)
+                .is_some_and(str::is_empty)
+                .then_some(Intent::AssessActive);
+        }
+        if let Some(mut tail) = assessment_topic(input)
+            && eat(&mut tail, &["for", "of", "on"])
+        {
+            eat(&mut tail, &["my", "the"]);
+            if active_objective(tail).is_some_and(str::is_empty) {
+                return Some(Intent::AssessActive);
+            }
+        }
     }
     let mut tail = input;
     let target = category(take(&mut tail));
@@ -315,12 +333,22 @@ fn read(mut input: &str, local_followup: bool) -> Option<Intent<'_>> {
     None
 }
 
+fn active_objective(mut input: &str) -> Option<&str> {
+    (eat(&mut input, &["active"]) && eat(&mut input, &["objective"])).then_some(input)
+}
+
+fn assessment_topic(mut input: &str) -> Option<&str> {
+    (eat(&mut input, &["assessment", "progress"])
+        || eat(&mut input, &["next"]) && eat(&mut input, &["step"]))
+    .then_some(input)
+}
+
 pub(super) fn answer(
     intent: Intent<'_>,
     previous: Option<&Anchor>,
     verified: bool,
     snapshot: Option<(&Memory, i64)>,
-    game: Option<&GameState>,
+    gameplay: AssessmentEvidence<'_>,
 ) -> (String, Vec<String>, Anchor) {
     let mut anchor = Anchor::default();
     let mut evidence = Vec::new();
@@ -328,9 +356,11 @@ pub(super) fn answer(
         "That request isn’t supported by local memory lookup. Ask for current saved records by topic, name or record ID. For a follow-up, use a displayed record ID or position.".into()
     } else if !verified {
         "I need a verified commander in the selected journal to read local memory.".into()
+    } else if matches!(intent, Intent::AssessActive) {
+        show_assessment(assess(snapshot, Selection::Active, gameplay), &mut anchor, &mut evidence)
     } else if let Some((memory, revision)) = snapshot {
         anchor.revision = revision;
-        let retrieval = MemoryRetrieval::local(Some(memory), game);
+        let retrieval = MemoryRetrieval::local(Some(memory), gameplay.game());
         resolve(intent, previous, &retrieval, &mut anchor, &mut evidence)
     } else if matches!(intent, Intent::Active) {
         "I can't verify your active objective from local records yet.".into()
@@ -338,6 +368,50 @@ pub(super) fn answer(
         "Local memory is unavailable. Try again when your saved records are ready.".into()
     };
     (answer, evidence, anchor)
+}
+
+fn show_assessment(
+    result: AssessmentResult<'_>,
+    anchor: &mut Anchor,
+    evidence: &mut Vec<String>,
+) -> String {
+    let AssessmentResult::Assessed(assessment) = result else {
+        return result.missing_message().unwrap_or_default().into();
+    };
+    let objective = assessment.objective;
+    let id = EvidenceId::Objective(objective.id);
+    anchor.revision = assessment.revision;
+    anchor.displayed.push(id);
+    let author = match objective.author {
+        Author::Commander => "objective saved by the commander",
+        Author::Model => "model proposal accepted by the commander",
+    };
+    evidence.push(format!("Local memory, {id} · {author} · revision {}.", assessment.revision));
+    if let Some(source) = assessment.evidence_source() {
+        let time = assessment.progress.as_ref().and_then(|progress| progress.recorded.observed_at)
+            .map_or_else(|| "No evidence timestamp recorded".into(), evidence_time);
+        evidence.push(format!("{source} · {time}"));
+    } else {
+        evidence.push("No matching progress evidence is available.".into());
+    }
+    let mut answer = format!(
+        "{} ({id}) · {}\n{}\n{}",
+        inline(&objective.draft.title),
+        objective.status.label(),
+        objective.draft.criterion.summary(),
+        assessment.progress_text(),
+    );
+    if let Some(estimate) = assessment.estimate_text() {
+        let _ = write!(answer, "\n{estimate}");
+    }
+    if !objective.draft.constraints.trim().is_empty() {
+        let _ = write!(answer, "\nConditions to verify\n{}", objective.draft.constraints);
+    }
+    if let Some(summary) = assessment.checklist_summary() {
+        let _ = write!(answer, "\n{summary}");
+    }
+    let _ = write!(answer, "\nNext step · {}", assessment.next_text());
+    answer
 }
 
 fn resolve(
@@ -348,6 +422,7 @@ fn resolve(
     evidence: &mut Vec<String>,
 ) -> String {
     match intent {
+        Intent::AssessActive => unreachable!("handled before retrieval"),
         Intent::Active => {
             return match retrieval.active() {
                 LookupResult::Found(objective) => {

@@ -135,6 +135,10 @@ Praetorium keeps conversation history in memory and sends relevant turns with ea
 
 Open **Cockpit › Objectives** after Praetorium loads your commander from the selected journal folder. Choose **New objective**, enter a title and choose what to track. You can add a description, limits or conditions, and checklist steps. Choose **Set active** to make a goal the one Ask looks up by default. Use **View objective** to browse other goals. All running objectives track their own progress. Pausing freezes progress and clears the active selection for that goal. Completing freezes its last progress. Resuming a gameplay objective updates it from available journal evidence.
 
+The **Next step** card shows the confirmed or last-recorded amount, the remaining target and the next check or action. An unsold sample estimate is separate from credit earned through recorded sales. When progress is available and more is needed, the card can suggest the first open saved checklist step. Checklist flags are marked by you. Conditions you save are shown for verification.
+
+In **Ask**, use **Show my active objective assessment**, **What is the progress on my active objective?**, or **What's the next step for my active objective?**. These local questions use the same assessment as the selected objective detail. **Usage details** shows the evidence and zero model requests.
+
 | Target | Progress evidence |
 | --- | --- |
 | Credit balance | The last credit balance recorded by the game. Other pages can reflect transactions before the game records another balance. |

@@ -2,7 +2,9 @@ use crate::objectives::{
     Author, Command, Criterion, Draft, HistoryKind, Id, MAX_STEPS, MAX_TEXT, MAX_TITLE, Memory,
     Note, NoteKind, Objective, ObjectiveOffer, ObjectiveService, Status, Step,
 };
+use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
 use egui::Ui;
+use nexus_model::Model;
 
 #[derive(Default)]
 pub struct ObjectiveUi {
@@ -233,11 +235,11 @@ pub enum Action {
 pub fn show(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
-    memory: Option<&Memory>,
     service: &ObjectiveService,
-    bound: bool,
-    game: Option<&nexus_model::GameState>,
+    model: &Model,
+    live: bool,
 ) -> Option<Action> {
+    let bound = service.is_bound(model);
     if let Some(message) = service.issue() {
         let reload = crate::widgets::card(ui, "Objective storage", |ui| {
             ui.label(message);
@@ -272,8 +274,15 @@ pub fn show(
         state.saving_note = false;
     }
     ui.add_enabled_ui(!service.busy(), |ui| {
-        if let Some(memory) = memory {
-            return show_memory(ui, state, memory, game, service.read_only_notice().is_none()).map(Action::Write);
+        if let Some(memory) = service.memory(model) {
+            return show_memory(
+                ui,
+                state,
+                memory,
+                service.local_snapshot(model),
+                AssessmentEvidence::capture(model, live),
+                service.read_only_notice().is_none(),
+            ).map(Action::Write);
         }
         if service.damaged()
             && ui
@@ -299,7 +308,8 @@ fn show_memory(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
     memory: &Memory,
-    game: Option<&nexus_model::GameState>,
+    snapshot: Option<(&Memory, i64)>,
+    evidence: AssessmentEvidence<'_>,
     editable: bool,
 ) -> Option<Command> {
     ui.label("Create a goal, then select it below to record or review progress. Choose one active objective for Ask to find.");
@@ -364,7 +374,7 @@ fn show_memory(
             state,
             objective,
             Some(objective.id) == memory.active,
-            game,
+            assess(snapshot, Selection::Selected(objective.id), evidence),
             editable,
         ) {
             return Some(command);
@@ -395,7 +405,7 @@ fn show_objective(
     state: &mut ObjectiveUi,
     objective: &Objective,
     active: bool,
-    game: Option<&nexus_model::GameState>,
+    assessment: AssessmentResult<'_>,
     editable: bool,
 ) -> Option<Command> {
     let id = objective.id;
@@ -412,26 +422,27 @@ fn show_objective(
     ui.label(format!("{status} · {author}"));
     draft_details(ui, &objective.draft);
     ui.add_space(8.0);
-    if let Some(progress) = objective.current_progress(game) {
-        let target = objective.draft.criterion.target();
-        let fraction = (progress.confirmed as f32 / target as f32).min(1.0);
-        let label = match &objective.draft.criterion {
-            Criterion::Destination(_) if progress.confirmed == 1 => "At destination".into(),
-            Criterion::Destination(_) => "Away from destination".into(),
-            _ if progress.confirmed >= target => {
-                format!("{} of {target} · Target reached", progress.confirmed)
+    if let AssessmentResult::Assessed(assessment) = assessment {
+        crate::widgets::card(ui, "Next step", |ui| {
+            ui.label(assessment.next_text());
+            ui.label(assessment.progress_text());
+            if let Some(progress) = &assessment.progress {
+                let target = assessment.objective.draft.criterion.target();
+                let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
+                ui.add(egui::ProgressBar::new(fraction));
+                if let Some(source) = assessment.evidence_source() {
+                    evidence(ui, source, progress.recorded.observed_at);
+                }
             }
-            _ => format!("{} of {target}", progress.confirmed),
-        };
-        ui.add(egui::ProgressBar::new(fraction).text(label));
-        evidence(ui, &progress);
-        if let Some(estimate) = progress.estimate {
-            ui.label(format!("Estimated additional payout {estimate} Cr"));
-        }
-    } else if objective.tracks_current_arrival() {
-        ui.label("Progress unknown. No arrival is recorded for this game session yet.");
-    } else {
-        ui.label("Progress unknown. Nothing has been recorded yet.");
+            if let Some(estimate) = assessment.estimate_text() {
+                ui.label(estimate);
+            }
+            if let Some(summary) = assessment.checklist_summary() {
+                ui.label(summary);
+            }
+        });
+    } else if let Some(message) = assessment.missing_message() {
+        ui.label(message);
     }
     for step in &objective.draft.steps {
         ui.label(format!(
@@ -441,7 +452,7 @@ fn show_objective(
             } else {
                 "Subtask"
             },
-            if step.done { "Done" } else { "Open" },
+            if step.done { "Marked done" } else { "Open" },
             step.text
         ));
     }
@@ -538,7 +549,7 @@ fn draft_details(ui: &mut Ui, draft: &Draft) {
         ui.label(&draft.description);
     }
     if !draft.constraints.trim().is_empty() {
-        ui.label("Limits or conditions");
+        ui.label("Conditions to verify");
         ui.label(&draft.constraints);
     }
 }
@@ -547,13 +558,12 @@ fn local_time(at: nexus_journal::Timestamp) -> String {
     at.to_local_string("%d %b %Y, %H:%M:%S")
 }
 
-fn evidence(ui: &mut Ui, progress: &crate::objectives::Progress) {
-    let source = progress.source.label();
-    if let Some(at) = progress.observed_at {
+fn evidence(ui: &mut Ui, source: &str, observed_at: Option<nexus_journal::Timestamp>) {
+    if let Some(at) = observed_at {
         ui.label(format!("{source} · {}", local_time(at)))
             .on_hover_text(format!("Original evidence time {} (UTC)", at.to_iso()));
     } else {
-        ui.label(source);
+        ui.label(format!("{source} · No evidence timestamp recorded"));
     }
 }
 
@@ -737,4 +747,91 @@ pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool) -> Option
         .inner
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objectives::{EvidenceKind, Progress};
+    use nexus_journal::{Event, EventCtx, Timestamp};
+
+    #[test]
+    fn objective_assessment_detail_renders_shared_progress_and_suggestion() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"Fixture","FID":"F1"}"#;
+        model.apply(
+            &EventCtx {
+                ts: Timestamp(1),
+                name: "LoadGame",
+                line: login,
+                live: false,
+            },
+            &Event::parse("LoadGame", login).unwrap(),
+            &mut nexus_model::Alerts::disabled(),
+        );
+        let mut memory = Memory::default();
+        memory.active = Some(1);
+        memory.objectives.push(Objective {
+            id: 1,
+            draft: Draft {
+                title: "Fixture practice".into(),
+                criterion: Criterion::Manual(5),
+                constraints: "Training ship only".into(),
+                steps: vec![Step {
+                    text: "Check instruments".into(),
+                    milestone: false,
+                    done: false,
+                }],
+                ..Draft::default()
+            },
+            author: Author::Commander,
+            status: Status::Running,
+            progress: Some(Progress {
+                confirmed: 2,
+                estimate: None,
+                source: EvidenceKind::CommanderReport,
+                observed_at: Some(Timestamp(2)),
+            }),
+            history: Vec::new(),
+        });
+        let mut state = ObjectiveUi::default();
+        let snapshot = Some((&memory, 1));
+        let evidence = AssessmentEvidence::capture(&model, false);
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 750.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_memory(ui, &mut state, &memory, snapshot, evidence, false);
+            },
+        );
+        output.textures_delta.clear();
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        let AssessmentResult::Assessed(assessment) = assess(snapshot, Selection::Active, evidence)
+        else {
+            panic!("expected assessment");
+        };
+        for label in [
+            "Next step".into(),
+            "Training ship only".into(),
+            assessment.progress_text(),
+            assessment.next_text(),
+        ] {
+            assert!(
+                labels.contains(&label.as_str()),
+                "missing {label:?} from {labels:?}"
+            );
+        }
+    }
 }

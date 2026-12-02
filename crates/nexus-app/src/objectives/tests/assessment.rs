@@ -1,0 +1,315 @@
+use super::*;
+use crate::objectives::assessment::{
+    Assessment, AssessmentEvidence, AssessmentResult, Selection, assess,
+};
+
+const LOGIN: &str = r#"{"Commander":"Test","FID":"F1"}"#;
+const SOL: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
+
+fn selected<'a>(
+    snapshot: &'a store::Snapshot,
+    id: Id,
+    model: &Model,
+    live: bool,
+) -> Assessment<'a> {
+    let AssessmentResult::Assessed(assessment) = assess(
+        Some((&snapshot.memory, snapshot.revision)),
+        Selection::Selected(id),
+        AssessmentEvidence::capture(model, live),
+    ) else {
+        panic!("expected an assessment for objective {id}");
+    };
+    assessment
+}
+
+#[test]
+fn objective_assessment_uses_all_five_criteria_and_uncounted_estimates() {
+    let fixture = Fixture::new("assessment-criteria");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let owner = scope("F1", "primary");
+    let mut model = Model::default();
+    event(&mut model, 1, "LoadGame", LOGIN);
+    let mut snapshot = store
+        .update(&owner, None, Timestamp(1), |_| Ok(false))
+        .unwrap();
+    for (title, criterion) in [
+        ("Balance", Criterion::CreditBalance(1000)),
+        ("Surveys", Criterion::ScannedSystems(2)),
+        ("Sales", Criterion::ExobiologyEarnings(500)),
+        ("Travel", Criterion::Destination("SOL".into())),
+        ("Practice", Criterion::Manual(5)),
+    ] {
+        snapshot = store
+            .update(
+                &owner,
+                Some((snapshot.revision, Command::Create(draft(title, criterion)))),
+                Timestamp(2),
+                |_| Ok(false),
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        assess(
+            None,
+            Selection::Active,
+            AssessmentEvidence::capture(&model, true)
+        ),
+        AssessmentResult::Unavailable
+    ));
+    assert!(matches!(
+        assess(
+            Some((&snapshot.memory, snapshot.revision)),
+            Selection::Selected(1),
+            AssessmentEvidence::capture(&Model::default(), true)
+        ),
+        AssessmentResult::Unavailable
+    ));
+    assert!(matches!(
+        assess(
+            Some((&snapshot.memory, snapshot.revision)),
+            Selection::Active,
+            AssessmentEvidence::capture(&model, true)
+        ),
+        AssessmentResult::NoActive
+    ));
+    assert!(selected(&snapshot, 1, &model, true).progress.is_none());
+    assert_eq!(
+        selected(&snapshot, 2, &model, true)
+            .progress
+            .unwrap()
+            .recorded
+            .confirmed,
+        0
+    );
+    let sales = selected(&snapshot, 3, &model, true)
+        .progress
+        .unwrap()
+        .recorded;
+    assert_eq!((sales.confirmed, sales.observed_at), (0, None));
+    assert!(selected(&snapshot, 4, &model, true).progress.is_none());
+    assert!(
+        selected(&snapshot, 5, &model, true)
+            .next_text()
+            .contains("Record your total")
+    );
+
+    event(
+        &mut model,
+        3,
+        "LoadGame",
+        r#"{"Commander":"Test","FID":"F1","Credits":0}"#,
+    );
+    event(&mut model, 4, "Location", SOL);
+    event(
+        &mut model,
+        5,
+        "FSSAllBodiesFound",
+        r#"{"SystemName":"Sol","SystemAddress":10477373803,"Count":1}"#,
+    );
+    event(
+        &mut model,
+        6,
+        "ScanOrganic",
+        r#"{"ScanType":"Analyse","SystemAddress":10477373803,"Body":2,"Species":"$Codex_Ent_Stratum_07_Name;","Variant":"$Codex_Ent_Stratum_07_A_Name;"}"#,
+    );
+    let credit = selected(&snapshot, 1, &model, true);
+    assert_eq!(credit.progress.as_ref().unwrap().recorded.confirmed, 0);
+    assert!(
+        credit
+            .progress_text()
+            .contains("1000 Cr below the balance target")
+    );
+    let offline = selected(&snapshot, 1, &model, false);
+    assert!(offline.progress_text().starts_with("Last recorded"));
+    assert!(
+        offline
+            .next_text()
+            .starts_with("Verify a current credit balance")
+    );
+    assert!(
+        selected(&snapshot, 2, &model, true)
+            .progress_text()
+            .contains("1 system remaining")
+    );
+    let unsold = selected(&snapshot, 3, &model, true);
+    assert!(
+        unsold
+            .progress
+            .as_ref()
+            .unwrap()
+            .recorded
+            .estimate
+            .is_some_and(|estimate| estimate > 500)
+    );
+    assert!(unsold.estimate_text().unwrap().contains("excluded"));
+    assert!(unsold.progress_text().contains("500 Cr remaining"));
+    assert!(
+        selected(&snapshot, 4, &model, true)
+            .next_text()
+            .contains("target is met")
+    );
+
+    event(
+        &mut model,
+        7,
+        "SellOrganicData",
+        r#"{"MarketID":1,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":500}]}"#,
+    );
+    let sales = selected(&snapshot, 3, &model, true);
+    assert_eq!(sales.progress.as_ref().unwrap().recorded.confirmed, 500);
+    assert!(sales.next_text().contains("target is met"));
+    assert_eq!(sales.revision, snapshot.revision);
+    assert!(
+        snapshot
+            .memory
+            .objectives
+            .iter()
+            .all(|objective| objective.progress.is_none())
+    );
+
+    event(&mut model, 8, "LoadGame", LOGIN);
+    assert_eq!(
+        selected(&snapshot, 4, &model, true).progress_text(),
+        Objective::ARRIVAL_UNAVAILABLE
+    );
+    event(
+        &mut model,
+        9,
+        "Location",
+        r#"{"StarSystem":"Achenar","SystemAddress":1}"#,
+    );
+    assert!(
+        selected(&snapshot, 4, &model, true)
+            .progress_text()
+            .contains("arrival was elsewhere")
+    );
+
+    event(
+        &mut model,
+        10,
+        "LoadGame",
+        r#"{"Commander":"Test","FID":"F1","Credits":0}"#,
+    );
+    let repeated = selected(&snapshot, 1, &model, true);
+    assert!(repeated.progress_text().starts_with("Confirmed balance"));
+    assert_eq!(
+        repeated.progress.unwrap().recorded.observed_at,
+        Some(Timestamp(10))
+    );
+}
+
+#[test]
+fn objective_assessment_preserves_saved_revision_and_manual_checklist_flags() {
+    let fixture = Fixture::new("assessment-revisions");
+    let owner = scope("F1", "primary");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let mut model = Model::default();
+    event(&mut model, 1, "LoadGame", LOGIN);
+    let mut goal = draft("Practice", Criterion::Manual(5));
+    goal.constraints = "Training ship only\nKeep a reserve".into();
+    goal.steps = vec![
+        Step {
+            text: "Check systems".into(),
+            milestone: false,
+            done: true,
+        },
+        Step {
+            text: "Run through drills".into(),
+            milestone: true,
+            done: false,
+        },
+    ];
+    let save = |store: &mut Store, revision, command| {
+        store
+            .update(&owner, Some((revision, command)), Timestamp(2), |_| {
+                Ok(false)
+            })
+            .unwrap()
+    };
+    let mut snapshot = save(&mut store, 0, Command::Create(goal.clone()));
+    let id = snapshot.memory.objectives[0].id;
+    snapshot = save(&mut store, snapshot.revision, Command::Select(id));
+    assert!(
+        selected(&snapshot, id, &model, false)
+            .next_text()
+            .starts_with("Record your total")
+    );
+    snapshot = save(&mut store, snapshot.revision, Command::Report(id, 0));
+    let assessment = selected(&snapshot, id, &model, false);
+    assert!(
+        assessment
+            .progress_text()
+            .contains("Commander-reported total · 0 of 5 completed")
+    );
+    assert_eq!(assessment.objective.draft.constraints, goal.constraints);
+    assert_eq!(
+        assessment.checklist_summary().unwrap(),
+        "Checklist · 1 of 2 marked done by you."
+    );
+    assert!(assessment.next_text().ends_with("Run through drills"));
+
+    goal.steps[1].done = true;
+    snapshot = save(
+        &mut store,
+        snapshot.revision,
+        Command::Edit(id, goal.clone()),
+    );
+    assert!(
+        selected(&snapshot, id, &model, false)
+            .next_text()
+            .starts_with("Record your total")
+    );
+    snapshot = save(&mut store, snapshot.revision, Command::Report(id, 7));
+    let assessment = selected(&snapshot, id, &model, false);
+    assert!(assessment.progress_text().contains("7 of 5 completed"));
+    assert!(assessment.next_text().contains("target is met"));
+    assert_eq!(assessment.objective.status, Status::Running);
+
+    goal.title = "Edited practice".into();
+    goal.criterion = Criterion::Manual(10);
+    let old_revision = snapshot.revision;
+    let edited_revision = save(&mut store, old_revision, Command::Edit(id, goal)).revision;
+    drop(store);
+    let mut store = Store::open(&fixture.db()).unwrap();
+    snapshot = store
+        .update(&owner, None, Timestamp(3), |_| Ok(false))
+        .unwrap();
+    let assessment = selected(&snapshot, id, &model, false);
+    assert_eq!(
+        (
+            assessment.objective.id,
+            assessment.objective.draft.title.as_str()
+        ),
+        (id, "Edited practice")
+    );
+    assert_eq!(assessment.revision, edited_revision);
+    assert!(edited_revision > old_revision && assessment.progress.is_none());
+
+    snapshot = save(&mut store, snapshot.revision, Command::Report(id, 2));
+    snapshot = save(
+        &mut store,
+        snapshot.revision,
+        Command::SetStatus(id, Status::Paused),
+    );
+    let paused = selected(&snapshot, id, &model, true);
+    assert!(paused.progress_text().starts_with("Last recorded"));
+    assert!(paused.next_text().starts_with("Resume"));
+    assert_eq!(snapshot.memory.active, None);
+    snapshot = save(
+        &mut store,
+        snapshot.revision,
+        Command::SetStatus(id, Status::Completed),
+    );
+    let completed = selected(&snapshot, id, &model, true);
+    assert!(completed.progress_text().contains("2 of 10 completed"));
+    assert_eq!(completed.next_text(), "This objective is marked completed.");
+    snapshot = save(&mut store, snapshot.revision, Command::Delete(id));
+    assert!(matches!(
+        assess(
+            Some((&snapshot.memory, snapshot.revision)),
+            Selection::Selected(id),
+            AssessmentEvidence::capture(&model, true)
+        ),
+        AssessmentResult::MissingObjective
+    ));
+}

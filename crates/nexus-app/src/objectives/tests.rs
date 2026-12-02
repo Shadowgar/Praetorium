@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 use std::path::PathBuf;
 
+mod assessment;
 mod retrieval;
 
 pub(super) struct Fixture(PathBuf);
@@ -287,7 +288,7 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
             "What is my active objective?".into(),
             &model,
             false,
-            service.native_memory(&model),
+            service.local_snapshot(&model),
             |_, _| panic!("active objective should be answered locally"),
         );
         let exchange = native.exchanges.last().unwrap();
@@ -305,7 +306,7 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
             "Show local preferences about synthetic".into(),
             &model,
             false,
-            service.native_memory(&model),
+            service.local_snapshot(&model),
             |_, _| panic!("private notes should be answered locally"),
         );
         let exchange = native.exchanges.last().unwrap();
