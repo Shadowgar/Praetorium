@@ -1,6 +1,7 @@
 //! Commander objectives, bounded contextual memory and deterministic progress.
 mod ask;
 pub(crate) mod assessment;
+pub(crate) mod plan;
 pub(crate) mod retrieval;
 mod service;
 mod store;

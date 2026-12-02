@@ -64,16 +64,17 @@ impl AssessmentResult<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EvidenceState {
+pub(crate) enum EvidenceState {
     Reported,
     CurrentJournal,
     LoadedJournal,
     LastRecorded,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AssessedProgress {
     pub(crate) recorded: Progress,
-    state: EvidenceState,
+    pub(crate) state: EvidenceState,
     remaining: u64,
 }
 

@@ -149,6 +149,8 @@ In **Ask**, use **Show my active objective assessment**, **What is the progress 
 
 Progress is unknown until evidence is available. A recorded zero appears on the progress bar. Evidence and history show local time. Hover over a time to see the original UTC timestamp.
 
+Choose **Preview plan** in an objective's details to review suggested steps, what they depend on, and which prerequisites the available evidence supports. Saved conditions need your verification. Checklist marks remain your own record. If the objective or its evidence changes, open a fresh preview. Paused and completed objectives show their saved state. Previews live only in memory.
+
 Under **Contextual memory**, add or edit notes about your preferences and decisions, and review the decisions you made on Ask proposals. For Ask to find a matching note and share it with your provider, enable sharing on that note and allow lookup for the question. Keep passwords and API keys out of notes. Each commander and journal folder has space for 24 objectives, 32 notes and the latest 24 proposal decisions. Each objective retains the latest 32 history entries.
 
 For authorized Ask lookups, give the objective's exact title or use distinctive words from the objective or shared note. Search returns up to three related records and can ask you to clarify when multiple objectives match by name. Objective results include saved constraints and any available progress evidence. Search uses the words in your query, so a differently worded description can miss a saved record.

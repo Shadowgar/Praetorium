@@ -1,14 +1,17 @@
+use crate::objectives::assessment::{AssessmentResult, Selection};
+use crate::objectives::plan::{Fact, PlanInput, PlanProposal, PlanState, PrerequisiteState};
 use crate::objectives::{
     Author, Command, Criterion, Draft, HistoryKind, Id, MAX_STEPS, MAX_TEXT, MAX_TITLE, Memory,
     Note, NoteKind, Objective, ObjectiveOffer, ObjectiveService, Status, Step,
 };
-use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
 use egui::Ui;
 use nexus_model::Model;
 
 #[derive(Default)]
 pub struct ObjectiveUi {
     selected: Option<Id>,
+    plan: Option<PlanProposal>,
+    plan_expired: bool,
     editor: Option<Editor>,
     note: Option<Note>,
     report: String,
@@ -254,6 +257,8 @@ pub fn show(
         });
     }
     if !bound {
+        state.plan = None;
+        state.plan_expired = false;
         ui.label(
             "Choose your Elite Dangerous journal folder and load your commander to use Objectives.",
         );
@@ -279,11 +284,13 @@ pub fn show(
                 ui,
                 state,
                 memory,
-                service.local_snapshot(model),
-                AssessmentEvidence::capture(model, live),
+                service.plan_input(model, live),
                 service.read_only_notice().is_none(),
-            ).map(Action::Write);
+            )
+            .map(Action::Write);
         }
+        state.plan = None;
+        state.plan_expired = false;
         if service.damaged()
             && ui
                 .collapsing("Manage saved data", |ui| {
@@ -308,8 +315,7 @@ fn show_memory(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
     memory: &Memory,
-    snapshot: Option<(&Memory, i64)>,
-    evidence: AssessmentEvidence<'_>,
+    plan_input: Option<PlanInput<'_>>,
     editable: bool,
 ) -> Option<Command> {
     ui.label("Create a goal, then select it below to record or review progress. Choose one active objective for Ask to find.");
@@ -359,6 +365,8 @@ fn show_memory(
     if state.selected != initial {
         state.report.clear();
         state.confirm = None;
+        state.plan = None;
+        state.plan_expired = false;
     }
     ui.add_space(8.0);
     if let Some(editor) = &mut state.editor {
@@ -374,7 +382,7 @@ fn show_memory(
             state,
             objective,
             Some(objective.id) == memory.active,
-            assess(snapshot, Selection::Selected(objective.id), evidence),
+            plan_input,
             editable,
         ) {
             return Some(command);
@@ -405,7 +413,7 @@ fn show_objective(
     state: &mut ObjectiveUi,
     objective: &Objective,
     active: bool,
-    assessment: AssessmentResult<'_>,
+    plan_input: Option<PlanInput<'_>>,
     editable: bool,
 ) -> Option<Command> {
     let id = objective.id;
@@ -422,6 +430,9 @@ fn show_objective(
     ui.label(format!("{status} · {author}"));
     draft_details(ui, &objective.draft);
     ui.add_space(8.0);
+    let assessment = plan_input.map_or(AssessmentResult::Unavailable, |input| {
+        input.assess(Selection::Selected(id))
+    });
     if let AssessmentResult::Assessed(assessment) = assessment {
         crate::widgets::card(ui, "Next step", |ui| {
             ui.label(assessment.next_text());
@@ -444,6 +455,7 @@ fn show_objective(
     } else if let Some(message) = assessment.missing_message() {
         ui.label(message);
     }
+    show_plan_preview(ui, state, id, plan_input);
     for step in &objective.draft.steps {
         ui.label(format!(
             "{} · {} · {}",
@@ -541,6 +553,116 @@ fn show_objective(
         Confirm::Delete(id),
         "Delete objective and history",
     )).then_some(Command::Delete(id))
+}
+
+fn show_plan_preview(ui: &mut Ui, state: &mut ObjectiveUi, id: Id, input: Option<PlanInput<'_>>) {
+    let Some(input) = input else {
+        if state.plan.is_some() {
+            ui.label(
+                "Plan preview is temporarily unavailable while objective evidence is checked.",
+            );
+        }
+        return;
+    };
+    if state
+        .plan
+        .as_ref()
+        .is_some_and(|plan| !input.is_current(plan))
+    {
+        state.plan = None;
+        state.plan_expired = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if state.plan.is_some() {
+            if crate::widgets::button(ui, "Hide plan preview").clicked() {
+                state.plan = None;
+            }
+        } else if crate::widgets::button(ui, "Preview plan").clicked() {
+            match input.generate(id) {
+                Ok(plan) => {
+                    state.plan = Some(plan);
+                    state.plan_expired = false;
+                }
+                Err(_) => {
+                    ui.label("A plan preview could not be created for this objective.");
+                }
+            }
+        }
+    });
+    if state.plan_expired {
+        ui.label("Objective details or evidence changed. Preview the plan again to review the latest information.");
+    }
+    if let Some(plan) = &state.plan {
+        render_plan(ui, plan);
+    }
+}
+
+fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
+    crate::widgets::card(ui, "Plan preview", |ui| {
+        ui.label(match plan.state {
+            PlanState::Paused => "Paused. Resume tracking to preview steps for this objective.",
+            PlanState::Completed => "Completed. The objective retains its saved progress.",
+            PlanState::NeedsVerification => "Needs verification",
+            PlanState::ReadyForReview => "Ready for review",
+        });
+        if plan.steps.is_empty() {
+            return;
+        }
+        for prerequisite in &plan.prerequisites {
+            let state = match prerequisite.state {
+                PrerequisiteState::Satisfied => "Satisfied",
+                PrerequisiteState::Unmet => "Unmet",
+                PrerequisiteState::Unknown => "Unknown",
+            };
+            ui.label(format!("{} · {state}", fact_label(prerequisite.fact)));
+        }
+        if let Some(progress) = plan.progress() {
+            evidence(
+                ui,
+                progress.recorded.source.label(),
+                progress.recorded.observed_at,
+            );
+        }
+        for (index, step) in plan.steps.iter().enumerate() {
+            ui.label(format!("{}. {}", index + 1, step.action.text(plan.goal())));
+            if !step.after.is_empty() {
+                let predecessors = step
+                    .after
+                    .iter()
+                    .filter_map(|id| {
+                        plan.steps
+                            .iter()
+                            .position(|step| step.id == *id)
+                            .map(|position| (position + 1).to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ui.small(format!("After step {predecessors}"));
+            }
+            for prerequisite in &plan.prerequisites {
+                if !step.requires.contains(&prerequisite.fact) {
+                    continue;
+                }
+                match prerequisite.state {
+                    PrerequisiteState::Unmet => {
+                        ui.small(format!("Blocked · {}", fact_label(prerequisite.fact)));
+                    }
+                    PrerequisiteState::Unknown => {
+                        ui.small(format!("Verify first · {}", fact_label(prerequisite.fact)));
+                    }
+                    PrerequisiteState::Satisfied => {}
+                }
+            }
+        }
+    });
+}
+
+fn fact_label(fact: Fact) -> &'static str {
+    match fact {
+        Fact::Baseline => "Progress evidence available",
+        Fact::SavedConditions => "Saved conditions verified",
+        Fact::TargetReached => "Recorded target reached",
+    }
 }
 
 fn draft_details(ui: &mut Ui, draft: &Draft) {
@@ -752,11 +874,12 @@ pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objectives::plan::fixture_input;
     use crate::objectives::{EvidenceKind, Progress};
     use nexus_journal::{Event, EventCtx, Timestamp};
 
     #[test]
-    fn objective_assessment_detail_renders_shared_progress_and_suggestion() {
+    fn objective_plan_detail_renders_assessment_preview_and_expiration() {
         let mut model = Model::default();
         let login = r#"{"Commander":"Fixture","FID":"F1"}"#;
         model.apply(
@@ -794,37 +917,61 @@ mod tests {
             }),
             history: Vec::new(),
         });
-        let mut state = ObjectiveUi::default();
-        let snapshot = Some((&memory, 1));
-        let evidence = AssessmentEvidence::capture(&model, false);
+        let input = fixture_input(&memory, 1, &model);
+        let mut state = ObjectiveUi {
+            selected: Some(1),
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400.0, 750.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                show_memory(ui, &mut state, &memory, snapshot, evidence, false);
-            },
-        );
+        let raw_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 1100.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw_input(), |ui| {
+            assert!(show_memory(ui, &mut state, &memory, Some(input), false).is_none());
+        });
         output.textures_delta.clear();
-        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let mut nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(state.plan.is_none());
+        let target = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Preview plan"))
+            .map(|(id, _)| *id)
+            .expect("accessible plan preview button");
+        let mut click = raw_input();
+        click.events.push(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            },
+        ));
+        let mut output = ctx.run_ui(click, |ui| {
+            assert!(show_memory(ui, &mut state, &memory, Some(input), false).is_none());
+        });
+        output.textures_delta.clear();
+        assert!(state.plan.is_some());
+        nodes.extend(output.platform_output.accesskit_update.unwrap().nodes);
         let labels: Vec<_> = nodes
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
-        let AssessmentResult::Assessed(assessment) = assess(snapshot, Selection::Active, evidence)
-        else {
+        let AssessmentResult::Assessed(assessment) = input.assess(Selection::Active) else {
             panic!("expected assessment");
         };
         for label in [
             "Next step".into(),
             "Training ship only".into(),
+            "Plan preview".into(),
+            "Needs verification".into(),
+            "Saved conditions verified · Unknown".into(),
+            "Blocked · Recorded target reached".into(),
             assessment.progress_text(),
             assessment.next_text(),
         ] {
@@ -833,5 +980,12 @@ mod tests {
                 "missing {label:?} from {labels:?}"
             );
         }
+        let mut output = ctx.run_ui(raw_input(), |ui| {
+            let updated = fixture_input(&memory, 2, &model);
+            assert!(show_memory(ui, &mut state, &memory, Some(updated), false).is_none());
+        });
+        output.textures_delta.clear();
+        assert!(state.plan.is_none());
+        assert!(state.plan_expired);
     }
 }

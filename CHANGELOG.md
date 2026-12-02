@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objectives can preview a short local plan with ordered steps, progress evidence and prerequisites that still need verification.
+
 - Objectives shows a next step based on the saved target and available evidence. Ask can assess the active objective locally and show the same progress, uncertainty and next step with zero model requests.
 
 - Ask can find saved objectives, preferences and decisions locally by topic, name or record ID, including private notes. Follow-ups use the records shown in the preceding local answer. Local lookups use zero model requests and stay out of provider history.
