@@ -408,6 +408,21 @@ fn objective_assessment_native_matches_selected_detail_without_model_requests() 
             }
         }
     }
+    memory.objectives[0].draft = crate::objectives::goal::interpret(
+        "Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat",
+    ).unwrap();
+    let snapshot = Some((&memory, 15));
+    let AssessmentResult::Assessed(detail) = assess(
+        snapshot,
+        Selection::Selected(1),
+        AssessmentEvidence::capture(&model, false),
+    ) else {
+        panic!("expected the selected exploration goal");
+    };
+    let answer = native(&mut svc, &model, snapshot, "What's the next step for my active objective?");
+    assert!(answer.contains("Find planets"));
+    assert!(answer.contains(&detail.next_text()));
+    assert!(answer.contains(detail.evidence_notice().as_deref().unwrap()));
     let question = "Show my active objective progress";
     assert!(native(&mut svc, &model, None, question).contains("unavailable"));
     memory.active = None;

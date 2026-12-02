@@ -1,4 +1,5 @@
-use crate::objectives::assessment::{AssessmentResult, Selection};
+use crate::objectives::assessment::{AssessmentResult, EvidenceState, Selection};
+use crate::objectives::goal::{interpret, whole_number};
 use crate::objectives::plan::{Fact, PlanInput, PlanProposal, PlanState, PrerequisiteState};
 use crate::objectives::{
     Author, Command, Criterion, Draft, HistoryKind, Id, MAX_STEPS, MAX_TEXT, MAX_TITLE, Memory,
@@ -96,21 +97,6 @@ impl Metric {
     }
 }
 
-/// Parse a whole number without rounding or silently accepting malformed groups.
-fn whole_number(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let mut groups = text.split(',');
-    let first = groups.next()?;
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    if !digits(first)
-        || (text.contains(',') && first.len() > 3)
-        || !groups.all(|part| part.len() == 3 && digits(part))
-    {
-        return None;
-    }
-    text.replace(',', "").parse().ok()
-}
-
 struct Editor {
     id: Option<Id>,
     original: Option<Draft>,
@@ -118,6 +104,8 @@ struct Editor {
     metric: Metric,
     target: String,
     error: Option<String>,
+    goal_text: Option<String>,
+    interpreted: bool,
 }
 
 impl Editor {
@@ -129,13 +117,20 @@ impl Editor {
             Criterion::Destination(place) => (Metric::Travel, place.clone()),
             Criterion::Manual(n) => (Metric::Manual, group_unsigned(*n)),
         };
+        let target = if id.is_some() || !draft.title.is_empty() {
+            target
+        } else {
+            String::new()
+        };
         Self {
             id,
             original: id.map(|_| draft.clone()),
             draft,
             metric,
-            target: if id.is_some() { target } else { String::new() },
+            target,
             error: None,
+            goal_text: None,
+            interpreted: false,
         }
     }
 
@@ -193,11 +188,62 @@ impl Editor {
         active: Option<&Objective>,
         current_draft: bool,
     ) -> Option<Command> {
+        if let Some(text) = &mut self.goal_text {
+            ui.heading("Describe a goal");
+            ui.label("Enter one target. Add separate Purpose: and Conditions: lines if useful.");
+            ui.small("Try Reach 7B Cr through exploration and exobiology around Colonia, Fully survey 50 systems total, Reach 500M Cr in total exobiology sales, Arrive in \"Colonia\", or Report 5 completed total.");
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            if let Some(error) = &self.error {
+                ui.colored_label(crate::theme::pal::WARN, error);
+            }
+            let choice = ui
+                .horizontal_wrapped(|ui| {
+                    if widgets::primary_button(ui, "Review draft").clicked() {
+                        Some(true)
+                    } else if widgets::button(ui, "Back to manual entry").clicked() {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .inner;
+            match choice {
+                Some(true) => match interpret(text) {
+                    Ok(draft) => {
+                        *self = Self::new(None, draft);
+                        self.interpreted = true;
+                    }
+                    Err(error) => self.error = Some(error),
+                },
+                Some(false) => {
+                    self.goal_text = None;
+                    self.error = None;
+                }
+                None => {}
+            }
+            return None;
+        }
         ui.heading(if self.id.is_some() {
             "Edit objective"
+        } else if self.interpreted {
+            "Review objective draft"
         } else {
             "New objective"
         });
+        if self.id.is_none()
+            && !self.interpreted
+            && self.draft == Draft::default()
+            && self.target.is_empty()
+            && widgets::button(ui, "Describe a goal").clicked()
+        {
+            self.goal_text = Some(String::new());
+            self.error = None;
+            return None;
+        }
         ui.label("What do you want to achieve?");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.title)
@@ -221,23 +267,26 @@ impl Editor {
         ui.label(self.metric.target_label());
         ui.add(egui::TextEdit::singleline(&mut self.target).char_limit(MAX_TITLE));
 
-        ui.collapsing("Purpose and conditions (optional)", |ui| {
-            ui.label("Purpose");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.draft.description)
-                    .hint_text("e.g. Fund a longer exploration trip")
-                    .desired_rows(2)
-                    .char_limit(MAX_TEXT),
-            );
-            ui.label("Conditions you want to follow");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.draft.constraints)
-                    .hint_text("e.g. Stay near Colonia and avoid combat")
-                    .desired_rows(2)
-                    .char_limit(MAX_TEXT),
-            );
-            ui.label("Praetorium keeps these as reminders for you to review.");
-        });
+        egui::CollapsingHeader::new("Purpose and conditions (optional)")
+            .id_salt(("purpose_and_conditions", self.interpreted))
+            .default_open(self.interpreted)
+            .show(ui, |ui| {
+                ui.label("Purpose");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.draft.description)
+                        .hint_text("e.g. Fund a longer exploration trip")
+                        .desired_rows(2)
+                        .char_limit(MAX_TEXT),
+                );
+                ui.label("Conditions you want to follow");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.draft.constraints)
+                        .hint_text("e.g. Stay near Colonia and avoid combat")
+                        .desired_rows(2)
+                        .char_limit(MAX_TEXT),
+                );
+                ui.label("Praetorium keeps these as reminders for you to review.");
+            });
         ui.collapsing("Checklist (optional)", |ui| self.checklist(ui));
 
         if let Some(error) = &self.error {
@@ -580,96 +629,116 @@ fn show_objective(
         objective.status.label()
     };
     ui.label(format!("{status} · {author}"));
-    widgets::card(ui, "Goal", |ui| draft_details(ui, &objective.draft));
-    ui.add_space(widgets::GAP);
     let assessment = plan_input.map_or(AssessmentResult::Unavailable, |input| {
         input.assess(Selection::Selected(id))
     });
-    let assessment = match assessment {
-        AssessmentResult::Assessed(assessment) => Some(assessment),
-        missing => {
+    let mut command = None;
+    widgets::cards(ui, 2, 315.0, |cards| {
+        cards.add(|ui| {
             widgets::card(ui, "Progress", |ui| {
-                if let Some(message) = missing.missing_message() {
-                    ui.label(message);
+                ui.strong(objective.draft.criterion.summary());
+                let AssessmentResult::Assessed(assessment) = &assessment else {
+                    if let Some(message) = assessment.missing_message() {
+                        ui.label(message);
+                    }
+                    return;
+                };
+                ui.label(assessment.progress_text());
+                if let Some(progress) = &assessment.progress {
+                    let target = objective.draft.criterion.target();
+                    let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
+                    let basis = match progress.state {
+                        EvidenceState::Reported => "Commander report",
+                        EvidenceState::LastRecorded => "Last recorded progress",
+                        _ => "Journal evidence",
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .text(format!("{:.0}% ? {basis}", fraction * 100.0)),
+                    );
                 }
-            });
-            None
-        }
-    };
-    if let Some(assessment) = &assessment {
-        widgets::card(ui, "Progress", |ui| {
-            ui.label(assessment.progress_text());
-            if let Some(progress) = &assessment.progress {
-                let target = objective.draft.criterion.target();
-                let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
-                ui.add(egui::ProgressBar::new(fraction));
                 if let Some(tracked) = assessment.tracked_balance_text() {
                     ui.label(tracked);
                 }
-                if let Some(freshness) = assessment.balance_freshness_text() {
-                    ui.label(freshness);
+                if let Some(estimate) = assessment.estimate_text() {
+                    ui.label(estimate);
                 }
-                ui.collapsing("Progress evidence", |ui| {
-                    if let Some(source) = assessment.evidence_source() {
-                        evidence(ui, source, progress.recorded.observed_at);
+                if let Some(freshness) = assessment.balance_freshness_text() {
+                    ui.small(freshness);
+                }
+                if let Some(notice) = assessment
+                    .guidance
+                    .as_ref()
+                    .and_then(|guidance| guidance.evidence_notice())
+                {
+                    ui.small(notice);
+                }
+                let refresh = assessment.evidence_notice();
+                let evidence_title = if refresh.is_some() {
+                    "Progress evidence and refresh"
+                } else {
+                    "Progress evidence"
+                };
+                ui.collapsing(evidence_title, |ui| {
+                    ui.label(objective.draft.criterion.measurement());
+                    if let Some(refresh) = refresh {
+                        ui.label(refresh);
                     }
-                    if let Some((_, at)) = assessment.balance.and_then(|b| b.tracked) {
-                        evidence(
-                            ui,
-                            "Last transaction applied to the tracked estimate",
-                            Some(at),
-                        );
+                    if let Some(progress) = &assessment.progress {
+                        if let Some(source) = assessment.evidence_source() {
+                            evidence(ui, source, progress.recorded.observed_at);
+                        }
+                        if let Some((_, at)) = assessment.balance.and_then(|b| b.tracked) {
+                            evidence(
+                                ui,
+                                "Last transaction applied to the tracked estimate",
+                                Some(at),
+                            );
+                        }
                     }
                 });
-            }
-            if let Some(estimate) = assessment.estimate_text() {
-                ui.label(estimate);
-            }
-        });
-        ui.add_space(widgets::GAP);
-        let report = widgets::card(ui, "Next action", |ui| {
-            ui.label(assessment.next_text());
-            if !editable
-                || objective.status != Status::Running
-                || !matches!(objective.draft.criterion, Criterion::Manual(_))
-            {
-                return None;
-            }
-            ui.label("Enter your total so far. If you recorded 2 and completed one more, enter 3.");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Total completed");
-                ui.add(egui::TextEdit::singleline(&mut state.report).char_limit(26));
-                let value = whole_number(&state.report);
-                let click = ui
-                    .add_enabled(value.is_some(), egui::Button::new("Record progress"))
-                    .clicked();
-                value
-                    .filter(|_| click)
-                    .map(|value| Command::Report(id, value))
             })
-            .inner
         });
-        if report.is_some() {
-            return report;
-        }
-    }
-    ui.add_space(widgets::GAP);
-    let checklist = widgets::card(ui, "Checklist", |ui| {
-        if objective.draft.steps.is_empty() {
-            ui.label(if editable {
-                "Use Edit objective to add a task or milestone."
-            } else {
-                "No tasks saved."
-            });
-        } else {
-            ui.label("Tick a task when you finish it. Checkmarks are saved separately from goal progress.");
-        }
-        show_checklist(ui, objective, editable)
+        cards.add(|ui| widgets::card(ui, "Next action", |ui| {
+            if let AssessmentResult::Assessed(assessment) = &assessment {
+                if assessment.guidance.is_some() || assessment.evidence_notice().is_none() {
+                    ui.label(assessment.next_text());
+                } else {
+                    ui.small("See Progress evidence and refresh for how to update the journal evidence.");
+                }
+            }
+            if editable && objective.status == Status::Running
+                && matches!(objective.draft.criterion, Criterion::Manual(_))
+                && matches!(assessment, AssessmentResult::Assessed(_))
+            {
+                command = ui.horizontal_wrapped(|ui| {
+                    ui.label("Total completed");
+                    ui.add(egui::TextEdit::singleline(&mut state.report).char_limit(26).desired_width(110.0));
+                    let value = whole_number(&state.report);
+                    let click = ui.add_enabled(value.is_some(), egui::Button::new("Record progress")).clicked();
+                    value.filter(|_| click).map(|value| Command::Report(id, value))
+                }).inner;
+            }
+            if !objective.draft.description.trim().is_empty() {
+                ui.strong("Purpose");
+                ui.label(&objective.draft.description);
+            }
+            if !objective.draft.constraints.trim().is_empty() {
+                ui.strong("Conditions");
+                ui.label(&objective.draft.constraints);
+            }
+            if !objective.draft.steps.is_empty() {
+                ui.strong("Checklist");
+                let checklist = show_checklist(ui, objective, editable);
+                if command.is_none() {
+                    command = checklist;
+                }
+            }
+        }));
     });
-    if checklist.is_some() {
-        return checklist;
+    if command.is_some() {
+        return command;
     }
-    ui.add_space(widgets::GAP);
     ui.collapsing("Plan", |ui| show_plan_preview(ui, state, id, plan_input));
     if editable {
         ui.add_space(8.0);
@@ -778,7 +847,7 @@ fn show_plan_preview(ui: &mut Ui, state: &mut ObjectiveUi, id: Id, input: Option
         state.plan = None;
         state.plan_expired = true;
     }
-    ui.label("This basic workflow follows the measurement you chose. Personalized activity recommendations remain future work.");
+    ui.label("Preview the steps, evidence and conditions for this objective.");
     ui.horizontal_wrapped(|ui| {
         if state.plan.is_some() {
             if crate::widgets::button(ui, "Hide plan preview").clicked() {
@@ -805,7 +874,7 @@ fn show_plan_preview(ui: &mut Ui, state: &mut ObjectiveUi, id: Id, input: Option
 }
 
 fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
-    widgets::card(ui, "Basic workflow", |ui| {
+    widgets::card(ui, "Proposed workflow", |ui| {
         ui.label(match plan.state {
             PlanState::Paused => "Paused. Resume tracking to preview steps for this objective.",
             PlanState::Completed => "Completed. The objective retains its saved progress.",
@@ -816,7 +885,7 @@ fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
             return;
         }
         for (index, step) in plan.steps.iter().enumerate() {
-            ui.label(format!("{}. {}", index + 1, step.action.text(plan.goal())));
+            ui.label(format!("{}. {}", index + 1, plan.step_text(step)));
         }
         ui.collapsing("Requirements, step order and evidence", |ui| {
             for prerequisite in &plan.prerequisites {
@@ -1147,6 +1216,138 @@ mod tests {
     }
 
     #[test]
+    fn objective_text_entry_requires_explicit_review_and_activation() {
+        let ctx = context();
+        let mut editor = Editor::new(None, Draft::default());
+        let initial = render(&ctx, frame(), |ui| {
+            assert!(editor.show(ui, None, true).is_none())
+        });
+        let _ = render(&ctx, click(initial, "Describe a goal"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        *editor.goal_text.as_mut().unwrap() = "Earn another 500M Cr".into();
+        let entry = render(&ctx, frame(), |ui| {
+            assert!(editor.show(ui, None, true).is_none())
+        });
+        let _ = render(&ctx, click(entry, "Review draft"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        assert!(editor.error.as_deref().unwrap().contains("starting point"));
+        *editor.goal_text.as_mut().unwrap() =
+            "Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat".into();
+        let entry = render(&ctx, frame(), |ui| {
+            assert!(editor.show(ui, None, true).is_none())
+        });
+        let _ = render(&ctx, click(entry, "Review draft"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        assert!(editor.interpreted);
+        let review = render(&ctx, frame(), |ui| {
+            assert!(editor.show(ui, None, true).is_none())
+        });
+        let mut command = None;
+        let _ = render(&ctx, click(review, "Save and make active"), |ui| {
+            command = editor.show(ui, None, true);
+        });
+        let Some(Command::CreateActive(draft)) = command else {
+            panic!("explicit activation required");
+        };
+        assert_eq!(draft.criterion, Criterion::CreditBalance(7_000_000_000));
+        assert_eq!(
+            draft.description,
+            "exploration and exobiology around Colonia"
+        );
+        assert_eq!(draft.constraints, "Avoid combat");
+    }
+
+    #[test]
+    fn objective_progress_and_guidance_share_a_row_then_stack() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"Fixture","FID":"F1","Credits":5}"#;
+        model.apply(
+            &EventCtx {
+                ts: Timestamp(1),
+                name: "LoadGame",
+                line: login,
+                live: false,
+            },
+            &Event::parse("LoadGame", login).unwrap(),
+            &mut nexus_model::Alerts::disabled(),
+        );
+        let mut memory = Memory::default();
+        memory.active = Some(1);
+        memory.objectives.push(Objective {
+            id: 1,
+            draft: interpret("Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat").unwrap(),
+            author: Author::Commander,
+            status: Status::Running,
+            progress: None,
+            history: Vec::new(),
+        });
+        let input = fixture_input(&memory, 1, &model);
+        for width in [920.0, 385.0] {
+            let mut raw = frame();
+            raw.screen_rect.as_mut().unwrap().max.x = width;
+            let ctx = context();
+            let output = render(&ctx, raw, |ui| {
+                assert!(
+                    show_memory(
+                        ui,
+                        &mut ObjectiveUi {
+                            selected: Some(1),
+                            ..Default::default()
+                        },
+                        &memory,
+                        Some(input),
+                        true
+                    )
+                    .is_none()
+                );
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let bounds = |label: &str| {
+                nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        node.label()
+                            .or_else(|| node.value())
+                            .filter(|text| *text == label)
+                            .and_then(|_| node.bounds())
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"))
+            };
+            let progress = bounds("Progress");
+            let action = bounds("Next action");
+            if width > 650.0 {
+                assert!(action.x0 > progress.x1 && (action.y0 - progress.y0).abs() < 5.0);
+            } else {
+                assert!((action.x0 - progress.x0).abs() < 5.0 && action.y0 > progress.y1);
+            }
+            for label in [
+                "Conditions",
+                "Progress evidence and refresh",
+                "Edit objective",
+                "Plan",
+            ] {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label)),
+                    "{label}"
+                );
+            }
+            let AssessmentResult::Assessed(detail) = input.assess(Selection::Active) else {
+                panic!()
+            };
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(detail.next_text().as_str()))
+            );
+        }
+    }
+
+    #[test]
     fn objective_editor_supports_all_five_measurements_and_exact_grouped_input() {
         for (metric, target, expected) in [
             (
@@ -1406,12 +1607,11 @@ mod tests {
             panic!("expected assessment");
         };
         for label in [
-            "Goal".into(),
             "Progress".into(),
             "Next action".into(),
             "Checklist".into(),
             "Training ship only".into(),
-            "Basic workflow".into(),
+            "Proposed workflow".into(),
             "Some details still need checking.".into(),
             "Saved conditions verified · Unknown".into(),
             "Blocked · Recorded target reached".into(),

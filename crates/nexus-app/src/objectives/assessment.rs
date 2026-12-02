@@ -1,3 +1,4 @@
+use super::guidance::Guidance;
 use super::{Criterion, Id, Memory, Objective, Progress, Status, evaluate};
 use nexus_journal::Timestamp;
 use nexus_model::{GameState, Model};
@@ -23,7 +24,7 @@ impl<'a> AssessmentEvidence<'a> {
         self.game
     }
 
-    fn current(self, at: Timestamp) -> bool {
+    pub(super) fn current(self, at: Timestamp) -> bool {
         self.game.is_some_and(|game| {
             let start = self.session_start.max(game.cmdr.last_login);
             self.live
@@ -143,6 +144,7 @@ pub(crate) struct Assessment<'a> {
     pub(crate) progress: Option<AssessedProgress>,
     next: NextStep<'a>,
     pub(crate) balance: Option<BalanceEvidence>,
+    pub(crate) guidance: Option<Guidance>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -260,12 +262,19 @@ pub(crate) fn assess<'a>(
                 NextStep::Checklist(&step.text)
             }),
     };
+    let guidance = (objective.status == Status::Running
+        && progress
+            .as_ref()
+            .is_none_or(|progress| progress.remaining > 0))
+    .then(|| Guidance::capture(&objective.draft, evidence))
+    .flatten();
     AssessmentResult::Assessed(Assessment {
         objective,
         revision,
         progress,
         next,
         balance,
+        guidance,
     })
 }
 
@@ -375,6 +384,17 @@ impl Assessment<'_> {
     }
 
     pub(crate) fn next_text(&self) -> String {
+        if let Some(guidance) = &self.guidance {
+            return guidance.text(&self.objective.draft);
+        }
+        self.workflow_next_text()
+    }
+
+    pub(crate) fn evidence_notice(&self) -> Option<String> {
+        (self.next == NextStep::VerifyEvidence).then(|| self.workflow_next_text())
+    }
+
+    fn workflow_next_text(&self) -> String {
         let criterion = &self.objective.draft.criterion;
         match &self.next {
             NextStep::Paused => "Resume the objective when you want to track progress again.".into(),
