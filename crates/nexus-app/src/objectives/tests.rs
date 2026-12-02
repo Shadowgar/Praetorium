@@ -250,13 +250,22 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
         let (_lock, mut service, ready) = start();
         assert!(read(&mut service, &ready, &source).objectives.is_empty());
         assert_eq!(version(), 1);
-        submit(
-            &mut service,
-            Command::Create(draft("Synthetic startup", Criterion::Manual(5))),
-        );
-        let id = read(&mut service, &ready, &source).objectives[0].id;
-        submit(&mut service, Command::Select(id));
-        assert_eq!(read(&mut service, &ready, &source).active, Some(id));
+        let mut goal = draft("Synthetic startup", Criterion::Manual(5));
+        goal.steps.push(Step {
+            text: "Check instruments".into(),
+            milestone: false,
+            done: false,
+        });
+        submit(&mut service, Command::CreateActive(goal));
+        let memory = read(&mut service, &ready, &source);
+        let id = memory.objectives[0].id;
+        assert_eq!(memory.active, Some(id));
+        submit(&mut service, Command::SetStepDone(id, 0, true));
+        assert!(service.busy());
+        assert!(!service.submit(Command::SetStepDone(id, 0, false), &live, &live.read()));
+        let checked = read(&mut service, &ready, &source);
+        assert!(checked.objective(id).unwrap().draft.steps[0].done);
+        assert!(checked.objective(id).unwrap().progress.is_none());
         submit(
             &mut service,
             Command::SaveNote(Note {
@@ -279,6 +288,7 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
         let memory = read(&mut service, &ready, &source);
         let id = memory.active.unwrap();
         assert_eq!(memory.notes[0].text, "Synthetic private note");
+        assert!(memory.objective(id).unwrap().draft.steps[0].done);
         let mut native = crate::assistant::AssistantService::default();
         let settings = crate::settings::AiSettings::default();
         assert!(!settings.is_ready());
@@ -341,6 +351,7 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
         );
         assert!(read(&mut service, &ready, &alternate).objectives.is_empty());
         load("F2");
+        assert!(!service.submit(Command::SetStepDone(id, 0, false), &live, &live.read()));
         assert!(read(&mut service, &ready, &source).notes.is_empty());
         load("F1");
         assert_eq!(read(&mut service, &ready, &source).active, Some(id));
@@ -392,6 +403,8 @@ fn startup_routes_worker_through_v1_v2_and_verified_rollback() {
             4
         );
         assert!(service.read_only_notice().is_some());
+        assert!(memory.objective(id).unwrap().draft.steps[0].done);
+        assert!(!service.submit(Command::SetStepDone(id, 0, false), &live, &live.read()));
         assert!(!service.submit(Command::Report(id, 5), &live, &live.read()));
     }
     assert_eq!(std::fs::read(&active).unwrap(), before);
@@ -912,6 +925,8 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     assert!(ask.call(PROPOSE, &candidate).is_ok());
     assert!(ask.call(PROPOSE, &candidate).is_err());
     assert_eq!(memory.objectives.len(), 2);
+    let active = memory.active;
+    assert!(active.is_some());
     let staged = ask.staged.lock().take().unwrap().draft;
     memory
         .apply(
@@ -924,6 +939,7 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
         .unwrap();
     assert_eq!(memory.objectives.len(), 2);
     assert_eq!(memory.proposals[0].accepted_objective, None);
+    assert_eq!(memory.active, active);
     assert_eq!(
         AskMemory::new(&memory, None)
             .call(RETRIEVE, &json!({"proposal_title":"Inspect Sol"}))
@@ -940,7 +956,15 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
         )
         .unwrap();
     let id = memory.proposals[1].accepted_objective.unwrap();
-    assert_eq!(memory.objective(id).unwrap().author, Author::Model);
+    let accepted = memory.objective(id).unwrap();
+    assert_eq!(accepted.author, Author::Model);
+    assert_eq!(accepted.status, Status::Running);
+    assert_eq!(
+        accepted.draft.criterion,
+        Criterion::Destination("Sol".into())
+    );
+    assert!(accepted.draft.steps.is_empty());
+    assert_eq!(memory.active, active);
     assert_eq!(
         AskMemory::new(&memory, None)
             .call(RETRIEVE, &json!({"proposal_title":"Inspect Sol"}))

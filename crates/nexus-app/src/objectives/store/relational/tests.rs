@@ -491,3 +491,88 @@ fn scope_capacity_allows_existing_edits_and_rejects_new_scope() {
     ));
     assert_eq!(read(&mut store, &other).revision, 0);
 }
+
+#[test]
+fn create_active_and_checklist_edits_are_scoped_and_revision_checked() {
+    let (_fixture, mut store) = database("v2-activation-checklist");
+    let owner = primary();
+    let goal = draft("First goal", Criterion::Manual(5));
+    let first = edit(&mut store, &owner, 0, Command::CreateActive(goal.clone()));
+    let first_id = first.memory.active.unwrap();
+    let second = edit(
+        &mut store,
+        &owner,
+        first.revision,
+        Command::Create(goal.clone()),
+    );
+    assert_eq!(second.memory.active, Some(first_id));
+    let next = edit(
+        &mut store,
+        &owner,
+        second.revision,
+        Command::CreateActive(goal.clone()),
+    );
+    let id = next.memory.active.unwrap();
+    assert_ne!(id, first_id);
+    assert_eq!(
+        next.memory.objective(first_id).unwrap().status,
+        Status::Running
+    );
+    assert_eq!(
+        next.memory
+            .objective(id)
+            .unwrap()
+            .history
+            .iter()
+            .map(|entry| &entry.change)
+            .collect::<Vec<_>>(),
+        [&HistoryKind::Created, &HistoryKind::Selected]
+    );
+    let reported = edit(&mut store, &owner, next.revision, Command::Report(id, 2));
+    assert!(matches!(
+        store.update(
+            &owner,
+            Some((next.revision, Command::SetStepDone(id, 0, true))),
+            Timestamp(4),
+            |_| panic!("stale checklist edit")
+        ),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(
+        read(&mut store, &owner).memory.objective(id).unwrap(),
+        reported.memory.objective(id).unwrap()
+    );
+
+    let original = reported.memory.objective(id).unwrap();
+    let done = !original.draft.steps[0].done;
+    let changed = edit(
+        &mut store,
+        &owner,
+        reported.revision,
+        Command::SetStepDone(id, 0, done),
+    );
+    let mut expected = original.clone();
+    expected.draft.steps[0].done = done;
+    let saved = read(&mut store, &owner);
+    let updated = saved.memory.objective(id).unwrap();
+    assert_eq!(updated.draft, expected.draft);
+    assert_eq!(updated.progress, expected.progress);
+    assert_eq!(
+        &updated.history[..original.history.len()],
+        original.history.as_slice()
+    );
+    assert_eq!(updated.history.last().unwrap().change, HistoryKind::Edited);
+    assert_eq!(saved.revision, changed.revision);
+
+    let other = scope(&owner.fid, "/another/synthetic/journal");
+    assert!(matches!(
+        store.update(
+            &other,
+            Some((0, Command::SetStepDone(id, 0, false))),
+            Timestamp(4),
+            |_| panic!("objective could not be found in this scope")
+        ),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(read(&mut store, &other).revision, 0);
+}

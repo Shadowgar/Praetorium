@@ -1,6 +1,6 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
-use crate::objectives::assessment::AssessmentEvidence;
+use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 use std::time::Instant;
@@ -107,23 +107,32 @@ impl AssistantService {
                 && !session_start.is_zero() && at >= session_start;
             let mut answers = Vec::new();
             if matches!(fact, Fact::Balance | Fact::Both) {
-                let at = state.history.credit_observed_at;
-                let fresh = current(at);
-                let value = crate::widgets::credits(state.cmdr.credits);
-                let answer = if state.history.credit_samples.is_empty() {
-                    native_evidence.push("The journal has no recorded credit balance.".into());
-                    "I don't have a recorded credit balance for you.".into()
-                } else if let Some(transaction) = state.history.credit_adjusted_at {
+                let balance = BalanceEvidence::capture(AssessmentEvidence::capture(model, live));
+                let answer = if let Some(balance) = balance {
                     native_evidence.push(format!(
-                        "Calculated from the balance recorded in your journal at {}. The last applied transaction was recorded at {}.",
-                        evidence_time(at), evidence_time(transaction),
+                        "Game-confirmed balance recorded at {}.",
+                        evidence_time(balance.confirmed_at)
                     ));
-                    if fresh { format!("Your balance works out to {value}.") }
-                    else { format!("Your last calculated balance was {value}.") }
+                    let value = crate::widgets::credits(balance.confirmed);
+                    if let (Some(tracked), Some((_, transaction))) = (balance.tracked_text(), balance.tracked) {
+                        native_evidence.push(format!(
+                            "Last transaction applied to the tracked estimate was recorded at {}.",
+                            evidence_time(transaction)
+                        ));
+                        let mut answer = format!("{tracked}. {}.", balance.confirmed_text());
+                        if let Some(freshness) = balance.freshness_text() {
+                            answer.push(' ');
+                            answer.push_str(freshness);
+                        }
+                        answer
+                    } else if balance.fresh {
+                        format!("You have {value}.")
+                    } else {
+                        format!("Your last game-confirmed balance was {value}.")
+                    }
                 } else {
-                    native_evidence.push(format!("Credit balance recorded directly in your journal at {}.", evidence_time(at)));
-                    if fresh { format!("You have {value}.") }
-                    else { format!("Your last recorded balance was {value}.") }
+                    native_evidence.push("The selected game records have no confirmed credit balance.".into());
+                    "I don't have a recorded credit balance for you.".into()
                 };
                 answers.push(answer);
             }
@@ -384,7 +393,7 @@ pub(super) mod tests {
         replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Music","MusicTrack":"MainMenu"}"#);
         assert!(model.active().unwrap().at_main_menu && model.active().unwrap().game_running());
         let menu = ask(&model);
-        assert!(menu.starts_with("Your last recorded balance was 1,234,567 Cr."), "{menu}");
+        assert!(menu.starts_with("Your last game-confirmed balance was 1,234,567 Cr."), "{menu}");
         assert!(menu.contains("\n\nYou were last recorded in Sol."), "{menu}");
 
         replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:03:00Z","event":"LoadGame","FID":"F1","Commander":"Fixture","Credits":0}"#);
@@ -422,14 +431,19 @@ pub(super) mod tests {
             let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
             let evidence = &exchange.native_evidence[0];
             assert_eq!(answer, step["expected"].as_str().unwrap());
-            assert_eq!(evidence.starts_with("Calculated"), calculated, "{evidence}");
+            assert!(evidence.starts_with("Game-confirmed balance"), "{evidence}");
             assert!(evidence.contains(&evidence_time(absolute)), "{evidence}");
-            assert!(evidence.contains(&evidence_time(ts)), "{evidence}");
+            if calculated {
+                let adjustment = &exchange.native_evidence[1];
+                assert!(adjustment.contains(&evidence_time(ts)), "{adjustment}");
+            } else {
+                assert_eq!(exchange.native_evidence.len(), 1);
+            }
             assert!(!answer.contains(&evidence_time(absolute)), "{answer}");
 
             assert!(svc.dispatch_native(question, &model, false, None));
             let stale = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
-            assert!(stale.starts_with(if calculated { "Your last calculated balance" } else { "Your last recorded balance" }), "{stale}");
+            assert!(stale.starts_with(if calculated { "Last tracked balance (estimate)" } else { "Your last game-confirmed balance" }), "{stale}");
         }
     }
 

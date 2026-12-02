@@ -36,6 +36,65 @@ impl<'a> AssessmentEvidence<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BalanceEvidence {
+    pub(crate) confirmed: i64,
+    pub(crate) confirmed_at: Timestamp,
+    pub(crate) tracked: Option<(i64, Timestamp)>,
+    pub(crate) fresh: bool,
+}
+
+impl BalanceEvidence {
+    pub(crate) fn capture(evidence: AssessmentEvidence<'_>) -> Option<Self> {
+        let game = evidence.game()?;
+        let &(sample_at, confirmed) = game.history.credit_samples.last()?;
+        let confirmed_at = if game.history.credit_observed_at.is_zero() {
+            sample_at
+        } else {
+            game.history.credit_observed_at
+        };
+        let tracked = game
+            .history
+            .credit_adjusted_at
+            .map(|at| (game.cmdr.credits, at));
+        Some(Self {
+            confirmed,
+            confirmed_at,
+            tracked,
+            fresh: evidence.current(confirmed_at)
+                && tracked.is_none_or(|(_, at)| evidence.current(at)),
+        })
+    }
+
+    pub(crate) fn freshness_text(self) -> Option<&'static str> {
+        (!self.fresh).then_some("Live balance is unverified. Showing available game records.")
+    }
+
+    pub(crate) fn confirmed_text(self) -> String {
+        format!(
+            "Last game-confirmed balance · {}",
+            crate::widgets::credits(self.confirmed)
+        )
+    }
+
+    pub(crate) fn tracked_text(self) -> Option<String> {
+        let (tracked, _) = self.tracked?;
+        let difference = i128::from(tracked) - i128::from(self.confirmed);
+        let amount = nexus_data::names::group_unsigned(difference.unsigned_abs() as u64);
+        let change = match difference.cmp(&0) {
+            std::cmp::Ordering::Greater => format!("{amount} Cr above the game-confirmed balance"),
+            std::cmp::Ordering::Less => format!("{amount} Cr below the game-confirmed balance"),
+            std::cmp::Ordering::Equal => "same as the game-confirmed balance".into(),
+        };
+        Some(format!(
+            "Last tracked balance (estimate) · {} ({change})",
+            crate::widgets::credits(tracked)
+        ))
+    }
+}
+
+pub(crate) const REFRESH_BALANCE: &str = "When convenient, return to the main menu and log back into Elite Dangerous with Praetorium reading your journal to refresh the game-confirmed balance.";
+
 pub(crate) enum Selection {
     Active,
     Selected(Id),
@@ -83,6 +142,7 @@ pub(crate) struct Assessment<'a> {
     pub(crate) revision: i64,
     pub(crate) progress: Option<AssessedProgress>,
     next: NextStep<'a>,
+    pub(crate) balance: Option<BalanceEvidence>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +174,13 @@ pub(crate) fn assess<'a>(
         return AssessmentResult::MissingObjective;
     };
     let criterion = &objective.draft.criterion;
+    let balance = if objective.status == Status::Running
+        && matches!(criterion, Criterion::CreditBalance(_))
+    {
+        BalanceEvidence::capture(evidence)
+    } else {
+        None
+    };
     let (recorded, state) = match (objective.status, criterion) {
         (Status::Running, Criterion::Manual(_)) => {
             (objective.current_progress(None), EvidenceState::Reported)
@@ -135,16 +202,12 @@ pub(crate) fn assess<'a>(
         }
         (Status::Running, _) => {
             if let Some(mut progress) = evaluate(criterion, game) {
-                let state = match criterion {
-                    Criterion::CreditBalance(_) => {
-                        let observed_at = game.history.credit_observed_at;
-                        if !observed_at.is_zero() {
-                            // An equal balance refreshes the observation without adding a sample.
-                            progress.observed_at = Some(observed_at);
-                        }
-                        if game.history.credit_adjusted_at.is_none()
-                            && evidence.current(observed_at)
-                        {
+                let state = match (criterion, balance) {
+                    (Criterion::CreditBalance(_), Some(balance)) => {
+                        // Equal observations refresh the displayed evidence without adding a saved sample.
+                        progress.observed_at =
+                            (!balance.confirmed_at.is_zero()).then_some(balance.confirmed_at);
+                        if balance.fresh && balance.tracked.is_none() {
                             EvidenceState::CurrentJournal
                         } else {
                             EvidenceState::LastRecorded
@@ -202,6 +265,7 @@ pub(crate) fn assess<'a>(
         revision,
         progress,
         next,
+        balance,
     })
 }
 
@@ -229,27 +293,58 @@ impl Assessment<'_> {
             Criterion::Destination(place) => format!(
                 "{qualifier} journal arrival was elsewhere. Arrival at {place} is still required."
             ),
+            Criterion::CreditBalance(_) => {
+                let label = if self.objective.status == Status::Running {
+                    "Last game-confirmed balance"
+                } else {
+                    "Saved game-confirmed balance"
+                };
+                let amount = criterion.amount(confirmed);
+                let remaining = if progress.remaining == 0 {
+                    "Balance target reached in this evidence.".into()
+                } else {
+                    format!(
+                        "Confirmed shortfall · {}.",
+                        criterion.amount(progress.remaining)
+                    )
+                };
+                format!("{label} · {amount}. {remaining}")
+            }
             _ => {
                 let (metric, unit) = match criterion {
-                    Criterion::CreditBalance(_) => ("balance", "Cr"),
-                    Criterion::ExobiologyEarnings(_) => {
-                        ("Vista Genomics proceeds in journal", "Cr")
-                    }
-                    Criterion::ScannedSystems(_) => ("full survey total", "systems"),
-                    _ => ("total", "completed"),
+                    Criterion::ExobiologyEarnings(_) => ("Vista Genomics sales total", ""),
+                    Criterion::ScannedSystems(_) => ("full survey total", " systems"),
+                    _ => ("total", " completed"),
                 };
                 let remaining = match (progress.remaining, criterion) {
                     (0, _) => "Target reached in this evidence.".into(),
-                    (shortfall, Criterion::CreditBalance(_)) => {
-                        format!("{shortfall} Cr below the balance target.")
-                    }
                     (1, Criterion::ScannedSystems(_)) => "1 system remaining.".into(),
-                    (remaining, _) => format!("{remaining} {unit} remaining."),
+                    (remaining, Criterion::Manual(_)) => {
+                        format!("{} remaining.", criterion.amount(remaining))
+                    }
+                    (remaining, _) => format!("{}{unit} remaining.", criterion.amount(remaining)),
                 };
-                let target = criterion.target();
-                format!("{qualifier} {metric} · {confirmed} of {target} {unit}. {remaining}")
+                let confirmed = criterion.amount(confirmed);
+                let target = criterion.amount(criterion.target());
+                format!("{qualifier} {metric} · {confirmed} of {target}{unit}. {remaining}")
             }
         }
+    }
+
+    pub(crate) fn tracked_balance_text(&self) -> Option<String> {
+        let balance = self.balance?;
+        let (tracked, _) = balance.tracked?;
+        let remaining =
+            (i128::from(self.objective.draft.criterion.target()) - i128::from(tracked)).max(0);
+        let amount = self.objective.draft.criterion.amount(remaining as u64);
+        Some(format!(
+            "{}. Estimated remaining · {amount}.",
+            balance.tracked_text()?
+        ))
+    }
+
+    pub(crate) fn balance_freshness_text(&self) -> Option<&'static str> {
+        self.balance.and_then(BalanceEvidence::freshness_text)
     }
 
     pub(crate) fn estimate_text(&self) -> Option<String> {
@@ -260,9 +355,8 @@ impl Assessment<'_> {
         } else {
             "Unsold sample estimate"
         };
-        Some(format!(
-            "{label} · {amount} Cr, excluded from the sale total."
-        ))
+        let amount = self.objective.draft.criterion.amount(amount);
+        Some(format!("{label} · {amount}, excluded from the sale total."))
     }
 
     pub(crate) fn evidence_source(&self) -> Option<&'static str> {
@@ -288,11 +382,13 @@ impl Assessment<'_> {
             NextStep::TargetMet => "The recorded target is met. You can mark the objective complete after reviewing your conditions.".into(),
             NextStep::VerifyEvidence => match criterion {
                 Criterion::Destination(_) => "Verify an arrival in the current game session. Check that Praetorium is receiving the selected journal.".into(),
-                _ => "Verify a current credit balance snapshot from the selected game data.".into(),
+                Criterion::CreditBalance(_) => REFRESH_BALANCE.into(),
+                Criterion::ScannedSystems(_) | Criterion::ExobiologyEarnings(_) => "Check the selected journal folder in Settings and load your commander's journals.".into(),
+                Criterion::Manual(_) => "Record your total completed so far in Objectives.".into(),
             },
             NextStep::Checklist(step) => format!("First open step in your saved checklist · {step}"),
             NextStep::RecordProgress => match criterion {
-                Criterion::CreditBalance(_) => "Check a new game balance snapshot after your next activity.".into(),
+                Criterion::CreditBalance(_) => "After your next activity, compare the tracked estimate with your target. If you need a confirmed balance, log back into the game with Praetorium reading your journal.".into(),
                 Criterion::ScannedSystems(_) => "Fully survey another system and check that the journal records the survey.".into(),
                 Criterion::ExobiologyEarnings(_) => "Check the next recorded Vista Genomics sale. Unsold samples are still estimates.".into(),
                 Criterion::Destination(_) => "Review your route and saved conditions before travelling, then verify your arrival in the journal.".into(),

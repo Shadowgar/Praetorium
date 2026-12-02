@@ -180,19 +180,21 @@ pub(crate) enum Action {
 impl Action {
     pub(crate) fn text(self, goal: &Draft) -> &'static str {
         match (self, &goal.criterion) {
-            (Self::ReviewConditions, _) => "Verify your saved conditions before proceeding.",
+            (Self::ReviewConditions, _) => "Review the conditions you wrote for this goal.",
             (Self::VerifyBaseline, Criterion::CreditBalance(_)) => {
-                "Check for a current balance snapshot in the selected game data."
+                super::assessment::REFRESH_BALANCE
             }
             (Self::VerifyBaseline, Criterion::Destination(_)) => {
-                "Check for a verified arrival in the current journal session."
+                "Make sure Praetorium is reading your journal before you travel."
             }
             (Self::VerifyBaseline, Criterion::Manual(_)) => {
                 "Record your total completed so far in Objectives."
             }
-            (Self::VerifyBaseline, _) => "Check that the selected journal records are available.",
+            (Self::VerifyBaseline, _) => {
+                "Load your commander’s journals so Praetorium can count your progress."
+            }
             (Self::Advance, Criterion::CreditBalance(_)) => {
-                "Choose an activity that fits your objective and saved conditions."
+                "Carry out the activity you intend for this goal and follow your saved conditions."
             }
             (Self::Advance, Criterion::ScannedSystems(_)) => "Fully survey another system.",
             (Self::Advance, Criterion::ExobiologyEarnings(_)) => {
@@ -205,7 +207,7 @@ impl Action {
                 "Review your checklist or choose the next task for your goal."
             }
             (Self::VerifyProgress, Criterion::CreditBalance(_)) => {
-                "Compare the next balance snapshot with your target."
+                "After the activity, check the tracked estimate. Log back into the game when you need to confirm your balance."
             }
             (Self::VerifyProgress, Criterion::ScannedSystems(_)) => {
                 "Check that the full survey was recorded, then compare the total with your target."
