@@ -9,7 +9,22 @@ const MAX_BODY_ORGANICS: usize = 64;
 /// Evidence used by an advance step. Only reads scoped observations and indexes
 /// in the existing model. Candidate discovery remains in the specialist pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Guidance {
+pub(crate) struct Guidance {
+    action: Action,
+    samples: Option<SampleListEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SampleListEvidence {
+    listed: Option<usize>,
+    last_analysis: Option<(Timestamp, u64, u32)>,
+    last_unlisted_sale: Option<Timestamp>,
+    cleared: Option<Timestamp>,
+    current_session: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Action {
     ReviewConditions,
     FinishSample {
         system: u64,
@@ -18,13 +33,7 @@ pub(crate) enum Guidance {
         stage: u8,
         started: Timestamp,
     },
-    ReviewBioData {
-        listed: Option<usize>,
-        last_analysis: Option<(Timestamp, u64, u32)>,
-        last_unlisted_sale: Option<Timestamp>,
-        cleared: Option<Timestamp>,
-        current_session: bool,
-    },
+    ReviewBioData,
     ReviewCartographicData {
         system: u64,
         body: u32,
@@ -62,10 +71,52 @@ impl Guidance {
             ) => (false, true),
             _ => return None,
         };
-        if !understood_conditions(&goal.constraints) {
-            return Some(Self::ReviewConditions);
-        }
         let game = evidence.game()?;
+        let samples = biology.then(|| {
+            let records = game.objective_sample_records();
+            let last = records.and_then(|records| records.last());
+            SampleListEvidence {
+                listed: records.map(|records| records.len()),
+                last_analysis: last.map(|r| (r.ts, r.system_address, r.body_id)),
+                last_unlisted_sale: game.exobio.unlisted_sales.last().copied(),
+                cleared: game.exobio.cleared,
+                current_session: last.is_some_and(|record| evidence.current(record.ts)),
+            }
+        });
+        let action = Action::select(goal, evidence, game, exploration, samples.as_ref());
+        Some(Self { action, samples })
+    }
+
+    pub(crate) fn text(&self, goal: &Draft) -> String {
+        self.action.text(goal)
+    }
+
+    pub(crate) fn evidence_notice(&self) -> Option<&'static str> {
+        let samples = self.samples.as_ref()?;
+        if samples.listed.is_none()
+            || samples.last_unlisted_sale.is_some()
+            || samples.cleared.is_some()
+        {
+            Some("The available sample list may be incomplete.")
+        } else if samples.last_analysis.is_some() && !samples.current_session {
+            Some("The sample list is based on last recorded journal activity.")
+        } else {
+            None
+        }
+    }
+}
+
+impl Action {
+    fn select(
+        goal: &Draft,
+        evidence: AssessmentEvidence<'_>,
+        game: &nexus_model::GameState,
+        exploration: bool,
+        samples: Option<&SampleListEvidence>,
+    ) -> Self {
+        if !understood_conditions(&goal.constraints) {
+            return Self::ReviewConditions;
+        }
         let location = &game.location;
         let here = game.journal_arrival_in_session
             && location.system_address != 0
@@ -78,7 +129,7 @@ impl Guidance {
             .and_then(|system| system.bodies.get(&location.body_id?))
             .filter(|body| evidence.current(body.scanned));
 
-        if biology {
+        if let Some(samples) = samples {
             let bio = &game.exobio;
             if let Some(sample) = bio.current.as_ref().filter(|sample| {
                 here && !location.hyperspace
@@ -88,26 +139,16 @@ impl Guidance {
                     && (1..=2).contains(&sample.stage)
                     && sample.species_symbol.len() <= MAX_TEXT
             }) {
-                return Some(Self::FinishSample {
+                return Self::FinishSample {
                     system: sample.system_address,
                     body: sample.body_id,
                     species: sample.species_symbol.clone(),
                     stage: sample.stage,
                     started: sample.started,
-                });
+                };
             }
-            let records = game.objective_sample_records();
-            let last = records.and_then(|records| records.last());
-            let sale = bio.unlisted_sales.last().copied();
-            let cleared = bio.cleared;
-            if last.is_some() || sale.is_some() || cleared.is_some() || records.is_none() {
-                return Some(Self::ReviewBioData {
-                    listed: records.map(|records| records.len()),
-                    last_analysis: last.map(|r| (r.ts, r.system_address, r.body_id)),
-                    last_unlisted_sale: sale,
-                    cleared,
-                    current_session: last.is_some_and(|record| evidence.current(record.ts)),
-                });
+            if samples.last_analysis.is_some() {
+                return Self::ReviewBioData;
             }
             if let Some(body) = body.filter(|body| {
                 body.landable
@@ -115,12 +156,12 @@ impl Guidance {
                     && body.organics.len() <= MAX_BODY_ORGANICS
                     && !body.bio_done()
             }) {
-                return Some(Self::ReviewBiology {
+                return Self::ReviewBiology {
                     system: location.system_address,
                     body: body.id,
                     scanned: body.scanned,
                     signals: body.bio_signals,
-                });
+                };
             }
         }
         if exploration && let Some(system) = system {
@@ -139,31 +180,31 @@ impl Guidance {
                     DataStatus::Unsold | DataStatus::SoldThenUnsold(_)
                 )
             {
-                return Some(Self::ReviewCartographicData {
+                return Self::ReviewCartographicData {
                     system: system.address,
                     body: body.id,
                     scanned: body.scanned,
                     mapped: body.mapped,
-                });
+                };
             }
             if let Some(bodies) = system.fss_body_count.filter(|&count| count > 0)
                 && !system.all_bodies_found
                 && system.fss_progress < 1.0
                 && let Some(body) = scan
             {
-                return Some(Self::ReviewSurvey {
+                return Self::ReviewSurvey {
                     system: system.address,
                     observed: body.scanned,
                     bodies,
                     fraction_bits: system.fss_progress.to_bits(),
-                });
+                };
             }
         }
-        Some(if biology {
+        if samples.is_some() {
             Self::FindBiology
         } else {
             Self::FindExploration
-        })
+        }
     }
 
     pub(crate) fn text(&self, goal: &Draft) -> String {
@@ -172,7 +213,7 @@ impl Guidance {
             Self::FinishSample { stage, .. } => format!(
                 "Exobiology → This system shows a sample in progress at {stage} of 3. If you can still sample there, check the required colony separation and finish the analysis."
             ),
-            Self::ReviewBioData { .. } => "In Exobiology → This system, compare Unsold Vista Genomics data with your in-game inventory. If you have samples and can reach Vista Genomics, consider redeeming them. For new samples, use Find planets.".into(),
+            Self::ReviewBioData => "In Exobiology → This system, compare Unsold Vista Genomics data with your in-game inventory. If you have samples and can reach Vista Genomics, consider redeeming them. For new samples, use Find planets.".into(),
             Self::ReviewCartographicData { .. } => "A scan in this system is listed as unsold. Check Exploration → Unsold data, then consider redeeming the data if you can reach Universal Cartographics.".into(),
             Self::ReviewBiology { signals, .. } => format!(
                 "The journal shows {signals} biological signals on the body you are near. Use Exobiology → This system to review the signals and check whether you can land and sample."
@@ -190,26 +231,6 @@ impl Guidance {
             text
         } else {
             format!("{text} Check your saved conditions before acting.")
-        }
-    }
-
-    pub(crate) fn evidence_notice(&self) -> Option<&'static str> {
-        let Self::ReviewBioData {
-            listed,
-            last_unlisted_sale,
-            cleared,
-            current_session,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        if listed.is_none() || last_unlisted_sale.is_some() || cleared.is_some() {
-            Some("The available sample list may be incomplete.")
-        } else if !current_session {
-            Some("The sample list is based on last recorded journal activity.")
-        } else {
-            None
         }
     }
 }

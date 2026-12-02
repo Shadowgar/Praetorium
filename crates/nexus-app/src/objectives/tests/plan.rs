@@ -127,6 +127,7 @@ fn objective_plan_exploration_fortune_revalidates_local_gameplay_evidence() {
         value: 10,
         bonus_expected: true,
     });
+    let sample_record = game.exobio.unsold[0].clone();
     let unsold = generate(&model);
     assert!(advance(&unsold).contains("Unsold Vista Genomics data"));
     assert!(advance(&unsold).contains("If you have samples"));
@@ -173,6 +174,71 @@ fn objective_plan_exploration_fortune_revalidates_local_gameplay_evidence() {
     let cleared = generate(&model);
     assert!(
         cleared
+            .revision
+            .guidance
+            .as_ref()
+            .unwrap()
+            .evidence_notice()
+            .is_some()
+    );
+
+    assert!(advance(&cleared).contains("2 biological signals"));
+    let game = model.active_mut().unwrap();
+    game.exobio.cleared = None;
+    game.exobio.unlisted_sales.push(Timestamp(5));
+    let unlisted = generate(&model);
+    assert!(advance(&unlisted).contains("2 biological signals"));
+    assert!(
+        unlisted
+            .revision
+            .guidance
+            .as_ref()
+            .unwrap()
+            .evidence_notice()
+            .is_some()
+    );
+    assert!(!input(&owner, &snapshot, &model).is_current(&cleared));
+    let game = model.active_mut().unwrap();
+    let system = game
+        .exploration
+        .system_mut(game.location.system_address, "Sol", Timestamp(2));
+    system.fss_body_count = Some(3);
+    system.fss_progress = 0.5;
+    let body = system.body_mut(8, "Fixture 8");
+    body.bio_signals = 0;
+    body.has_scan = true;
+    assert!(advance(&generate(&model)).contains("survey that is still in progress"));
+    assert!(!input(&owner, &snapshot, &model).is_current(&unlisted));
+
+    let mut provisional = Model::default();
+    event(
+        &mut provisional,
+        1,
+        "LoadGame",
+        r#"{"Commander":"Fixture","Credits":1000}"#,
+    );
+    provisional
+        .active_mut()
+        .unwrap()
+        .exobio
+        .unsold
+        .push(sample_record);
+    event(&mut provisional, 7, "LoadGame", LOGIN);
+    event(&mut provisional, 8, "Location", SOL);
+    let game = provisional.active_mut().unwrap();
+    assert!(game.objective_sample_records().is_none());
+    game.location.body_id = Some(8);
+    let body = game
+        .exploration
+        .system_mut(game.location.system_address, "Sol", Timestamp(8))
+        .body_mut(8, "Fixture 8");
+    body.scanned = Timestamp(9);
+    body.bio_signals = 3;
+    body.landable = true;
+    let unknown = generate(&provisional);
+    assert!(advance(&unknown).contains("3 biological signals"));
+    assert!(
+        unknown
             .revision
             .guidance
             .as_ref()

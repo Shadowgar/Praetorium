@@ -366,7 +366,7 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
 fn objective_assessment_native_matches_selected_detail_without_model_requests() {
     use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
 
-    let model = model_with_evidence(Some(0), true);
+    let mut model = model_with_evidence(Some(0), true);
     let mut svc = AssistantService::default();
     svc.sync_scope(&AiSettings::default(), &model);
     let mut memory = fixture();
@@ -408,6 +408,7 @@ fn objective_assessment_native_matches_selected_detail_without_model_requests() 
             }
         }
     }
+    model.active_mut().unwrap().exobio.cleared = Some(nexus_journal::Timestamp(1));
     memory.objectives[0].draft = crate::objectives::goal::interpret(
         "Reach 7B Cr through exploration and exobiology around Colonia\nConditions: Avoid combat",
     ).unwrap();
@@ -420,6 +421,7 @@ fn objective_assessment_native_matches_selected_detail_without_model_requests() 
         panic!("expected the selected exploration goal");
     };
     let answer = native(&mut svc, &model, snapshot, "What's the next step for my active objective?");
+    assert!(answer.contains("The available sample list may be incomplete."));
     assert!(answer.contains("Find planets"));
     assert!(answer.contains(&detail.next_text()));
     assert!(answer.contains(detail.evidence_notice().as_deref().unwrap()));

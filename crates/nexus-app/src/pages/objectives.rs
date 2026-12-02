@@ -1274,6 +1274,7 @@ mod tests {
             &Event::parse("LoadGame", login).unwrap(),
             &mut nexus_model::Alerts::disabled(),
         );
+        model.active_mut().unwrap().exobio.cleared = Some(Timestamp(1));
         let mut memory = Memory::default();
         memory.active = Some(1);
         memory.objectives.push(Objective {
@@ -1324,6 +1325,7 @@ mod tests {
                 assert!((action.x0 - progress.x0).abs() < 5.0 && action.y0 > progress.y1);
             }
             for label in [
+                "The available sample list may be incomplete.",
                 "Conditions",
                 "Progress evidence and refresh",
                 "Edit objective",
