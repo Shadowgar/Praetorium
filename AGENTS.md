@@ -15,6 +15,14 @@ Praetorium is an independent Rust/egui command platform based on Elite Nexus by 
 
 - Use the project-local `.codex/config.toml` in new trusted sessions. The [resource budget](docs/DEVELOPMENT_BUDGET.md) defines initial quota targets and the concise assignment format. Stop at the budget checkpoint; no automated goal continuation. Use [BACKLOG.md](BACKLOG.md) for the next authorized item and [ROADMAP.md](ROADMAP.md) for direction. Do not load historical research by default.
 
+## Cognitive Core functional completion — owner decision, 2026-12-02
+
+- The commander defines the mission; Praetorium creates, monitors and adapts the plan; the commander performs gameplay. Manual checklists are optional for unobservable tasks and must not be required for supported journal-observable mission workflows.
+- Complete one bounded shared mission lifecycle before specialist expansion: automatic plan generation and feasible alternatives, accepted-plan persistence and journal-driven completion, event-driven replanning, observed outcome and performance measurement, and integrated owner gameplay acceptance. Reuse existing Objective/PlanProposal, journal/model, scoped SQLite and native/optional provider contracts. No second planner, universal solver or duplicate state engine by default.
+- Automatic advancement requires matching scoped evidence; unknown, partial or stale observations cannot establish completion. Preserve event identity, activation boundaries, replay idempotence, restart continuity, verified history and accepted constraints. Material changes require explicit commander approval; no autonomous game actions or continuous paid reasoning. Persistence changes require explicit migration and rollback approval.
+- Core exit requires a representative existing-service exploration/exobiology mission with automatic observed progression, replanning/recovery, outcome reconciliation, native zero-request operation, shared Ask/UI evidence and resource verification. Keep all other Core safety, evaluation and provider gates; preserve all 181 IDs, P01–P12 order, specialist full-loop acceptance and dormant redesign/distribution gates.
+- Roadmap approval is not permission to implement, build, merge, migrate, create branches, or distribute. Use the separately authorized bounded assignment and current backlog. PR #38 remains a foundation checkpoint, not a completed intelligent planning system.
+
 ## Testing and build policy
 
 Development toolchain: exact Rust **1.100.0**. Retained compatibility target: **1.95.0**. Record the actual toolchain and revision; use the checked-in lockfile.
