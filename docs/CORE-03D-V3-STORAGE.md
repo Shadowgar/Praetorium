@@ -23,6 +23,10 @@ Reverse export latest complete V2 projection (revisions, IDs, active pointers, e
 ## Functional acceptance
 Explicitly accept one concrete survey/local activity after revalidation. Preserve approved destination and conditions through travel/search retirement/restart. Matching arrival, scan/map, organic Log/Sample/Analyse advance only eligible dependencies. Partial sample/held value not realized sale; attributable itemized sale and subsequent balance only when supported. No retroactive credit for alpha.6, unrelated sales, manual checklist mutation, new external/model requests, game actions, generalized replanning, route optimization or learning. Same committed plan in Objectives/native Ask, zero model requests. Reproduce and preserve scroll with stable UI identity; cause remains unverified. Focused schema, receipt, transactional integrity, migration/rollback/crash/low-space, replay/boundary/scope/target/pause/restart, unrelated-write, parity and scroll regressions. Exact-head hosted review before one separately authorized isolated Windows Release checkpoint. Production migration and gameplay acceptance remain held; no forced repeat trip or sale. All ten Core streams, 181 requirements and P01–P12 order unchanged.
 
+## Alpha.8 checkpoint compatibility
+
+Alpha.8 reads alpha.7 V3 mission checkpoints. Once alpha.8 saves a measured mission, alpha.7 cannot read that scope because its reader expects the original checkpoint encoding. Both versions use the same V3 SQL schema. Before using alpha.8 on a production profile, the owner must decide how to retain a verified alpha.7-compatible recovery point. Returning to that point requires an owner-authorized offline recovery with both executables closed. Preserve the newer database separately and account for newer progress before choosing to restore the earlier state.
+
 ## Offline commands
 
 Run the executable with `--objective-storage <operation> <absolute-profile-directory>` while both executables are closed. Exercise the procedure on a disposable profile. Production use is subject to a separate owner decision.

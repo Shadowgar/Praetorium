@@ -339,7 +339,8 @@ fn active_objective(mut input: &str) -> Option<&str> {
 }
 
 fn assessment_topic(mut input: &str) -> Option<&str> {
-    (eat(&mut input, &["assessment", "progress", "plan"])
+    (eat(&mut input, &["assessment", "progress", "plan", "outcome", "results"])
+        || eat(&mut input, &["mission"]) && eat(&mut input, &["outcome", "results"])
         || eat(&mut input, &["next"]) && eat(&mut input, &["step"]))
     .then_some(input)
 }
@@ -427,6 +428,11 @@ fn show_assessment(
     }
     if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
         let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
+        if let Some(memory) = memory {
+            for earlier in memory.earlier_missions(objective.id) {
+                let _ = write!(answer, "\nEarlier mission\n{}", earlier.join("\n"));
+            }
+        }
     } else if let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
         let _ = write!(answer, "\nMission plan\n{}", mission.summary());
         for action in mission.action_lines() {

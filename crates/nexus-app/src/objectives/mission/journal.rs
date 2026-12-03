@@ -14,13 +14,27 @@ pub const MAX_LINE: u32 = 1024 * 1024;
 pub struct Observation {
     pub cursor: Cursor,
     pub scoped: bool,
-    at: Timestamp,
-    event: Event,
+    pub at: Timestamp,
+    pub event: Event,
+    pub credit_neutral: bool,
+    pub unowned: bool,
+    pub organic_sale: bool,
+    pub itemized_sale: bool,
+    pub cartographic_sale: bool,
     system: u64,
     sampling_boundary: bool,
 }
 
 impl Observation {
+    pub fn may_add_organic_reward(&self) -> bool {
+        matches!(&self.event, Event::ScanOrganic(scan)
+            if !matches!(scan.scan_type.as_str(), "Log" | "Sample"))
+    }
+
+    pub fn may_remove_organic_reward(&self) -> bool {
+        self.organic_sale || matches!(self.event, Event::Died(_))
+    }
+
     pub fn organic(&self) -> bool {
         matches!(self.event, Event::ScanOrganic(_))
     }
@@ -263,7 +277,7 @@ pub fn after(
                     index.file_identity(entry.file)?.bytes(),
                 ));
             }
-            todo.push((*entry, index.belongs_to(entry, fid)));
+            todo.push((*entry, index.belongs_to(entry, fid), index.owner(entry).is_none()));
         }
         (
             entry,
@@ -283,7 +297,7 @@ pub fn after(
     }
     let mut previous_file = anchor.file;
     let mut events = Vec::new();
-    for (entry, scoped) in pending.into_iter().skip(1) {
+    for (entry, scoped, unowned) in pending.into_iter().skip(1) {
         if entry.file != previous_file {
             let (file, path, identity) = segments.next()?;
             if file != entry.file
@@ -316,8 +330,11 @@ pub fn after(
                 }
                 event
             }
+            "Died" | "SellOrganicData" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
         };
+        let organic_sale = name == "SellOrganicData";
+        let itemized_sale = organic_sale && sale_has_required_fields(&line);
         let next = segment.cursor(&entry, &line)?;
         let prior = if entry.offset == 0 {
             [0; 32]
@@ -333,6 +350,11 @@ pub fn after(
         events.push(Observation {
             cursor: next,
             scoped,
+            unowned,
+            organic_sale,
+            itemized_sale,
+            cartographic_sale: matches!(name, "SellExplorationData" | "MultiSellExplorationData"),
+            credit_neutral: credit_neutral(name),
             at: Timestamp(entry.ts),
             event,
             system: entry.system_address,
@@ -349,4 +371,79 @@ fn has_body_id(line: &str, key: &str) -> bool {
         .ok()
         .and_then(|value| value.get(key)?.as_u64())
         .is_some_and(|id| u32::try_from(id).is_ok())
+}
+
+// A debit without a link to this mission makes cost coverage unknown. Use only
+// journal events that describe observations or free actions for zero coverage.
+fn credit_neutral(name: &str) -> bool {
+    matches!(name,
+        "Fileheader" | "Commander" | "LoadGame" | "Loadout" | "Shutdown"
+        | "Location" | "FSDJump" | "StartJump" | "FSDTarget" | "FuelScoop"
+        | "SupercruiseEntry" | "SupercruiseExit" | "DiscoveryScan" | "FSSDiscoveryScan"
+        | "FSSAllBodiesFound" | "Scan" | "ScanBaryCentre" | "SAAScanComplete"
+        | "SAASignalsFound" | "ApproachBody" | "LeaveBody" | "Touchdown" | "Liftoff"
+        | "Embark" | "Disembark" | "ScanOrganic" | "CodexEntry" | "Died"
+        | "DockingRequested" | "DockingGranted" | "Docked" | "Undocked"
+        | "SellOrganicData" | "SellExplorationData" | "MultiSellExplorationData"
+    )
+}
+
+fn sale_has_required_fields(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).ok().is_some_and(|sale| {
+        sale["MarketID"].as_u64().is_some_and(|id| id > 0)
+            && sale["BioData"].as_array().is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| {
+                row["Species"].as_str().is_some_and(|species| !species.is_empty())
+                    && row["Value"].as_i64().is_some_and(|value| value >= 0)
+                    && row["Bonus"].as_i64().is_some_and(|bonus| bonus >= 0)
+            }))
+    })
+}
+
+/// At acceptance, prove an empty inventory only from a nearby, verified death
+/// in the current segment. Do not scan an unbounded journal prefix.
+pub(in crate::objectives) fn empty_biology(
+    shared: &RwLock<JournalIndex>,
+    source: &Path,
+    generation: u64,
+    fid: &str,
+    activation: &Cursor,
+) -> bool {
+    let marker = (|| {
+        let index = shared.read();
+        if index.source_generation != generation {
+            return None;
+        }
+        let latest = index.entries.last()?;
+        let path = index.files.get(latest.file as usize)?.clone();
+        if path != source.join(&activation.segment) || latest.offset != activation.offset {
+            return None;
+        }
+        let marker = *index.entries.iter().rev().take(BATCH)
+            .take_while(|entry| entry.file == latest.file)
+            .find(|entry| index.belongs_to(entry, fid) && index.name(entry.name) == "Died")?;
+        Some((marker, path, index.file_identity(marker.file)?.bytes(), index.line_reader()))
+    })();
+    let Some((marker, path, identity, mut reader)) = marker else { return false };
+    let anchor = entry_line(&mut reader, &marker).and_then(|line| {
+        VerifiedSegment::open(path, identity)?.cursor(&marker, &line)
+    });
+    let Some(anchor) = anchor else { return false };
+    if anchor == *activation {
+        return true;
+    }
+    after(shared, source, generation, fid, &anchor).is_some_and(|batch| {
+        let mut tail = &anchor;
+        for event in &batch.events {
+            if event.cursor.order() > activation.order() {
+                break;
+            }
+            if (event.scoped && event.may_add_organic_reward())
+                || (event.unowned && (event.may_add_organic_reward() || event.may_remove_organic_reward()))
+            {
+                return false;
+            }
+            tail = &event.cursor;
+        }
+        tail == activation
+    })
 }

@@ -13,7 +13,7 @@ fn core0307_native_ask_uses_shared_committed_recovery_without_model_requests() {
     let mut service = AssistantService::default();
     service.sync_scope(&AiSettings::default(), &model);
     service.submit_question(
-        "Show my active objective plan".into(), &model, true, Some((&memory, 1)),
+        "Show my active objective mission outcome".into(), &model, true, Some((&memory, 1)),
         |_, _| panic!("native mission requested a model"),
     );
     let exchange = service.exchanges.last().unwrap();

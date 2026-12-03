@@ -1,6 +1,6 @@
 use super::{Action, Completion, Fact, MAX_SHOWN, PlanStep, nondominated};
 use crate::pages::exobio::evidence::{Kind, Lead, Search};
-use crate::objectives::mission::{Activity, Choice, Provenance, Target};
+use crate::objectives::mission::{Activity, Choice, Provenance, Target, outcome::Estimate};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Survey {
@@ -125,6 +125,14 @@ impl SurveyLead {
                 body_id: None,
             },
             activity,
+            estimate: Some(match self.kind {
+                Kind::Predicted => Estimate::Species {
+                    name: self.lead.species.clone(),
+                    base: self.lead.base,
+                    conditional: self.lead.conditional,
+                },
+                Kind::Recorded => Estimate::BodyBiology(self.lead.base),
+            }),
             provenance: Provenance::Search {
                 origin: self.origin.clone(),
                 requested_radius: self.requested_radius,
