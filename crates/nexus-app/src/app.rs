@@ -157,7 +157,7 @@ impl NexusApp {
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         let wake = cc.egui_ctx.clone();
-        let objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
+        let mut objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
         let settings_read_only = settings_problem.as_ref().is_some_and(|p| !p.can_save);
         let mut notices = Vec::new();
         if let Some(p) = settings_problem {
@@ -181,6 +181,7 @@ impl NexusApp {
         market.set_watches(&settings.price_watches);
         let own_journals = ov.journal_dir.is_none() && settings.journal_dir.is_none();
         let core = start_core(&cc.egui_ctx, ov.journal_dir.as_ref().or(settings.journal_dir.as_ref()), market.history_sink(), &settings);
+        objectives.set_journal(core.index.clone());
         market.attach(&core);
         market.set_listen(!isolated && settings.accounts.eddn_listen, rt.handle());
         // Test runs (CLI journal folder, screenshots) never upload, and never touch the game's screenshots: replayed
@@ -1136,6 +1137,7 @@ impl NexusApp {
             self.objective_ui = Default::default();
             self.objectives.clear_scope();
             self.core = start_core(ctx, self.overrides.journal_dir.as_ref().or(self.settings.journal_dir.as_ref()), self.market.history_sink(), &self.settings);
+            self.objectives.set_journal(self.core.index.clone());
             self.sync.attach(&self.core);
             self.shots.attach(&self.core);
             self.market.attach(&self.core);

@@ -68,6 +68,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// SHA-256 for a bounded in-memory record.
+pub fn sha256_bytes(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    for bytes in parts {
+        digest.update(bytes);
+    }
+    digest.finalize().into()
+}
+
 /// SHA-256 in lowercase hex without buffering the entire input.
 pub fn sha256_reader(mut input: impl std::io::Read) -> std::io::Result<String> {
     use sha2::Digest;

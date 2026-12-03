@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod disk;
 mod rollback;
+mod v3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MigrationResult {
@@ -118,6 +119,16 @@ fn suffixed(path: &Path, suffix: &str) -> Result<PathBuf, Error> {
 pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
     let active = profile.join(OBJECTIVE_DB);
     let files = Files::new(&active)?;
+    if matches!(
+        action,
+        StorageAction::InitializeV3 | StorageAction::MigrateV3 | StorageAction::RecoverV3
+            | StorageAction::RollbackV3 | StorageAction::RestoreV3
+    ) {
+        return v3::offline(&files, action);
+    }
+    if v3::has_artifacts(&files)? {
+        return Err(storage("Use a V3-specific objective storage command for this profile."));
+    }
     disk::free_space(profile)?;
     disk::regular_file(&active)?;
     match action {
@@ -157,6 +168,7 @@ pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static 
             rollback::rollback_locked(&files, mode)?;
             Ok("Rollback verified. V1 objective storage is active.")
         }
+        _ => unreachable!("V3 commands were dispatched"),
     }
 }
 
@@ -240,6 +252,9 @@ pub(super) fn initialize_legacy(active: &Path) -> Result<Connection, Error> {
 
 pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
     let files = Files::new(active)?;
+    if v3::has_artifacts(&files)? {
+        return v3::startup(&files);
+    }
     let recovering = files.has_recovery_artifacts()?;
     if !exists(active)? {
         if recovering || has_sidecars(active)? {
@@ -281,6 +296,20 @@ pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
         let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         return Ok(Startup::RolledBack(conn));
     }
+    verify_v2_receipts(&files)?;
+    let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    verify_relational(&conn, relational::VERSION)?;
+    Ok(Startup::Relational(conn))
+}
+
+fn verify_v2_receipts(files: &Files<'_>) -> Result<(), Error> {
+    let state = read_state(&files.state)?
+        .filter(|state| state.verified)
+        .ok_or_else(inconsistent_state)?;
+    open_backup(files, &state)?;
+    if rollback::read_swap(files)?.is_some() {
+        return Err(inconsistent_state());
+    }
     rollback::refuse_untracked_retained(&files)?;
     for path in [&files.backup, &files.state] {
         let staging = suffixed(path, ".part")?;
@@ -289,7 +318,7 @@ pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
         }
     }
     for suffix in [".core01-v2-retained.part", ".core01-swap.part"] {
-        let staging = suffixed(active, suffix)?;
+        let staging = suffixed(files.active, suffix)?;
         if exists(&staging)? || has_sidecars(&staging)? {
             return Err(inconsistent_state());
         }
@@ -300,15 +329,21 @@ pub(super) fn startup(active: &Path) -> Result<Startup, Error> {
     } else {
         refuse_sidecars(&files.export)?;
     }
-    let conn = open_existing(active, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    verify_format(&conn, relational::VERSION)?;
+    Ok(())
+}
+
+fn verify_relational(conn: &Connection, version: i32) -> Result<(), Error> {
+    verify_format(conn, version)?;
     {
         let tx = conn.unchecked_transaction()?;
-        for scope in scopes(&tx, relational::VERSION)? {
+        for scope in scopes(&tx, version)? {
             relational::read_scope(&tx, &scope)?;
+            if version == relational::MISSION_VERSION {
+                relational::verify_missions(&tx, &scope)?;
+            }
         }
     }
-    Ok(Startup::Relational(conn))
+    Ok(())
 }
 
 pub(super) fn check_write_space(active: &Path) -> Result<(), Error> {
@@ -502,7 +537,7 @@ fn equivalence_error() -> Error {
 fn db_version(conn: &Connection) -> Result<i32, Error> {
     let id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if id != APP_ID || !matches!(version, VERSION | relational::VERSION) {
+    if id != APP_ID || !matches!(version, VERSION | relational::VERSION | relational::MISSION_VERSION) {
         return Err(storage("Objective storage has an unsupported format."));
     }
     Ok(version)
@@ -514,11 +549,21 @@ fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
     }
     let tables: &[&str] = if version == VERSION {
         &["objective_memory"]
+    } else if version == relational::VERSION {
+        &[
+            "draft_step",
+            "memory_record",
+            "memory_scope",
+            "objective_history",
+        ]
     } else {
         &[
             "draft_step",
             "memory_record",
             "memory_scope",
+            "mission_evidence",
+            "mission_plan",
+            "mission_step",
             "objective_history",
         ]
     };
@@ -539,11 +584,14 @@ fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
         }
     }
     integrity(conn)?;
-    if version == relational::VERSION {
+    if version != VERSION {
         let expected = Connection::open_in_memory()?;
         expected.pragma_update(None, "foreign_keys", true)?;
         let tx = expected.unchecked_transaction()?;
         relational::create_schema(&tx)?;
+        if version == relational::MISSION_VERSION {
+            tx.execute_batch(relational::MISSION_SCHEMA)?;
+        }
         if table_definitions(conn)? != table_definitions(&tx)? {
             return Err(storage(
                 "Objective storage has unexpected relational table definitions.",

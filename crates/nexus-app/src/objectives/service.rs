@@ -1,8 +1,8 @@
 use super::plan::PlanInput;
-use super::store::{Error, OBJECTIVE_DB, ProfileStore, ROLLED_BACK, Scope, Snapshot};
+use super::store::{Error, MissionContext, OBJECTIVE_DB, ProfileStore, ROLLED_BACK, Scope, Snapshot};
 use super::{AskMemory, Command, Memory, Status};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
-use nexus_journal::Timestamp;
+use nexus_journal::{JournalIndex, Timestamp};
 use nexus_model::Model;
 use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,7 @@ struct Work {
     binding: Binding,
     retired: Arc<AtomicBool>,
     model: Arc<RwLock<Model>>,
+    index: Option<Arc<RwLock<JournalIndex>>>,
     id: u64,
     edit: Option<(i64, Command)>,
 }
@@ -69,7 +70,7 @@ enum Reply {
     Opened(Result<bool, String>),
     Updated {
         id: u64,
-        output: Result<(Snapshot, Observation, bool), Error>,
+        output: Result<(Snapshot, Observation, bool, bool), Error>,
     },
 }
 
@@ -89,6 +90,8 @@ pub struct ObjectiveService {
     damaged: bool,
     storage_issue: Option<String>,
     read_only: bool,
+    journal: Option<Arc<RwLock<JournalIndex>>>,
+    more_journal: bool,
 }
 
 impl ObjectiveService {
@@ -127,6 +130,8 @@ impl ObjectiveService {
             damaged: false,
             storage_issue,
             read_only: false,
+            journal: None,
+            more_journal: false,
         }
     }
 
@@ -141,6 +146,11 @@ impl ObjectiveService {
         self.refresh_at = None;
         self.issue = None;
         self.damaged = false;
+        self.more_journal = false;
+    }
+
+    pub fn set_journal(&mut self, journal: Arc<RwLock<JournalIndex>>) {
+        self.journal = Some(journal);
     }
 
     pub fn tick(
@@ -173,12 +183,13 @@ impl ObjectiveService {
             self.pending = None;
             self.damaged = matches!(output, Err(Error::DamagedScope));
             match output {
-                Ok((snapshot, observed, read_only)) => {
+                Ok((snapshot, observed, read_only, more_journal)) => {
                     self.storage_issue = None;
                     self.read_only = read_only;
                     self.issue = None;
                     self.snapshot = Some(snapshot);
                     self.observed = Some(observed);
+                    self.more_journal = more_journal;
                 }
                 Err(Error::Storage(message)) => {
                     self.snapshot = None;
@@ -203,7 +214,7 @@ impl ObjectiveService {
                 .iter()
                 .any(|o| o.status == Status::Running)
         });
-        if self.snapshot.is_none() || running && self.observed != Some(Observation::capture(model))
+        if self.snapshot.is_none() || running && (self.more_journal || self.observed != Some(Observation::capture(model)))
         {
             if let Some(delay) = self
                 .refresh_at
@@ -238,7 +249,7 @@ impl ObjectiveService {
     }
 
     pub(crate) fn local_snapshot(&self, model: &Model) -> Option<(&Memory, i64)> {
-        Some((self.local_memory(model)?, self.snapshot.as_ref()?.revision))
+        Some((self.memory(model)?, self.snapshot.as_ref()?.revision))
     }
 
     pub(crate) fn plan_input<'a>(&'a self, model: &'a Model, live: bool) -> Option<PlanInput<'a>> {
@@ -315,6 +326,7 @@ impl ObjectiveService {
             binding: binding.clone(),
             retired: self.retired.clone(),
             model: live.clone(),
+            index: self.journal.clone(),
             id: self.next_id,
             edit,
         };
@@ -362,6 +374,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
         binding,
         retired,
         model,
+        index,
         id,
         edit,
     }) = work.recv()
@@ -377,8 +390,19 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 slot => slot.insert(ProfileStore::open(&path)?),
             };
             let mut observed = None;
+            let mut more = false;
             let at = Timestamp::now();
-            let snapshot = store.update(&path, &binding.scope, edit, at, |memory| {
+            let context = index.as_deref().map(|index| MissionContext {
+                index, generation: binding.source_generation, more: &mut more,
+            });
+            let guard_commit = || {
+                let current = model.read();
+                if retired.load(Ordering::Acquire) || !binding.matches(&current) {
+                    return Err(Error::Rejected("Commander or journal source changed.".into()));
+                }
+                Ok(current)
+            };
+            let snapshot = store.update(&path, &binding.scope, edit, at, context, guard_commit, |memory| {
                 let model = model.read();
                 if retired.load(Ordering::Acquire) || !binding.matches(&model) {
                     return Err("Commander or journal source changed.".into());
@@ -390,6 +414,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 snapshot,
                 observed.ok_or_else(|| Error::Rejected("Commander state unavailable.".into()))?,
                 store.read_only(),
+                more,
             ))
         })();
         if matches!(output, Err(Error::Storage(_))) {

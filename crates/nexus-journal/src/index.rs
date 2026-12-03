@@ -16,6 +16,8 @@ pub struct IndexEntry {
     owner: u32,
     scope: u64,
     fingerprint: Option<u64>,
+    pub system_address: u64,
+    pub coverage: [u8; 32],
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +62,10 @@ impl JournalIndex {
         self.owner(entry) == Some(fid)
     }
 
+    pub fn file_identity(&self, file: u32) -> Option<crate::watcher::FileIdentity> {
+        self.identities.get(file as usize).copied().flatten()
+    }
+
     fn intern(&mut self, name: &str) -> u16 {
         if let Some(&id) = self.name_ids.get(name) {
             return id;
@@ -72,10 +78,14 @@ impl JournalIndex {
     }
 
     pub fn push(&mut self, ts: Timestamp, file: u32, offset: u64, len: usize, name: &str) {
-        self.record(IndexEntry { ts: ts.0, file, offset, len: len as u32, name: 0, owner: 0, scope: 0, fingerprint: None }, name);
+        self.record(IndexEntry { ts: ts.0, file, offset, len: len as u32, name: 0, owner: 0, scope: 0, fingerprint: None, system_address: 0, coverage: [0; 32] }, name);
     }
 
     pub fn push_observation(&mut self, observation: IndexedObservation<'_>) {
+        self.push_contextual_observation(observation, 0, [0; 32]);
+    }
+
+    pub fn push_contextual_observation(&mut self, observation: IndexedObservation<'_>, system_address: u64, coverage: [u8; 32]) {
         let owner = observation.fid.map_or(0, |fid| {
             if let Some(id) = self.owner_ids.get(fid) {
                 return *id;
@@ -89,7 +99,7 @@ impl JournalIndex {
         if let Ok(len) = u32::try_from(len) {
             self.record(IndexEntry {
                 ts: observation.timestamp.0, file: observation.source.file, offset: observation.source.offset,
-                len, name: 0, owner, scope: observation.scope, fingerprint: Some(fingerprint(observation.line)),
+                len, name: 0, owner, scope: observation.scope, fingerprint: Some(fingerprint(observation.line)), system_address, coverage,
             }, observation.name);
         }
     }

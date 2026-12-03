@@ -88,6 +88,10 @@ pub(crate) struct Search {
 }
 
 impl Search {
+    pub(crate) fn requested_at(&self) -> Timestamp {
+        self.request.at
+    }
+
     pub(crate) fn origin(&self) -> &str {
         &self.request.origin
     }

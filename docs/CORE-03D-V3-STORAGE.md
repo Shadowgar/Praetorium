@@ -22,3 +22,31 @@ Reverse export latest complete V2 projection (revisions, IDs, active pointers, e
 
 ## Functional acceptance
 Explicitly accept one concrete survey/local activity after revalidation. Preserve approved destination and conditions through travel/search retirement/restart. Matching arrival, scan/map, organic Log/Sample/Analyse advance only eligible dependencies. Partial sample/held value not realized sale; attributable itemized sale and subsequent balance only when supported. No retroactive credit for alpha.6, unrelated sales, manual checklist mutation, new external/model requests, game actions, generalized replanning, route optimization or learning. Same committed plan in Objectives/native Ask, zero model requests. Reproduce and preserve scroll with stable UI identity; cause remains unverified. Focused schema, receipt, transactional integrity, migration/rollback/crash/low-space, replay/boundary/scope/target/pause/restart, unrelated-write, parity and scroll regressions. Exact-head hosted review before one separately authorized isolated Windows Release checkpoint. Production migration and gameplay acceptance remain held; no forced repeat trip or sale. All ten Core streams, 181 requirements and P01–P12 order unchanged.
+
+## Offline commands
+
+Run the executable with `--objective-storage <operation> <absolute-profile-directory>` while both executables are closed. Exercise the procedure on a disposable profile. Production use is subject to a separate owner decision.
+
+| Operation | Effect |
+| --- | --- |
+| `initialize-v3` | Initialize an explicitly selected empty objective profile with its own V3 receipt. |
+| `migrate-v3` | Convert a verified V2 profile. Retain a hash-verified V2 copy and leave the CORE-01 receipts and backup in place. |
+| `recover-v3` | Verify the current operation receipt and finish interrupted preparation or publication for the recorded generation. It can also recover a recognized active database. |
+| `rollback-v3` | With a verified V2 origin, allocate the next generation, retain the full current V3 file and verify all scopes against its V2 projection before publishing V2 atomically. Alpha.6 uses the V2 records. Mission history stays in that generation’s retained V3 file. |
+| `restore-v3` | Restore the current rollback generation’s exact V3 bytes if the active V2 file still matches its export hash. Divergent V2 edits require manual disposition. After restoration, the next rollback captures the latest V3 state in a new generation. |
+
+Keep the `.core03d-` files with the profile. The `.core03d-state` receipt records the current phase and, for numbered generations, the generation ID. Each numbered generation keeps `.core03d-generation-<id>-v3-retained` and `.core03d-generation-<id>-v2-export`. Before replacing the state receipt, the command preserves its exact bytes as `.core03d-receipt-<sha256>`. Existing receipts without a generation ID continue to use the original unnumbered snapshot pair, including pending operations. The CORE-01 artifacts and the original V2 backup stay in place. Retained files consume disk space on every cycle and the offline commands check free space for the operation and reserve.
+
+Keep both executables closed during offline commands. If publication was interrupted, use `recover-v3` before attempting an ordinary launch or another rollback. Recovery follows the current receipt and verifies the canonical database against the expected state for that operation. `restore-v3` works with the current rollback only, and requires the unedited V2 projection. If V2 left a rollback journal before conversion, use the CORE-01 recovery procedure first. [CORE-01 offline recovery](CORE-01-RELATIONAL-MEMORY.md#owner-acceptance-procedure)
+
+### Evidence and limits
+
+Each commander and canonical journal source has up to eight retained plans per objective, sixteen evidence records per step, and a 1 MiB aggregate mission payload budget. Each accepted exploration flow uses at most four sequential tasks. A candidate whose search uses exact system and body names gains system and body identifiers through matching journal evidence. Local mapping uses journal identifiers from acceptance. Observation times are displayed in local time while journal byte order governs attribution. Each worker batch verifies at most 128 lines and resumes from its committed cursor. Acceptance needs the index to reach a complete journal line at the current file end. Known gaps, replacements and unverified successor segments block progression. A game crash or missing handoff can leave coverage unverified.
+
+For a sampling mission, the post-activation Log, Sample and Analyse must have matching body, species and variant identity. Competing chains and suspended intervals cannot supply an eligible continuation. The journal's Vista sale item identifies a species and variant without a body locator. The existing sale totals remain available to Objectives. This mission implementation makes no mission-specific sale or balance attribution from that item.
+
+### Isolated verification
+
+The alpha.6 rollback rehearsal used the preserved Windows executable against a temporary profile and synthetic journal. It exited successfully after capturing the Objectives page with the latest V2 progress, 3 of 5, following a V3 update and rollback. Restoring V3 returned the exact retained database hash. The debug test executable reports `0.1.0-alpha.7` in both Windows version fields. The ordinary profile was outside the rehearsal, and no Release build was run.
+
+Locked Rust 1.100.0 on Windows passed six CORE-03D tests on the focused run. The scroll fixture initially attempted to accept a second mission before rendering. After correcting the fixture, the targeted headless scroll test passed. The migration and rollback compatibility regressions `migrates_all_scopes_and_exports_post_migration_edits` and `resumes_rollback_on_both_sides_of_replacement` also passed. Live mission gameplay remains unverified.

@@ -89,6 +89,15 @@ impl Drop for Watcher {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileIdentity(u64, u64);
 
+impl FileIdentity {
+    pub fn bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.0.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.1.to_be_bytes());
+        bytes
+    }
+}
+
 #[cfg(unix)]
 pub fn file_identity(file: &File) -> std::io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;

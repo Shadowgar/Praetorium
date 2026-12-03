@@ -3,6 +3,7 @@ mod ask;
 pub(crate) mod assessment;
 pub(crate) mod goal;
 mod guidance;
+mod mission;
 pub(crate) mod plan;
 pub(crate) mod retrieval;
 mod service;
@@ -12,6 +13,8 @@ mod tests;
 
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;
+#[cfg(test)]
+pub(crate) use mission::populate_mission_fixture;
 
 /// Handle the explicit offline command before ordinary startup selects a profile.
 pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
@@ -23,7 +26,7 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     }
     let result = (|| {
         let [flag, operation, path] = args else {
-            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest> <absolute-profile-directory>.".into());
+            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest|initialize-v3|migrate-v3|recover-v3|rollback-v3|restore-v3> <absolute-profile-directory>.".into());
         };
         if flag != "--objective-storage" {
             return Err("Run the objective storage command on its own.".into());
@@ -34,6 +37,11 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
             Some("export") => StorageAction::Export,
             Some("rollback-original") => StorageAction::RollbackOriginal,
             Some("rollback-latest") => StorageAction::RollbackLatest,
+            Some("initialize-v3") => StorageAction::InitializeV3,
+            Some("migrate-v3") => StorageAction::MigrateV3,
+            Some("recover-v3") => StorageAction::RecoverV3,
+            Some("rollback-v3") => StorageAction::RollbackV3,
+            Some("restore-v3") => StorageAction::RestoreV3,
             _ => return Err("Unknown objective storage command.".into()),
         };
         let path = Path::new(path);
@@ -479,6 +487,10 @@ pub struct Memory {
     pub notes: Vec<Note>,
     pub proposals: Vec<ProposalDecision>,
     last_id: Id,
+    #[serde(skip)]
+    missions: Vec<mission::Accepted>,
+    #[serde(skip)]
+    mission_storage: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +509,8 @@ pub enum Command {
     DeleteProposal(Id),
     ResetNotesAndHistory,
     ResetScope,
+    AcceptMission(Id, mission::Choice),
+    AbandonMission(Id),
 }
 
 impl Memory {
@@ -703,6 +717,9 @@ impl Memory {
                     last_id: self.last_id,
                     ..Self::default()
                 }
+            }
+            Command::AcceptMission(..) | Command::AbandonMission(_) => {
+                return Err("Accepted missions require explicitly enabled V3 objective storage.".into());
             }
         }
         Ok(())

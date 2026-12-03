@@ -7,6 +7,27 @@ use nexus_model::Model;
 const PRIVATE: &str = "Mining preference: synthetic private flight marker";
 
 #[test]
+fn core03d_native_ask_uses_committed_mission_without_model_requests() {
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    crate::objectives::populate_mission_fixture(&mut memory, false);
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    service.submit_question(
+        "Show my active objective plan".into(), &model, false, Some((&memory, 1)),
+        |_, _| panic!("native mission requested a model"),
+    );
+    let exchange = service.exchanges.last().unwrap();
+    let usage = exchange.usage.as_ref().unwrap();
+    assert!(usage.provider.is_none() && usage.rounds.is_empty());
+    assert_eq!(usage.tools_invoked, 0);
+    let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
+    for line in memory.mission_lines(memory.active.unwrap()).unwrap() {
+        assert!(answer.contains(&line), "{answer}");
+    }
+    assert!(service.worker.is_none() && service.conv.is_empty());
+}
+
+#[test]
 fn objective_mission_native_ask_matches_desktop_proposal_without_model_requests() {
     use crate::objectives::plan::{fixture_input, mapping_fixture};
     let (model, memory) = mapping_fixture();

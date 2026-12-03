@@ -146,6 +146,16 @@ impl<'a> PlanInput<'a> {
             && self.snapshot.1 == proposal.revision.objective_revision
             && self.generate(proposal.id.objective).as_ref() == Ok(proposal)
     }
+
+    pub(crate) fn mission_choices(self, proposal: &PlanProposal) -> Vec<super::mission::Choice> {
+        if !self.live || proposal.revision.status != Status::Running {
+            return Vec::new();
+        }
+        match (&proposal.mission, self.model.active()) {
+            (Some(mission), Some(game)) => mission.choices(&game.location.system),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

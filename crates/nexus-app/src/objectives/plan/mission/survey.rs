@@ -1,5 +1,6 @@
 use super::{Action, Completion, Fact, MAX_SHOWN, PlanStep, nondominated};
 use crate::pages::exobio::evidence::{Kind, Lead, Search};
+use crate::objectives::mission::{Activity, Choice, Provenance, Target};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Survey {
@@ -13,6 +14,10 @@ pub(super) struct SurveyLead {
     lead: Lead,
     kind: Kind,
     provenance: String,
+    origin: String,
+    radius: u32,
+    requested_radius: u32,
+    requested_at: nexus_journal::Timestamp,
 }
 
 impl Survey {
@@ -75,6 +80,10 @@ impl Survey {
                         lead: lead.clone(),
                         kind: search.kind,
                         provenance: search.provenance(),
+                        origin: search.origin().to_owned(),
+                        radius: search.radius,
+                        requested_radius: search.asked,
+                        requested_at: search.requested_at(),
                     });
                 }
             }
@@ -104,6 +113,26 @@ impl Survey {
 }
 
 impl SurveyLead {
+    pub(super) fn choices(&self) -> [Choice; 2] {
+        [Activity::Survey, Activity::SurveyAndSample].map(|activity| Choice {
+            target: Target {
+                system: self.lead.system.clone(),
+                body: self.lead.body.clone(),
+                system_id: None,
+                body_id: None,
+            },
+            activity,
+            provenance: Provenance::Search {
+                origin: self.origin.clone(),
+                requested_radius: self.requested_radius,
+                radius: self.radius,
+                summary: self.provenance.clone(),
+                requested_at: self.requested_at,
+                observed_at: self.lead.observed_at,
+            },
+        })
+    }
+
     pub(super) fn destination(&self) -> String {
         format!("{} · {}", self.lead.system, self.lead.body)
     }

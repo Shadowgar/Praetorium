@@ -12,6 +12,8 @@ use rusqlite::{
 use std::time::Duration;
 
 pub(super) const VERSION: i32 = 2;
+pub(super) const MISSION_VERSION: i32 = 3;
+pub(super) const MISSION_SCHEMA: &str = include_str!("mission.sql");
 
 // Call outside a transaction, on a connection that the caller exclusively owns.
 pub(in crate::objectives) fn configure(conn: &Connection) -> Result<(), Error> {
@@ -47,19 +49,19 @@ pub(in crate::objectives) fn create_schema(tx: &Transaction<'_>) -> Result<(), E
     Ok(())
 }
 
-pub(in crate::objectives) struct RelationalStore(Connection);
+pub(in crate::objectives) struct RelationalStore(Connection, i32);
 
 impl RelationalStore {
     pub fn open(conn: Connection) -> Result<Self, Error> {
         let id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if id != APP_ID || version != VERSION {
+        if id != APP_ID || !matches!(version, VERSION | MISSION_VERSION) {
             return Err(Error::Storage(
                 "Objective storage uses an unsupported format. The file was preserved.".into(),
             ));
         }
         configure(&conn)?;
-        Ok(Self(conn))
+        Ok(Self(conn, version))
     }
 
     #[cfg(test)]
@@ -70,9 +72,10 @@ impl RelationalStore {
         at: Timestamp,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
     ) -> Result<Snapshot, Error> {
-        self.update_checked(scope, edit, at, observe, || Ok(()))
+        self.update_with_missions(scope, edit, at, observe, || Ok(()), None, || Ok(()))
     }
 
+    #[cfg(test)]
     pub(super) fn update_checked(
         &mut self,
         scope: &Scope,
@@ -81,41 +84,112 @@ impl RelationalStore {
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
         authorize_write: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Snapshot, Error> {
+        self.update_with_missions(scope, edit, at, observe, authorize_write, None, || Ok(()))
+    }
+
+    pub(super) fn update_with_missions<Guard>(
+        &mut self,
+        scope: &Scope,
+        edit: Option<(i64, Command)>,
+        at: Timestamp,
+        observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
+        authorize_write: impl FnOnce() -> Result<(), Error>,
+        mut mission_context: Option<MissionContext<'_>>,
+        guard_commit: impl FnOnce() -> Result<Guard, Error>,
+    ) -> Result<Snapshot, Error> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let header = read_header(&tx, scope)?;
         let revision = header.as_ref().map_or(0, |header| header.revision);
         let reset = matches!(edit, Some((_, Command::ResetScope)));
-        let (mut memory, damaged) = match header.map(|header| project(&tx, header)).transpose() {
-            Ok(memory) => (memory.unwrap_or_default(), false),
+        let mission_storage = self.1 == MISSION_VERSION;
+        let loaded = header
+            .map(|header| {
+                let memory = project(&tx, header)?;
+                let plans = if mission_storage {
+                    missions::read(&tx, header.scope_id, revision, &memory)?
+                } else {
+                    Vec::new()
+                };
+                Ok((memory, plans))
+            })
+            .transpose();
+        let (mut memory, previous, damaged) = match loaded {
+            Ok(loaded) => {
+                let (memory, plans) = loaded.unwrap_or_default();
+                (memory, plans, false)
+            }
             Err(Error::DamagedScope) if reset => (
                 Memory {
                     last_id: header.ok_or(Error::DamagedScope)?.last_id,
                     ..Memory::default()
                 },
+                Vec::new(),
                 true,
             ),
             Err(error) => return Err(error),
         };
         let edited = edit.is_some();
+        let edited_memory = edit.as_ref().is_some_and(|(_, command)| {
+            !matches!(command, Command::AcceptMission(..) | Command::AbandonMission(_))
+        });
+        memory.missions = previous.clone();
         if let Some((expected, command)) = edit {
-            if revision != expected && !(expected == -1 && damaged) {
+            let authorized_revision = if expected == -1 {
+                reset && damaged
+            } else {
+                revision == expected
+            };
+            if !authorized_revision {
                 return Err(Error::Rejected(
                     "Objective memory changed. Reload and try again.".into(),
                 ));
             }
-            memory.apply(command, at).map_err(Error::Rejected)?;
+            match command {
+                Command::AcceptMission(id, choice) if mission_storage => {
+                    let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
+                    let activation = context.boundary(scope)?;
+                    let accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
+                        .map_err(Error::Rejected)?;
+                    memory.missions.push(accepted);
+                }
+                Command::AbandonMission(id) if mission_storage => {
+                    let plan = memory.missions.iter_mut().find(|plan| plan.objective == id && !plan.state.terminal())
+                        .ok_or_else(|| Error::Rejected("No current mission to abandon.".into()))?;
+                    plan.state = crate::objectives::mission::Lifecycle::Abandoned;
+                }
+                command => memory.apply(command, at).map_err(Error::Rejected)?,
+            }
         }
+        memory.mission_storage = mission_storage;
         let observed = observe(&mut memory).map_err(Error::Rejected)?;
+        if mission_storage {
+            missions::advance(&mut memory, scope, mission_context.as_mut())?;
+        }
         let mut snapshot = Snapshot { revision, memory };
-        if edited || observed {
+        if edited || observed || snapshot.memory.missions != previous {
             authorize_write()?;
             snapshot.revision = revision.checked_add(1).ok_or_else(|| {
                 Error::Storage("Objective storage exhausted its revision counter.".into())
             })?;
-            write_scope(&tx, scope, &snapshot)?;
+            if mission_storage && let Some(header) = header {
+                missions::remove_deleted(&tx, header.scope_id, reset, &previous, &snapshot.memory)?;
+            }
+            if !edited_memory && !observed && let Some(header) = header {
+                tx.execute(
+                    "UPDATE memory_scope SET revision = ?1 WHERE scope_id = ?2",
+                    params![snapshot.revision, header.scope_id],
+                )?;
+            } else {
+                write_scope(&tx, scope, &snapshot)?;
+            }
+            if mission_storage {
+                let header = read_header(&tx, scope)?.ok_or(Error::DamagedScope)?;
+                missions::write(&tx, header.scope_id, &previous, &mut snapshot)?;
+            }
         }
+        let _guard = guard_commit()?;
         tx.commit()?;
         Ok(snapshot)
     }
@@ -154,6 +228,13 @@ pub(in crate::objectives) fn read_scope(
         }),
         None => Ok(Snapshot::default()),
     }
+}
+
+pub(super) fn verify_missions(tx: &Transaction<'_>, scope: &Scope) -> Result<(), Error> {
+    if let Some(header) = read_header(tx, scope)? {
+        missions::read(tx, header.scope_id, header.revision, &project(tx, header)?)?;
+    }
+    Ok(())
 }
 
 fn project(tx: &Transaction<'_>, header: ScopeHeader) -> Result<Memory, Error> {
@@ -571,5 +652,7 @@ text_tags!(EvidenceKind {
     JournalArrival => "journal_arrival",
 });
 
+mod missions;
+pub(in crate::objectives) use missions::Context as MissionContext;
 #[cfg(test)]
 mod tests;
