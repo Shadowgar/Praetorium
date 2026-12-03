@@ -67,7 +67,7 @@ The commander defines the mission; Praetorium generates, monitors and adapts the
 | --- | --- |
 | Revised CORE-03C | Integrated, PR #40: automatic bounded local and search-evidence mission generation, scoped live survey acceptance |
 | CORE-03D | Technically integrated alpha.7; [V3 storage contract](docs/CORE-03D-V3-STORAGE.md); production conversion and launch succeeded, natural live acceptance open |
-| CORE-03/07 | Next scoped assignment: meaningful-event revalidation, recovery and dynamic replanning |
+| CORE-03/07 | Technically integrated PR #42 at `65f9b5a` from `59c26dd`; five focused tests reported passed, exact-head hosted Windows compile and Codex review passed with zero findings. Bounded local replanning, explicit replacement approval and retained prior evidence; shared Objectives/native Ask; no schema change. Remote leads require route/access checks. Live/visual acceptance pending; no Release build. Next playable checkpoint proposed alpha.8 with outcome measurement, subject to owner approval. |
 | CORE-06/09 | Decision-to-outcome linkage, reward/time/cost reconciliation and measured performance |
 | CORE-04/05/08 | Remaining intent/context efficiency, controlled adaptive model selection and reasoning budgets; bounded provider validation subject to consent |
 | CORE-09/10 | Integrated representative mission, restart continuity, native zero-request operation, safety and owner acceptance |
