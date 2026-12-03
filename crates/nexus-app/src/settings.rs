@@ -10,6 +10,7 @@ pub struct Settings {
     pub journal_dir: Option<PathBuf>,
     /// The game's folder (None = found automatically): HUD & cockpit and Bindings' built-in presets use it.
     pub game_dir: Option<PathBuf>,
+    pub support_reminder_dismissed: bool,
     /// Speak alerts out loud.
     pub tts_enabled: bool,
     /// 0 = low .. 3 = critical: minimum priority that gets spoken.
@@ -408,6 +409,7 @@ impl Default for Settings {
         Settings {
             journal_dir: None,
             game_dir: None,
+            support_reminder_dismissed: false,
             tts_enabled: true,
             tts_min_priority: 1,
             tts_rate: 1.0,
@@ -530,6 +532,17 @@ impl Settings {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v.get("overlay")?.get("see_through")?.as_bool())
             .unwrap_or(false)
+    }
+
+    /// Apply the preference only if the existing private settings write succeeds.
+    pub(crate) fn save_support_reminder(&mut self, dir: &Path, dismissed: bool) -> std::io::Result<()> {
+        let previous = self.support_reminder_dismissed;
+        self.support_reminder_dismissed = dismissed;
+        let result = self.save(dir);
+        if result.is_err() {
+            self.support_reminder_dismissed = previous;
+        }
+        result
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -782,6 +795,38 @@ fn is_writable(dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn support_reminder_preference_survives_reload_and_failed_writes() {
+        let dir = Dir::new("support-reminder");
+        std::fs::write(dir.0.join("settings.json"), "{}").unwrap();
+        let (mut settings, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(!settings.support_reminder_dismissed);
+
+        let temp = dir.0.join("settings.json.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(settings.save_support_reminder(&dir.0, true).is_err());
+        assert!(!settings.support_reminder_dismissed);
+        assert!(!Settings::load(&dir.0).0.support_reminder_dismissed);
+
+        std::fs::remove_dir(&temp).unwrap();
+        settings.save_support_reminder(&dir.0, true).unwrap();
+        let (mut restarted, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(crate::support::at_start(true, false, restarted.support_reminder_dismissed, None).is_none());
+        assert!(crate::support::at_start(false, false, false, None).is_none());
+
+        std::fs::create_dir(&temp).unwrap();
+        assert!(restarted.save_support_reminder(&dir.0, false).is_err());
+        assert!(restarted.support_reminder_dismissed);
+        assert!(Settings::load(&dir.0).0.support_reminder_dismissed);
+        std::fs::remove_dir(&temp).unwrap();
+        restarted.save_support_reminder(&dir.0, false).unwrap();
+        let (restarted, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert!(crate::support::at_start(true, false, restarted.support_reminder_dismissed, None).is_some());
+    }
+
     #[test]
     fn save_failure_preserves_previous_settings_and_allows_retry() {
         let d = Dir::new("save-retry");

@@ -16,7 +16,7 @@ use crate::missions::{MissionOutcome, Missions};
 use crate::session::Session;
 use nexus_data::names::{clean_station_name, compact_credits, group_digits};
 use nexus_journal::companion::{
-    flags, Companion, FCMaterialsFile, MarketFile, ModulesInfoFile, OutfittingFile, RouteHop, ShipyardFile, Status,
+    flags, flags2, Companion, FCMaterialsFile, MarketFile, ModulesInfoFile, OutfittingFile, RouteHop, ShipyardFile, Status,
 };
 use nexus_journal::events::{self as ev, Event};
 use nexus_journal::{EventCtx, Timestamp};
@@ -258,7 +258,7 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
-                self.fleet.current_ship_id = None;
+                self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
                 self.mining.end_session();
@@ -266,7 +266,7 @@ impl GameState {
                 self.cmdr.on_load_game(l, ts);
                 self.journal_login_in_session = true;
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
-                self.fleet.on_load_game(l);
+                self.fleet.on_load_game(l, ts);
                 self.session = Session::start(ts, self.cmdr.credits);
                 if let Some(credits) = l.credits {
                     self.history.credit_sample(ts, credits);
@@ -423,6 +423,9 @@ impl GameState {
                 if let Some(f) = a.fuel_level {
                     self.fleet.fuel_main = f;
                 }
+                let own_jump = self.fleet.measurements.fuel_own_cockpit && self.in_own_main_ship()
+                    && a.on_foot != Some(true) && a.in_srv != Some(true);
+                self.fleet.observe_dashboard_fuel(a.fuel_level.filter(|_| own_jump), ts);
                 self.exobio.on_system(a.system_address);
                 self.exploration.enter_system(a.system_address, &a.star_system, a.star_pos, ts);
                 self.mining.end_session();
@@ -570,7 +573,7 @@ impl GameState {
                 // Back aboard their own ship (not an SRV, a taxi or another commander's ship): it's where they are.
                 if !e.srv && !e.taxi && !e.multicrew {
                     if let Some(id) = e.id.filter(|id| self.fleet.ships.contains_key(id)) {
-                        self.fleet.current_ship_id = Some(id);
+                        self.fleet.select_ship(Some(id), ts);
                     }
                     self.fleet.left_at = None;
                 }
@@ -635,12 +638,16 @@ impl GameState {
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
-            Event::FuelScoop(f) => self.fleet.fuel_main = f.total,
+            Event::FuelScoop(f) => {
+                self.fleet.fuel_main = f.total;
+                self.observe_journal_dashboard_fuel(ctx, "Total");
+            }
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
             }
             Event::ReservoirReplenished(r) => {
                 self.fleet.fuel_main = r.fuel_main;
+                self.observe_journal_dashboard_fuel(ctx, "FuelMain");
                 self.fleet.fuel_reservoir = r.fuel_reservoir;
             }
             Event::Died(d) => {
@@ -699,7 +706,7 @@ impl GameState {
                 }
             }
             Event::ShipyardNew(n) => {
-                self.fleet.on_shipyard_new(n);
+                self.fleet.on_shipyard_new(n, ts);
                 self.history.new_ship(n.new_ship_id, &n.ship_type);
             }
             Event::ShipyardSell(s) => {
@@ -1266,10 +1273,35 @@ impl GameState {
         } else if !self.refined_cargo.is_empty() {
             self.check_refined_cargo();
         }
+        if matches!(event, Event::Embark(_) | Event::Disembark(_) | Event::JoinACrew(_) | Event::QuitACrew(_)
+            | Event::LaunchSRV(_) | Event::DockSRV(_) | Event::SRVDestroyed(_)
+            | Event::DockFighter(_) | Event::FighterDestroyed(_) | Event::Location(_) | Event::Loadout(_)
+            | Event::ShipyardNew(_) | Event::ShipyardSwap(_) | Event::Shutdown(_))
+            || matches!(event, Event::Music(_) if self.at_main_menu)
+            || matches!(event, Event::LaunchFighter(f) if f.player_controlled == Some(true))
+        {
+            self.fleet.dashboard_fuel_context(self.in_own_main_ship(), ts);
+        }
         // Which ship what follows belongs to, and what the ships are called now.
         self.history.set_aboard(ts, self.aboard(), self.credited_ship());
         if matches!(event, Event::LoadGame(_) | Event::Loadout(_) | Event::ShipyardNew(_) | Event::ShipyardSwap(_) | Event::SetUserShipName(_) | Event::StoredShips(_) | Event::ShipRedeemed(_)) {
             self.name_ships();
+        }
+    }
+
+    fn in_own_main_ship(&self) -> bool {
+        let loc = &self.location;
+        self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
+            && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_taxi && !loc.multicrew
+            && !self.at_main_menu && !self.game_stopped()
+    }
+
+    fn observe_journal_dashboard_fuel(&mut self, ctx: &EventCtx<'_>, field: &str) {
+        if self.fleet.measurements.fuel_own_cockpit && self.in_own_main_ship() {
+            // The existing typed events default omitted numbers to zero.
+            let reported = serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+                .and_then(|raw| raw[field].as_f64());
+            self.fleet.observe_dashboard_fuel(reported, ctx.ts);
         }
     }
 
@@ -1551,6 +1583,22 @@ impl GameState {
     }
 
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
+        // A snapshot has to identify a main-ship cockpit and follow the current journal context.
+        // A taxi or another commander's ship can report the main-ship bit as well.
+        // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
+        // than the scope boundary, even when a journal event has already confirmed the cockpit.
+        if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
+            let own_cockpit = st.has(flags::IN_MAIN_SHIP)
+                && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
+                && !st.has2(flags2::ON_FOOT | flags2::IN_TAXI | flags2::IN_MULTICREW
+                    | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW)
+                && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
+                && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
+            self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
+            if own_cockpit {
+                self.fleet.observe_dashboard_fuel(st.fuel.and_then(|fuel| fuel.main), st.timestamp);
+            }
+        }
         if !st.is_in_game() {
             return;
         }
@@ -1563,7 +1611,7 @@ impl GameState {
             self.mining.on_target(n.map(|n| SiteKey { system_address: d.system, body_id: d.body, location: Some(n) }));
         }
         if let Some(f) = st.fuel {
-            self.fleet.fuel_main = f.main;
+            self.fleet.fuel_main = f.main.unwrap_or_default();
             self.fleet.fuel_reservoir = f.reservoir;
         }
         if let Some(b) = st.balance {
@@ -1866,7 +1914,7 @@ impl Model {
             if new_scope {
                 gs.history.logout();
                 gs.history.set_aboard(ctx.ts, None, None);
-                gs.fleet.current_ship_id = None;
+                gs.fleet.select_ship(None, ctx.ts);
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
                 gs.depot_docking_in_scope = false;
@@ -1884,5 +1932,129 @@ impl Model {
         if let Some(gs) = self.active_mut() {
             gs.apply_companion(c, live, alerts);
         }
+    }
+}
+
+#[cfg(test)]
+mod dashboard_fuel_tests {
+    use super::*;
+
+    fn journal(model: &mut Model, ts: i64, name: &str, line: &str) {
+        let event = Event::parse(name, line).unwrap();
+        model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {
+        let mut report: Status = serde_json::from_str(
+            &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
+        ).unwrap();
+        report.timestamp = Timestamp(ts);
+        model.apply_companion(&Companion::Status(Arc::new(report)), false, &mut Alerts::default());
+    }
+
+    fn reading(model: &Model) -> (Option<f64>, bool) {
+        let evidence = &model.active().unwrap().fleet.measurements;
+        (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn dashboard_fuel_follows_only_the_own_main_ship_across_vehicle_transitions() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1.5}"#);
+        let main = flags::IN_MAIN_SHIP;
+        let present = r#","Fuel":{"FuelMain":1.0}"#;
+        let other = r#","Fuel":{"FuelMain":0.0,"FuelReservoir":0.3}"#;
+        assert_eq!(reading(&model), (Some(1.5), true));
+
+        journal(&mut model, 11, "LaunchSRV", "{}");
+        assert_eq!(reading(&model), (Some(1.5), false));
+        status(&mut model, 11, main, 0, other); // A pre-transition snapshot in the same second.
+        assert_eq!(reading(&model), (Some(1.5), false));
+        journal(&mut model, 11, "FuelScoop", r#"{"Total":4}"#);
+        assert_eq!(reading(&model), (Some(1.5), false));
+        status(&mut model, 12, flags::IN_SRV, 0, other);
+        journal(&mut model, 13, "ReservoirReplenished", r#"{"FuelMain":0.25}"#);
+        assert_eq!(reading(&model), (Some(1.5), false));
+        assert_eq!(model.active().unwrap().fleet.fuel_main, 0.25);
+        journal(&mut model, 14, "DockSRV", "{}");
+        status(&mut model, 15, main, 0, present);
+        assert_eq!(reading(&model), (Some(1.0), true));
+
+        journal(&mut model, 16, "LaunchFighter", r#"{"PlayerControlled":true}"#);
+        status(&mut model, 17, flags::IN_FIGHTER, 0, other);
+        journal(&mut model, 18, "FuelScoop", r#"{"Total":4}"#);
+        assert_eq!(reading(&model), (Some(1.0), false));
+        journal(&mut model, 19, "DockFighter", "{}");
+        status(&mut model, 20, main, 0, present);
+
+        for (ts, vehicle) in [(21, flags2::IN_TAXI), (23, flags2::IN_MULTICREW),
+            (25, flags2::TELEPRESENCE_MULTICREW), (27, flags2::PHYSICAL_MULTICREW)] {
+            status(&mut model, ts, main, vehicle, other);
+            assert_eq!(reading(&model), (Some(1.0), false));
+            status(&mut model, ts + 1, main, 0, present);
+            assert_eq!(reading(&model), (Some(1.0), true));
+        }
+        assert_eq!(model.active().unwrap().fleet.current_ship_id, Some(7));
+    }
+
+    #[test]
+    fn dashboard_fuel_rejects_same_second_status_but_preserves_journal_evidence() {
+        let mut model = Model::default();
+        let main = flags::IN_MAIN_SHIP;
+        let zero = r#","Fuel":{"FuelMain":0}"#;
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":4.0}"#;
+
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "ShipyardSwap", r#"{"ShipType":"cobra_mk_iii","ShipID":8,"StoreShipID":7}"#);
+        status(&mut model, 11, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
+        journal(&mut model, 11, "ReservoirReplenished", r#"{"FuelMain":2.0}"#);
+        status(&mut model, 11, main, 0, "");
+        assert_eq!(reading(&model), (Some(2.0), true));
+
+        journal(&mut model, 20, "LoadGame", login);
+        status(&mut model, 20, main, 0, zero);
+        assert_eq!(reading(&model), (Some(4.0), true));
+        journal(&mut model, 21, "FuelScoop", r#"{"Total":5.0}"#);
+        status(&mut model, 21, main, 0, zero);
+        assert_eq!(reading(&model), (Some(0.0), true));
+    }
+
+    #[test]
+    fn dashboard_fuel_distinguishes_partial_zero_and_prior_ship_or_session_evidence() {
+        let mut model = Model::default();
+        let main = flags::IN_MAIN_SHIP;
+        let zero = r#","Fuel":{"FuelMain":0}"#;
+        let partial = r#","Fuel":{"FuelReservoir":0.3}"#;
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        status(&mut model, 11, flags::DOCKED, 0, zero);
+        status(&mut model, 12, main, 0, partial);
+        assert_eq!(reading(&model), (None, false));
+        status(&mut model, 13, main, 0, zero);
+        assert_eq!(reading(&model), (Some(0.0), true));
+        status(&mut model, 14, main, 0, partial);
+        assert_eq!(reading(&model), (Some(0.0), false));
+        journal(&mut model, 15, "FuelScoop", r#"{"Scooped":1}"#);
+        assert_eq!(reading(&model), (Some(0.0), false));
+        journal(&mut model, 16, "ReservoirReplenished", r#"{"FuelReservoir":0.3}"#);
+        assert_eq!(reading(&model), (Some(0.0), false));
+        journal(&mut model, 17, "FuelScoop", r#"{"Total":1.25}"#);
+        assert_eq!(reading(&model), (Some(1.25), true));
+        status(&mut model, 16, main, 0, zero);
+        assert_eq!(reading(&model), (Some(1.25), true));
+
+        journal(&mut model, 20, "Loadout", r#"{"Ship":"sidewinder","ShipID":8}"#);
+        status(&mut model, 19, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
+        status(&mut model, 20, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
+        status(&mut model, 21, main, 0, zero);
+        assert_eq!(reading(&model), (Some(0.0), true));
+
+        journal(&mut model, 30, "LoadGame", r#"{"Commander":"B","FID":"F2","Ship":"sidewinder","ShipID":8}"#);
+        assert_eq!(reading(&model), (None, false));
+        journal(&mut model, 40, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":8}"#);
+        status(&mut model, 39, main, 0, zero);
+        assert_eq!(reading(&model), (None, false));
     }
 }

@@ -13,14 +13,13 @@ use egui_phosphor::regular as icon;
 use nexus_model::GameState;
 use std::sync::Arc;
 
-/// (name, x, z) of well-known places.
-const LANDMARKS: &[(&str, f64, f64)] = &[
-    ("Sol", 0.0, 0.0),
-    ("Shinrarta Dezhra", 55.71875, 17.59375),
-    ("Colonia", -9530.5, 19808.125),
-    ("Sagittarius A*", 25.21875, 25899.96875),
-    ("Beagle Point", -1111.5625, 65269.75),
-    ("Eol Prou RS-T d3-94", -9196.0, 19756.0),
+/// Verified EDSM (name, [x, y, z]) coordinates in light years.
+const LANDMARKS: &[(&str, [f64; 3])] = &[
+    ("Sol", [0.0, 0.0, 0.0]),
+    ("Shinrarta Dezhra", [55.71875, 17.59375, 27.15625]),
+    ("Colonia", [-9530.5, -910.28125, 19808.125]),
+    ("Sagittarius A*", [25.21875, -20.90625, 25899.96875]),
+    ("Beagle Point", [-1111.5625, -134.21875, 65269.75]),
 ];
 
 /// World area covered by the background image (x and z, ly) and the galactic centre.
@@ -116,6 +115,11 @@ mod phase02_tests {
 
     #[test]
     fn phase02_map_distance_includes_height_and_propagates_missing_coordinates() {
+        let (_, xyz) = LANDMARKS.iter().find(|(name, _)| *name == "Shinrarta Dezhra").unwrap();
+        let shinrarta = landmark("Shinrarta Dezhra", *xyz);
+        assert_eq!(shinrarta.pos, [55.71875, 27.15625]);
+        assert_eq!(shinrarta.y, Some(17.59375));
+        assert!(LANDMARKS.iter().all(|(name, _)| !name.starts_with("Eol Prou")));
         let mut pick = Pick { name: "Y fixture".into(), detail: String::new(), pos: [3.0, 12.0], y: Some(4.0), kind: PickKind::Route };
         assert_eq!(pick.distance_from(Some([0.0; 3])), Some(13.0));
         assert_eq!(pick.distance_from(None), None);
@@ -326,9 +330,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     let mut landmarks = Vec::new();
     if st.show_landmarks {
-        for (n, x, z) in LANDMARKS {
+        for (n, xyz) in LANDMARKS {
             landmarks.push(picks.len());
-            picks.push(landmark(n, *x, *z));
+            picks.push(landmark(n, *xyz));
         }
     }
     let here_pick = here_xyz.map(|[x, y, z]| {
@@ -677,9 +681,8 @@ fn travel_points(gs: &GameState, picks: &[Pick]) -> Vec<[f64; 2]> {
         .collect()
 }
 
-fn landmark(name: &str, x: f64, z: f64) -> Pick {
-    // The reference image gives only X and Z. Sol is the coordinate origin.
-    Pick { name: name.into(), detail: String::new(), pos: [x, z], y: (name == "Sol").then_some(0.0), kind: PickKind::Landmark }
+fn landmark(name: &str, [x, y, z]: [f64; 3]) -> Pick {
+    Pick { name: name.into(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Landmark }
 }
 
 fn pin_center(center: Pos2, occupied: &[Pos2], bounds: Option<Rect>) -> Option<Pos2> {
@@ -940,7 +943,7 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
         .values()
         .filter(|v| v.name.to_lowercase().contains(&q))
         .filter_map(|v| v.pos.map(|[x, y, z]| Pick { name: v.name.clone(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Visited { visits: v.visits, last: v.last } }))
-        .chain(LANDMARKS.iter().filter(|(n, _, _)| n.to_lowercase().contains(&q)).map(|(n, x, z)| landmark(n, *x, *z)))
+        .chain(LANDMARKS.iter().filter(|(n, _)| n.to_lowercase().contains(&q)).map(|(n, xyz)| landmark(n, *xyz)))
         .chain(picks.iter().filter(|p| matches!(p.kind, PickKind::Carrier | PickKind::Ship | PickKind::Route) && p.name.to_lowercase().contains(&q)).cloned())
         .collect();
     hits.sort_by_key(|h| (!h.name.to_lowercase().starts_with(&q), h.name.len()));

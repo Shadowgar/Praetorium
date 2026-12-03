@@ -1277,7 +1277,9 @@ fn module_list(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: 
             ui.label(RichText::new("Nothing that fits here matches.").color(pal::DIM));
             return;
         }
-        egui::ScrollArea::vertical().id_salt(("plan-list", &s.name)).max_height(340.0).show(ui, |ui| {
+        // The outer planner can scroll to the list even when the viewport ends here.
+        let list_height = 340.0;
+        egui::ScrollArea::vertical().id_salt(("plan-list", &s.name)).max_height(list_height).min_scrolled_height(list_height).show(ui, |ui| {
             let mut last = String::new();
             for m in list {
                 let kind = kind_name(m);
@@ -1458,6 +1460,38 @@ fn whats_new(ui: &mut Ui, hull: &Hull, reference: Option<&Plan>, owned: bool, so
 #[cfg(test)]
 mod phase01dd_plan_tests {
     use super::*;
+
+    #[test]
+    fn module_selector_keeps_room_near_the_bottom_of_a_short_window() {
+        let hull = fitting::hull("python").unwrap();
+        let plan = Plan::stock(hull);
+        let slot = hull.slots.iter().max_by_key(|slot| hull.fits(slot).len()).unwrap();
+        let render = |filter: &str| {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut state = PlanUi { filter: filter.into(), ..Default::default() };
+            let mut height = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 260.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_space(195.0);
+                        let top = ui.cursor().top();
+                        let result = module_list(ui, &GameState::default(), &mut state, hull, &plan, slot, None, &mut None);
+                        assert!(result.is_none());
+                        height = ui.cursor().top() - top;
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            height
+        };
+        assert!(render("") >= 340.0);
+        assert!(render("no matching module") < 120.0);
+    }
 
     #[test]
     fn phase01dd_failed_import_keeps_the_selected_build_and_setup() {

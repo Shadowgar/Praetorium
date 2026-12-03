@@ -81,6 +81,7 @@ pub struct NexusApp {
     applied_scale: f32,
     settings_dirty: Option<Instant>,
     settings_save_failed: bool,
+    support_restore_failed: bool,
     explo: pages::exploration::ExplorationUi,
     exo: pages::exobio::ExobioUi,
     mining_ui: pages::mining::MiningUi,
@@ -236,6 +237,7 @@ impl NexusApp {
             egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::rgba(64)),
             egui::TextureOptions::LINEAR,
         );
+        let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
         NexusApp {
             brand_icon,
             core,
@@ -260,6 +262,7 @@ impl NexusApp {
             // The version that ran last (and a waiting update) is saved soon, so a crash doesn't announce an update twice.
             settings_dirty: live_run.then(Instant::now),
             settings_save_failed: false,
+            support_restore_failed: false,
             explo: pages::exploration::ExplorationUi::new(ov.tab.as_deref(), shot.is_some()),
             exo: pages::exobio::ExobioUi::new(ov.tab.as_deref(), shot.is_some()),
             mining_ui: pages::mining::MiningUi::new(ov.tab.as_deref(), shot.is_some()),
@@ -304,7 +307,7 @@ impl NexusApp {
             // The first frames load fonts and textures: nothing is logged in the first 10 seconds.
             slow_frame_logged: Some(Instant::now()),
             deposits_rev: (String::new(), 0, 0),
-            support: crate::support::at_start(live_run, restarted, shot_tab.as_deref()),
+            support,
             update,
         }
     }
@@ -1056,7 +1059,11 @@ impl NexusApp {
             self.objectives.ask_scope(&self.core.model.read())
                 .map(|(fid, source)| (fid.to_owned(), source.to_owned()))
         } else { None };
+        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
         let mut cx = pages::settings::SettingsCtx {
+            can_save_support,
+            restore_support: false,
+            support_restore_failed: self.support_restore_failed,
             settings: &mut self.settings,
             ui: &mut self.settings_ui,
             status,
@@ -1093,6 +1100,9 @@ impl NexusApp {
         }
         if cx.refresh_voices {
             self.speaker.refresh_voices();
+        }
+        if cx.restore_support {
+            self.support_restore_failed = self.settings.save_support_reminder(&self.data_dir, false).is_err();
         }
         self.after_settings(ui.ctx(), changed, test_voice, restart);
     }
@@ -1656,8 +1666,18 @@ impl NexusApp {
         // The support card, after the welcome sheet on a first start: the sheet waits for the journals, so the card
         // does too, unless they can't be read (then no sheet comes).
         let welcome_ahead = !self.settings.welcomed && self.shot.is_none() && !matches!(self.core.status.read().phase, Phase::Error(_));
-        if !welcome_ahead &&self.support.as_mut().is_some_and(|card| card.show(&ctx)) {
-            self.support = None;
+        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        if !welcome_ahead && let Some(card) = self.support.as_mut() {
+            match card.show(&ctx, can_save_support) {
+                Some(crate::support::Close::ThisTime) => self.support = None,
+                Some(crate::support::Close::Dismiss) => {
+                    match self.settings.save_support_reminder(&self.data_dir, true) {
+                        Ok(()) => self.support = None,
+                        Err(_) => card.save_failed = true,
+                    }
+                }
+                None => {}
+            }
         }
         // "What's new" for an update, when the commander opened it.
         if self.update.windows(&ctx, &mut self.settings.updates) {

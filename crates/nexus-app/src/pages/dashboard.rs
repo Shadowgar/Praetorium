@@ -84,26 +84,44 @@ fn ship(ui: &mut Ui, gs: &GameState) {
         hero(ui, &name);
         sub(ui, format!("{} · {}", s.type_name, s.ident), pal::DIM);
         ui.add_space(8.0);
-        let fuel_cap = s.fuel_main_capacity.max(0.001);
-        let fuel = gs.fleet.fuel_main;
-        let fuel_frac = (fuel / fuel_cap) as f32;
-        let fuel_col = if fuel_frac < 0.25 { pal::BAD } else if fuel_frac < 0.5 { pal::WARN } else { pal::CYAN };
-        let used = gs.inventory.cargo.total();
-        let cap = s.cargo_capacity.max(1) as f32;
-        let hc = if s.hull_health < 0.5 { pal::BAD } else { pal::GOOD };
-        for (label, frac, col, text) in [
-            ("Fuel", fuel_frac, fuel_col, format!("{fuel:.1} / {:.0} t", s.fuel_main_capacity)),
-            ("Hull", s.hull_health as f32, hc, format!("{:.0}%", s.hull_health * 100.0)),
-            ("Cargo", used as f32 / cap, pal::ACCENT, format!("{used} / {} t", s.cargo_capacity)),
-        ] {
+        let evidence = &gs.fleet.measurements;
+        let unknown = || ("Not known yet".to_owned(), None);
+        let fuel = match (evidence.fuel_capacity, evidence.fuel, evidence.fuel_current) {
+            (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
+            (Some(cap), Some(level), true) => {
+                let fraction = (level / cap) as f32;
+                let color = if fraction < 0.25 { pal::BAD } else if fraction < 0.5 { pal::WARN } else { pal::CYAN };
+                (format!("{level:.1} / {cap:.0} t"), Some((fraction, color)))
+            }
+            (Some(cap), Some(level), false) => (format!("Last known {level:.1} / {cap:.0} t"), None),
+            (Some(cap), None, _) => (format!("{cap:.0} t capacity"), None),
+            (None, _, _) => unknown(),
+        };
+        let hull = evidence.hull_health.map_or_else(unknown, |health| {
+            let color = if health < 0.5 { pal::BAD } else { pal::GOOD };
+            (format!("{:.0}%", health * 100.0), Some((health as f32, color)))
+        });
+        let hold = &gs.inventory.cargo;
+        let cargo = match evidence.cargo_capacity {
+            Some(0) => ("No cargo racks".to_owned(), None),
+            Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since => {
+                let used = hold.total();
+                (format!("{used} / {cap} t"), Some((used as f32 / cap as f32, pal::ACCENT)))
+            }
+            Some(cap) => (format!("{cap} t capacity"), None),
+            None => unknown(),
+        };
+        for (label, (text, meter)) in [("Fuel", fuel), ("Hull", hull), ("Cargo", cargo)] {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label).color(pal::DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(text).size(size::FOOTNOTE).color(pal::TEXT));
                 });
             });
-            ui.add_space(-4.0);
-            bar(ui, frac, col, 6.0, None);
+            if let Some((fraction, color)) = meter {
+                ui.add_space(-4.0);
+                bar(ui, fraction, color, 6.0, None);
+            }
             ui.add_space(4.0);
         }
         ui.add_space(4.0);

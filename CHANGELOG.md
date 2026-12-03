@@ -4,6 +4,14 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.5] - 2026-12-02
+
+- Galaxy Map uses verified X, Y and Z coordinates for Sol, Shinrarta Dezhra, Colonia, Sagittarius A* and Beagle Point. Landmark distances include height, and Colonia appears once.
+- Dashboard shows a fuel meter and low-fuel warning only with current main-ship fuel and capacity evidence. Switching ships, sessions or vehicles cannot turn an old reading into a current measurement. A last-known reading stays labelled, and an explicit zero remains meaningful.
+- Hull health stays unknown until measured. Cargo shows capacity alone until a scoped inventory arrives, then shows used and total tonnes. A confirmed zero-capacity hold reads **No cargo racks**.
+- Fleet keeps the loadout planner’s module selector scrollable near the bottom of short windows, including while filtering modules.
+- On the startup support card, the acknowledgment appears above **I supported**. After the countdown, selecting the checkbox and closing saves the dismissal for future ordinary starts. Settings › About always shows the saved state and offers **Reenable reminder** when dismissed. A failed save keeps the previous state. Both donation links and the original contributor credits remain on the card.
+
 - Objectives can turn an explicit goal into an editable local draft. The compact progress view and native Ask share conditional guidance for supported exploration and exobiology goals, using available journal evidence and existing tools.
 
 - Objectives explains all five measurements with examples and offers **Save and make active**. Players can tick off tasks from the objective’s checklist and review saved conditions, measured progress, a next action and an expandable basic workflow.

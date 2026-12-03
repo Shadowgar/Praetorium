@@ -43,6 +43,9 @@ pub struct SettingsCtx<'a> {
     pub live: bool,
     pub memory_scope: Option<(&'a str, &'a str)>,
     pub memory_sharing_changed: bool,
+    pub can_save_support: bool,
+    pub restore_support: bool,
+    pub support_restore_failed: bool,
 }
 
 /// What the Settings page keeps between frames: the folder fields and what checking a folder found.
@@ -238,6 +241,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 g.row("Praetorium project", "Source, development history and issue reporting.", |ui| {
                     ui.hyperlink_to("Project repository", crate::identity::REPOSITORY);
                 });
+                cx.restore_support = support_reminder_row(g, cx.settings.support_reminder_dismissed, cx.can_save_support, cx.support_restore_failed);
                 g.row("Support the original Elite Nexus", "GitHub Sponsors for CMDR Alka Uruskan.", |ui| {
                     ui.hyperlink_to(format!("{} Sponsor {}", icon::HEART, icon::ARROW_SQUARE_OUT), SPONSOR_URL).on_hover_text(SPONSOR_URL);
                 });
@@ -254,6 +258,43 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             footnote(ui, "Praetorium is free software under the GNU GPL, version 3 or later, and comes with no warranty. See LICENSE and NOTICE.md in the project repository. Elite Dangerous is a trademark of Frontier Developments plc. Praetorium is an unofficial community project.");
         });
     });
+}
+
+fn support_reminder_row(g: &mut widgets::Group<'_>, dismissed: bool, can_save: bool, failed: bool) -> bool {
+    let title = "Startup support reminder";
+    if !dismissed {
+        g.value(title, "Enabled");
+        return false;
+    }
+    let restore = g.row(title, "Dismissed for ordinary starts.", |ui| {
+        ui.add_enabled_ui(can_save, |ui| widgets::button(ui, "Reenable reminder")).inner.clicked()
+    });
+    if failed {
+        g.content(|ui| {
+            ui.colored_label(pal::WARN, "Could not restore the reminder. Check that the profile is writable and try again.");
+        });
+    }
+    restore
+}
+
+#[cfg(test)]
+#[test]
+fn support_reminder_about_shows_saved_state_and_gates_restore() {
+    for (dismissed, can_save, failed) in [(false, true, false), (true, true, false), (true, false, false), (true, true, true)] {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            group(ui, |g| assert!(!support_reminder_row(g, dismissed, can_save, failed)));
+        });
+        output.textures_delta.clear();
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let node = |text: &str| nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(text) || n.value() == Some(text));
+        assert!(node("Startup support reminder").is_some());
+        assert!(node(if dismissed { "Dismissed for ordinary starts." } else { "Enabled" }).is_some());
+        assert_eq!(node("Reenable reminder").map(|n| n.is_disabled()), dismissed.then_some(!can_save));
+        assert_eq!(node("Could not restore the reminder. Check that the profile is writable and try again.").is_some(), failed);
+    }
 }
 
 /// Settings › AI agents: AI programs on this computer (MCP clients such as Claude Code) may use the tools Ask uses,

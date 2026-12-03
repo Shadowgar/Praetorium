@@ -171,8 +171,22 @@ pub struct StoredModuleInfo {
     pub in_transit: bool,
 }
 
+/// Explicit journal evidence for the current ship and session.
+#[derive(Debug, Clone, Default)]
+pub struct ShipMeasurements {
+    pub since: Timestamp,
+    pub fuel_capacity: Option<f64>,
+    pub cargo_capacity: Option<u32>,
+    pub hull_health: Option<f64>,
+    pub fuel: Option<f64>,
+    pub fuel_current: bool,
+    pub(crate) fuel_own_cockpit: bool,
+    fuel_at: Timestamp,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Fleet {
+    pub measurements: ShipMeasurements,
     pub current_ship_id: Option<u64>,
     pub ships: BTreeMap<u64, Ship>,
     pub stored_modules: Vec<StoredModuleInfo>,
@@ -193,7 +207,38 @@ impl Fleet {
         self.current_ship_id.and_then(move |id| self.ships.get_mut(&id))
     }
 
-    pub fn on_load_game(&mut self, l: &ev::LoadGame) {
+    pub(crate) fn select_ship(&mut self, id: Option<u64>, ts: Timestamp) {
+        if self.current_ship_id != id || id.is_none() {
+            self.measurements = ShipMeasurements { since: ts, ..Default::default() };
+        }
+        self.current_ship_id = id;
+    }
+
+    /// Records evidence once the caller has verified the commander's own main ship.
+    pub(crate) fn observe_dashboard_fuel(&mut self, fuel: Option<f64>, ts: Timestamp) {
+        let evidence = &mut self.measurements;
+        if self.current_ship_id.is_none() || ts.is_zero() || ts < evidence.since || ts < evidence.fuel_at {
+            return;
+        }
+        evidence.fuel_at = ts;
+        evidence.fuel_current = false;
+        if let Some(fuel) = fuel.filter(|fuel| fuel.is_finite() && *fuel >= 0.0) {
+            evidence.fuel = Some(fuel);
+            evidence.fuel_current = true;
+        }
+    }
+
+    pub(crate) fn dashboard_fuel_context(&mut self, own_cockpit: bool, ts: Timestamp) {
+        if ts < self.measurements.fuel_at {
+            return;
+        }
+        self.measurements.fuel_own_cockpit = own_cockpit;
+        if !own_cockpit {
+            self.observe_dashboard_fuel(None, ts);
+        }
+    }
+
+    pub fn on_load_game(&mut self, l: &ev::LoadGame, ts: Timestamp) {
         let (Some(id), Some(ship)) = (l.ship_id, l.ship.as_deref()) else { return };
         // On foot / in a taxi or a dropship the "Ship" is a suit or a taxi hull (adder_taxi, vulture_taxi…): ignore
         // those. Not "dropship": the Federal Dropship and Assault Ship (federation_dropship…) are ships of one's own.
@@ -204,6 +249,7 @@ impl Fleet {
         // Logged in aboard it.
         self.left_at = None;
         self.current_ship_id = Some(id);
+        self.measurements.fuel_own_cockpit = true;
         let s = self.ships.entry(id).or_insert_with(|| Ship::new(id, ship));
         if let Some(n) = &l.ship_name {
             s.name = n.trim().to_string();
@@ -213,6 +259,7 @@ impl Fleet {
         }
         if let Some(f) = l.fuel_level {
             self.fuel_main = f;
+            self.observe_dashboard_fuel(Some(f), ts);
         }
     }
 
@@ -221,7 +268,12 @@ impl Fleet {
         if lower.contains("suit") || lower.contains("taxi") || lower.is_empty() {
             return;
         }
-        self.current_ship_id = Some(l.ship_id);
+        self.select_ship(Some(l.ship_id), ts);
+        // The typed Loadout supplies defaults for missing fields. Require explicit values for Dashboard evidence.
+        let observed = serde_json::from_str::<serde_json::Value>(raw_line).unwrap_or_default();
+        self.measurements.fuel_capacity = observed["FuelCapacity"]["Main"].as_f64().filter(|v| *v >= 0.0);
+        self.measurements.cargo_capacity = observed["CargoCapacity"].as_u64().and_then(|v| u32::try_from(v).ok());
+        self.measurements.hull_health = observed["HullHealth"].as_f64().filter(|v| (0.0..=1.0).contains(v));
         let s = self.ships.entry(l.ship_id).or_insert_with(|| Ship::new(l.ship_id, &l.ship));
         s.ship_type = lower;
         s.type_name = ship_name(&s.ship_type);
@@ -280,9 +332,9 @@ impl Fleet {
         }
     }
 
-    pub fn on_shipyard_new(&mut self, n: &ev::ShipyardNew) {
+    pub fn on_shipyard_new(&mut self, n: &ev::ShipyardNew, ts: Timestamp) {
         self.ships.insert(n.new_ship_id, Ship::new(n.new_ship_id, &n.ship_type));
-        self.current_ship_id = Some(n.new_ship_id);
+        self.select_ship(Some(n.new_ship_id), ts);
     }
 
     pub fn on_ship_redeemed(&mut self, r: &ev::ShipRedeemed, here: (&str, Option<&str>, u64), ts: Timestamp) {
@@ -311,7 +363,7 @@ impl Fleet {
             self.store_ship_at(id, here, ts);
         }
         self.ships.entry(s.ship_id).or_insert_with(|| Ship::new(s.ship_id, &s.ship_type));
-        self.current_ship_id = Some(s.ship_id);
+        self.select_ship(Some(s.ship_id), ts);
     }
 
     pub fn on_shipyard_transfer(&mut self, t: &ev::ShipyardTransfer, here: (&str, Option<&str>, u64), ts: Timestamp) {
@@ -417,14 +469,17 @@ impl Fleet {
 
     pub fn on_hull_damage(&mut self, h: &ev::HullDamage) {
         if h.player_pilot.unwrap_or(true) && !h.fighter.unwrap_or(false)
-            && let Some(s) = self.current_mut() {
-                s.hull_health = h.health;
-            }
+            && let Some(s) = self.current_mut()
+        {
+            s.hull_health = h.health;
+            self.measurements.hull_health = (0.0..=1.0).contains(&h.health).then_some(h.health);
+        }
     }
 
     pub fn on_repair_all(&mut self) {
         if let Some(s) = self.current_mut() {
             s.hull_health = 1.0;
+            self.measurements.hull_health = Some(1.0);
         }
     }
 
@@ -435,6 +490,42 @@ impl Fleet {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_ship_measurements_require_scoped_explicit_loadout_fields() {
+        let mut fleet = super::Fleet::default();
+        let loadout = nexus_journal::events::Loadout { ship: "sidewinder".into(), ship_id: 7, ..Default::default() };
+        let ts = nexus_journal::Timestamp(100);
+        fleet.select_ship(Some(7), ts);
+        fleet.observe_dashboard_fuel(Some(0.0), ts);
+        fleet.on_loadout(&loadout, r#"{"FuelCapacity":{}}"#, ts);
+        assert_eq!(fleet.measurements.fuel_capacity, None);
+        assert_eq!(fleet.measurements.cargo_capacity, None);
+        assert_eq!(fleet.measurements.hull_health, None);
+        assert_eq!(fleet.measurements.fuel, Some(0.0));
+
+        fleet.on_loadout(&loadout, r#"{"FuelCapacity":{"Main":0},"CargoCapacity":0}"#, ts);
+        assert_eq!(fleet.measurements.fuel_capacity, Some(0.0));
+        assert_eq!(fleet.measurements.cargo_capacity, Some(0));
+        fleet.on_loadout(&loadout, r#"{"FuelCapacity":{"Main":8},"CargoCapacity":4,"HullHealth":0.3}"#, ts);
+        assert_eq!(fleet.measurements.fuel_capacity, Some(8.0));
+        assert_eq!(fleet.measurements.cargo_capacity, Some(4));
+        assert_eq!(fleet.measurements.hull_health, Some(0.3));
+        fleet.on_hull_damage(&nexus_journal::events::HullDamage { health: 0.2, ..Default::default() });
+        assert_eq!(fleet.measurements.hull_health, Some(0.2));
+        fleet.on_repair_all();
+        assert_eq!(fleet.measurements.hull_health, Some(1.0));
+
+        fleet.select_ship(Some(8), ts);
+        assert_eq!(fleet.measurements.fuel, None);
+        assert_eq!(fleet.measurements.cargo_capacity, None);
+        fleet.select_ship(Some(7), ts);
+        assert_eq!(fleet.measurements.fuel_capacity, None);
+        fleet.on_loadout(&loadout, r#"{"CargoCapacity":4}"#, ts);
+        fleet.select_ship(None, nexus_journal::Timestamp(200));
+        assert_eq!(fleet.measurements.cargo_capacity, None);
+        assert_eq!(fleet.measurements.since, nexus_journal::Timestamp(200));
+    }
+
     use super::*;
 
     #[test]
