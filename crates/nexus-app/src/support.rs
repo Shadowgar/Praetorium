@@ -141,6 +141,8 @@ impl Card {
                 ui.add_space(20.0);
                 ui.separator();
                 ui.add_space(10.0);
+                ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::FAINT)).wrap());
+                ui.add_space(6.0);
                 ui.add_enabled_ui(can_save, |ui| {
                     ui.checkbox(&mut self.dismiss, "I supported");
                     widgets::footnote(ui, "Do not show this support reminder again.");
@@ -148,26 +150,15 @@ impl Card {
                 if self.save_failed {
                     ui.colored_label(pal::WARN, "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
                 }
-                ui.horizontal(|ui| {
-                    ui.set_min_height(30.0);
-                    // Room on the right for the countdown or Close, whichever is wider.
-                    let note = (ui.available_width() - 190.0).max(120.0);
-                    ui.allocate_ui(Vec2::new(note, 30.0), |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::FAINT))
-                                .wrap(),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if done {
-                            if widgets::primary_button(ui, "Close").clicked() {
-                                closed = Some(if can_save && self.dismiss { Close::Dismiss } else { Close::ThisTime });
-                            }
-                        } else {
-                            ring(ui, &countdown);
-                            ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::DIM));
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
+                    if done {
+                        if widgets::primary_button(ui, "Close").clicked() {
+                            closed = Some(if can_save && self.dismiss { Close::Dismiss } else { Close::ThisTime });
                         }
-                    });
+                    } else {
+                        ring(ui, &countdown);
+                        ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::DIM));
+                    }
                 });
             });
         closed

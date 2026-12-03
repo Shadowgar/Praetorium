@@ -2,7 +2,7 @@
 
 All systems. One command.
 
-Current development source baseline is 0.1.0-alpha.4. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
+Current development source baseline is 0.1.0-alpha.5. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
 
 ## Version milestones
 

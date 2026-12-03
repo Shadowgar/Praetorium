@@ -11,7 +11,40 @@ The [changelog](../CHANGELOG.md) describes user-facing changes. The [architectur
 - The reminder uses the existing private settings write. Failed dismissal or restore writes retain the prior preference. Legacy profiles show the reminder by default. Isolated and screenshot runs cannot change the preference.
 - Defer the [Windows mixed-DPI backport](https://github.com/uruskan/EliteNexus/commit/34da8fd3) until the issue is reproducible in Praetorium and a mixed-scale Windows setup is available. The pinned backport matches the locked winit 0.30.13 crate apart from two Windows source files. Winit already enables the required Windows API feature. The [0.30 backport PR](https://github.com/rust-windowing/winit/pull/4637) was closed without merge. Its Apache-2.0 source and attribution should accompany any later vendor copy. The candidate would need about 2.68 MB of source and a lockfile source/checksum change, plus fresh build headroom for recompiled windowing dependents and an isolated candidate executable. Use the saved playable executable for runtime rollback and revert the vendor tree, manifest patch and lockfile together for source rollback. Verify repeated cross-monitor drags in both directions, maximize and restore, restart geometry and overlay placement on Windows 11. Exercise the Windows 10 fallback and check that the lock still resolves a single winit version. The current host exposed one display, so physical mixed-scale verification was unavailable.
 
-- Focused Windows verification with locked Rust 1.100.0 passed 14 application tests and the Dashboard model regression. Reminder tests used a disposable settings directory to exercise reload, legacy defaults, restore and failure. The Fleet regression rendered the module list in a short headless window. Desktop restart and Rust 1.95 execution remain unverified. C: had 56.88 GB free before testing and 56.34 GB afterward. The existing playable executable kept its original SHA-256.
+### Windows verification record
+
+The original maintenance session used PowerShell from the workspace root with the checked-in lockfile and Rust 1.100.0. The commands and outcomes below were recovered from that session. The hashed test executable identifies the original local artifact. To reproduce its filter selection on a new checkout, use the Cargo application command below.
+
+```powershell
+$env:CARGO_TARGET_DIR='C:\PraetoriumBuild'
+$env:CARGO_BUILD_JOBS='2'
+cargo +1.100.0 test --locked -p nexus-model --lib dashboard_ship_measurements
+cargo +1.100.0 test --locked -p nexus-app --bin Praetorium -- support::tests settings::tests::support_reminder pages::galaxy_map:: pages::fleet::plan::
+& .\tools\dev\Dev.ps1 Test -Package nexus-app -Filter module_selector_keeps_room_near_the_bottom_of_a_short_window -Jobs 2
+& 'C:/PraetoriumBuild/debug/build/nexus-app/85752a91723dfe36/out/Praetorium-85752a91723dfe36.exe' support::tests settings::tests::support_reminder pages::galaxy_map:: pages::fleet::plan::
+```
+
+- Initial maintenance (`f79483b`). The model filter passed one test. The application command passed 13 and failed the headless Fleet fixture. The targeted Fleet run failed before the final fixture correction and passed one afterward. The corrected fixture installed application fonts and handled the texture delta. The direct executable invocation then passed all 14 application tests, including map controls, the short-window selector, reminder startup/countdown, and disposable-profile reload, restoration and failed writes. The session recorded 56.88 GB free before and 56.34 GB after, with the playable executable hash intact.
+
+```powershell
+& .\tools\dev\Dev.ps1 Test -Package nexus-model -Filter dashboard_fuel -Jobs 2
+& .\tools\dev\Dev.ps1 Check -Package nexus-app -Jobs 2
+& .\tools\dev\Dev.ps1 Test -Package nexus-journal -Filter companion::tests::status_flags -Jobs 2
+```
+
+- Own-main-ship correction (`e19e1cc`). The three commands above passed two fuel regressions, the locked application compile check and one Status parser test, respectively.
+- Same-second boundary correction (`cf92d2d`). The same `dashboard_fuel` command passed three tests, including preservation of valid same-second journal evidence.
+- The alpha.4 executable built from `cf92d2d` passed an isolated startup smoke check. Dismissal across an ordinary desktop restart, subsequent restoration, physical mixed-DPI behavior and Rust 1.95 execution remain unverified.
+
+For the alpha.5 correction, the following focused commands used the same target and two-job setting.
+
+```powershell
+cargo +1.100.0 test --locked -p nexus-app --bin Praetorium -- support_reminder support::tests
+cargo +1.100.0 test --locked -p nexus-update --lib notes::tests::the_real_changelog_reads
+cargo +1.100.0 metadata --locked --no-deps --format-version 1
+```
+
+Six application tests passed, including a headless About row check for enabled, dismissed, protected and failed-restore states. The changelog regression passed. All twelve workspace members matched their alpha.5 lock entries and declared Rust 1.95. The application test binary reported alpha.5 for both Windows version strings. The existing playable executable retained its alpha.4 hash. C: had 55.81 GB free before verification and 52.84 GB afterward, against a 30 GB peak allowance.
 
 ## Current development baseline — November 27, 2026
 
