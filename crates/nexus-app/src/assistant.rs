@@ -281,12 +281,22 @@ impl AssistantService {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_question(
         &mut self, question: String, model: &Model, live: bool,
         snapshot: Option<(&crate::objectives::Memory, i64)>,
         fallback: impl FnOnce(&mut Self, String),
     ) {
-        if !question.trim().is_empty() && !self.dispatch_native(&question, model, live, snapshot) {
+        self.submit_question_with_searches(question, model, live, snapshot, None, fallback);
+    }
+
+    pub(crate) fn submit_question_with_searches(
+        &mut self, question: String, model: &Model, live: bool,
+        snapshot: Option<(&crate::objectives::Memory, i64)>,
+        searches: Option<&crate::pages::exobio::evidence::SearchEvidence>,
+        fallback: impl FnOnce(&mut Self, String),
+    ) {
+        if !question.trim().is_empty() && !self.dispatch_native_with_searches(&question, model, live, snapshot, searches) {
             fallback(self, question);
         }
     }

@@ -399,6 +399,7 @@ pub fn show(
     service: &ObjectiveService,
     model: &Model,
     live: bool,
+    searches: &crate::pages::exobio::evidence::SearchEvidence,
 ) -> Option<Action> {
     let bound = service.is_bound(model);
     if let Some(message) = service.issue() {
@@ -462,7 +463,7 @@ pub fn show(
                 ui,
                 state,
                 memory,
-                service.plan_input(model, live),
+                service.plan_input(model, live).map(|input| input.with_searches(searches)),
                 service.read_only_notice().is_none() && service.issue().is_none(),
             )
             .map(Action::Write);
@@ -966,6 +967,7 @@ fn fact_label(fact: Fact) -> &'static str {
         Fact::Baseline => "Progress evidence available",
         Fact::SavedConditions => "Saved conditions verified",
         Fact::TargetReached => "Recorded target reached",
+        Fact::SurveyAccess => "Survey access and equipment verified",
     }
 }
 
@@ -1366,6 +1368,27 @@ mod tests {
                 nodes
                     .iter()
                     .any(|(_, node)| node.value() == Some(summary.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn objective_mission_search_destinations_are_visible_in_objectives() {
+        let (model, memory, searches) = crate::pages::exobio::evidence::colonia_fixture(true);
+        let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+        let mission = input.generate(1).unwrap().mission.unwrap();
+        let ctx = context();
+        let mut raw = frame();
+        raw.screen_rect.as_mut().unwrap().max.x = 920.0;
+        let output = render(&ctx, raw, |ui| {
+            let mut state = ObjectiveUi { selected: Some(1), ..Default::default() };
+            assert!(show_memory(ui, &mut state, &memory, Some(input), true).is_none());
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        for label in std::iter::once(mission.summary()).chain(mission.options()) {
+            assert!(
+                nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())),
+                "{label}"
             );
         }
     }

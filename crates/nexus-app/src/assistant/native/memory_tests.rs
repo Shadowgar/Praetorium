@@ -30,6 +30,37 @@ fn objective_mission_native_ask_matches_desktop_proposal_without_model_requests(
     assert!(svc.worker.is_none() && svc.conv.is_empty());
 }
 
+#[test]
+fn objective_mission_search_native_ask_matches_desktop_without_requests() {
+    use crate::objectives::plan::fixture_input;
+    let (model, memory, searches) = crate::pages::exobio::evidence::colonia_fixture(true);
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&AiSettings::default(), &model);
+    let mission = fixture_input(&memory, 1, &model, true)
+        .with_searches(&searches).generate(1).unwrap().mission.unwrap();
+    svc.submit_question_with_searches(
+        "What's the next step for my active objective?".into(),
+        &model,
+        true,
+        Some((&memory, 1)),
+        Some(&searches),
+        |_, _| panic!("native objective survey requested a model"),
+    );
+    let exchange = svc.exchanges.last().unwrap();
+    let usage = exchange.usage.as_ref().unwrap();
+    assert!(usage.provider.is_none() && usage.rounds.is_empty());
+    assert_eq!(usage.tools_invoked, 0);
+    let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer.contains("903,300,000"), "{answer}");
+    assert!(answer.contains("Community-recorded species") && answer.contains("40,000,000 Cr"));
+    assert!(answer.contains("Predicted species") && answer.contains("95,000,000 Cr only if first logged"));
+    assert!(answer.contains("First-logged eligibility unknown"));
+    for label in std::iter::once(mission.summary()).chain(mission.options()) {
+        assert!(answer.contains(&label), "{answer}");
+    }
+    assert!(svc.worker.is_none() && svc.conv.is_empty());
+}
+
 fn fixture() -> Memory {
     let mut memory = Memory::default();
     for (id, title) in [

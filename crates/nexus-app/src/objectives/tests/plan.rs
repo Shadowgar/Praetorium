@@ -42,6 +42,34 @@ pub(crate) fn mapping_fixture() -> (Model, Memory) {
 }
 
 #[test]
+fn objective_mission_search_proposes_only_conditional_survey_with_typed_completion() {
+    let (model, mut memory, searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let proposal = input.generate(1).unwrap();
+    assert_eq!(proposal.state, PlanState::NeedsVerification);
+    assert_eq!(proposal.steps.len(), 1);
+    assert_eq!(proposal.steps[0].requires, [Fact::SurveyAccess]);
+    assert_eq!(
+        proposal.steps[0].completion,
+        Some(Completion::SurveyBody {
+            system: "Fixture System 01".into(),
+            body: "Fixture System 01 A 1".into(),
+        })
+    );
+    let mission = proposal.mission.as_ref().unwrap();
+    assert!(mission.summary().contains("Fixture System 01 A 1"));
+    assert!(mission.options()[0].contains("Survey candidate"));
+    assert!(!fixture_input(&memory, 1, &model, true).is_current(&proposal));
+
+    memory.objectives[0].draft.constraints = "Only land on low-gravity worlds.".into();
+    let held = fixture_input(&memory, 2, &model, true).with_searches(&searches).generate(1).unwrap();
+    assert!(held.steps.is_empty());
+    assert!(!held.mission.unwrap().summary().contains("Fixture System 01"));
+
+
+}
+
+#[test]
 fn objective_mission_maps_without_checklist_and_validates_scoped_dependencies() {
     let (mut model, memory) = mapping_fixture();
     assert!(memory.objectives[0].draft.steps.is_empty());

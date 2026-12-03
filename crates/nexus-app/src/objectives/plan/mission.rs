@@ -1,3 +1,5 @@
+mod survey;
+
 use super::{Action, Fact, PlanStep, PrerequisiteState};
 use crate::objectives::assessment::{
     Assessment, AssessmentEvidence, EvidenceState, REFRESH_BALANCE,
@@ -5,6 +7,7 @@ use crate::objectives::assessment::{
 use crate::objectives::goal::{Domain, domain};
 use crate::objectives::{Criterion, MAX_TEXT, Status};
 use nexus_journal::Timestamp;
+use survey::Survey;
 
 const MAX_BODIES: usize = 16;
 const MAX_HELD_SAMPLES: usize = 32;
@@ -41,6 +44,11 @@ pub(crate) struct HeldSample {
 /// preceding step. Unlisted or ambiguous sales provide no completion evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Completion {
+    /// A matching journal body scan after the scoped survey starts.
+    SurveyBody {
+        system: String,
+        body: String,
+    },
     SurfaceMapped {
         system: u64,
         body: u32,
@@ -336,6 +344,8 @@ pub(crate) struct Mission {
     refresh: &'static str,
     limited: bool,
     follow_balance: bool,
+    survey: Option<Survey>,
+    survey_notice: Option<&'static str>,
 }
 
 impl Mission {
@@ -377,6 +387,8 @@ impl Mission {
             refresh: "Mission blocked. No current journal location is verified. Log into Elite Dangerous with Praetorium reading this commander's journal and wait for a system location event.",
             limited: false,
             follow_balance,
+            survey: None,
+            survey_notice: None,
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -399,6 +411,29 @@ impl Mission {
         if matches!(domain, Domain::Exobiology | Domain::Both) {
             mission.sampling(game, evidence, restrictions);
             mission.vista(game, evidence, restrictions);
+            if let Some(searches) = evidence.searches {
+                let scope = evidence.search_scope();
+                let mut searches = searches
+                    .searches(scope.as_ref(), game, std::time::Instant::now())
+                    .peekable();
+                mission.survey_notice = if !restrictions.conditions {
+                    Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
+                } else if !restrictions.area {
+                    Some(
+                        "Run Find planets from the area named in your saved objective to review survey destinations.",
+                    )
+                } else if searches.peek().is_none() {
+                    Some(
+                        "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
+                    )
+                } else {
+                    let survey =
+                        Survey::compare(searches.filter(|search| search.radius == search.asked));
+                    let empty = survey.leads.is_empty();
+                    mission.survey = (!empty).then_some(survey);
+                    empty.then_some("No usable survey destinations within the requested range and filters. Review the completed searches in Exobiology ? Find planets.")
+                };
+            }
         }
         mission.refresh = match domain {
             Domain::Exploration => {
@@ -664,7 +699,7 @@ impl Mission {
     }
 
     fn compare(&mut self) {
-        use std::cmp::Ordering::{Equal, Greater, Less};
+        use std::cmp::Ordering::Equal;
         // Inputs come from a per-body map and one active sample. IDs are distinct by construction.
         self.candidates
             .sort_by(|left, right| left.id.cmp(&right.id));
@@ -674,18 +709,12 @@ impl Mission {
             .enumerate()
             .filter(|(_, candidate)| candidate.feasible())
             .collect();
-        self.frontier = feasible
-            .iter()
-            .filter(|(_, candidate)| {
-                !feasible.iter().any(|(_, other)| {
-                    other
-                        .metrics
-                        .compare(candidate.metrics)
-                        .is_some_and(|order| !order.contains(&Less) && order.contains(&Greater))
-                })
-            })
-            .map(|(index, _)| *index)
-            .collect();
+        self.frontier = nondominated(&feasible, |(_, other), (_, candidate)| {
+            other.metrics.compare(candidate.metrics)
+        })
+        .into_iter()
+        .map(|index| feasible[index].0)
+        .collect();
         let winners = &self.frontier;
         (self.decision, self.selected) = match winners.as_slice() {
             [] => (Decision::Blocked, None),
@@ -715,6 +744,27 @@ impl Mission {
     }
 
     pub(crate) fn summary(&self) -> String {
+        if self.frontier.is_empty() {
+            if let Some(survey) = &self.survey {
+                let destinations = survey
+                    .leads
+                    .iter()
+                    .map(|lead| lead.destination())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                return format!(
+                    "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimated base values depend on finding, sampling and selling the species."
+                );
+            }
+            if let Some(notice) = self.survey_notice {
+                let local = self.local_summary();
+                return format!("{local} {notice}");
+            }
+        }
+        self.local_summary()
+    }
+
+    fn local_summary(&self) -> String {
         let Some(choice) = self.selected.map(|index| &self.candidates[index]) else {
             return match self.decision {
                 Decision::Blocked if self.candidates.is_empty() => self.refresh.into(),
@@ -797,12 +847,30 @@ impl Mission {
         if self.limited {
             lines.push(format!("Only the first {MAX_BODIES} bodies by journal body ID were checked. Use Exploration → Current system to review the rest."));
         }
+        if let Some(survey) = &self.survey {
+            lines.extend(survey.lines());
+        }
         lines
+    }
+
+    pub(super) fn has_survey(&self) -> bool {
+        self.survey.is_some()
+    }
+
+    fn single_survey(&self) -> Option<&survey::SurveyLead> {
+        match self.survey.as_ref()?.leads.as_slice() {
+            [lead] if self.frontier.is_empty() => Some(lead),
+            _ => None,
+        }
     }
 
     pub(super) fn steps(&self) -> Vec<PlanStep> {
         let Some(candidate) = self.selected.map(|index| &self.candidates[index]) else {
-            return Vec::new();
+            return self
+                .single_survey()
+                .map(|lead| lead.step())
+                .into_iter()
+                .collect();
         };
         self.steps_for(candidate)
     }
@@ -842,7 +910,9 @@ impl Mission {
 
     pub(super) fn step_text(&self, action: Action) -> String {
         let Some(candidate) = self.selected.map(|index| &self.candidates[index]) else {
-            return String::new();
+            return self
+                .single_survey()
+                .map_or_else(String::new, |lead| lead.action());
         };
         match action {
             Action::MissionActivity => candidate.action(),
@@ -866,12 +936,38 @@ impl Mission {
         for &index in self.frontier.iter().take(MAX_SHOWN) {
             super::validate_and_order(prerequisites, &mut self.steps_for(&self.candidates[index]))?;
         }
+        if self.frontier.is_empty()
+            && let Some(survey) = &self.survey
+        {
+            for lead in &survey.leads {
+                super::validate_and_order(prerequisites, &mut vec![lead.step()])?;
+            }
+        }
         Ok(())
     }
 
     pub(super) fn blocked(&self) -> bool {
         self.selected.is_none()
     }
+}
+
+/// Compare only commensurate, known metrics. An unknown comparison cannot establish dominance.
+fn nondominated<T>(
+    candidates: &[T],
+    compare: impl Fn(&T, &T) -> Option<[std::cmp::Ordering; 2]>,
+) -> Vec<usize> {
+    use std::cmp::Ordering::{Greater, Less};
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            !candidates.iter().any(|other| {
+                compare(other, candidate)
+                    .is_some_and(|order| !order.contains(&Less) && order.contains(&Greater))
+            })
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 fn known(value: bool) -> PrerequisiteState {

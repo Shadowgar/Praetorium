@@ -785,6 +785,8 @@ impl NexusApp {
         let model = self.core.model.clone();
         let model = model.read();
         self.sync_navigation_scope(&model);
+        let live = self.live_run() && game_live(true, status.last_live, model.active());
+        self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
         let Some(gs) = model.active() else { return };
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
@@ -803,8 +805,7 @@ impl NexusApp {
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                let live = self.live_run() && game_live(true, status.last_live, Some(gs));
-                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live) {
+                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();
@@ -870,8 +871,7 @@ impl NexusApp {
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
                     pages::ask::AskAction::Ask(question) => {
                         self.assistant.sync_scope(&self.settings.ai, &model);
-                        let live = self.live_run() && game_live(true, status.last_live, Some(gs));
-                        self.assistant.submit_question(question, &model, live, self.objectives.local_snapshot(&model), |assistant, question| {
+                        self.assistant.submit_question_with_searches(question, &model, live, self.objectives.local_snapshot(&model), Some(&self.exo.search_evidence), |assistant, question| {
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
                             let tools = crate::ai_tools::NexusTools {
                                 model: self.core.model.clone(),

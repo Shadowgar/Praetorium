@@ -9,11 +9,12 @@ use super::store::Scope;
 use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
 pub(crate) use mission::Completion;
 use mission::Mission;
+use crate::pages::exobio::evidence::SearchEvidence;
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 
 const MAX_PLAN_STEPS: usize = 5;
-const MAX_PREREQUISITES: usize = 3;
+const MAX_PREREQUISITES: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PlanInput<'a> {
@@ -22,6 +23,7 @@ pub(crate) struct PlanInput<'a> {
     snapshot: (&'a Memory, i64),
     model: &'a Model,
     live: bool,
+    searches: Option<&'a SearchEvidence>,
 }
 
 impl<'a> PlanInput<'a> {
@@ -38,7 +40,13 @@ impl<'a> PlanInput<'a> {
             snapshot,
             model,
             live,
+            searches: None,
         }
+    }
+
+    pub(crate) fn with_searches(mut self, searches: &'a SearchEvidence) -> Self {
+        self.searches = Some(searches);
+        self
     }
 
     pub(crate) fn assess(self, selection: Selection) -> AssessmentResult<'a> {
@@ -70,7 +78,7 @@ impl<'a> PlanInput<'a> {
             .then(|| {
                 Self::mission_for(
                     &assessment,
-                    AssessmentEvidence::capture(self.model, self.live),
+                    AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches),
                 )
             })
             .flatten();
@@ -100,13 +108,19 @@ impl<'a> PlanInput<'a> {
             balance_adjusted_at,
             guidance: assessment.guidance,
         };
-        let (mut state, prerequisites, mut steps) = workflow(&revision);
+        let (mut state, mut prerequisites, mut steps) = workflow(&revision);
         if let Some(mission) = &mission {
             state = if mission.blocked() {
                 PlanState::NeedsVerification
             } else {
                 PlanState::ReadyForReview
             };
+            if mission.blocked() && mission.has_survey() {
+                prerequisites.push(Prerequisite {
+                    fact: Fact::SurveyAccess,
+                    state: PrerequisiteState::Unknown,
+                });
+            }
             mission.validate(&prerequisites)?;
             steps = mission.steps();
         }
@@ -204,6 +218,7 @@ pub(crate) enum Fact {
     Baseline,
     SavedConditions,
     TargetReached,
+    SurveyAccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

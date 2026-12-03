@@ -1,5 +1,6 @@
 use super::guidance::Guidance;
 use super::{Criterion, Id, Memory, Objective, Progress, Status, evaluate};
+use crate::pages::exobio::evidence::{Scope, SearchEvidence};
 use nexus_journal::Timestamp;
 use nexus_model::{GameState, Model};
 
@@ -9,6 +10,8 @@ pub(crate) struct AssessmentEvidence<'a> {
     game: Option<&'a GameState>,
     live: bool,
     session_start: Timestamp,
+    pub(super) searches: Option<&'a SearchEvidence>,
+    model: &'a Model,
 }
 
 impl<'a> AssessmentEvidence<'a> {
@@ -17,6 +20,8 @@ impl<'a> AssessmentEvidence<'a> {
             game: model.verified_fid().and_then(|_| model.active()),
             live,
             session_start: model.journal_session_start(),
+            searches: None,
+            model,
         }
     }
 
@@ -24,7 +29,16 @@ impl<'a> AssessmentEvidence<'a> {
         self.game
     }
 
-    pub(super) fn current(self, at: Timestamp) -> bool {
+    pub(crate) fn with_searches(mut self, searches: Option<&'a SearchEvidence>) -> Self {
+        self.searches = searches;
+        self
+    }
+
+    pub(super) fn search_scope(self) -> Option<Scope> {
+        Scope::capture(self.model, self)
+    }
+
+    pub(crate) fn current(self, at: Timestamp) -> bool {
         self.game.is_some_and(|game| {
             let start = self.session_start.max(game.cmdr.last_login);
             self.live
