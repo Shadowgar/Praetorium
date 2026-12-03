@@ -150,19 +150,25 @@ impl RelationalStore {
                 Command::AcceptMission(id, choice) if mission_storage => {
                     let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
                     let activation = context.boundary(scope)?;
-                    let accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
+                    let mut accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
                         .map_err(Error::Rejected)?;
+                    accepted.outcome = Some(context.outcome(scope, &accepted, at));
                     memory.missions.push(accepted);
                 }
                 Command::ReplaceMission(id, previous_id, choice) if mission_storage => {
                     let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
-                    let activation = context.boundary(scope)?;
-                    missions::replace(&mut memory, id, previous_id, revision, choice, activation)?;
+                    missions::replace(&mut memory, id, previous_id, revision, choice, scope, context, at)?;
                 }
                 Command::AbandonMission(id) if mission_storage => {
                     let plan = memory.missions.iter_mut().find(|plan| plan.objective == id && !plan.state.terminal())
                         .ok_or_else(|| Error::Rejected("No current mission to abandon.".into()))?;
                     plan.state = crate::objectives::mission::Lifecycle::Abandoned;
+                    if let Some(track) = &mut plan.outcome {
+                        track.close(at, false);
+                        if plan.paused_at.is_some() {
+                            track.interrupt();
+                        }
+                    }
                 }
                 command => memory.apply(command, at).map_err(Error::Rejected)?,
             }
@@ -170,7 +176,7 @@ impl RelationalStore {
         memory.mission_storage = mission_storage;
         let observed = observe(&mut memory).map_err(Error::Rejected)?;
         if mission_storage {
-            missions::advance(&mut memory, scope, mission_context.as_mut())?;
+            missions::advance(&mut memory, scope, at, mission_context.as_mut())?;
         }
         let mut snapshot = Snapshot { revision, memory };
         if edited || observed || snapshot.memory.missions != previous {

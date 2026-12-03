@@ -4,7 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.8] - 2026-12-03
+
 - Objectives and native Ask show journal-based recovery guidance for accepted missions. Commander-approved replacements retain prior verified mission steps under Earlier missions.
+- Accepted exploration and exobiology missions show their estimates, verified steps, recorded reward outcomes and elapsed time in Objectives and native Ask.
+- Payouts and performance figures use attributable journal evidence. Mission history retains unsuccessful and replaced attempts.
 
 ## [0.1.0-alpha.7] - 2026-12-03
 

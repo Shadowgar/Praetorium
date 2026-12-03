@@ -3,6 +3,7 @@ use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub(super) mod journal;
+pub(super) mod outcome;
 pub(super) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,8 @@ pub struct Choice {
     pub(super) target: Target,
     pub(super) provenance: Provenance,
     pub(super) activity: Activity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) estimate: Option<outcome::Estimate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +172,7 @@ pub(super) struct Accepted {
     pub sample_floor: Option<Cursor>,
     pub state: Lifecycle,
     pub steps: Vec<Step>,
+    pub outcome: Option<outcome::Track>,
 }
 
 impl Target {
@@ -207,6 +211,7 @@ impl Choice {
         let target = &self.target;
         validate_text(&target.system, MAX_TEXT, true).is_ok()
             && validate_text(&target.body, MAX_TEXT, true).is_ok()
+            && self.estimate.as_ref().is_none_or(|estimate| estimate.valid(self))
             && target.system_id != Some(0)
             && target.system_id.is_some() == target.body_id.is_some()
             && match &self.provenance {
@@ -323,6 +328,7 @@ impl Accepted {
             sample_floor: None,
             state: Lifecycle::Running,
             steps,
+            outcome: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -349,7 +355,8 @@ impl Accepted {
                     && floor.order() > self.activation.order()
                     && floor.order() <= self.cursor.order()
             })
-            && self.steps.len() == self.choice.tasks().len();
+            && self.steps.len() == self.choice.tasks().len()
+            && self.outcome.as_ref().is_none_or(|track| track.valid(self));
         let mut last = self.activation.order();
         for (position, step) in self.steps.iter().enumerate() {
             let expected = self.choice.tasks().get(position).copied();
@@ -401,7 +408,7 @@ impl Accepted {
             .ok_or_else(|| "Saved mission failed validation.".into())
     }
 
-    pub fn apply(&mut self, event: journal::Observation) -> Outcome<()> {
+    pub fn apply(&mut self, event: &journal::Observation) -> Outcome<()> {
         let Some((position, step)) = self
             .steps
             .iter()
@@ -419,13 +426,13 @@ impl Accepted {
         }
         let Some(evidence) = event.evidence(&self.choice.target, step.task) else {
             if step.task == Task::Sample && (event.organic() || event.breaks_sampling()) {
-                self.sample_floor = Some(event.cursor);
+                self.sample_floor = Some(event.cursor.clone());
             }
             return Ok(());
         };
         if !self.matches_target(step.task, &evidence.observation) || !step.accepts(&evidence) {
             if step.task == Task::Sample {
-                self.sample_floor = Some(event.cursor);
+                self.sample_floor = Some(event.cursor.clone());
             }
             return Ok(());
         }
@@ -434,7 +441,7 @@ impl Accepted {
             if !step.evidence.last().is_some_and(|previous| {
                 previous.kind == evidence.kind && previous.observation == evidence.observation
             }) {
-                self.sample_floor = Some(event.cursor);
+                self.sample_floor = Some(event.cursor.clone());
             }
             return Ok(());
         }
@@ -462,7 +469,11 @@ impl Accepted {
         let mut lines = vec![format!(
             "{} · {}",
             self.choice.destination(),
-            self.state.label()
+            if self.outcome.as_ref().is_some_and(|track| track.replaced) {
+                "Replaced"
+            } else {
+                self.state.label()
+            }
         )];
         for step in &self.steps {
             let state = if let Some(at) = step.completed_at {
@@ -486,13 +497,7 @@ impl Accepted {
         if let Provenance::Search { summary, .. } = &self.choice.provenance {
             lines.push(summary.clone());
         }
-        if self
-            .steps
-            .iter()
-            .any(|step| step.task == Task::Sample && step.completed_at.is_some())
-        {
-            lines.push("Analysis recorded as held at completion. Current inventory and realized proceeds are unknown.".into());
-        }
+        lines.extend(outcome::lines(self));
         lines
     }
 }
@@ -577,6 +582,7 @@ pub(crate) fn populate_mission_fixture(memory: &mut Memory, blocked: bool) {
             body_id: Some(1),
         },
         activity: Activity::Mapping,
+        estimate: None,
         provenance: Provenance::Local {
             observed_at: Timestamp(42),
         },

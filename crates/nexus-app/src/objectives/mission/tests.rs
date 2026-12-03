@@ -33,7 +33,9 @@ impl Journal {
     }
 
     fn write(&mut self, owner: &'static str, system: u64, mut value: Value) {
-        value["timestamp"] = TIME.into();
+        if value.get("timestamp").is_none() {
+            value["timestamp"] = TIME.into();
+        }
         let mut out = OpenOptions::new()
             .create(true)
             .append(true)
@@ -93,6 +95,7 @@ fn choice() -> Choice {
             observed_at: None,
         },
         activity: Activity::SurveyAndSample,
+        estimate: None,
     }
 }
 
@@ -251,9 +254,8 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
             .memory
             .mission_lines(objective)
             .unwrap()
-            .last()
-            .unwrap()
-            .contains("held")
+            .iter()
+            .any(|line| line.contains("held"))
     );
     assert_eq!(update(&mut storage, &journal.index(2), 2, None), completed);
 }
@@ -308,6 +310,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
         Some((start.revision, Command::AcceptMission(id, choice())))).unwrap();
     let plan = &accepted.memory.missions[0];
     let mut alternative = choice();
+    alternative.estimate = Some(outcome::Estimate::BodyBiology(500));
     alternative.target.system = "Second system".into();
     alternative.target.body = "Second system 2 b".into();
     let confirm = Command::ReplaceMission(id, plan.id, alternative.clone());
@@ -325,6 +328,9 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
     assert_eq!(new.definition, definition(goal));
     assert_eq!(new.activation, prior.cursor);
     assert_eq!(new.choice, alternative);
+    assert!(prior.lines()[0].contains("Replaced"));
+    assert!(new.lines().iter().any(|line| line.contains("500 Cr")));
+    assert!(prior.lines().iter().all(|line| !line.contains("500 Cr")));
     assert!(new.steps.iter().all(|step| step.evidence.is_empty()));
     assert!(update(&mut storage, &journal, Some((replaced.revision, confirm))).is_err());
 
@@ -335,4 +341,120 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
     let continued = update(&mut storage, &journal, None).unwrap();
     assert!(continued.memory.missions[1].steps[0].completed_at.is_some());
     assert_eq!(continued.memory.missions[0].steps, prior.steps);
+}
+
+#[test]
+fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
+    for case in ["unique", "no inventory proof", "competing before acceptance", "competing after analysis",
+        "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "legacy checkpoint", "coverage gap"] {
+        let fixture = Fixture::new("core0609-outcome");
+        let db = fixture.db();
+        let profile = db.parent().unwrap();
+        let _lock = crate::lock_instance(profile).unwrap();
+        offline(profile, StorageAction::InitializeV3).unwrap();
+        let mut store = ProfileStore::open(&db).unwrap();
+        let mut journal = Journal::new(profile);
+        if case != "no inventory proof" {
+            journal.write("F100", 1, json!({"event":"Died"}));
+        }
+        if case == "competing before acceptance" {
+            journal.write("F100", 2, sample("Analyse", 8));
+        }
+        let scope = Scope {
+            fid: "F100".into(),
+            source: journal.path.parent().unwrap().to_str().unwrap().to_owned(),
+        };
+        let update = |store: &mut ProfileStore, journal: &Journal, generation, edit| {
+            store.update(
+                &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+                Some(MissionContext { index: &journal.index(generation), generation, more: &mut false }),
+                || Ok(()), |_| Ok(false),
+            ).unwrap()
+        };
+        let start = update(&mut store, &journal, 1, Some((0, Command::CreateActive(
+            draft("Vista receipts", Criterion::ExobiologyEarnings(5_000))
+        ))));
+        let id = start.memory.active.unwrap();
+        let reference = &nexus_data::exobio::all_species()[0];
+        let mut proposed = choice();
+        proposed.estimate = Some(outcome::Estimate::Species {
+            name: reference.name.into(), base: 100, conditional: Some(500),
+        });
+        let accepted = update(&mut store, &journal, 1, Some((start.revision, Command::AcceptMission(id, proposed))));
+        let analysis = |stage, body| {
+            let mut line = sample(stage, body);
+            line["Species"] = reference.codex.into();
+            line
+        };
+        for line in [jump(), scan(), map(), analysis("Log", 7), analysis("Sample", 7), analysis("Analyse", 7)] {
+            journal.write("F100", 2, line);
+        }
+        let held = update(&mut store, &journal, 1, None);
+        assert_eq!(held.memory.missions[0].state, Lifecycle::Completed);
+        assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("Biology reward · held"));
+        assert_eq!(held.memory.objective(id).unwrap().progress, accepted.memory.objective(id).unwrap().progress);
+        drop(store);
+        if case == "legacy checkpoint" {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            let payload = conn.query_row("SELECT cursor FROM mission_plan", [], |row| row.get::<_, Vec<u8>>(0)).unwrap();
+            let mut legacy: Vec<Value> = serde_json::from_slice(&payload).unwrap();
+            legacy.truncate(3);
+            conn.execute("UPDATE mission_plan SET cursor = ?1", [serde_json::to_vec(&legacy).unwrap()]).unwrap();
+        }
+        let mut store = ProfileStore::open(&db).unwrap();
+        if case == "coverage gap" {
+            let blocked = store.update(
+                &db, &scope, None, Timestamp::parse(TIME).unwrap(),
+                Some(MissionContext { index: &journal.index(1), generation: 2, more: &mut false }),
+                || Ok(()), |_| Ok(false),
+            ).unwrap();
+            assert_eq!(blocked.memory.missions[0].steps, held.memory.missions[0].steps);
+        }
+
+        let item = json!({"Species":reference.codex,"Value":120,"Bonus":30});
+        let mut sale = json!({"event":"SellOrganicData","MarketID":1,"BioData":[item.clone()],
+            "timestamp":"2026-12-03T17:30:00Z"});
+        journal.write("F200", 8, sale.clone());
+        let foreign = update(&mut store, &journal, 2, None);
+        assert!(foreign.memory.mission_lines(id).unwrap().join("\n").contains("Biology reward · held"));
+        match case {
+            "competing after analysis" => journal.write("F100", 2, analysis("Analyse", 8)),
+            "unlisted" => sale["BioData"] = json!([]),
+            "missing bonus" => { sale["BioData"][0].as_object_mut().unwrap().remove("Bonus"); }
+            "duplicate sale rows" => sale["BioData"] = json!([item.clone(), item]),
+            "expense" => journal.write("F100", 2, json!({"event":"RefuelAll","Cost":25})),
+            "death" => journal.write("F100", 2, json!({"event":"Died"})),
+            "cartographic batch" => journal.write("F100", 2, json!({
+                "event":"MultiSellExplorationData","TotalEarnings":999,"Discovered":[{"SystemName":"Target","NumBodies":1}]
+            })),
+            _ => {}
+        }
+        journal.write("F100", 2, sale);
+        let settled = update(&mut store, &journal, 2, None);
+        let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+        match case {
+            "unique" => {
+                assert!(lines.contains("redeemed 150 Cr (120 Cr base, 30 Cr bonus)"), "{lines}");
+                assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
+                assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
+            }
+            "expense" | "cartographic batch" => {
+                assert!(lines.contains("redeemed 150 Cr"), "{lines}");
+                assert!(lines.contains("Net Cr/h unknown") && !lines.contains("999 Cr"), "{lines}");
+            }
+            "death" => {
+                assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");
+            }
+            "legacy checkpoint" | "coverage gap" => {
+                assert!(lines.contains("held when recorded · current status unknown"), "{lines}");
+                assert!(!lines.contains("redeemed"), "{lines}");
+            }
+            _ => assert!(lines.contains("Biology reward · unknown attribution") && !lines.contains("150 Cr"), "{lines}"),
+        }
+        assert_eq!(settled.memory.objective(id).unwrap().progress, accepted.memory.objective(id).unwrap().progress);
+        // Replay and a new index generation must preserve outcome and revision.
+        drop(store);
+        let mut store = ProfileStore::open(&db).unwrap();
+        assert_eq!(update(&mut store, &journal, 3, None), settled, "{case}");
+    }
 }

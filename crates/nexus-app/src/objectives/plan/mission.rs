@@ -6,7 +6,7 @@ use crate::objectives::assessment::{
 };
 use crate::objectives::goal::{Domain, domain};
 use crate::objectives::{Criterion, MAX_TEXT, Status};
-use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target};
+use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target, outcome::Estimate};
 use nexus_journal::Timestamp;
 use survey::Survey;
 
@@ -363,6 +363,10 @@ impl Mission {
                         body_id: Some(body),
                     },
                     activity: Activity::Mapping,
+                    estimate: match candidate.metrics {
+                        Metrics::Mapping { added_credits, .. } => added_credits.map(Estimate::MappingAdded),
+                        _ => None,
+                    },
                     provenance: Provenance::Local { observed_at: candidate.observed_at },
                 });
             }

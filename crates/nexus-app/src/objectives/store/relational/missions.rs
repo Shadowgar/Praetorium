@@ -1,11 +1,11 @@
 use super::*;
 use crate::objectives::mission::{
     Accepted, Activity, Choice, Cursor, Evidence, Kind, Lifecycle, MAX_EVIDENCE, MAX_PLANS,
-    Observed, Provenance, Step as MissionStep, Target, Task, definition, journal,
+    Observed, Provenance, Step as MissionStep, Target, Task, definition, journal, outcome::Track,
 };
 use nexus_journal::JournalIndex;
 use parking_lot::RwLock;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 const MAX_PAYLOAD_BYTES: i64 = 1024 * 1024;
@@ -33,6 +33,14 @@ impl Context<'_> {
         )
         .ok_or_else(no_boundary)
     }
+
+    pub fn outcome(&self, scope: &Scope, plan: &Accepted, at: Timestamp) -> Track {
+        let empty_biology = plan.choice.activity == Activity::SurveyAndSample
+            && journal::empty_biology(
+                self.index, Path::new(&scope.source), self.generation, &scope.fid, &plan.activation,
+            );
+        Track::new(&plan.choice, at, empty_biology)
+    }
 }
 
 pub(super) fn replace(
@@ -41,8 +49,11 @@ pub(super) fn replace(
     previous_id: u8,
     revision: i64,
     choice: Choice,
-    activation: Cursor,
+    scope: &Scope,
+    context: &Context<'_>,
+    at: Timestamp,
 ) -> Result<(), Error> {
+    let activation = context.boundary(scope)?;
     let previous = memory.missions.iter_mut().find(|plan| {
         plan.objective == objective && plan.id == previous_id
             && matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked)
@@ -57,9 +68,13 @@ pub(super) fn replace(
     if !covered {
         return Err(Error::Rejected("Journal coverage changed. Reload the mission before approving a replacement.".into()));
     }
+    if let Some(track) = &mut previous.outcome {
+        track.close(at, true);
+    }
     previous.state = Lifecycle::Abandoned;
-    let replacement = Accepted::new(memory, objective, revision, choice, activation)
+    let mut replacement = Accepted::new(memory, objective, revision, choice, activation)
         .map_err(Error::Rejected)?;
+    replacement.outcome = Some(context.outcome(scope, &replacement, at));
     memory.missions.push(replacement);
     Ok(())
 }
@@ -67,27 +82,36 @@ pub(super) fn replace(
 pub(super) fn advance(
     memory: &mut Memory,
     scope: &Scope,
+    at: Timestamp,
     mut context: Option<&mut Context<'_>>,
 ) -> Result<(), Error> {
     let mut plans = std::mem::take(&mut memory.missions);
     plans.retain(|plan| memory.objective(plan.objective).is_some());
-    for plan in plans.iter_mut().filter(|plan| !plan.state.terminal()) {
+    for plan in &mut plans {
         let objective = memory
             .objective(plan.objective)
             .ok_or(Error::DamagedScope)?;
-        if definition(objective.draft.clone()) != plan.definition {
+        if !plan.state.terminal() && definition(objective.draft.clone()) != plan.definition {
             plan.state = Lifecycle::Retired;
+            if let Some(track) = &mut plan.outcome {
+                track.close(at, false);
+                if plan.paused_at.is_some() {
+                    track.interrupt();
+                }
+            }
+        }
+        if plan.state.terminal() && !Track::follows_rewards(plan) {
             continue;
         }
         let selected = memory.active == Some(plan.objective) && objective.status == Status::Running;
-        if !selected {
+        if !selected && !plan.state.terminal() {
             if plan.state == Lifecycle::Running {
                 plan.state = Lifecycle::Suspended;
                 plan.paused_at = context
                     .as_deref()
                     .and_then(|context| context.boundary(scope).ok());
                 if plan.paused_at.is_none() {
-                    plan.state = Lifecycle::Blocked;
+                    block(plan);
                 }
             }
             continue;
@@ -106,7 +130,7 @@ pub(super) fn advance(
             &scope.fid,
             &plan.cursor,
         ) else {
-            plan.state = Lifecycle::Blocked;
+            block(plan);
             continue;
         };
         if plan.state == Lifecycle::Suspended {
@@ -121,13 +145,14 @@ pub(super) fn advance(
                     .take_while(|event| event.cursor.order() <= pause.order()),
             );
             if plan.state != Lifecycle::Suspended {
+                *context.more |= Track::follows_rewards(plan);
                 continue;
             }
             if plan.cursor != pause {
                 if batch.more {
                     *context.more = true;
                 } else {
-                    plan.state = Lifecycle::Blocked;
+                    block(plan);
                 }
                 continue;
             }
@@ -137,6 +162,9 @@ pub(super) fn advance(
                 if boundary != plan.cursor {
                     plan.sample_floor = Some(boundary.clone());
                     plan.cursor = boundary;
+                    if let Some(track) = &mut plan.outcome {
+                        track.interrupt();
+                    }
                 }
                 plan.paused_at = None;
                 plan.state = Lifecycle::Running;
@@ -144,24 +172,45 @@ pub(super) fn advance(
             continue;
         }
         apply_batch(plan, batch.events);
-        *context.more |= batch.more && plan.state == Lifecycle::Running;
+        *context.more |= batch.more && (plan.state == Lifecycle::Running || Track::follows_rewards(plan));
     }
     memory.missions = plans;
     Ok(())
 }
 
+fn block(plan: &mut Accepted) {
+    if !plan.state.terminal() {
+        plan.state = Lifecycle::Blocked;
+    }
+    if let Some(track) = &mut plan.outcome {
+        track.interrupt();
+    }
+}
+
 fn apply_batch(plan: &mut Accepted, events: impl IntoIterator<Item = journal::Observation>) {
     for event in events {
-        let next = event.cursor.clone();
-        if plan.apply(event).is_err() {
-            plan.state = Lifecycle::Blocked;
+        if plan.state.terminal() && !Track::follows_rewards(plan) {
             break;
         }
-        plan.cursor = next;
-        if plan.state == Lifecycle::Completed {
+        if !plan.state.terminal() && plan.apply(&event).is_err() {
+            block(plan);
             break;
+        }
+        Track::observe(plan, &event);
+        plan.cursor = event.cursor;
+        if plan.state == Lifecycle::Completed {
+            plan.paused_at = None;
         }
     }
+}
+
+// Keep the original cursor tuple readable. New snapshots extend the same
+// bounded V3 payload, and keep the estimate and settlement with its checkpoint.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Checkpoint {
+    Measured(Cursor, Option<Cursor>, Option<Cursor>, Track),
+    Legacy(Cursor, Option<Cursor>, Option<Cursor>),
 }
 
 text_tags!(Lifecycle {
@@ -226,7 +275,10 @@ pub(super) fn read(
         let owner = memory.objective(objective).ok_or(Error::DamagedScope)?;
         let target: Target = load(row, "destination")?;
         let (provenance, activity): (Provenance, Activity) = load(row, "provenance")?;
-        let (cursor, paused_at, sample_floor) = load(row, "cursor")?;
+        let (cursor, paused_at, sample_floor, outcome) = match load(row, "cursor")? {
+            Checkpoint::Measured(cursor, pause, floor, outcome) => (cursor, pause, floor, Some(outcome)),
+            Checkpoint::Legacy(cursor, pause, floor) => (cursor, pause, floor, None),
+        };
         let plan = Accepted {
             objective,
             id,
@@ -237,7 +289,9 @@ pub(super) fn read(
                 target,
                 provenance,
                 activity,
+                estimate: outcome.as_ref().and_then(|track| track.estimate.clone()),
             },
+            outcome,
             activation: load(row, "activation")?,
             cursor,
             paused_at,
@@ -381,6 +435,11 @@ pub(super) fn write(
         plan.revision = snapshot.revision;
         plan.validate().map_err(Error::Rejected)?;
         let objective = Unsigned(plan.objective);
+        let checkpoint = (&plan.cursor, &plan.paused_at, &plan.sample_floor);
+        let checkpoint = match &plan.outcome {
+            Some(track) => bytes(&(checkpoint.0, checkpoint.1, checkpoint.2, track))?,
+            None => bytes(&checkpoint)?,
+        };
         tx.execute(
             "INSERT INTO mission_plan VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(scope_id, objective_id, plan_id) DO UPDATE SET
@@ -395,7 +454,7 @@ pub(super) fn write(
                 bytes(&plan.choice.target)?,
                 bytes(&(&plan.choice.provenance, plan.choice.activity))?,
                 bytes(&plan.activation)?,
-                bytes(&(&plan.cursor, &plan.paused_at, &plan.sample_floor))?,
+                checkpoint,
                 Tagged(plan.state)
             ],
         )?;

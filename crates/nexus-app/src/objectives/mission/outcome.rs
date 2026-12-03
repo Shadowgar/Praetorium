@@ -1,0 +1,418 @@
+use super::{
+    Accepted, Activity, Choice, Cursor, Evidence, Kind, Lifecycle, Provenance, Step,
+    journal::Observation,
+};
+use crate::objectives::{MAX_TEXT, validate_text};
+use nexus_data::names::group_unsigned;
+use nexus_journal::{Event, Timestamp};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(in crate::objectives) enum Estimate {
+    MappingAdded(u64),
+    BodyBiology(u64),
+    Species {
+        name: String,
+        base: u64,
+        conditional: Option<u64>,
+    },
+}
+
+impl Estimate {
+    pub(super) fn valid(&self, choice: &Choice) -> bool {
+        match self {
+            Self::MappingAdded(_) => choice.activity == Activity::Mapping,
+            Self::BodyBiology(_) => matches!(choice.provenance, Provenance::Search { .. }),
+            Self::Species {
+                name,
+                base,
+                conditional,
+            } => {
+                matches!(choice.provenance, Provenance::Search { .. })
+                    && validate_text(name, MAX_TEXT, true).is_ok()
+                    && conditional.is_none_or(|amount| amount > *base)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ResultKind {
+    UnattributedSale,
+    UnverifiedMappingLoss,
+    Lost,
+    Redeemed { base: u64, bonus: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settlement {
+    at: Timestamp,
+    event: Cursor,
+    result: ResultKind,
+    no_spend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::objectives) struct Track {
+    pub estimate: Option<Estimate>,
+    accepted_at: Timestamp,
+    closed_at: Option<Timestamp>,
+    pub replaced: bool,
+    // A verified death establishes an empty organic inventory. Before the
+    // mission acquires its sample, any other analysis invalidates that proof.
+    clean_biology: bool,
+    no_spend: bool,
+    gap: bool,
+    mapping: Option<Settlement>,
+    organic: Option<Settlement>,
+}
+
+impl Track {
+    pub fn new(choice: &Choice, at: Timestamp, clean_biology: bool) -> Self {
+        Self {
+            estimate: choice.estimate.clone(),
+            accepted_at: at,
+            closed_at: None,
+            replaced: false,
+            clean_biology,
+            no_spend: true,
+            gap: false,
+            mapping: None,
+            organic: None,
+        }
+    }
+
+    pub fn close(&mut self, at: Timestamp, replaced: bool) {
+        self.closed_at = Some(at);
+        self.replaced = replaced;
+    }
+
+    pub fn interrupt(&mut self) {
+        self.gap = true;
+        self.clean_biology = false;
+        self.no_spend = false;
+    }
+
+    pub(super) fn valid(&self, plan: &Accepted) -> bool {
+        self.estimate == plan.choice.estimate
+            && (!self.replaced || self.closed_at.is_some() && plan.state == Lifecycle::Abandoned)
+            && (self.closed_at.is_none()
+                || matches!(plan.state, Lifecycle::Abandoned | Lifecycle::Retired))
+            && (!self.gap || !self.no_spend)
+            && [
+                (Kind::Mapping, self.mapping.as_ref()),
+                (Kind::Analyse, self.organic.as_ref()),
+            ]
+            .into_iter()
+            .all(|(kind, settlement)| {
+                settlement.is_none_or(|record| {
+                    record.event.valid()
+                        && record.event.order() <= plan.cursor.order()
+                        && acquired(&plan.steps, kind)
+                            .is_some_and(|evidence| evidence.locator.order() < record.event.order())
+                        && match record.result {
+                            ResultKind::Redeemed { base, bonus } => {
+                                kind == Kind::Analyse && base.checked_add(bonus).is_some()
+                            }
+                            ResultKind::Lost => kind == Kind::Analyse,
+                            ResultKind::UnverifiedMappingLoss => kind == Kind::Mapping,
+                            ResultKind::UnattributedSale => true,
+                        }
+                })
+            })
+    }
+
+    pub fn observe(plan: &mut Accepted, event: &Observation) {
+        let mapped = acquired(&plan.steps, Kind::Mapping).is_some();
+        let sample = acquired(&plan.steps, Kind::Analyse);
+        let Some(track) = plan.outcome.as_mut() else {
+            return;
+        };
+        if !event.scoped {
+            if event.unowned && !event.credit_neutral {
+                track.interrupt();
+            }
+            return;
+        }
+        track.no_spend &= event.credit_neutral;
+        let settlement = |result| Settlement {
+            at: event.at,
+            event: event.cursor.clone(),
+            result,
+            no_spend: track.no_spend,
+        };
+        if mapped && track.mapping.is_none() && !track.gap && event.cartographic_sale {
+            // The sale amount covers a batch. Even a named system does not identify a body.
+            track.mapping = Some(settlement(ResultKind::UnattributedSale));
+        }
+        if let Some(sample) = sample
+            && track.organic.is_none()
+            && !track.gap
+            && event.organic_sale
+            && let Some(result) = organic_sale(event, &sample.observation, track.clean_biology)
+        {
+            track.organic = Some(settlement(result));
+        }
+        match &event.event {
+            Event::Died(_) => {
+                if mapped && track.mapping.is_none() && !track.gap {
+                    // A map event alone does not establish it generated new unsold data.
+                    track.mapping = Some(settlement(ResultKind::UnverifiedMappingLoss));
+                }
+                if sample.is_some() && track.organic.is_none() && !track.gap {
+                    track.organic = Some(settlement(ResultKind::Lost));
+                }
+                track.clean_biology = true;
+            }
+            Event::ScanOrganic(scan) if scan.scan_type == "Analyse" => {
+                // The step has already consumed this line if it completed
+                // the mission analysis. Any competing specimen removes uniqueness.
+                if !sample.is_some_and(|observed| {
+                    observed.locator == event.cursor
+                        || !scan.species.is_empty()
+                            && observed.observation.species.as_deref() != Some(&scan.species)
+                }) {
+                    track.clean_biology = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn follows_rewards(plan: &Accepted) -> bool {
+        plan.outcome.as_ref().is_some_and(|track| {
+            !track.gap
+                && (track.mapping.is_none() && acquired(&plan.steps, Kind::Mapping).is_some()
+                    || track.organic.is_none() && acquired(&plan.steps, Kind::Analyse).is_some())
+        })
+    }
+}
+
+fn acquired(steps: &[Step], kind: Kind) -> Option<&Evidence> {
+    steps
+        .iter()
+        .filter_map(|step| step.evidence.last())
+        .find(|event| event.kind == kind)
+}
+
+fn organic_sale(event: &Observation, sample: &super::Observed, unique: bool) -> Option<ResultKind> {
+    let Event::SellOrganicData(sale) = &event.event else {
+        return Some(ResultKind::UnattributedSale);
+    };
+    if !event.itemized_sale {
+        return Some(ResultKind::UnattributedSale);
+    }
+    let mut rows = sale
+        .bio_data
+        .iter()
+        .filter(|row| Some(row.species.as_str()) == sample.species.as_deref());
+    let row = rows.next()?;
+    if !unique
+        || rows.next().is_some()
+        || row
+            .variant
+            .as_ref()
+            .is_some_and(|variant| sample.variant.as_ref() != Some(variant))
+    {
+        return Some(ResultKind::UnattributedSale);
+    }
+    Some(ResultKind::Redeemed {
+        base: u64::try_from(row.value).ok()?,
+        bonus: u64::try_from(row.bonus).ok()?,
+    })
+}
+
+pub(super) fn lines(plan: &Accepted) -> Vec<String> {
+    let track = plan.outcome.as_ref();
+    let map = acquired(&plan.steps, Kind::Mapping);
+    let bio = acquired(&plan.steps, Kind::Analyse);
+    let mapping = track.and_then(|track| track.mapping.as_ref());
+    let organic = track.and_then(|track| track.organic.as_ref());
+    let mapped = mapping.map(|record| record.result);
+    let analysed = organic.map(|record| record.result);
+    let current = track.is_some_and(|track| !track.gap) && plan.state != Lifecycle::Suspended;
+    let species = bio
+        .and_then(|evidence| evidence.observation.species.as_deref())
+        .and_then(nexus_data::exobio::species);
+    let mut lines = Vec::new();
+    match &plan.choice.estimate {
+        Some(Estimate::MappingAdded(amount)) => lines.push(format!(
+            "Accepted estimate · {} added mapping value",
+            credits(*amount)
+        )),
+        Some(Estimate::BodyBiology(amount)) => lines.push(format!(
+            "Search estimate · {} base for recorded biology on the body",
+            credits(*amount)
+        )),
+        Some(Estimate::Species {
+            name,
+            base,
+            conditional,
+        }) => {
+            let conditional = conditional.map_or_else(String::new, |amount| {
+                format!(" · {} if first logged", credits(amount))
+            });
+            lines.push(format!(
+                "Search estimate · {name} · {} base{conditional}",
+                credits(*base)
+            ));
+        }
+        None => lines.push("Accepted reward estimate · unknown".into()),
+    }
+    lines.push(if map.is_some() && mapping.is_none() {
+        "Mapping reward · unknown · map verified, sellable value unverified".into()
+    } else {
+        reward_line("Mapping", map, mapping, current)
+    });
+    if plan.choice.activity == Activity::SurveyAndSample {
+        lines.push(reward_line("Biology", bio, organic, current));
+    }
+    if let Some(Estimate::Species { name, base, .. }) = &plan.choice.estimate
+        && let Some(ResultKind::Redeemed { base: actual, .. }) = analysed
+    {
+        if species
+            .zip(nexus_data::exobio::species(name))
+            .is_some_and(|(observed, predicted)| observed.codex == predicted.codex)
+        {
+            let difference = if actual >= *base {
+                format!("+{}", credits(actual - base))
+            } else {
+                format!("−{}", credits(base - actual))
+            };
+            lines.push(format!("Vista base versus estimated base · {difference}"));
+        } else {
+            lines.push(
+                "Vista base comparison unavailable · the predicted species match is unverified."
+                    .into(),
+            );
+        }
+    }
+
+    let ended = plan
+        .steps
+        .last()
+        .and_then(|step| step.completed_at)
+        .or_else(|| track.and_then(|track| track.closed_at));
+    let work_elapsed = ended
+        .zip(track)
+        .and_then(|(end, track)| elapsed(track.accepted_at, end));
+    lines.push(format!(
+        "Wall time to finish or close · {}",
+        duration_text(work_elapsed)
+    ));
+
+    let gross = match analysed {
+        Some(ResultKind::Redeemed { base, bonus }) => base.checked_add(bonus),
+        Some(ResultKind::Lost) => Some(0),
+        _ => None,
+    };
+    let covered_costs = organic.is_some_and(|record| {
+        record.no_spend && matches!(record.result, ResultKind::Redeemed { .. })
+    });
+    let verified_net = organic.zip(track).and_then(|(record, track)| {
+        (covered_costs && mapped != Some(ResultKind::UnattributedSale))
+            .then_some((gross?, elapsed(track.accepted_at, record.at)?))
+    });
+    lines.push(format!(
+        "Confirmed Vista receipts {} · Expenses {} · Net {} · Net Cr/h {}",
+        gross.map_or_else(|| "unknown".into(), credits),
+        if covered_costs {
+            "0 Cr recorded through Vista sale"
+        } else {
+            "unknown"
+        },
+        verified_net.map_or_else(|| "unknown".into(), |(amount, _)| credits(amount)),
+        verified_net
+            .filter(|(_, seconds)| *seconds > 0)
+            .map_or_else(
+                || "unknown".into(),
+                |(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64),
+            )
+    ));
+    if let Some((_, seconds)) = verified_net {
+        lines.push(format!(
+            "Vista cash result over {} from acceptance, including return time.",
+            duration_text(Some(seconds))
+        ));
+    }
+    let guidance = if matches!(plan.state, Lifecycle::Abandoned | Lifecycle::Retired) {
+        "Review this attempt alongside the next mission. Each attempt keeps its own estimate and journal evidence."
+    } else if analysed == Some(ResultKind::Lost) {
+        "Review the lost data before choosing another trip. Only a confirmed sale contributes receipts."
+    } else if current && bio.is_some() && organic.is_none() {
+        "Check the sample at Vista Genomics. A unique itemized sale can verify the payout."
+    } else if mapped == Some(ResultKind::UnattributedSale)
+        || analysed == Some(ResultKind::UnattributedSale)
+    {
+        "The sale could not be linked to this mission. Check the specialist sale history for commander totals."
+    } else if mapped == Some(ResultKind::UnverifiedMappingLoss) {
+        "Check Exploration → Unsold data after the recorded death. Attributable mapping loss is unknown."
+    } else if current && map.is_some() && mapping.is_none() {
+        "Check Exploration → Unsold data. Cartographic sale totals may cover several bodies."
+    } else if track.is_none_or(|track| track.gap) {
+        "Journal coverage is incomplete for this attempt. Use verified steps and treat remaining rewards as unknown."
+    } else {
+        "Compare missions using confirmed receipts and covered costs. Check return distance before committing to a destination."
+    };
+    lines.push(guidance.into());
+    lines
+}
+
+fn reward_line(
+    label: &str,
+    earned: Option<&Evidence>,
+    settled: Option<&Settlement>,
+    current: bool,
+) -> String {
+    if let Some(record) = settled {
+        let at = record.at.to_local_string("%d %b %Y, %H:%M:%S");
+        return match record.result {
+            ResultKind::UnattributedSale => {
+                format!("{label} reward · unknown attribution after sale · {at}")
+            }
+            ResultKind::UnverifiedMappingLoss => {
+                format!("{label} reward · unknown loss after journal death · {at}")
+            }
+            ResultKind::Lost => format!("{label} reward · lost · journal death {at}"),
+            ResultKind::Redeemed { base, bonus } => format!(
+                "{label} reward · redeemed {} ({} base, {} bonus) · Vista journal {at}",
+                credits(base + bonus),
+                credits(base),
+                credits(bonus)
+            ),
+        };
+    }
+    match (earned, current) {
+        (Some(_), true) => {
+            format!("{label} reward · held at last verified checkpoint · payout unknown")
+        }
+        (Some(_), false) => format!("{label} reward · held when recorded · current status unknown"),
+        (None, _) => format!("{label} reward · unknown · no verified acquisition"),
+    }
+}
+
+fn credits(amount: u64) -> String {
+    format!("{} Cr", group_unsigned(amount))
+}
+
+fn elapsed(start: Timestamp, end: Timestamp) -> Option<u64> {
+    u64::try_from(end.0.checked_sub(start.0)?).ok()
+}
+
+fn duration_text(seconds: Option<u64>) -> String {
+    seconds.map_or_else(
+        || "unknown".into(),
+        |seconds| {
+            format!(
+                "{} h {} min {} s",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            )
+        },
+    )
+}
