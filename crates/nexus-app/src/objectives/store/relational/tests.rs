@@ -465,6 +465,49 @@ fn rejects_sql_constraints_and_damaged_projection_without_losing_allocator() {
 }
 
 #[test]
+fn core03d_reset_requires_confirmed_scope_damage() {
+    let (_fixture, store) = database("v3-damaged-mission-reset");
+    store.0.execute_batch(MISSION_SCHEMA).unwrap();
+    store.0.pragma_update(None, "user_version", MISSION_VERSION).unwrap();
+    let mut store = RelationalStore::open(store.0).unwrap();
+    let key = primary();
+    let other = scope("F200", &key.source);
+    let objective = || Command::Create(draft("Route", Criterion::Manual(1)));
+    edit(&mut store, &key, 0, objective());
+    let untouched = edit(&mut store, &other, 0, objective());
+
+    for (revision, command) in [
+        (-1, Command::ResetScope),
+        (0, objective()),
+    ] {
+        assert!(matches!(
+            store.update(&key, Some((revision, command)), Timestamp::ZERO, |_| Ok(false)),
+            Err(Error::Rejected(_))
+        ));
+    }
+    // The row satisfies SQLite constraints, but its mission payload is invalid.
+    store.0.execute(
+        "INSERT INTO mission_plan
+         SELECT scope_id, id, 1, 1, 1, X'00', X'00', X'00', X'00', X'00', 'abandoned'
+         FROM memory_record WHERE scope_id = (SELECT scope_id FROM memory_scope WHERE fid = ?1)",
+        [&key.fid],
+    ).unwrap();
+    for revision in [1, -1] {
+        assert!(matches!(
+            store.update(&key, Some((revision, objective())), Timestamp::ZERO, |_| Ok(false)),
+            Err(Error::DamagedScope)
+        ));
+    }
+    let reset = edit(&mut store, &key, -1, Command::ResetScope);
+    assert_eq!(reset.revision, 2);
+    assert_eq!(reset.memory.last_id, 1);
+    assert!(reset.memory.objectives.is_empty());
+    assert_eq!(read(&mut store, &key), reset);
+    assert_eq!(read(&mut store, &other), untouched);
+    assert_eq!(edit(&mut store, &key, 2, objective()).memory.last_id, 2);
+}
+
+#[test]
 fn scope_capacity_allows_existing_edits_and_rejects_new_scope() {
     let (_fixture, mut store) = database("v2-capacity");
     let primary = primary();

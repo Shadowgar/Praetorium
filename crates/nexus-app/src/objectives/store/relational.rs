@@ -103,13 +103,29 @@ impl RelationalStore {
         let header = read_header(&tx, scope)?;
         let revision = header.as_ref().map_or(0, |header| header.revision);
         let reset = matches!(edit, Some((_, Command::ResetScope)));
-        let (mut memory, damaged) = match header.map(|header| project(&tx, header)).transpose() {
-            Ok(memory) => (memory.unwrap_or_default(), false),
+        let mission_storage = self.1 == MISSION_VERSION;
+        let loaded = header
+            .map(|header| {
+                let memory = project(&tx, header)?;
+                let plans = if mission_storage {
+                    missions::read(&tx, header.scope_id, revision, &memory)?
+                } else {
+                    Vec::new()
+                };
+                Ok((memory, plans))
+            })
+            .transpose();
+        let (mut memory, previous, damaged) = match loaded {
+            Ok(loaded) => {
+                let (memory, plans) = loaded.unwrap_or_default();
+                (memory, plans, false)
+            }
             Err(Error::DamagedScope) if reset => (
                 Memory {
                     last_id: header.ok_or(Error::DamagedScope)?.last_id,
                     ..Memory::default()
                 },
+                Vec::new(),
                 true,
             ),
             Err(error) => return Err(error),
@@ -118,14 +134,14 @@ impl RelationalStore {
         let edited_memory = edit.as_ref().is_some_and(|(_, command)| {
             !matches!(command, Command::AcceptMission(..) | Command::AbandonMission(_))
         });
-        let mut previous = Vec::new();
-        let mission_storage = self.1 == MISSION_VERSION;
-        if mission_storage && !reset && let Some(header) = header {
-            previous = missions::read(&tx, header.scope_id, revision, &memory)?;
-        }
         memory.missions = previous.clone();
         if let Some((expected, command)) = edit {
-            if revision != expected && !(expected == -1 && damaged) {
+            let authorized_revision = if expected == -1 {
+                reset && damaged
+            } else {
+                revision == expected
+            };
+            if !authorized_revision {
                 return Err(Error::Rejected(
                     "Objective memory changed. Reload and try again.".into(),
                 ));
