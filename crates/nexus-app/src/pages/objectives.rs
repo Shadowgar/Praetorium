@@ -715,6 +715,24 @@ fn show_objective(
                 for line in lines {
                     ui.label(line);
                 }
+                if editable
+                    && let Some(recovery) = memory.mission_recovery(id)
+                    && !recovery.choices.is_empty()
+                {
+                    ui.small("Approving a replacement keeps your earlier mission and its verified steps in mission history.");
+                    for (position, choice) in recovery.choices.iter().enumerate() {
+                        ui.push_id((id, "replacement", position), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if widgets::button(ui, &format!("Approve replacement: {}", choice.destination())).clicked() {
+                                    command = Some(recovery.command(choice));
+                                }
+                                if ui.small_button("Copy system").clicked() {
+                                    ui.ctx().copy_text(choice.system_name().to_owned());
+                                }
+                            });
+                        });
+                    }
+                }
                 if editable && has_current_mission && widgets::button(ui, "Abandon mission").clicked() {
                     command = Some(Command::AbandonMission(id));
                 }
@@ -761,6 +779,17 @@ fn show_objective(
     });
     if command.is_some() {
         return command;
+    }
+    let mut history = memory.earlier_missions(id).peekable();
+    if history.peek().is_some() {
+        ui.collapsing("Earlier missions", |ui| {
+            for mission in history {
+                for line in mission {
+                    ui.label(line);
+                }
+                ui.separator();
+            }
+        });
     }
     if let Some(proposal) = generated.as_ref()
         && let Some(mission) = proposal.mission.as_ref()
@@ -1275,6 +1304,24 @@ mod tests {
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx.enable_accesskit();
         ctx
+    }
+
+    #[test]
+    fn core0307_objectives_replaces_only_on_commander_approval() {
+        let ctx = context();
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_recovery_fixture(&mut memory, &model);
+        let mut state = ObjectiveUi::default();
+        let initial = render(&ctx, frame(), |ui| {
+            assert!(show_memory(ui, &mut state, &memory, None, true).is_none());
+        });
+        let _ = render(&ctx, click(initial, "Approve replacement: Sol · Sol A"), |ui| {
+            let command = show_memory(ui, &mut state, &memory, None, true);
+            assert!(matches!(
+                command, Some(Command::ReplaceMission(1, 1, choice))
+                    if choice.destination() == "Sol · Sol A"
+            ));
+        });
     }
 
     #[test]

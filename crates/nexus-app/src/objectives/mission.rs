@@ -3,6 +3,7 @@ use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub(super) mod journal;
+pub(super) mod recovery;
 #[cfg(test)]
 mod tests;
 
@@ -170,7 +171,17 @@ pub(super) struct Accepted {
     pub steps: Vec<Step>,
 }
 
+impl Target {
+    pub(super) fn named(&self, system: &str, body: &str) -> bool {
+        self.system.eq_ignore_ascii_case(system) && self.body.eq_ignore_ascii_case(body)
+    }
+}
+
 impl Choice {
+    pub fn system_name(&self) -> &str {
+        &self.target.system
+    }
+
     pub fn destination(&self) -> String {
         format!("{} · {}", self.target.system, self.target.body)
     }
@@ -192,7 +203,7 @@ impl Choice {
         }
     }
 
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let target = &self.target;
         validate_text(&target.system, MAX_TEXT, true).is_ok()
             && validate_text(&target.body, MAX_TEXT, true).is_ok()
@@ -230,7 +241,21 @@ impl Memory {
             .iter()
             .rev()
             .find(|plan| plan.objective == id)
-            .map(Accepted::lines)
+            .map(|plan| {
+                let mut lines = plan.lines();
+                if let Some(recovery) = self.mission_recovery(id) {
+                    lines.extend(recovery.lines());
+                }
+                lines
+            })
+    }
+
+    pub(crate) fn mission_recovery(&self, id: Id) -> Option<&recovery::Recovery> {
+        self.recovery.as_ref().filter(|recovery| recovery.objective == id)
+    }
+
+    pub(crate) fn earlier_missions(&self, id: Id) -> impl Iterator<Item = Vec<String>> + '_ {
+        self.missions.iter().rev().filter(move |plan| plan.objective == id).skip(1).map(Accepted::lines)
     }
 
     pub(crate) fn mission_available(&self) -> bool {
@@ -427,22 +452,8 @@ impl Accepted {
     }
 
     fn matches_target(&self, task: Task, observed: &Observed) -> bool {
-        let system = self.choice.target.system_id.or_else(|| {
-            self.steps
-                .iter()
-                .find(|step| step.task == Task::Arrive)?
-                .evidence
-                .first()
-                .map(|evidence| evidence.observation.system)
-        });
-        let body = self.choice.target.body_id.or_else(|| {
-            self.steps
-                .iter()
-                .find(|step| step.task == Task::Survey)?
-                .evidence
-                .first()
-                .and_then(|evidence| evidence.observation.body)
-        });
+        let system = self.system_id();
+        let body = self.body_id();
         system.is_none_or(|id| id == observed.system)
             && (task == Task::Arrive || body.is_none_or(|id| Some(id) == observed.body))
     }
@@ -540,6 +551,18 @@ impl Step {
                     )
             })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn populate_recovery_fixture(memory: &mut Memory, model: &nexus_model::Model) {
+    populate_mission_fixture(memory, true);
+    let plan = &memory.missions[0];
+    memory.recovery = recovery::Inputs::capture(
+        plan,
+        super::assessment::AssessmentEvidence::capture(model, true),
+    ).map(|input| {
+        input.recommend(|| super::plan::fixture_input(memory, 1, model, true).recovery_choices(plan))
+    });
 }
 
 #[cfg(test)]

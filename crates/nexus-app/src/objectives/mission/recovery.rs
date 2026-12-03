@@ -1,0 +1,426 @@
+use super::{Accepted, Activity, Choice, Kind, Lifecycle, MAX_PLANS, Provenance, Task};
+use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
+use crate::objectives::{Command, Id};
+use nexus_journal::Timestamp;
+use nexus_model::exploration::Body;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reason {
+    JournalGap,
+    LocationUnverified,
+    OriginChanged,
+    ReturnToTarget,
+    IdentityConflict,
+    AlreadyMapped,
+    ScannerUnavailable,
+    BodyUnavailable,
+    SamplingInterrupted,
+    CartographicDataLost,
+}
+
+impl Reason {
+    fn guidance(self) -> &'static str {
+        match self {
+            Self::JournalGap => {
+                "Journal coverage could not be verified. Review a replacement once the current journal and a suitable destination are verified."
+            }
+            Self::LocationUnverified => {
+                "Wait for a current journal location before checking the mission route or choosing a replacement."
+            }
+            Self::OriginChanged => {
+                "You are away from the original search origin. Check the route to your approved destination, or run Find planets in Exobiology from your current location."
+            }
+            Self::ReturnToTarget => {
+                "Return to the approved destination to continue with the remaining steps."
+            }
+            Self::IdentityConflict => {
+                "The journal identifies this destination differently from the approved plan. Verify the body in Exploration before continuing."
+            }
+            Self::AlreadyMapped => {
+                "Exploration already records this map. It cannot verify a new map for the pending mission step. Review Unsold data or select another destination."
+            }
+            Self::ScannerUnavailable => {
+                "The current ship has no enabled Detailed Surface Scanner. Fit or enable one before trying to map."
+            }
+            Self::BodyUnavailable => {
+                "The journaled body cannot support the remaining mapping or sampling activity. Check the body in Exploration."
+            }
+            Self::SamplingInterrupted => {
+                "The sampling chain was interrupted. Start a fresh Genetic Sampler chain on the approved body. Your completed steps are still verified."
+            }
+            Self::CartographicDataLost => {
+                "Exploration records the loss of unsold cartographic data in this system. Check Unsold data before counting on any sale proceeds."
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Recovery {
+    pub objective: Id,
+    pub plan: u8,
+    reason: Reason,
+    limit_reached: bool,
+    pub choices: Vec<Choice>,
+}
+
+impl Recovery {
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once(self.reason.guidance().into())
+            .chain(self.limit_reached.then(|| "This objective has reached its retained mission limit.".into()))
+            .chain(self.choices.iter().map(|choice| {
+                let evidence = match &choice.provenance {
+                    Provenance::Local { observed_at } => format!(
+                        "Journal body scan {}",
+                        observed_at.to_local_string("%d %b %Y, %H:%M:%S")
+                    ),
+                    Provenance::Search { summary, .. } => format!(
+                        "{summary}. Check the route, body access and species in game before committing to travel."
+                    ),
+                };
+                format!("Replacement for review · {} · {}\n{evidence}", choice.label(), choice.destination())
+            }))
+    }
+
+    pub fn command(&self, choice: &Choice) -> Command {
+        Command::ReplaceMission(self.objective, self.plan, choice.clone())
+    }
+}
+
+/// Only these inputs can change the recovery result. Cursor-only updates and
+/// unrelated events can advance journal coverage without reranking candidates.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::objectives) struct Inputs {
+    plan: u8,
+    objective: Id,
+    state: Lifecycle,
+    reason: Reason,
+    system: Option<(u64, Timestamp)>,
+    scanner: Option<bool>,
+    aboard: bool,
+    balance: Option<(i64, Timestamp, bool)>,
+    bodies: Vec<BodyInput>,
+    searches: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BodyInput {
+    id: u32,
+    name: String,
+    scanned: Timestamp,
+    available: bool,
+    unsold: bool,
+    distance: u64,
+    value: (i64, i64),
+    metrics_known: bool,
+}
+
+impl Inputs {
+    pub fn capture(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Self> {
+        if !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
+            return None;
+        }
+        let task = plan
+            .steps
+            .iter()
+            .find(|step| step.completed_at.is_none())?
+            .task;
+        let game = evidence.game()?;
+        let loc = &game.location;
+        let here = evidence.verified_arrival();
+        let system = game
+            .exploration
+            .current_system()
+            .filter(|s| s.address == loc.system_address);
+        let scanner = evidence.mapping_ship().map(|ship| {
+            ship.modules.iter().any(|module| {
+                module.on
+                    && module
+                        .item
+                        .eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
+            })
+        });
+        let reason = if plan.state == Lifecycle::Blocked {
+            Some(Reason::JournalGap)
+        } else if !here {
+            // Hyperspace is ordinary travel. Wait until the next location record.
+            (!loc.hyperspace).then_some(Reason::LocationUnverified)
+        } else if !loc.system.eq_ignore_ascii_case(&plan.choice.target.system) {
+            match (&plan.choice.provenance, task) {
+                (Provenance::Search { origin, .. }, Task::Arrive)
+                    if !loc.system.eq_ignore_ascii_case(origin) =>
+                {
+                    Some(Reason::OriginChanged)
+                }
+                (_, Task::Arrive) => None,
+                _ => Some(Reason::ReturnToTarget),
+            }
+        } else if plan.system_id().is_some_and(|id| id != loc.system_address) {
+            Some(Reason::IdentityConflict)
+        } else {
+            let body = system.and_then(|system| {
+                if let Some(id) = plan.body_id() {
+                    system.bodies.get(&id)
+                } else {
+                    system
+                        .bodies
+                        .values()
+                        .take(256)
+                        .find(|body| body.name == plan.choice.target.body)
+                }
+            });
+            let current_body = body.filter(|body| {
+                body.has_scan && evidence.current(body.scanned) && body.scanned <= game.last_event
+            });
+            if current_body.is_some_and(|body| body.name != plan.choice.target.body) {
+                Some(Reason::IdentityConflict)
+            } else if task != Task::Sample
+                && body.is_some_and(|body| body.mapped || body.map_sold)
+                && !system.is_some_and(|system| system.lost)
+            {
+                Some(Reason::AlreadyMapped)
+            } else if current_body.is_some_and(|body| match task {
+                Task::Sample => body.star_type.is_some(),
+                _ => {
+                    body.star_type.is_some() || (body.planet_class.is_some() && !body.is_mappable())
+                }
+            }) {
+                Some(Reason::BodyUnavailable)
+            } else if task != Task::Sample && scanner == Some(false) {
+                Some(Reason::ScannerUnavailable)
+            } else if task == Task::Sample && plan.sampling_interrupted() {
+                Some(Reason::SamplingInterrupted)
+            } else if system.is_some_and(|system| system.lost)
+                && plan
+                    .steps
+                    .iter()
+                    .any(|step| step.task == Task::Map && step.completed_at.is_some())
+            {
+                Some(Reason::CartographicDataLost)
+            } else {
+                None
+            }
+        }?;
+
+        Some(Self {
+            plan: plan.id,
+            objective: plan.objective,
+            state: plan.state,
+            reason,
+            system: here.then_some((loc.system_address, game.cmdr.last_login)),
+            scanner,
+            aboard: evidence.aboard_mapping_ship(),
+            balance: BalanceEvidence::capture(evidence)
+                .map(|balance| (balance.confirmed, balance.confirmed_at, balance.fresh)),
+            bodies: system
+                .into_iter()
+                .flat_map(|system| system.bodies.values())
+                .take(if plan.choice.activity == Activity::Mapping {
+                    crate::objectives::plan::MAX_MAPPING_BODIES
+                } else {
+                    256
+                })
+                .filter(|_| here && scanner == Some(true))
+                .map(BodyInput::from)
+                .collect(),
+            searches: evidence.searches.map_or(0, |searches| searches.revision()),
+        })
+    }
+
+    pub fn recommend(&self, choices: impl FnOnce() -> Vec<Choice>) -> Recovery {
+        let limit_reached = self.plan == MAX_PLANS;
+        let choices = if self.system.is_some()
+            && self.scanner == Some(true)
+            && !limit_reached
+            && !matches!(
+                self.reason,
+                Reason::SamplingInterrupted | Reason::CartographicDataLost
+            ) {
+            choices()
+        } else {
+            Vec::new()
+        };
+        Recovery {
+            objective: self.objective,
+            plan: self.plan,
+            reason: self.reason,
+            limit_reached,
+            choices,
+        }
+    }
+}
+
+impl From<&Body> for BodyInput {
+    fn from(body: &Body) -> Self {
+        Self {
+            id: body.id,
+            name: body.name.clone(),
+            scanned: body.scanned,
+            available: body.has_scan && body.is_mappable() && !body.mapped && !body.map_sold,
+            unsold: body.unsold,
+            distance: body.distance_ls.to_bits(),
+            value: (body.value.current, body.value.mapped),
+            metrics_known: body
+                .planet_class
+                .as_ref()
+                .is_some_and(|class| !class.is_empty())
+                && body
+                    .mass_em
+                    .is_some_and(|mass| mass.is_finite() && mass > 0.0)
+                && body.was_discovered.is_some()
+                && body.was_mapped.is_some(),
+        }
+    }
+}
+
+impl Accepted {
+    pub(in crate::objectives) fn system_id(&self) -> Option<u64> {
+        self.choice.target.system_id.or_else(|| {
+            self.steps
+                .iter()
+                .flat_map(|step| &step.evidence)
+                .find(|evidence| evidence.kind == Kind::Arrival)
+                .map(|evidence| evidence.observation.system)
+        })
+    }
+
+    pub(in crate::objectives) fn body_id(&self) -> Option<u32> {
+        self.choice.target.body_id.or_else(|| {
+            self.steps
+                .iter()
+                .flat_map(|step| &step.evidence)
+                .find(|evidence| evidence.kind == Kind::Scan)
+                .and_then(|evidence| evidence.observation.body)
+        })
+    }
+
+    fn sampling_interrupted(&self) -> bool {
+        self.sample_floor.as_ref().is_some_and(|floor| {
+            self.steps
+                .iter()
+                .find(|step| step.task == Task::Sample)
+                .and_then(|step| step.evidence.last())
+                .is_some_and(|last| last.locator.order() <= floor.order())
+        })
+    }
+
+    pub(in crate::objectives) fn same_destination(&self, choice: &Choice) -> bool {
+        self.choice
+            .target
+            .named(&choice.target.system, &choice.target.body)
+            || self
+                .system_id()
+                .zip(self.body_id())
+                .is_some_and(|(system, body)| {
+                    choice.target.system_id == Some(system) && choice.target.body_id == Some(body)
+                })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objectives::mission::populate_mission_fixture;
+    use crate::objectives::plan::{fixture_input, mapping_fixture};
+    use crate::objectives::tests::event;
+
+    const DSS: &str = r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
+
+    #[test]
+    fn core0307_reranks_mapping_alternatives_once_evidence_changes() {
+        let (mut model, mut memory) = mapping_fixture();
+        let input = fixture_input(&memory, 1, &model, true);
+        let choice = input.mission_choices(&input.generate(1).unwrap()).remove(0);
+        populate_mission_fixture(&mut memory, false);
+        memory.missions[0].choice = choice;
+        let plan = &memory.missions[0];
+        assert!(Inputs::capture(plan, AssessmentEvidence::capture(&model, true)).is_none());
+
+        event(
+            &mut model,
+            6,
+            "SAAScanComplete",
+            r#"{"SystemAddress":10477373803,"BodyName":"Sol A","BodyID":1,"ProbesUsed":4,"EfficiencyTarget":5}"#,
+        );
+        let inputs = Inputs::capture(plan, AssessmentEvidence::capture(&model, true)).unwrap();
+        assert_eq!(inputs.reason, Reason::AlreadyMapped);
+        let recovery =
+            inputs.recommend(|| fixture_input(&memory, 1, &model, true).recovery_choices(plan));
+        assert_eq!(recovery.choices.len(), 1);
+        assert_eq!(recovery.choices[0].target.body, "Sol B");
+        assert_eq!(plan.choice.target.body, "Sol A");
+        assert!(plan.steps[0].evidence.is_empty());
+
+        event(
+            &mut model,
+            7,
+            "ReceiveText",
+            r#"{"From":"Fixture","Message":"noise"}"#,
+        );
+        assert_eq!(
+            Inputs::capture(plan, AssessmentEvidence::capture(&model, true)),
+            Some(inputs)
+        );
+        let offline = Inputs::capture(plan, AssessmentEvidence::capture(&model, false)).unwrap();
+        assert_eq!(offline.reason, Reason::LocationUnverified);
+        assert!(
+            offline
+                .recommend(|| panic!("offline ranking"))
+                .choices
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn core0307_search_recovery_excludes_the_previous_lead_and_stale_origin() {
+        let (mut model, mut memory, searches) =
+            crate::pages::exobio::evidence::colonia_fixture(false);
+        let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+        let choice = input.mission_choices(&input.generate(1).unwrap()).remove(1);
+        populate_mission_fixture(&mut memory, true);
+        let plan = Accepted::new(
+            &{
+                let mut without_plan = memory.clone();
+                without_plan.missions.clear();
+                without_plan
+            },
+            1,
+            1,
+            choice,
+            memory.missions[0].activation.clone(),
+        )
+        .unwrap();
+        let mut plan = plan;
+        plan.state = Lifecycle::Blocked;
+        event(&mut model, 1_767_348_120, "Loadout", DSS);
+        let captured = AssessmentEvidence::capture(&model, true).with_searches(Some(&searches));
+        let inputs = Inputs::capture(&plan, captured).unwrap();
+        let recovery = inputs.recommend(|| {
+            fixture_input(&memory, 1, &model, true)
+                .with_searches(&searches)
+                .recovery_choices(&plan)
+        });
+        assert_eq!(recovery.reason, Reason::JournalGap);
+        assert!(!recovery.choices.is_empty());
+        assert!(recovery.choices.iter().all(|choice| {
+            choice.activity == Activity::SurveyAndSample && !plan.same_destination(choice)
+        }));
+
+        plan.state = Lifecycle::Running;
+        event(
+            &mut model,
+            1_767_348_121,
+            "FSDJump",
+            r#"{"StarSystem":"Away","SystemAddress":67890,"StarPos":[1,0,0]}"#,
+        );
+        let captured = AssessmentEvidence::capture(&model, true).with_searches(Some(&searches));
+        let inputs = Inputs::capture(&plan, captured).unwrap();
+        assert_eq!(inputs.reason, Reason::OriginChanged);
+        let recovery = inputs.recommend(|| {
+            fixture_input(&memory, 1, &model, true)
+                .with_searches(&searches)
+                .recovery_choices(&plan)
+        });
+        assert!(recovery.choices.is_empty());
+    }
+}

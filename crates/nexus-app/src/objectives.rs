@@ -14,7 +14,7 @@ mod tests;
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;
 #[cfg(test)]
-pub(crate) use mission::populate_mission_fixture;
+pub(crate) use mission::{populate_mission_fixture, populate_recovery_fixture};
 
 /// Handle the explicit offline command before ordinary startup selects a profile.
 pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
@@ -491,6 +491,8 @@ pub struct Memory {
     missions: Vec<mission::Accepted>,
     #[serde(skip)]
     mission_storage: bool,
+    #[serde(skip)]
+    recovery: Option<mission::recovery::Recovery>,
 }
 
 #[derive(Clone, Debug)]
@@ -510,6 +512,7 @@ pub enum Command {
     ResetNotesAndHistory,
     ResetScope,
     AcceptMission(Id, mission::Choice),
+    ReplaceMission(Id, u8, mission::Choice),
     AbandonMission(Id),
 }
 
@@ -718,7 +721,7 @@ impl Memory {
                     ..Self::default()
                 }
             }
-            Command::AcceptMission(..) | Command::AbandonMission(_) => {
+            Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_) => {
                 return Err("Accepted missions require explicitly enabled V3 objective storage.".into());
             }
         }

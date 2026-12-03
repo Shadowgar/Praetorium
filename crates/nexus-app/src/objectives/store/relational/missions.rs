@@ -35,6 +35,35 @@ impl Context<'_> {
     }
 }
 
+pub(super) fn replace(
+    memory: &mut Memory,
+    objective: Id,
+    previous_id: u8,
+    revision: i64,
+    choice: Choice,
+    activation: Cursor,
+) -> Result<(), Error> {
+    let previous = memory.missions.iter_mut().find(|plan| {
+        plan.objective == objective && plan.id == previous_id
+            && matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked)
+            && plan.choice.activity == choice.activity
+            && !plan.same_destination(&choice)
+    }).ok_or_else(|| Error::Rejected("The mission changed. Reload its recovery options.".into()))?;
+    let covered = if previous.state == Lifecycle::Blocked {
+        activation.order() > previous.cursor.order()
+    } else {
+        activation == previous.cursor
+    };
+    if !covered {
+        return Err(Error::Rejected("Journal coverage changed. Reload the mission before approving a replacement.".into()));
+    }
+    previous.state = Lifecycle::Abandoned;
+    let replacement = Accepted::new(memory, objective, revision, choice, activation)
+        .map_err(Error::Rejected)?;
+    memory.missions.push(replacement);
+    Ok(())
+}
+
 pub(super) fn advance(
     memory: &mut Memory,
     scope: &Scope,

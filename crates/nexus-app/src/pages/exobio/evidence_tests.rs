@@ -115,6 +115,7 @@ pub(crate) fn colonia_fixture(include_bonus: bool) -> (Model, Memory, SearchEvid
                 &[bonus_candidate()],
             )
         }),
+        ..Default::default()
     };
     let mut memory = Memory::default();
     memory.active = Some(1);

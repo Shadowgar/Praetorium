@@ -38,6 +38,34 @@ impl<'a> AssessmentEvidence<'a> {
         Scope::capture(self.model, self)
     }
 
+    pub(super) fn verified_arrival(self) -> bool {
+        self.game.is_some_and(|game| {
+            let loc = &game.location;
+            game.journal_arrival_in_session && loc.system_address != 0 && !loc.hyperspace
+                && loc.last_arrival <= game.last_event && self.current(loc.last_arrival)
+        })
+    }
+
+    pub(super) fn mapping_ship(self) -> Option<&'a nexus_model::fleet::Ship> {
+        let game = self.game?;
+        game.fleet.current().filter(|ship| {
+            self.current(ship.loadout_ts)
+                && ship.loadout_ts <= game.last_event
+                && ship.loadout_ts >= game.fleet.measurements.since
+                && !ship.modules.is_empty()
+                && ship.modules.len() <= 128
+        })
+    }
+
+    pub(super) fn aboard_mapping_ship(self) -> bool {
+        self.game.is_some_and(|game| {
+            let loc = &game.location;
+            game.fleet.left_at.is_none()
+                && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_taxi
+                && !loc.multicrew && !loc.docked && !loc.landed
+        })
+    }
+
     pub(crate) fn current(self, at: Timestamp) -> bool {
         self.game.is_some_and(|game| {
             let start = self.session_start.max(game.cmdr.last_login);

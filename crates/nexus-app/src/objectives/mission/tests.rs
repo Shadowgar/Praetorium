@@ -277,3 +277,62 @@ fn core03d_boundary_refuses_partial_and_changed_bytes() {
     fs::write(&journal.path, modified).unwrap();
     assert!(journal::after(&journal.index(2), source, 2, "F100", &boundary).is_none());
 }
+
+
+#[test]
+fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
+    let fixture = Fixture::new("core0307-replace");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut storage = ProfileStore::open(&db).unwrap();
+    let mut journal = Journal::new(profile);
+    journal.write("F100", 2, jump());
+    let scope = Scope {
+        fid: "F100".into(),
+        source: journal.path.parent().unwrap().to_str().unwrap().to_owned(),
+    };
+    let update = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(
+            &db, &scope, edit, Timestamp(42),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            || Ok(()), |_| Ok(false),
+        )
+    };
+    let mut goal = draft("Fixture objective", Criterion::Manual(1));
+    goal.constraints = "Avoid combat".into();
+    let start = update(&mut storage, &journal, Some((0, Command::CreateActive(goal.clone())))).unwrap();
+    let id = start.memory.active.unwrap();
+    let accepted = update(&mut storage, &journal,
+        Some((start.revision, Command::AcceptMission(id, choice())))).unwrap();
+    let plan = &accepted.memory.missions[0];
+    let mut alternative = choice();
+    alternative.target.system = "Second system".into();
+    alternative.target.body = "Second system 2 b".into();
+    let confirm = Command::ReplaceMission(id, plan.id, alternative.clone());
+
+    journal.write("F100", 2, jump());
+    journal.write("F100", 2, scan());
+    assert!(update(&mut storage, &journal, Some((accepted.revision, confirm.clone()))).is_err());
+    let progressed = update(&mut storage, &journal, None).unwrap();
+    assert!(progressed.memory.missions[0].steps[1].completed_at.is_some());
+    assert!(update(&mut storage, &journal, Some((accepted.revision, confirm.clone()))).is_err());
+    let replaced = update(&mut storage, &journal, Some((progressed.revision, confirm.clone()))).unwrap();
+    let (prior, new) = (&replaced.memory.missions[0], &replaced.memory.missions[1]);
+    assert_eq!(prior.state, Lifecycle::Abandoned);
+    assert_eq!(prior.steps, progressed.memory.missions[0].steps);
+    assert_eq!(new.definition, definition(goal));
+    assert_eq!(new.activation, prior.cursor);
+    assert_eq!(new.choice, alternative);
+    assert!(new.steps.iter().all(|step| step.evidence.is_empty()));
+    assert!(update(&mut storage, &journal, Some((replaced.revision, confirm))).is_err());
+
+    drop(storage);
+    let mut storage = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut storage, &journal, None).unwrap(), replaced);
+    journal.write("F100", 3, json!({"event":"FSDJump","StarSystem":"Second system","SystemAddress":3}));
+    let continued = update(&mut storage, &journal, None).unwrap();
+    assert!(continued.memory.missions[1].steps[0].completed_at.is_some());
+    assert_eq!(continued.memory.missions[0].steps, prior.steps);
+}

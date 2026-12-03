@@ -21,7 +21,10 @@ pub(super) struct SurveyLead {
 }
 
 impl Survey {
-    pub(super) fn compare<'a>(searches: impl Iterator<Item = &'a Search>) -> Self {
+    pub(super) fn compare<'a>(
+        searches: impl Iterator<Item = &'a Search>,
+        eligible: impl Fn(&Lead) -> bool,
+    ) -> Self {
         let mut options = Self {
             leads: Vec::new(),
             omitted: 0,
@@ -35,7 +38,7 @@ impl Survey {
             // Conflicting rows for the same body cannot establish a trustworthy estimate.
             let groups = leads.chunk_by(|a, b| a.system == b.system && a.body == b.body);
             let leads: Vec<_> = groups
-                .filter(|group| group.iter().all(|lead| *lead == group[0]))
+                .filter(|group| group.iter().all(|lead| *lead == group[0]) && eligible(group[0]))
                 .map(|group| group[0])
                 .collect();
             let mut frontier = nondominated(&leads, |other, lead| {

@@ -857,3 +857,5 @@ Owner explicitly approved scoped integration of exact `44b8235466651fe7fce84dd1a
 ### CORE-03D implementation
 
 Alpha.7 adds explicitly accepted exploration missions to the scoped objective worker and native Ask. V3 keeps the V2 objective projection and stores verified journal evidence beside it. The [V3 contract](CORE-03D-V3-STORAGE.md) records offline commands, rollback retention, journal coverage requirements and lifecycle bounds. Mission analysis records held data. Mission-specific realized proceeds and balance attribution require stronger sale evidence. Production migration, live acceptance and Release remain held.
+
+CORE-03/07 adds scoped local recovery for accepted missions. The existing journal worker advances approved steps and the native planner reuses bounded exploration and exobiology evidence for replacement recommendations. A confirmed replacement retains the earlier plan and verified evidence in V3. Representative gameplay acceptance remains pending.
