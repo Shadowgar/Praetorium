@@ -1,0 +1,953 @@
+use super::{Action, Fact, PlanStep, PrerequisiteState};
+use crate::objectives::assessment::{
+    Assessment, AssessmentEvidence, EvidenceState, REFRESH_BALANCE,
+};
+use crate::objectives::goal::{Domain, domain};
+use crate::objectives::{Criterion, MAX_TEXT, Status};
+use nexus_journal::Timestamp;
+
+const MAX_BODIES: usize = 16;
+const MAX_HELD_SAMPLES: usize = 32;
+const MAX_SHOWN: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CandidateId {
+    Vista {
+        system: u64,
+        market: u64,
+    },
+    Map {
+        system: u64,
+        body: u32,
+    },
+    Sample {
+        system: u64,
+        body: u32,
+        species: String,
+        started: Timestamp,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HeldSample {
+    pub(crate) system: u64,
+    pub(crate) body: u32,
+    pub(crate) species: String,
+    pub(crate) variant: Option<String>,
+    pub(crate) analysed_at: Timestamp,
+}
+
+/// Evaluators must attribute the recorded event to this scope and to the
+/// preceding step. Unlisted or ambiguous sales provide no completion evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Completion {
+    SurfaceMapped {
+        system: u64,
+        body: u32,
+    },
+    OrganicAnalysed {
+        system: u64,
+        body: u32,
+        species: String,
+        started: Timestamp,
+    },
+    CartographicsSale {
+        system: u64,
+        body: u32,
+    },
+    OrganicSale {
+        system: u64,
+        body: u32,
+        species: String,
+    },
+    ItemizedVistaSale {
+        market: u64,
+        samples: Vec<HeldSample>,
+    },
+    BalanceObservedAfterSale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Requirement {
+    Observation,
+    Equipment,
+    Position,
+    Conditions,
+    Area,
+    BiologyPriority,
+    Inventory,
+    Balance,
+}
+
+impl Requirement {
+    fn reason(self, state: PrerequisiteState) -> &'static str {
+        match (self, state) {
+            (Self::Observation, _) => {
+                "Observation is from an earlier session. Rescan the body or resume sampling in the current journal session."
+            }
+            (Self::Equipment, PrerequisiteState::Unmet) => {
+                "The current ship has no enabled Detailed Surface Scanner. Fit or enable one and refresh the journal loadout."
+            }
+            (Self::Equipment, _) => {
+                "No current ship loadout is verified. Board your ship and refresh its Loadout journal event."
+            }
+            (Self::Position, _) => {
+                "Return to your own ship in this system to map, or disembark on the sample body to continue sampling."
+            }
+            (Self::Conditions, _) => {
+                "The journal cannot verify one or more of the saved conditions. Review them against these options before choosing an activity in the specialist page."
+            }
+            (Self::Area, _) => {
+                "The journal does not establish that this activity is in the saved area. Use the specialist page to choose an activity within your intended area."
+            }
+            (Self::BiologyPriority, _) => {
+                "Mapping is held because this objective prioritizes biology. Look for an active sample on your current body."
+            }
+            (Self::Inventory, _) => {
+                "The held sample list is old, incomplete or too large to verify here. Compare Exobiology → This system with the in-game Vista Genomics inventory."
+            }
+            (Self::Balance, _) => REFRESH_BALANCE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Metrics {
+    Vista {
+        base_credits: Option<u64>,
+        listed_samples: Option<usize>,
+    },
+    // Smaller arrival distance is preferable. Store the bits of a finite positive f64
+    // so exact comparisons and proposal revisions never depend on display rounding.
+    Mapping {
+        added_credits: Option<u64>,
+        arrival_ls: Option<u64>,
+    },
+    Sampling {
+        base_credits: Option<u64>,
+        remaining: u8,
+    },
+}
+
+impl Metrics {
+    fn compare(self, other: Self) -> Option<[std::cmp::Ordering; 2]> {
+        match (self, other) {
+            (
+                Self::Mapping {
+                    added_credits,
+                    arrival_ls,
+                },
+                Self::Mapping {
+                    added_credits: other_credits,
+                    arrival_ls: other_ls,
+                },
+            ) => Some([
+                added_credits?.cmp(&other_credits?),
+                other_ls?.cmp(&arrival_ls?),
+            ]),
+            // The only sampling candidate is the active chain. Mapping and sampling
+            // have different payout bases and different work measurements.
+            _ => None,
+        }
+    }
+
+    fn text(self) -> String {
+        let credits = |amount: Option<u64>| {
+            amount.map_or_else(
+                || "unknown".into(),
+                |value| format!("{} Cr", nexus_data::names::group_unsigned(value)),
+            )
+        };
+        match self {
+            Self::Vista {
+                base_credits,
+                listed_samples,
+            } => {
+                let listed =
+                    listed_samples.map_or_else(|| "unknown".into(), |count| count.to_string());
+                format!(
+                    "Estimated base value {} · Listed samples {listed}",
+                    credits(base_credits)
+                )
+            }
+            Self::Mapping {
+                added_credits,
+                arrival_ls,
+            } => {
+                let distance = arrival_ls.map_or_else(
+                    || "unknown".into(),
+                    |bits| format!("{:.2} ls", f64::from_bits(bits)),
+                );
+                format!(
+                    "Estimated added mapping value {} · Distance from system arrival {distance}",
+                    credits(added_credits)
+                )
+            }
+            Self::Sampling {
+                base_credits,
+                remaining,
+            } => {
+                format!(
+                    "Estimated base sample value {} · {remaining} of 3 samples remaining",
+                    credits(base_credits)
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Candidate {
+    id: CandidateId,
+    name: String,
+    observed_at: Timestamp,
+    equipment_at: Option<Timestamp>,
+    metrics: Metrics,
+    requirements: Vec<(Requirement, PrerequisiteState)>,
+    held_samples: Vec<HeldSample>,
+}
+
+impl Candidate {
+    fn feasible(&self) -> bool {
+        self.requirements
+            .iter()
+            .all(|(_, state)| *state == PrerequisiteState::Satisfied)
+    }
+
+    fn action(&self) -> String {
+        match &self.id {
+            CandidateId::Vista { .. } => format!(
+                "Visit Vista Genomics at {}. Compare the in-game inventory with Exobiology → This system, then redeem the listed samples.",
+                self.name
+            ),
+            CandidateId::Map { .. } => format!(
+                "In Exploration → Current system, locate {}. In game, fly to the body and complete its Detailed Surface Scanner map.",
+                self.name
+            ),
+            CandidateId::Sample { .. } => format!(
+                "Continue {}. In Exobiology → This system, check colony separation and take the remaining samples until the game logs the analysis.",
+                self.name
+            ),
+        }
+    }
+
+    fn sale_action(&self) -> &'static str {
+        match self.id {
+            CandidateId::Vista { .. } => "",
+            CandidateId::Map { .. } => {
+                "In Exploration → Unsold data, check the new map. Use the game's Universal Cartographics service when it shows the data is eligible for redemption."
+            }
+            CandidateId::Sample { .. } => {
+                "In Exobiology → This system, check the new sample in Unsold Vista Genomics data. Redeem it when you reach a Vista Genomics outlet that lists the sample."
+            }
+        }
+    }
+
+    fn completions(&self) -> (Completion, Option<Completion>) {
+        match &self.id {
+            CandidateId::Vista { market, .. } => (
+                Completion::ItemizedVistaSale {
+                    market: *market,
+                    samples: self.held_samples.clone(),
+                },
+                None,
+            ),
+            CandidateId::Map { system, body } => (
+                Completion::SurfaceMapped {
+                    system: *system,
+                    body: *body,
+                },
+                Some(Completion::CartographicsSale {
+                    system: *system,
+                    body: *body,
+                }),
+            ),
+            CandidateId::Sample {
+                system,
+                body,
+                species,
+                started,
+            } => (
+                Completion::OrganicAnalysed {
+                    system: *system,
+                    body: *body,
+                    species: species.clone(),
+                    started: *started,
+                },
+                Some(Completion::OrganicSale {
+                    system: *system,
+                    body: *body,
+                    species: species.clone(),
+                }),
+            ),
+        }
+    }
+
+    fn evidence_text(&self) -> String {
+        let source = match self.id {
+            CandidateId::Vista { .. } => "Journal docking and station services",
+            CandidateId::Map { .. } => "Journal body scan",
+            CandidateId::Sample { .. } => "Journal organic sampling chain started",
+        };
+        let freshness = if self
+            .requirements
+            .contains(&(Requirement::Observation, PrerequisiteState::Satisfied))
+        {
+            "current session"
+        } else {
+            "last recorded"
+        };
+        let mut text = format!(
+            "{source} · {} ({freshness})",
+            self.observed_at.to_local_string("%d %b %Y, %H:%M:%S")
+        );
+        if let Some(at) = self.equipment_at {
+            text.push_str(&format!(
+                " · Ship loadout {}",
+                at.to_local_string("%d %b %Y, %H:%M:%S")
+            ));
+        }
+        if let Some(newest) = self.held_samples.iter().map(|r| r.analysed_at).max() {
+            text.push_str(&format!(
+                " · Latest journal organic analysis {} (current session)",
+                newest.to_local_string("%d %b %Y, %H:%M:%S")
+            ));
+        }
+        text
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decision {
+    Blocked,
+    OnlyFeasible,
+    Preferred,
+    Tied,
+    Tradeoff,
+    Incomparable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Mission {
+    candidates: Vec<Candidate>,
+    frontier: Vec<usize>,
+    selected: Option<usize>,
+    decision: Decision,
+    refresh: &'static str,
+    limited: bool,
+    follow_balance: bool,
+}
+
+impl Mission {
+    pub(super) fn generate(
+        assessment: &Assessment<'_>,
+        evidence: AssessmentEvidence<'_>,
+    ) -> Option<Self> {
+        let goal = &assessment.objective.draft;
+        let follow_balance = matches!(goal.criterion, Criterion::CreditBalance(_));
+        let target = match goal.criterion {
+            Criterion::CreditBalance(target) | Criterion::ExobiologyEarnings(target) => target,
+            _ => return None,
+        };
+        let domain = match (&goal.criterion, domain(&goal.description)) {
+            (Criterion::ExobiologyEarnings(_), Some(Domain::Exobiology | Domain::Both)) => {
+                Domain::Exobiology
+            }
+            (Criterion::CreditBalance(_), Some(domain)) => domain,
+            _ => return None,
+        };
+        if assessment.objective.status != Status::Running
+            || assessment.progress.as_ref().is_some_and(|progress| {
+                (!follow_balance || progress.state == EvidenceState::CurrentJournal)
+                    && progress.recorded.confirmed >= target
+            })
+        {
+            return None;
+        }
+        let balance = !follow_balance
+            || assessment
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.state == EvidenceState::CurrentJournal);
+        let mut mission = Self {
+            candidates: Vec::new(),
+            frontier: Vec::new(),
+            selected: None,
+            decision: Decision::Blocked,
+            refresh: "Mission blocked. No current journal location is verified. Log into Elite Dangerous with Praetorium reading this commander's journal and wait for a system location event.",
+            limited: false,
+            follow_balance,
+        };
+        let Some(game) = evidence.game() else {
+            return Some(mission);
+        };
+        let loc = &game.location;
+        let here = game.journal_arrival_in_session
+            && loc.system_address != 0
+            && !loc.hyperspace
+            && loc.last_arrival <= game.last_event
+            && evidence.current(loc.last_arrival);
+        if !here {
+            return Some(mission);
+        }
+
+        let restrictions =
+            Restrictions::capture(&goal.description, &goal.constraints, &loc.system, balance);
+        if matches!(domain, Domain::Exploration | Domain::Both) {
+            mission.mapping(game, evidence, restrictions);
+        }
+        if matches!(domain, Domain::Exobiology | Domain::Both) {
+            mission.sampling(game, evidence, restrictions);
+            mission.vista(game, evidence, restrictions);
+        }
+        mission.refresh = match domain {
+            Domain::Exploration => {
+                "Mission blocked. No unmapped planet with a journal scan is available in this system. Check Exploration → Unsold data for data already held. To find mapping candidates, resolve planets with the Full Spectrum System Scanner and check Current system, or use Find valuable bodies."
+            }
+            Domain::Exobiology => {
+                "Mission blocked. No active journal sampling chain or verified docked redemption is available. Review held samples under Exobiology → This system. For new samples, use Find planets and start a Genetic Sampler chain in game."
+            }
+            Domain::Both => {
+                "Mission blocked. No local mapping, sampling or docked redemption candidate is verified. Check Exploration → Unsold data or the unsold sample list under Exobiology → This system. For a new activity, resolve an unmapped planet with the Full Spectrum System Scanner or start a Genetic Sampler chain on your current body."
+            }
+        };
+        mission.compare();
+        Some(mission)
+    }
+
+    fn mapping(
+        &mut self,
+        game: &nexus_model::GameState,
+        evidence: AssessmentEvidence<'_>,
+        restrictions: Restrictions,
+    ) {
+        let loc = &game.location;
+        let Some(system) = game
+            .exploration
+            .current_system()
+            .filter(|system| system.address == loc.system_address)
+        else {
+            return;
+        };
+        let ship = game.fleet.current().filter(|ship| {
+            evidence.current(ship.loadout_ts)
+                && ship.loadout_ts <= game.last_event
+                && ship.loadout_ts >= game.fleet.measurements.since
+                && !ship.modules.is_empty()
+                && ship.modules.len() <= 128
+        });
+        let equipment = ship.map_or(PrerequisiteState::Unknown, |ship| {
+            verified(ship.modules.iter().any(|module| {
+                module.on
+                    && module
+                        .item
+                        .eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
+            }))
+        });
+        let aboard = ship.is_some()
+            && game.fleet.left_at.is_none()
+            && !loc.on_foot
+            && !loc.in_srv
+            && !loc.in_fighter
+            && !loc.in_taxi
+            && !loc.multicrew
+            && !loc.docked
+            && !loc.landed;
+        self.limited = system.bodies.len() > MAX_BODIES;
+        for body in system.bodies.values().take(MAX_BODIES) {
+            if !body.has_scan
+                || !body.is_mappable()
+                || body.mapped
+                || body.map_sold
+                || body.name.trim().is_empty()
+                || body.name.len() > MAX_TEXT
+            {
+                continue;
+            }
+            // The specialist model defaults omitted class/mass and discovery flags.
+            // Only compare its projection when the underlying scan supplied them.
+            let added_credits = (body.unsold
+                && body
+                    .planet_class
+                    .as_ref()
+                    .is_some_and(|class| !class.is_empty())
+                && body
+                    .mass_em
+                    .is_some_and(|mass| mass.is_finite() && mass > 0.0)
+                && body.was_discovered.is_some()
+                && body.was_mapped.is_some())
+            .then(|| {
+                body.value
+                    .mapped
+                    .checked_sub(body.value.current)
+                    .and_then(|value| value.try_into().ok())
+            })
+            .flatten();
+            // Zero is ambiguous because omitted DistanceFromArrivalLS defaults to zero.
+            let arrival_ls = (body.distance_ls.is_finite() && body.distance_ls > 0.0)
+                .then(|| body.distance_ls.to_bits());
+            let mut requirements = restrictions.requirements();
+            requirements.extend([
+                (
+                    Requirement::Observation,
+                    known(evidence.current(body.scanned) && body.scanned <= game.last_event),
+                ),
+                (Requirement::Position, known(aboard)),
+                (Requirement::Equipment, equipment),
+                (
+                    Requirement::BiologyPriority,
+                    known(!restrictions.biology_priority),
+                ),
+            ]);
+            self.candidates.push(Candidate {
+                id: CandidateId::Map {
+                    system: system.address,
+                    body: body.id,
+                },
+                name: body.name.clone(),
+                observed_at: body.scanned,
+                equipment_at: ship.map(|ship| ship.loadout_ts),
+                metrics: Metrics::Mapping {
+                    added_credits,
+                    arrival_ls,
+                },
+                requirements,
+                held_samples: Vec::new(),
+            });
+        }
+    }
+
+    fn sampling(
+        &mut self,
+        game: &nexus_model::GameState,
+        evidence: AssessmentEvidence<'_>,
+        restrictions: Restrictions,
+    ) {
+        let loc = &game.location;
+        let Some(sample) = game.exobio.current.as_ref().filter(|sample| {
+            sample.system_address == loc.system_address
+                && Some(sample.body_id) == loc.body_id
+                && (1..=2).contains(&sample.stage)
+                && [&sample.species_symbol, &sample.species, &sample.body_name]
+                    .iter()
+                    .all(|name| !name.trim().is_empty() && name.len() <= MAX_TEXT)
+        }) else {
+            return;
+        };
+        let mut requirements = restrictions.requirements();
+        requirements.extend([
+            (
+                Requirement::Observation,
+                known(evidence.current(sample.started) && sample.started <= game.last_event),
+            ),
+            (
+                Requirement::Position,
+                known(loc.on_foot && !loc.in_taxi && !loc.multicrew),
+            ),
+        ]);
+        self.candidates.push(Candidate {
+            id: CandidateId::Sample {
+                system: sample.system_address,
+                body: sample.body_id,
+                species: sample.species_symbol.clone(),
+                started: sample.started,
+            },
+            name: format!("{} on {}", sample.species, sample.body_name),
+            observed_at: sample.started,
+            equipment_at: None,
+            metrics: Metrics::Sampling {
+                base_credits: sample.value.and_then(|value| value.try_into().ok()),
+                remaining: 3 - sample.stage,
+            },
+            requirements,
+            held_samples: Vec::new(),
+        });
+    }
+
+    fn vista(
+        &mut self,
+        game: &nexus_model::GameState,
+        evidence: AssessmentEvidence<'_>,
+        restrictions: Restrictions,
+    ) {
+        let loc = &game.location;
+        let Some(station) = loc.station.as_ref().filter(|station| {
+            loc.docked
+                && !loc.in_taxi
+                && !loc.multicrew
+                && !loc.supercruise
+                && station.system_address == loc.system_address
+                && station.market_id != 0
+                && !station.name.trim().is_empty()
+                && station.name.len() <= MAX_TEXT
+                && station.services.len() <= 128
+                && station.has_service("vistagenomics")
+        }) else {
+            return;
+        };
+        let Some(dock) = game.history.docks.last().filter(|dock| {
+            dock.market_id == station.market_id
+                && dock.system.eq_ignore_ascii_case(&loc.system)
+                && dock.ts >= loc.last_arrival
+                && dock.ts <= game.last_event
+                && evidence.current(dock.ts)
+        }) else {
+            return;
+        };
+        let records = game.objective_sample_records();
+        if records.is_some_and(|records| records.is_empty()) && game.exobio.cleared.is_none() {
+            return;
+        }
+        let verified = records.filter(|records| {
+            (1..=MAX_HELD_SAMPLES).contains(&records.len())
+                && game.exobio.cleared.is_none()
+                && records.iter().all(|sample| {
+                    evidence.current(sample.ts)
+                        && sample.ts <= game.last_event
+                        && game
+                            .exobio
+                            .unlisted_sales
+                            .last()
+                            .is_none_or(|sale| *sale < sample.ts)
+                        && sample.system_address != 0
+                        && !sample.species_symbol.trim().is_empty()
+                        && sample.species_symbol.len() <= MAX_TEXT
+                        && sample
+                            .variant_symbol
+                            .as_ref()
+                            .is_none_or(|symbol| symbol.len() <= MAX_TEXT)
+                })
+        });
+        let base_credits = verified.and_then(|records| {
+            records.iter().try_fold(0_u64, |sum, sample| {
+                // BioRecord uses zero when the species lookup has no price.
+                let value = u64::try_from(sample.value)
+                    .ok()
+                    .filter(|value| *value > 0)?;
+                sum.checked_add(value)
+            })
+        });
+        let mut requirements = restrictions.requirements();
+        requirements.extend([
+            (Requirement::Observation, PrerequisiteState::Satisfied),
+            (Requirement::Inventory, known(verified.is_some())),
+        ]);
+        let mut held_samples: Vec<_> = verified
+            .into_iter()
+            .flatten()
+            .map(|r| HeldSample {
+                system: r.system_address,
+                body: r.body_id,
+                species: r.species_symbol.clone(),
+                variant: r.variant_symbol.clone(),
+                analysed_at: r.ts,
+            })
+            .collect();
+        held_samples.sort();
+        self.candidates.push(Candidate {
+            id: CandidateId::Vista {
+                system: loc.system_address,
+                market: station.market_id,
+            },
+            name: station.name.clone(),
+            observed_at: dock.ts,
+            equipment_at: None,
+            metrics: Metrics::Vista {
+                base_credits,
+                listed_samples: records.map(<[_]>::len),
+            },
+            requirements,
+            held_samples,
+        });
+    }
+
+    fn compare(&mut self) {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        // Inputs come from a per-body map and one active sample. IDs are distinct by construction.
+        self.candidates
+            .sort_by(|left, right| left.id.cmp(&right.id));
+        let feasible: Vec<_> = self
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.feasible())
+            .collect();
+        self.frontier = feasible
+            .iter()
+            .filter(|(_, candidate)| {
+                !feasible.iter().any(|(_, other)| {
+                    other
+                        .metrics
+                        .compare(candidate.metrics)
+                        .is_some_and(|order| !order.contains(&Less) && order.contains(&Greater))
+                })
+            })
+            .map(|(index, _)| *index)
+            .collect();
+        let winners = &self.frontier;
+        (self.decision, self.selected) = match winners.as_slice() {
+            [] => (Decision::Blocked, None),
+            [index] if feasible.len() == 1 => (Decision::OnlyFeasible, Some(*index)),
+            [index] => (Decision::Preferred, Some(*index)),
+            [first, ..] => {
+                let mut pairs = winners.iter().enumerate().flat_map(|(i, &left)| {
+                    winners[i + 1..].iter().map(move |&right| (left, right))
+                });
+                let metrics = |left: usize, right: usize| {
+                    self.candidates[left]
+                        .metrics
+                        .compare(self.candidates[right].metrics)
+                };
+                if pairs
+                    .clone()
+                    .any(|(left, right)| metrics(left, right).is_none())
+                {
+                    (Decision::Incomparable, None)
+                } else if pairs.all(|(left, right)| metrics(left, right) == Some([Equal; 2])) {
+                    (Decision::Tied, Some(*first))
+                } else {
+                    (Decision::Tradeoff, None)
+                }
+            }
+        };
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let Some(choice) = self.selected.map(|index| &self.candidates[index]) else {
+            return match self.decision {
+                Decision::Blocked if self.candidates.is_empty() => self.refresh.into(),
+                Decision::Blocked => format!(
+                    "Mission blocked. {}",
+                    self.candidates.iter().flat_map(|candidate| &candidate.requirements)
+                        .find(|(_, state)| *state != PrerequisiteState::Satisfied)
+                        .map_or(self.refresh, |(fact, state)| fact.reason(*state))
+                ),
+                Decision::Tradeoff => "Choose a mapping option below. Higher estimated value comes with a longer distance from system arrival.".into(),
+                _ => "No preferred activity can be established. Some measurements are unavailable or use different bases. Review the feasible options below.".into(),
+            };
+        };
+        let reason = match self.decision {
+            Decision::OnlyFeasible => "Only feasible activity in the journal evidence reviewed",
+            Decision::Tied => "Tied on both measurements. Displayed first by stable body ID",
+            _ => "At least as good on both mapping measurements and better on one",
+        };
+        format!("{reason}. {}", choice.action())
+    }
+
+    pub(crate) fn options(&self) -> Vec<String> {
+        let order = self
+            .frontier
+            .iter()
+            .copied()
+            .chain((0..self.candidates.len()).filter(|index| !self.frontier.contains(index)));
+        let mut lines: Vec<_> = order
+            .take(MAX_SHOWN)
+            .map(|index| {
+                let candidate = &self.candidates[index];
+                let state = if Some(index) == self.selected {
+                    "Suggested"
+                } else if self.frontier.contains(&index) {
+                    "Feasible alternative"
+                } else if candidate.feasible() {
+                    "Outperformed on the mapping measurements"
+                } else if candidate
+                    .requirements
+                    .iter()
+                    .any(|(_, state)| *state == PrerequisiteState::Unmet)
+                {
+                    "Rejected"
+                } else {
+                    "Verification required"
+                };
+                let mut line = format!(
+                    "{} · {state}\n{}\n{}",
+                    candidate.name,
+                    candidate.metrics.text(),
+                    candidate.evidence_text()
+                );
+                for (fact, state) in &candidate.requirements {
+                    if *state != PrerequisiteState::Satisfied {
+                        line.push('\n');
+                        line.push_str(fact.reason(*state));
+                    }
+                }
+                if self.frontier.contains(&index) && Some(index) != self.selected {
+                    line.push('\n');
+                    line.push_str(&candidate.action());
+                    if !candidate.sale_action().is_empty() {
+                        line.push('\n');
+                        line.push_str(candidate.sale_action());
+                    }
+                    if self.follow_balance {
+                        line.push('\n');
+                        line.push_str(REFRESH_BALANCE);
+                    }
+                }
+                line
+            })
+            .collect();
+        if self.candidates.len() > MAX_SHOWN {
+            lines.push(format!(
+                "{} evaluated options omitted here.",
+                self.candidates.len() - MAX_SHOWN
+            ));
+        }
+        if self.limited {
+            lines.push(format!("Only the first {MAX_BODIES} bodies by journal body ID were checked. Use Exploration → Current system to review the rest."));
+        }
+        lines
+    }
+
+    pub(super) fn steps(&self) -> Vec<PlanStep> {
+        let Some(candidate) = self.selected.map(|index| &self.candidates[index]) else {
+            return Vec::new();
+        };
+        self.steps_for(candidate)
+    }
+
+    fn steps_for(&self, candidate: &Candidate) -> Vec<PlanStep> {
+        let (activity, sale) = candidate.completions();
+        let mut steps = vec![PlanStep {
+            id: 1,
+            action: Action::MissionActivity,
+            after: vec![],
+            requires: vec![Fact::Baseline],
+            completion: Some(activity),
+        }];
+        let sale_step = if let Some(sale) = sale {
+            steps.push(PlanStep {
+                id: 2,
+                action: Action::MissionSale,
+                after: vec![1],
+                requires: vec![],
+                completion: Some(sale),
+            });
+            2
+        } else {
+            1
+        };
+        if self.follow_balance {
+            steps.push(PlanStep {
+                id: sale_step + 1,
+                action: Action::MissionBalance,
+                after: vec![sale_step],
+                requires: vec![],
+                completion: Some(Completion::BalanceObservedAfterSale),
+            });
+        }
+        steps
+    }
+
+    pub(super) fn step_text(&self, action: Action) -> String {
+        let Some(candidate) = self.selected.map(|index| &self.candidates[index]) else {
+            return String::new();
+        };
+        match action {
+            Action::MissionActivity => candidate.action(),
+            Action::MissionSale => candidate.sale_action().into(),
+            Action::MissionBalance => REFRESH_BALANCE.into(),
+            _ => String::new(),
+        }
+    }
+
+    pub(crate) fn action_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.steps()
+            .into_iter()
+            .skip(1)
+            .map(|step| self.step_text(step.action))
+    }
+
+    pub(super) fn validate(
+        &self,
+        prerequisites: &[super::Prerequisite],
+    ) -> Result<(), super::PlanError> {
+        for &index in self.frontier.iter().take(MAX_SHOWN) {
+            super::validate_and_order(prerequisites, &mut self.steps_for(&self.candidates[index]))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn blocked(&self) -> bool {
+        self.selected.is_none()
+    }
+}
+
+fn known(value: bool) -> PrerequisiteState {
+    if value {
+        PrerequisiteState::Satisfied
+    } else {
+        PrerequisiteState::Unknown
+    }
+}
+
+fn verified(value: bool) -> PrerequisiteState {
+    if value {
+        PrerequisiteState::Satisfied
+    } else {
+        PrerequisiteState::Unmet
+    }
+}
+
+/// Verify only conditions whose meaning the local activities can preserve. A named
+/// area has no implied radius. An exact current system match suffices for a local activity.
+#[derive(Clone, Copy)]
+struct Restrictions {
+    area: bool,
+    conditions: bool,
+    biology_priority: bool,
+    balance: bool,
+}
+
+impl Restrictions {
+    fn capture(description: &str, constraints: &str, system: &str, balance: bool) -> Self {
+        let purpose = description
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let hinted_area = purpose
+            .split_once(" around ")
+            .or_else(|| purpose.split_once(" near "));
+        let mut result = Self {
+            area: hinted_area.is_none_or(|(_, area)| area.eq_ignore_ascii_case(system)),
+            conditions: true,
+            biology_priority: false,
+            balance,
+        };
+        for clause in constraints
+            .to_ascii_lowercase()
+            .split([',', ';', '.', '\n'])
+        {
+            match clause.trim() {
+                ""
+                | "avoid combat"
+                | "sell regularly"
+                | "sell data regularly"
+                | "sell biological data regularly" => {}
+                "prioritize high-value biology"
+                | "prioritize high-value biological discoveries"
+                | "prioritize high-value exobiology" => {
+                    result.biology_priority = true;
+                }
+                other => {
+                    if let Some(area) = other
+                        .strip_prefix("stay near ")
+                        .or_else(|| other.strip_prefix("stay around "))
+                    {
+                        result.area &= area.eq_ignore_ascii_case(system);
+                    } else {
+                        result.conditions = false;
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    fn requirements(self) -> Vec<(Requirement, PrerequisiteState)> {
+        vec![
+            (Requirement::Area, known(self.area)),
+            (Requirement::Conditions, known(self.conditions)),
+            (Requirement::Balance, known(self.balance)),
+        ]
+    }
+}

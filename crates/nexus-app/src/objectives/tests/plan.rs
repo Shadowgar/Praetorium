@@ -6,6 +6,235 @@ use crate::objectives::{Command, EvidenceKind, Step};
 const LOGIN: &str = r#"{"Commander":"Fixture","FID":"F1","Credits":1000}"#;
 const SOL: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
 
+pub(crate) fn mapping_fixture() -> (Model, Memory) {
+    let mut model = Model::default();
+    event(&mut model, 1, "LoadGame", LOGIN);
+    event(&mut model, 2, "Location", SOL);
+    event(
+        &mut model,
+        3,
+        "Loadout",
+        r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#,
+    );
+    for (body, name, mass, distance) in [(1, "Sol A", 1.0, 20.0), (2, "Sol B", 1.0, 40.0)] {
+        event(&mut model, 3 + i64::from(body), "Scan", &serde_json::json!({
+            "ScanType": "Detailed", "SystemAddress": 10477373803_u64, "StarSystem": "Sol",
+            "BodyID": body, "BodyName": name, "PlanetClass": "Earthlike body",
+            "MassEM": mass, "DistanceFromArrivalLS": distance, "WasMapped": false, "WasDiscovered": false
+        }).to_string());
+    }
+    let memory = Memory {
+        active: Some(1),
+        objectives: vec![super::super::Objective {
+            id: 1,
+            draft: Draft {
+                description: "exploration".into(),
+                ..draft("Exploration credits", Criterion::CreditBalance(7_000_000))
+            },
+            author: Author::Commander,
+            status: Status::Running,
+            progress: None,
+            history: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    (model, memory)
+}
+
+#[test]
+fn objective_mission_maps_without_checklist_and_validates_scoped_dependencies() {
+    let (mut model, memory) = mapping_fixture();
+    assert!(memory.objectives[0].draft.steps.is_empty());
+    let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    let mission = plan.mission.as_ref().unwrap();
+    assert!(mission.summary().contains("better on one"));
+    assert!(mission.summary().contains("Sol A"));
+    assert!(mission.options()[1].contains("Outperformed"));
+    assert_eq!(plan.state, PlanState::ReadyForReview);
+    assert_eq!(
+        plan.steps[0].completion,
+        Some(Completion::SurfaceMapped {
+            system: 10477373803,
+            body: 1
+        })
+    );
+    assert_eq!(
+        plan.steps[1].completion,
+        Some(Completion::CartographicsSale {
+            system: 10477373803,
+            body: 1
+        })
+    );
+    assert_eq!(plan.steps[1].after, [1]);
+    assert_eq!(plan.steps[2].after, [2]);
+    assert_eq!(
+        plan.steps[2].completion,
+        Some(Completion::BalanceObservedAfterSale)
+    );
+    assert!(!fixture_input(&memory, 1, &model, false).is_current(&plan));
+    let blocked = fixture_input(&memory, 1, &model, false)
+        .generate(1)
+        .unwrap();
+    assert!(blocked.steps.is_empty());
+    assert!(
+        blocked
+            .mission
+            .unwrap()
+            .summary()
+            .contains("No current journal location")
+    );
+    let wrong_source = scope("F1", "other-source");
+    assert!(!PlanInput::new(&wrong_source, 1, (&memory, 1), &model, true).is_current(&plan));
+    event(
+        &mut model,
+        6,
+        "LoadGame",
+        r#"{"Commander":"Other","FID":"F2","Credits":0}"#,
+    );
+    assert_eq!(
+        fixture_input(&memory, 1, &model, true).generate(1),
+        Err(PlanError::Unavailable)
+    );
+}
+
+#[test]
+fn objective_mission_compares_ties_tradeoffs_unknowns_and_rejected_candidates() {
+    let (mut model, mut memory) = mapping_fixture();
+    fn body(model: &mut Model) -> &mut nexus_model::exploration::Body {
+        model
+            .active_mut()
+            .unwrap()
+            .exploration
+            .systems
+            .get_mut(&10477373803)
+            .unwrap()
+            .bodies
+            .get_mut(&2)
+            .unwrap()
+    }
+    body(&mut model).distance_ls = 20.0;
+    let generate =
+        |model: &Model, memory: &Memory| fixture_input(memory, 1, model, true).generate(1).unwrap();
+    assert!(
+        generate(&model, &memory)
+            .mission
+            .unwrap()
+            .summary()
+            .contains("Tied")
+    );
+    body(&mut model).distance_ls = 40.0;
+    body(&mut model).value.mapped += 10;
+    let tradeoff = generate(&model, &memory);
+    assert!(tradeoff.steps.is_empty());
+    let alternatives = tradeoff.mission.unwrap();
+    assert!(alternatives.summary().contains("Higher estimated value"));
+    assert!(
+        alternatives
+            .options()
+            .iter()
+            .all(|option| option.contains("Universal Cartographics"))
+    );
+    body(&mut model).distance_ls = 0.0;
+    let unknown = generate(&model, &memory).mission.unwrap();
+    assert!(unknown.summary().contains("No preferred activity"));
+    assert!(unknown.options()[1].contains("arrival unknown"));
+    let body = body(&mut model);
+    body.scanned = Timestamp(0);
+    let stale = generate(&model, &memory).mission.unwrap();
+    assert!(stale.options()[1].contains("earlier session"));
+    assert!(stale.summary().contains("Only feasible activity"));
+    memory.objectives[0].draft.constraints = "Only use my exploration ship".into();
+    let restricted = generate(&model, &memory);
+    assert!(restricted.steps.is_empty());
+    assert!(
+        restricted
+            .mission
+            .unwrap()
+            .summary()
+            .contains("saved conditions")
+    );
+    memory.objectives[0].draft.constraints.clear();
+    event(
+        &mut model,
+        6,
+        "Loadout",
+        r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":false,"Health":1.0}]}"#,
+    );
+    let rejected = generate(&model, &memory).mission.unwrap();
+    assert!(rejected.options()[0].contains("Rejected"));
+    assert!(rejected.options()[0].contains("no enabled Detailed Surface Scanner"));
+}
+
+#[test]
+fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft.description = "exploration and exobiology around Sol".into();
+    memory.objectives[0].draft.constraints =
+        "Avoid combat. Prioritize high-value biological discoveries. Sell biological data regularly.".into();
+    event(
+        &mut model,
+        6,
+        "Location",
+        r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A","BodyID":1,"BodyType":"Planet","OnFoot":true}"#,
+    );
+    let organic = |stage| {
+        serde_json::json!({
+            "ScanType": stage, "SystemAddress": 10477373803_u64, "Body": 1,
+            "Genus": "$Codex_Ent_Stratum_Genus_Name;", "Species": "$Codex_Ent_Stratum_07_Name;",
+            "Species_Localised": "Stratum Tectonicas"
+        })
+        .to_string()
+    };
+    event(&mut model, 7, "ScanOrganic", &organic("Log"));
+    let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(
+        plan.mission
+            .as_ref()
+            .unwrap()
+            .summary()
+            .contains("Continue Stratum Tectonicas")
+    );
+    assert!(matches!(
+        plan.steps[0].completion,
+        Some(Completion::OrganicAnalysed {
+            system: 10477373803,
+            body: 1,
+            started: Timestamp(7),
+            ..
+        })
+    ));
+    assert_eq!(plan.steps[1].after, [1]);
+    event(&mut model, 8, "ScanOrganic", &organic("Sample"));
+    event(&mut model, 9, "ScanOrganic", &organic("Analyse"));
+    event(
+        &mut model,
+        10,
+        "Docked",
+        r#"{"StarSystem":"Sol","SystemAddress":10477373803,"StationName":"Fixture Station","StationType":"Coriolis","MarketID":42,"StationServices":["vistagenomics"]}"#,
+    );
+    let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(
+        plan.mission
+            .as_ref()
+            .unwrap()
+            .summary()
+            .contains("Vista Genomics at Fixture Station")
+    );
+    assert!(
+        matches!(&plan.steps[0].completion, Some(Completion::ItemizedVistaSale { market: 42, samples }) if samples.len() == 1)
+    );
+    assert_eq!(plan.steps[1].after, [1]);
+    model
+        .active_mut()
+        .unwrap()
+        .exobio
+        .unlisted_sales
+        .push(Timestamp(10));
+    let blocked = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(blocked.steps.is_empty());
+    assert!(blocked.mission.unwrap().options()[0].contains("sample list is old, incomplete"));
+}
+
 fn save(store: &mut Store, owner: &Scope, revision: i64, command: Command) -> Snapshot {
     store
         .update(owner, Some((revision, command)), Timestamp(2), |_| {
@@ -38,14 +267,7 @@ fn objective_plan_exploration_fortune_revalidates_local_gameplay_evidence() {
     event(&mut model, 2, "Location", SOL);
     let goal = super::super::goal::exploration_fortune_fixture();
     let mut snapshot = save(&mut store, &owner, 0, Command::CreateActive(goal));
-    let advance = |plan: &PlanProposal| {
-        plan.step_text(
-            plan.steps
-                .iter()
-                .find(|step| step.action == Action::GoalGuidance)
-                .unwrap(),
-        )
-    };
+    let advance = |plan: &PlanProposal| plan.revision.guidance.as_ref().unwrap().text(plan.goal());
     let generate = |model: &Model| input(&owner, &snapshot, model).generate(1).unwrap();
     let missing = generate(&model);
     assert!(advance(&missing).contains("Find planets"));
@@ -323,10 +545,23 @@ fn objective_plan_uses_current_survey_and_unsold_cartographic_evidence() {
             .generate(snapshot.memory.active.unwrap())
             .unwrap();
         assert!(
-            plan.steps
-                .iter()
-                .any(|step| plan.step_text(step).contains(text))
+            plan.revision
+                .guidance
+                .as_ref()
+                .unwrap()
+                .text(plan.goal())
+                .contains(text)
         );
+        if let Some(mission) = plan.mission {
+            assert!(mission.summary().contains("Mission blocked"));
+            assert!(plan.steps.is_empty());
+        } else {
+            assert!(
+                plan.steps
+                    .iter()
+                    .any(|step| plan.step_text(step).contains(text))
+            );
+        }
     }
 }
 
@@ -638,6 +873,7 @@ fn objective_plan_dependency_validation_accepts_only_a_bounded_dag() {
         action: Action::VerifyProgress,
         after: after.to_vec(),
         requires: requires.to_vec(),
+        completion: None,
     };
     let fact = || Prerequisite {
         fact: Fact::Baseline,

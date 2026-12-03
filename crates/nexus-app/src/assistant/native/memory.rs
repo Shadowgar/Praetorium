@@ -1,5 +1,6 @@
 //! Whole-question grammar for local memory. Stored text never becomes an Ask prompt.
 use super::{evidence_time, ordinal};
+use crate::objectives::plan::PlanInput;
 use crate::objectives::retrieval::{
     Evidence, EvidenceId, LookupResult, MemoryRetrieval, SearchTarget, record_id,
 };
@@ -338,7 +339,7 @@ fn active_objective(mut input: &str) -> Option<&str> {
 }
 
 fn assessment_topic(mut input: &str) -> Option<&str> {
-    (eat(&mut input, &["assessment", "progress"])
+    (eat(&mut input, &["assessment", "progress", "plan"])
         || eat(&mut input, &["next"]) && eat(&mut input, &["step"]))
     .then_some(input)
 }
@@ -357,7 +358,7 @@ pub(super) fn answer(
     } else if !verified {
         "I need a verified commander in the selected journal to read local memory.".into()
     } else if matches!(intent, Intent::AssessActive) {
-        show_assessment(assess(snapshot, Selection::Active, gameplay), &mut anchor, &mut evidence)
+        show_assessment(assess(snapshot, Selection::Active, gameplay), gameplay, &mut anchor, &mut evidence)
     } else if let Some((memory, revision)) = snapshot {
         anchor.revision = revision;
         let retrieval = MemoryRetrieval::local(Some(memory), gameplay.game());
@@ -372,6 +373,7 @@ pub(super) fn answer(
 
 fn show_assessment(
     result: AssessmentResult<'_>,
+    gameplay: AssessmentEvidence<'_>,
     anchor: &mut Anchor,
     evidence: &mut Vec<String>,
 ) -> String {
@@ -422,7 +424,17 @@ fn show_assessment(
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
     }
-    let _ = write!(answer, "\nNext step · {}", assessment.next_text());
+    if let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
+        let _ = write!(answer, "\nMission plan\n{}", mission.summary());
+        for action in mission.action_lines() {
+            let _ = write!(answer, "\n{action}");
+        }
+        for option in mission.options() {
+            let _ = write!(answer, "\n\n{option}");
+        }
+    } else {
+        let _ = write!(answer, "\nNext step · {}", assessment.next_text());
+    }
     if assessment.guidance.is_some() && let Some(notice) = assessment.evidence_notice() {
         let _ = write!(answer, "\nEvidence update · {notice}");
     }

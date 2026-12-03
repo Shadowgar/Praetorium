@@ -633,6 +633,10 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
+    let generated = active
+        .then(|| plan_input.and_then(|input| input.generate(id).ok()))
+        .flatten()
+        .filter(|plan| plan.mission.is_some());
     widgets::cards(ui, 2, 315.0, |cards| {
         cards.add(|ui| {
             widgets::card(ui, "Progress", |ui| {
@@ -700,7 +704,12 @@ fn show_objective(
             })
         });
         cards.add(|ui| widgets::card(ui, "Next action", |ui| {
-            if let AssessmentResult::Assessed(assessment) = &assessment {
+            if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+                ui.label(mission.summary());
+                for action in mission.action_lines() {
+                    ui.label(action);
+                }
+            } else if let AssessmentResult::Assessed(assessment) = &assessment {
                 if assessment.guidance.is_some() || assessment.evidence_notice().is_none() {
                     ui.label(assessment.next_text());
                 } else {
@@ -739,7 +748,21 @@ fn show_objective(
     if command.is_some() {
         return command;
     }
-    ui.collapsing("Plan", |ui| show_plan_preview(ui, state, id, plan_input));
+    if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+        let options = mission.options();
+        if !options.is_empty() {
+            egui::CollapsingHeader::new("Mission alternatives and evidence")
+                .default_open(true)
+                .show(ui, |ui| {
+                    for option in options {
+                        ui.label(option);
+                        ui.add_space(6.0);
+                    }
+                });
+        }
+    } else {
+        ui.collapsing("Plan", |ui| show_plan_preview(ui, state, id, plan_input));
+    }
     if editable {
         ui.add_space(8.0);
         let command = ui
@@ -1285,7 +1308,7 @@ mod tests {
             progress: None,
             history: Vec::new(),
         });
-        let input = fixture_input(&memory, 1, &model);
+        let input = fixture_input(&memory, 1, &model, false);
         for width in [920.0, 385.0] {
             let mut raw = frame();
             raw.screen_rect.as_mut().unwrap().max.x = width;
@@ -1329,7 +1352,6 @@ mod tests {
                 "Conditions",
                 "Progress evidence and refresh",
                 "Edit objective",
-                "Plan",
             ] {
                 assert!(
                     nodes
@@ -1338,13 +1360,41 @@ mod tests {
                     "{label}"
                 );
             }
-            let AssessmentResult::Assessed(detail) = input.assess(Selection::Active) else {
-                panic!()
-            };
+            let plan = input.generate(1).unwrap();
+            let summary = plan.mission.unwrap().summary();
             assert!(
                 nodes
                     .iter()
-                    .any(|(_, node)| node.value() == Some(detail.next_text().as_str()))
+                    .any(|(_, node)| node.value() == Some(summary.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn objective_mission_is_visible_without_opening_the_manual_preview() {
+        let (model, memory) = crate::objectives::plan::mapping_fixture();
+        let input = fixture_input(&memory, 1, &model, true);
+        let mission = input.generate(1).unwrap().mission.unwrap();
+        let ctx = context();
+        let mut raw = frame();
+        raw.screen_rect.as_mut().unwrap().max.x = 920.0;
+        let output = render(&ctx, raw, |ui| {
+            let mut state = ObjectiveUi {
+                selected: Some(1),
+                ..Default::default()
+            };
+            assert!(show_memory(ui, &mut state, &memory, Some(input), true).is_none());
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        for label in std::iter::once(mission.summary())
+            .chain(mission.action_lines())
+            .chain(mission.options())
+        {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())),
+                "{label}"
             );
         }
     }
@@ -1560,7 +1610,7 @@ mod tests {
             }),
             history: Vec::new(),
         });
-        let input = fixture_input(&memory, 1, &model);
+        let input = fixture_input(&memory, 1, &model, false);
         let mut state = ObjectiveUi {
             selected: Some(1),
             ..Default::default()
@@ -1626,7 +1676,7 @@ mod tests {
             );
         }
         let _ = render(&ctx, frame(), |ui| {
-            let updated = fixture_input(&memory, 2, &model);
+            let updated = fixture_input(&memory, 2, &model, false);
             assert!(show_memory(ui, &mut state, &memory, Some(updated), false).is_none());
         });
         assert!(state.plan.is_none());
