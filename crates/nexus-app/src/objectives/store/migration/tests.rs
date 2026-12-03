@@ -75,6 +75,7 @@ fn core03d_conversion_round_trips_latest_v2() {
     old.update(&owner, Some((0, Command::CreateActive(draft(Criterion::Manual(5))))), Timestamp(1), |_| Ok(false)).unwrap();
     drop(old);
     migrate(&active).unwrap();
+    let core01_export = reverse_export(&active).unwrap();
     let mut files = Files::lock(&active).unwrap();
     let v2_hash = hash(&active).unwrap();
     let core01_hash = hash(&files.backup).unwrap();
@@ -124,6 +125,61 @@ fn core03d_conversion_round_trips_latest_v2() {
     v3::offline(&files, StorageAction::RestoreV3).unwrap();
     assert_eq!(hash(&active).unwrap(), v3_hash);
     v3::offline(&files, StorageAction::RecoverV3).unwrap();
+
+    let state = suffixed(&active, ".core03d-state").unwrap();
+    let first_receipt = hash(&state).unwrap();
+    let evidence: Vec<_> = fs::read_dir(files.parent())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.contains(".core03d-generation-1-") || name.contains(".core03d-receipt-")
+        })
+        .chain([
+            files.backup.clone(),
+            files.state.clone(),
+            core01_export,
+            suffixed(&active, ".core03d-v2-backup").unwrap(),
+        ])
+        .map(|path| (hash(&path).unwrap(), path))
+        .collect();
+
+    let Startup::Relational(conn) = startup(&active).unwrap() else { panic!("expected V3") };
+    let mut store = RelationalStore::open(conn).unwrap();
+    let second = store.update(
+        &owner, Some((latest.revision, Command::Report(id, 4))), Timestamp(3), |_| Ok(false),
+    ).unwrap();
+    drop(store);
+    let second_v3 = hash(&active).unwrap();
+    assert_ne!(second_v3, v3_hash);
+    v3::offline(&files, StorageAction::RollbackV3).unwrap();
+    let second_export = fs::read(&active).unwrap();
+    let rolled_back_receipt = hash(&state).unwrap();
+    let Startup::Relational(conn) = startup(&active).unwrap() else { panic!("expected V2") };
+    assert_eq!(db_version(&conn).unwrap(), 2);
+    let mut store = RelationalStore::open(conn).unwrap();
+    let projected = read_new(&mut store, &owner);
+    assert_eq!(projected.revision, second.revision);
+    assert_eq!(projected.memory.objective(id), second.memory.objective(id));
+    store.update(
+        &owner, Some((projected.revision, Command::Report(id, 5))), Timestamp(4), |_| Ok(false),
+    ).unwrap();
+    drop(store);
+    let divergent = hash(&active).unwrap();
+    let result = v3::offline(&files, StorageAction::RestoreV3).unwrap_err();
+    assert!(matches!(result, Error::Storage(message) if message.contains("diverged")));
+    assert_eq!(hash(&active).unwrap(), divergent);
+    assert_eq!(hash(&state).unwrap(), rolled_back_receipt);
+
+    // Discard the synthetic edit explicitly to rehearse the second exact restore.
+    fs::write(&active, second_export).unwrap();
+    v3::offline(&files, StorageAction::RestoreV3).unwrap();
+    assert_eq!(hash(&active).unwrap(), second_v3);
+    for (digest, path) in evidence {
+        assert_eq!(hash(&path).unwrap(), digest, "{}", path.display());
+    }
+    let archive = suffixed(&active, &format!(".core03d-receipt-{first_receipt}")).unwrap();
+    assert_eq!(hash(&archive).unwrap(), first_receipt);
 }
 
 #[test]

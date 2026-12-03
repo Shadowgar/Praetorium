@@ -31,11 +31,13 @@ Run the executable with `--objective-storage <operation> <absolute-profile-direc
 | --- | --- |
 | `initialize-v3` | Initialize an explicitly selected empty objective profile with its own V3 receipt. |
 | `migrate-v3` | Convert a verified V2 profile. Retain a hash-verified V2 copy and leave the CORE-01 receipts and backup in place. |
-| `recover-v3` | Verify the current operation receipt and finish a recorded pending publication or recover a recognized active database. |
-| `rollback-v3` | Retain the full V3 file, verify the latest V2 projection, then atomically publish that projection as the canonical database. Alpha.6 uses the V2 records. Mission history stays in the retained V3 file. This requires a verified V2 origin. |
-| `restore-v3` | Restore the exact retained V3 database if the active V2 file still matches its export hash. Divergent V2 edits require manual disposition. |
+| `recover-v3` | Verify the current operation receipt and finish interrupted preparation or publication for the recorded generation. It can also recover a recognized active database. |
+| `rollback-v3` | With a verified V2 origin, allocate the next generation, retain the full current V3 file and verify all scopes against its V2 projection before publishing V2 atomically. Alpha.6 uses the V2 records. Mission history stays in that generation’s retained V3 file. |
+| `restore-v3` | Restore the current rollback generation’s exact V3 bytes if the active V2 file still matches its export hash. Divergent V2 edits require manual disposition. After restoration, the next rollback captures the latest V3 state in a new generation. |
 
-V3 files use the `.core03d-` prefix after the database filename. Keep them with the profile. The initial implementation retains one rollback and restoration cycle per migrated profile. If V2 left a rollback journal before conversion, use the CORE-01 recovery procedure first. Keep both executables closed if a command reports incomplete storage state, and recover before trying an ordinary launch. [CORE-01 offline recovery](CORE-01-RELATIONAL-MEMORY.md#owner-acceptance-procedure)
+Keep the `.core03d-` files with the profile. The `.core03d-state` receipt records the current phase and, for numbered generations, the generation ID. Each numbered generation keeps `.core03d-generation-<id>-v3-retained` and `.core03d-generation-<id>-v2-export`. Before replacing the state receipt, the command preserves its exact bytes as `.core03d-receipt-<sha256>`. Existing receipts without a generation ID continue to use the original unnumbered snapshot pair, including pending operations. The CORE-01 artifacts and the original V2 backup stay in place. Retained files consume disk space on every cycle and the offline commands check free space for the operation and reserve.
+
+Keep both executables closed during offline commands. If publication was interrupted, use `recover-v3` before attempting an ordinary launch or another rollback. Recovery follows the current receipt and verifies the canonical database against the expected state for that operation. `restore-v3` works with the current rollback only, and requires the unedited V2 projection. If V2 left a rollback journal before conversion, use the CORE-01 recovery procedure first. [CORE-01 offline recovery](CORE-01-RELATIONAL-MEMORY.md#owner-acceptance-procedure)
 
 ### Evidence and limits
 
