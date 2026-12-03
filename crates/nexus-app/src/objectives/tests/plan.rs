@@ -165,26 +165,47 @@ fn objective_mission_compares_ties_tradeoffs_unknowns_and_rejected_candidates() 
     assert!(rejected.options()[0].contains("no enabled Detailed Surface Scanner"));
 }
 
+fn organic(stage: &str) -> String {
+    serde_json::json!({
+        "ScanType": stage, "SystemAddress": 10477373803_u64, "Body": 1,
+        "Genus": "$Codex_Ent_Stratum_Genus_Name;", "Species": "$Codex_Ent_Stratum_07_Name;",
+        "Species_Localised": "Stratum Tectonicas"
+    })
+    .to_string()
+}
+
+const SAMPLE_LOCATION: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A","BodyID":1,"BodyType":"Planet","OnFoot":true}"#;
+
+#[test]
+fn objective_mission_resumes_sampling_from_a_later_session_without_coordinates() {
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft.description = "Exobiology".into();
+    event(&mut model, 6, "Location", SAMPLE_LOCATION);
+    event(&mut model, 7, "ScanOrganic", &organic("Log"));
+    let original = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    event(&mut model, 8, "LoadGame", LOGIN);
+    event(&mut model, 9, "Location", SAMPLE_LOCATION);
+    let stale = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(stale.steps.is_empty());
+    assert!(stale.mission.unwrap().options()[0].contains("last recorded"));
+    event(&mut model, 10, "ScanOrganic", &organic("Sample"));
+    let resumed = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    let sample = model.active().unwrap().exobio.current.as_ref().unwrap();
+    assert!(sample.points.is_empty());
+    assert_eq!(sample.observed_at, Timestamp(10));
+    assert_eq!(resumed.steps[0].completion, original.steps[0].completion);
+    let option = &resumed.mission.unwrap().options()[0];
+    assert!(option.contains("1 of 3 samples remaining"));
+    assert!(option.contains("current session"));
+}
+
 #[test]
 fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
     let (mut model, mut memory) = mapping_fixture();
     memory.objectives[0].draft.description = "exploration and exobiology around Sol".into();
     memory.objectives[0].draft.constraints =
         "Avoid combat. Prioritize high-value biological discoveries. Sell biological data regularly.".into();
-    event(
-        &mut model,
-        6,
-        "Location",
-        r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A","BodyID":1,"BodyType":"Planet","OnFoot":true}"#,
-    );
-    let organic = |stage| {
-        serde_json::json!({
-            "ScanType": stage, "SystemAddress": 10477373803_u64, "Body": 1,
-            "Genus": "$Codex_Ent_Stratum_Genus_Name;", "Species": "$Codex_Ent_Stratum_07_Name;",
-            "Species_Localised": "Stratum Tectonicas"
-        })
-        .to_string()
-    };
+    event(&mut model, 6, "Location", SAMPLE_LOCATION);
     event(&mut model, 7, "ScanOrganic", &organic("Log"));
     let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
     assert!(
@@ -206,9 +227,21 @@ fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
     assert_eq!(plan.steps[1].after, [1]);
     event(&mut model, 8, "ScanOrganic", &organic("Sample"));
     event(&mut model, 9, "ScanOrganic", &organic("Analyse"));
+    model.active_mut().unwrap().exobio.clear(Timestamp(9));
+    assert!(
+        model
+            .active()
+            .unwrap()
+            .objective_sample_records()
+            .unwrap()
+            .is_empty()
+    );
+    event(&mut model, 10, "ScanOrganic", &organic("Log"));
+    event(&mut model, 11, "ScanOrganic", &organic("Sample"));
+    event(&mut model, 12, "ScanOrganic", &organic("Analyse"));
     event(
         &mut model,
-        10,
+        13,
         "Docked",
         r#"{"StarSystem":"Sol","SystemAddress":10477373803,"StationName":"Fixture Station","StationType":"Coriolis","MarketID":42,"StationServices":["vistagenomics"]}"#,
     );
@@ -221,7 +254,7 @@ fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
             .contains("Vista Genomics at Fixture Station")
     );
     assert!(
-        matches!(&plan.steps[0].completion, Some(Completion::ItemizedVistaSale { market: 42, samples }) if samples.len() == 1)
+        matches!(&plan.steps[0].completion, Some(Completion::ItemizedVistaSale { market: 42, samples }) if samples.len() == 1 && samples[0].analysed_at == Timestamp(12))
     );
     assert_eq!(plan.steps[1].after, [1]);
     model
@@ -229,7 +262,7 @@ fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
         .unwrap()
         .exobio
         .unlisted_sales
-        .push(Timestamp(10));
+        .push(Timestamp(13));
     let blocked = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
     assert!(blocked.steps.is_empty());
     assert!(blocked.mission.unwrap().options()[0].contains("sample list is old, incomplete"));
@@ -289,6 +322,7 @@ fn objective_plan_exploration_fortune_revalidates_local_gameplay_evidence() {
             points: Vec::new(),
             stage: 1,
             started: Timestamp(3),
+            observed_at: Timestamp(3),
             colony_range_m: None,
             value: None,
         });

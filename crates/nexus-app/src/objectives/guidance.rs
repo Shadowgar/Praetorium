@@ -133,7 +133,7 @@ impl Action {
             let bio = &game.exobio;
             if let Some(sample) = bio.current.as_ref().filter(|sample| {
                 here && !location.hyperspace
-                    && evidence.current(sample.started)
+                    && evidence.current(sample.observed_at)
                     && sample.system_address == location.system_address
                     && Some(sample.body_id) == location.body_id
                     && (1..=2).contains(&sample.stage)

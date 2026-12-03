@@ -26,6 +26,8 @@ pub struct SampleInProgress {
     /// 1..=3 samples taken.
     pub stage: u8,
     pub started: Timestamp,
+    /// Latest journal sampling event for this chain, even without a position.
+    pub observed_at: Timestamp,
     pub colony_range_m: Option<u32>,
     pub value: Option<i64>,
 }
@@ -139,6 +141,7 @@ impl ExoBio {
                 points: Vec::new(),
                 stage: 0,
                 started: ts,
+                observed_at: ts,
                 // By codex symbol first: the display names are in the game's language and the data's are English.
                 colony_range_m: xb::colony_range_m(&o.genus)
                     .or_else(|| xb::colony_range_m(&genus))
@@ -149,6 +152,7 @@ impl ExoBio {
         }
         let cur = self.current.as_mut().expect("set above");
         cur.stage = stage;
+        cur.observed_at = cur.observed_at.max(ts);
         if let Some(p) = point {
             cur.points.push(p);
         }

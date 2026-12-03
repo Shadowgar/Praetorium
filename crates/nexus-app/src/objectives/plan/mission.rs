@@ -287,7 +287,7 @@ impl Candidate {
         let source = match self.id {
             CandidateId::Vista { .. } => "Journal docking and station services",
             CandidateId::Map { .. } => "Journal body scan",
-            CandidateId::Sample { .. } => "Journal organic sampling chain started",
+            CandidateId::Sample { .. } => "Latest journal sampling event",
         };
         let freshness = if self
             .requirements
@@ -538,7 +538,9 @@ impl Mission {
         requirements.extend([
             (
                 Requirement::Observation,
-                known(evidence.current(sample.started) && sample.started <= game.last_event),
+                known(
+                    evidence.current(sample.observed_at) && sample.observed_at <= game.last_event,
+                ),
             ),
             (
                 Requirement::Position,
@@ -553,7 +555,7 @@ impl Mission {
                 started: sample.started,
             },
             name: format!("{} on {}", sample.species, sample.body_name),
-            observed_at: sample.started,
+            observed_at: sample.observed_at,
             equipment_at: None,
             metrics: Metrics::Sampling {
                 base_credits: sample.value.and_then(|value| value.try_into().ok()),
@@ -600,9 +602,9 @@ impl Mission {
         }
         let verified = records.filter(|records| {
             (1..=MAX_HELD_SAMPLES).contains(&records.len())
-                && game.exobio.cleared.is_none()
                 && records.iter().all(|sample| {
-                    evidence.current(sample.ts)
+                    game.exobio.cleared.is_none_or(|cutoff| sample.ts > cutoff)
+                        && evidence.current(sample.ts)
                         && sample.ts <= game.last_event
                         && game
                             .exobio
