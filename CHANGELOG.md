@@ -7,7 +7,8 @@ Independent semantic versions. Development milestones are not public releases. T
 ## [0.1.0-alpha.6] - 2026-12-02
 
 - Objectives automatically proposes a local mission for an active exploration or exobiology credit goal. It can compare mapping value and distance from system arrival for unmapped planets, guide you through completing a recorded organic sample, or suggest redeeming verified held samples at the Vista Genomics outlet where you just docked. Saved conditions, incomplete measurements and older journal records are visible when they affect a recommendation.
-- Native Ask shows the same mission and evidence when you ask for the next step for your active objective. Mission proposals use local journal evidence and require zero model requests. The commander remains in control of every gameplay action.
+- Objectives also recommends named survey destinations from completed user-initiated Sure Value and Bonus Hunt searches. Recorded and predicted species, estimated base and conditional first-logged rewards, and observation/request freshness remain distinct. Search evidence is limited to 200 rows per search and expires after 30 minutes or scope/origin changes; no new search is started by the planner.
+- Native Ask uses the same local planner and evidence with zero model requests for supported active-objective questions. Survey previews are conditional, not persistent accepted missions; travel can retire search evidence. The commander remains in control of every gameplay action.
 
 ## [0.1.0-alpha.5] - 2026-12-02
 
