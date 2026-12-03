@@ -8,6 +8,7 @@ use super::guidance::Guidance;
 use super::store::Scope;
 use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
 pub(crate) use mission::Completion;
+pub(super) use mission::MAX_MAPPING_BODIES;
 use mission::Mission;
 use crate::pages::exobio::evidence::SearchEvidence;
 use nexus_journal::Timestamp;
@@ -64,6 +65,20 @@ impl<'a> PlanInput<'a> {
         evidence: AssessmentEvidence<'_>,
     ) -> Option<Mission> {
         Mission::generate(assessment, evidence)
+    }
+
+    pub(super) fn recovery_choices(self, plan: &super::mission::Accepted) -> Vec<super::mission::Choice> {
+        let AssessmentResult::Assessed(assessment) = self.assess(Selection::Selected(plan.objective)) else {
+            return Vec::new();
+        };
+        let evidence = AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches);
+        let Some(game) = evidence.game() else { return Vec::new() };
+        Mission::generate_excluding(&assessment, evidence, Some(plan))
+            .map(|mission| mission.choices(&game.location.system))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|choice| choice.activity == plan.choice.activity && choice.valid())
+            .collect()
     }
 
     pub(crate) fn generate(self, id: Id) -> Result<PlanProposal, PlanError> {

@@ -787,7 +787,6 @@ impl NexusApp {
         let model = model.read();
         self.sync_navigation_scope(&model);
         let live = self.live_run() && game_live(true, status.last_live, model.active());
-        self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
         let Some(gs) = model.active() else { return };
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
@@ -1483,9 +1482,11 @@ impl eframe::App for NexusApp {
         self.screenshot_tick(ctx);
         self.drain_alerts();
         {
-            let source = {
+            let (source, last_live) = {
                 let status = self.core.status.read();
-                if status.phase == crate::core::Phase::Live { status.journal_dir.clone() } else { None }
+                let source = (status.phase == crate::core::Phase::Live)
+                    .then(|| status.journal_dir.clone()).flatten();
+                (source, status.last_live)
             };
             let model = self.core.model.clone();
             let model = model.read();
@@ -1493,12 +1494,15 @@ impl eframe::App for NexusApp {
             if let Some(delay) = self.objectives.tick(source.as_deref(), &self.core.model, &model, Instant::now()) {
                 ctx.request_repaint_after(delay);
             }
+            self.sync_navigation_scope(&model);
+            let live = self.live_run() && game_live(source.is_some(), last_live, model.active());
+            self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
+            self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
                 self.objective_ui = Default::default();
                 self.assistant.invalidate_native_memory();
                 self.assistant.retire_objective_context();
             }
-            self.sync_navigation_scope(&model);
             if let Some(gs) = model.active() {
                 self.nav.sync_carrier_selection(gs, self.settings.carrier, nexus_journal::Timestamp::now());
             }

@@ -1,4 +1,7 @@
+use super::assessment::AssessmentEvidence;
+use super::mission::recovery::{Inputs as RecoveryInputs, Recovery};
 use super::plan::PlanInput;
+use crate::pages::exobio::evidence::SearchEvidence;
 use super::store::{Error, MissionContext, OBJECTIVE_DB, ProfileStore, ROLLED_BACK, Scope, Snapshot};
 use super::{AskMemory, Command, Memory, Status};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
@@ -64,6 +67,7 @@ struct Work {
     index: Option<Arc<RwLock<JournalIndex>>>,
     id: u64,
     edit: Option<(i64, Command)>,
+    recovery_observation: Option<(u64, bool)>,
 }
 
 enum Reply {
@@ -92,6 +96,9 @@ pub struct ObjectiveService {
     read_only: bool,
     journal: Option<Arc<RwLock<JournalIndex>>>,
     more_journal: bool,
+    recovery_observed: Option<(i64, Observation, bool, u64)>,
+    recovery_inputs: Option<RecoveryInputs>,
+    recovery: Option<Recovery>,
 }
 
 impl ObjectiveService {
@@ -132,6 +139,9 @@ impl ObjectiveService {
             read_only: false,
             journal: None,
             more_journal: false,
+            recovery_observed: None,
+            recovery_inputs: None,
+            recovery: None,
         }
     }
 
@@ -147,6 +157,9 @@ impl ObjectiveService {
         self.issue = None;
         self.damaged = false;
         self.more_journal = false;
+        self.recovery_observed = None;
+        self.recovery_inputs = None;
+        self.recovery = None;
     }
 
     pub fn set_journal(&mut self, journal: Arc<RwLock<JournalIndex>>) {
@@ -187,6 +200,8 @@ impl ObjectiveService {
                     self.storage_issue = None;
                     self.read_only = read_only;
                     self.issue = None;
+                    let mut snapshot = snapshot;
+                    snapshot.memory.recovery = self.recovery.clone();
                     self.snapshot = Some(snapshot);
                     self.observed = Some(observed);
                     self.more_journal = more_journal;
@@ -223,10 +238,44 @@ impl ObjectiveService {
             {
                 return Some(delay);
             }
-            self.queue(live, None);
+            self.queue(live, None, None);
             self.refresh_at = Some(now + REFRESH_INTERVAL);
         }
         None
+    }
+
+    pub(crate) fn refresh_recovery(&mut self, model: &Model, live: bool, searches: &SearchEvidence) {
+        // Let the journal worker apply approved progress before proposing a replacement.
+        if self.pending.is_some() || self.more_journal
+            || self.observed.is_none_or(|observed| observed.events != model.events_applied)
+        {
+            return;
+        }
+        let (Some(binding), Some(snapshot)) = (&self.binding, &mut self.snapshot) else {
+            return;
+        };
+        let observed = (snapshot.revision, Observation::capture(model), live, searches.revision());
+        if self.recovery_observed == Some(observed) {
+            return;
+        }
+        self.recovery_observed = Some(observed);
+        let evidence = AssessmentEvidence::capture(model, live).with_searches(Some(searches));
+        let plan = snapshot.memory.active
+            .filter(|id| snapshot.memory.objective(*id).is_some_and(|objective| objective.status == Status::Running))
+            .and_then(|id| snapshot.memory.missions.iter().rev().find(|plan| plan.objective == id));
+        let inputs = plan.and_then(|plan| RecoveryInputs::capture(plan, evidence));
+        if inputs == self.recovery_inputs {
+            return;
+        }
+        self.recovery = inputs.as_ref().zip(plan).map(|(inputs, plan)| {
+            inputs.recommend(|| {
+                PlanInput::new(&binding.scope, self.scope_epoch, (&snapshot.memory, snapshot.revision), model, live)
+                    .with_searches(searches)
+                    .recovery_choices(plan)
+            })
+        });
+        self.recovery_inputs = inputs;
+        snapshot.memory.recovery = self.recovery.clone();
     }
 
     pub fn memory(&self, model: &Model) -> Option<&Memory> {
@@ -299,7 +348,7 @@ impl ObjectiveService {
     }
 
     pub fn reload(&mut self, live: &Arc<RwLock<Model>>) {
-        self.queue(live, None);
+        self.queue(live, None, None);
     }
 
     pub fn submit(&mut self, command: Command, live: &Arc<RwLock<Model>>, model: &Model) -> bool {
@@ -311,10 +360,32 @@ impl ObjectiveService {
             None if self.damaged && matches!(&command, Command::ResetScope) => -1,
             None => return false,
         };
-        self.queue(live, Some((revision, command)))
+        let mut recovery_observation = None;
+        if let Command::ReplaceMission(id, plan, choice) = &command {
+            let offered = self.recovery.as_ref().is_some_and(|recovery| {
+                recovery.objective == *id && recovery.plan == *plan && recovery.choices.contains(choice)
+            });
+            if !offered || self.more_journal
+                || self.recovery_observed.is_none_or(|(saved, observed, live, _)| {
+                    saved != revision || !live || observed != Observation::capture(model)
+                })
+            {
+                return false;
+            }
+            recovery_observation = Some((
+                model.events_applied,
+                AssessmentEvidence::capture(model, true).aboard_mapping_ship(),
+            ));
+        }
+        self.queue(live, Some((revision, command)), recovery_observation)
     }
 
-    fn queue(&mut self, live: &Arc<RwLock<Model>>, edit: Option<(i64, Command)>) -> bool {
+    fn queue(
+        &mut self,
+        live: &Arc<RwLock<Model>>,
+        edit: Option<(i64, Command)>,
+        recovery_observation: Option<(u64, bool)>,
+    ) -> bool {
         if self.pending.is_some() {
             return false;
         }
@@ -329,6 +400,7 @@ impl ObjectiveService {
             index: self.journal.clone(),
             id: self.next_id,
             edit,
+            recovery_observation,
         };
         match sender.try_send(work) {
             Ok(()) => {
@@ -377,6 +449,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
         index,
         id,
         edit,
+        recovery_observation,
     }) = work.recv()
     {
         let output = (|| {
@@ -399,6 +472,11 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 let current = model.read();
                 if retired.load(Ordering::Acquire) || !binding.matches(&current) {
                     return Err(Error::Rejected("Commander or journal source changed.".into()));
+                }
+                if recovery_observation.is_some_and(|expected| {
+                    expected != (current.events_applied, AssessmentEvidence::capture(&current, true).aboard_mapping_ship())
+                }) {
+                    return Err(Error::Rejected("New journal evidence arrived. Reload the mission before approving a replacement.".into()));
                 }
                 Ok(current)
             };

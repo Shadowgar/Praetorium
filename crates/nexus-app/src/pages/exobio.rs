@@ -246,7 +246,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             if st.searched != key {
                 st.searched = None;
                 st.bonus_request = None;
-                st.search_evidence.bonus = None;
+                st.search_evidence.set(evidence::Kind::Predicted, None);
                 st.job = Slot::default();
             }
             let busy = st.job.busy();
@@ -260,7 +260,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                 let q = untouched::Query { species, origin, radius_ly: f64::from(st.radius), limit: evidence::BONUS_LIMIT };
                 st.searched = key;
                 st.bonus_request = clicked.then(|| st.search_context.clone()).flatten();
-                st.search_evidence.bonus = None;
+                st.search_evidence.set(evidence::Kind::Predicted, None);
                 st.job = Slot::default();
                 let sp = spansh.clone();
                 let db = db.cloned();
@@ -503,7 +503,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
         if k.searched.as_ref() != Some(&key) {
             k.searched = None;
             k.request = None;
-            st.search_evidence.known = None;
+            st.search_evidence.set(evidence::Kind::Recorded, None);
             k.job = Slot::default();
         }
         if (clicked || std::mem::take(&mut st.autorun)) && !k.job.busy() && !key.0.is_empty() {
@@ -511,7 +511,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
             let sp = spansh.clone();
             k.searched = Some(key);
             k.request = clicked.then(|| st.search_context.clone()).flatten();
-            st.search_evidence.known = None;
+            st.search_evidence.set(evidence::Kind::Recorded, None);
             k.job = Slot::default();
             k.job.run_async(ui.ctx(), rt, async move { tours::known_species(&sp, req).await });
         }

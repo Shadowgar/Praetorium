@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objectives and native Ask show journal-based recovery guidance for accepted missions. Commander-approved replacements retain prior verified mission steps under Earlier missions.
+
 ## [0.1.0-alpha.7] - 2026-12-03
 
 - With explicitly enabled V3 storage, accept a survey destination or a local mapping mission from Objectives. The accepted destination, original conditions, and verified steps remain available after travel, search expiration, and restart. Objectives and native Ask display the same committed plan. Manual checklist tasks remain available separately.

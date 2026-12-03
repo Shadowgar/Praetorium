@@ -120,9 +120,25 @@ impl Search {
 pub(crate) struct SearchEvidence {
     pub(super) known: Option<Search>,
     pub(super) bonus: Option<Search>,
+    revision: u64,
 }
 
 impl SearchEvidence {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn set(&mut self, kind: Kind, search: Option<Search>) {
+        let slot = match kind {
+            Kind::Recorded => &mut self.known,
+            Kind::Predicted => &mut self.bonus,
+        };
+        if *slot != search {
+            *slot = search;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn searches<'a>(
         &'a self,
         scope: Option<&'a Scope>,
@@ -177,7 +193,7 @@ impl ExobioUi {
             self.known.request = None;
             self.known.searched = None;
             self.known.job = Default::default();
-            self.search_evidence.known = None;
+            self.search_evidence.set(Kind::Recorded, None);
         }
         self.refresh_search_evidence(now);
     }
@@ -201,7 +217,7 @@ impl ExobioUi {
             self.known.request = None;
             self.known.searched = None;
             self.known.job = Default::default();
-            self.search_evidence.known = None;
+            self.search_evidence.set(Kind::Recorded, None);
         }
         if self
             .bonus_request
@@ -211,7 +227,7 @@ impl ExobioUi {
             self.bonus_request = None;
             self.searched = None;
             self.job = Default::default();
-            self.search_evidence.bonus = None;
+            self.search_evidence.set(Kind::Predicted, None);
         }
 
         if self.known.job.tick_result()
@@ -221,8 +237,10 @@ impl ExobioUi {
                 &self.known.job.last,
             )
         {
-            self.search_evidence.known =
-                Some(recorded(request, tour, *asked, *jump, *stops, *minimum));
+            self.search_evidence.set(
+                Kind::Recorded,
+                Some(recorded(request, tour, *asked, *jump, *stops, *minimum)),
+            );
         }
         let completed = self.job.tick_result();
         if completed {
@@ -232,8 +250,10 @@ impl ExobioUi {
             && let (Some(request), Some((species, radius, _)), Some(Ok((list, _)))) =
                 (&self.bonus_request, self.searched, &self.job.last)
         {
-            self.search_evidence.bonus =
-                Some(predicted(request, species, radius, self.filters, list));
+            self.search_evidence.set(
+                Kind::Predicted,
+                Some(predicted(request, species, radius, self.filters, list)),
+            );
         }
         self.evidence_filters = self.filters;
     }

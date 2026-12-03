@@ -7,13 +7,13 @@ use nexus_model::Model;
 const PRIVATE: &str = "Mining preference: synthetic private flight marker";
 
 #[test]
-fn core03d_native_ask_uses_committed_mission_without_model_requests() {
+fn core0307_native_ask_uses_shared_committed_recovery_without_model_requests() {
     let (model, mut memory) = crate::objectives::plan::mapping_fixture();
-    crate::objectives::populate_mission_fixture(&mut memory, false);
+    crate::objectives::populate_recovery_fixture(&mut memory, &model);
     let mut service = AssistantService::default();
     service.sync_scope(&AiSettings::default(), &model);
     service.submit_question(
-        "Show my active objective plan".into(), &model, false, Some((&memory, 1)),
+        "Show my active objective plan".into(), &model, true, Some((&memory, 1)),
         |_, _| panic!("native mission requested a model"),
     );
     let exchange = service.exchanges.last().unwrap();
@@ -21,6 +21,7 @@ fn core03d_native_ask_uses_committed_mission_without_model_requests() {
     assert!(usage.provider.is_none() && usage.rounds.is_empty());
     assert_eq!(usage.tools_invoked, 0);
     let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer.contains("Journal coverage could not be verified"));
     for line in memory.mission_lines(memory.active.unwrap()).unwrap() {
         assert!(answer.contains(&line), "{answer}");
     }

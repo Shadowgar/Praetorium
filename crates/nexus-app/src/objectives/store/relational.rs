@@ -132,7 +132,7 @@ impl RelationalStore {
         };
         let edited = edit.is_some();
         let edited_memory = edit.as_ref().is_some_and(|(_, command)| {
-            !matches!(command, Command::AcceptMission(..) | Command::AbandonMission(_))
+            !matches!(command, Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_))
         });
         memory.missions = previous.clone();
         if let Some((expected, command)) = edit {
@@ -153,6 +153,11 @@ impl RelationalStore {
                     let accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
                         .map_err(Error::Rejected)?;
                     memory.missions.push(accepted);
+                }
+                Command::ReplaceMission(id, previous_id, choice) if mission_storage => {
+                    let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
+                    let activation = context.boundary(scope)?;
+                    missions::replace(&mut memory, id, previous_id, revision, choice, activation)?;
                 }
                 Command::AbandonMission(id) if mission_storage => {
                     let plan = memory.missions.iter_mut().find(|plan| plan.objective == id && !plan.state.terminal())

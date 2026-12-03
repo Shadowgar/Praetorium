@@ -6,11 +6,11 @@ use crate::objectives::assessment::{
 };
 use crate::objectives::goal::{Domain, domain};
 use crate::objectives::{Criterion, MAX_TEXT, Status};
-use crate::objectives::mission::{Activity, Choice, Provenance, Target};
+use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target};
 use nexus_journal::Timestamp;
 use survey::Survey;
 
-const MAX_BODIES: usize = 16;
+pub(in crate::objectives) const MAX_MAPPING_BODIES: usize = 16;
 const MAX_HELD_SAMPLES: usize = 32;
 const MAX_SHOWN: usize = 3;
 
@@ -379,6 +379,14 @@ impl Mission {
         assessment: &Assessment<'_>,
         evidence: AssessmentEvidence<'_>,
     ) -> Option<Self> {
+        Self::generate_excluding(assessment, evidence, None)
+    }
+
+    pub(super) fn generate_excluding(
+        assessment: &Assessment<'_>,
+        evidence: AssessmentEvidence<'_>,
+        previous: Option<&Accepted>,
+    ) -> Option<Self> {
         let goal = &assessment.objective.draft;
         let follow_balance = matches!(goal.criterion, Criterion::CreditBalance(_));
         let target = match goal.criterion {
@@ -420,23 +428,24 @@ impl Mission {
             return Some(mission);
         };
         let loc = &game.location;
-        let here = game.journal_arrival_in_session
-            && loc.system_address != 0
-            && !loc.hyperspace
-            && loc.last_arrival <= game.last_event
-            && evidence.current(loc.last_arrival);
-        if !here {
+        if !evidence.verified_arrival() {
             return Some(mission);
         }
 
         let restrictions =
             Restrictions::capture(&goal.description, &goal.constraints, &loc.system, balance);
-        if matches!(domain, Domain::Exploration | Domain::Both) {
-            mission.mapping(game, evidence, restrictions);
+        if matches!(domain, Domain::Exploration | Domain::Both)
+            && previous.is_none_or(|plan| plan.choice.activity == Activity::Mapping)
+        {
+            mission.mapping(game, evidence, restrictions, previous);
         }
-        if matches!(domain, Domain::Exobiology | Domain::Both) {
-            mission.sampling(game, evidence, restrictions);
-            mission.vista(game, evidence, restrictions);
+        if matches!(domain, Domain::Exobiology | Domain::Both)
+            && previous.is_none_or(|plan| plan.choice.activity != Activity::Mapping)
+        {
+            if previous.is_none() {
+                mission.sampling(game, evidence, restrictions);
+                mission.vista(game, evidence, restrictions);
+            }
             if let Some(searches) = evidence.searches {
                 let scope = evidence.search_scope();
                 let mut searches = searches
@@ -453,8 +462,25 @@ impl Mission {
                         "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
                     )
                 } else {
-                    let survey =
-                        Survey::compare(searches.filter(|search| search.radius == search.asked));
+                    let survey = Survey::compare(
+                        searches.filter(|search| {
+                            search.radius == search.asked && previous.is_none_or(|plan| {
+                                balance && matches!(&plan.choice.provenance, Provenance::Search { requested_radius, .. }
+                                    if search.asked <= *requested_radius)
+                            })
+                        }),
+                        |lead| previous.is_none_or(|plan| {
+                            !plan.choice.target.named(&lead.system, &lead.body)
+                                && lead.distance.is_some()
+                                && (lead.system != loc.system || game.exploration.current_system()
+                                    .filter(|system| system.address == loc.system_address)
+                                    .is_none_or(|system| !system.bodies.values().take(256).any(|body| {
+                                        body.name == lead.body
+                                            && (body.mapped || body.map_sold
+                                                || body.has_scan && body.star_type.is_some())
+                                    })))
+                        }),
+                    );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
                     empty.then_some("No usable survey destinations within the requested range and filters. Review the completed searches in Exobiology ? Find planets.")
@@ -481,6 +507,7 @@ impl Mission {
         game: &nexus_model::GameState,
         evidence: AssessmentEvidence<'_>,
         restrictions: Restrictions,
+        previous: Option<&Accepted>,
     ) {
         let loc = &game.location;
         let Some(system) = game
@@ -490,13 +517,7 @@ impl Mission {
         else {
             return;
         };
-        let ship = game.fleet.current().filter(|ship| {
-            evidence.current(ship.loadout_ts)
-                && ship.loadout_ts <= game.last_event
-                && ship.loadout_ts >= game.fleet.measurements.since
-                && !ship.modules.is_empty()
-                && ship.modules.len() <= 128
-        });
+        let ship = evidence.mapping_ship();
         let equipment = ship.map_or(PrerequisiteState::Unknown, |ship| {
             verified(ship.modules.iter().any(|module| {
                 module.on
@@ -505,23 +526,19 @@ impl Mission {
                         .eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
             }))
         });
-        let aboard = ship.is_some()
-            && game.fleet.left_at.is_none()
-            && !loc.on_foot
-            && !loc.in_srv
-            && !loc.in_fighter
-            && !loc.in_taxi
-            && !loc.multicrew
-            && !loc.docked
-            && !loc.landed;
-        self.limited = system.bodies.len() > MAX_BODIES;
-        for body in system.bodies.values().take(MAX_BODIES) {
+        let aboard = ship.is_some() && evidence.aboard_mapping_ship();
+        self.limited = system.bodies.len() > MAX_MAPPING_BODIES;
+        for body in system.bodies.values().take(MAX_MAPPING_BODIES) {
             if !body.has_scan
                 || !body.is_mappable()
                 || body.mapped
                 || body.map_sold
                 || body.name.trim().is_empty()
                 || body.name.len() > MAX_TEXT
+                || previous.is_some_and(|plan| {
+                    plan.choice.target.named(&loc.system, &body.name)
+                        || (plan.system_id() == Some(system.address) && plan.body_id() == Some(body.id))
+                })
             {
                 continue;
             }
@@ -871,7 +888,7 @@ impl Mission {
             ));
         }
         if self.limited {
-            lines.push(format!("Only the first {MAX_BODIES} bodies by journal body ID were checked. Use Exploration → Current system to review the rest."));
+            lines.push(format!("Only the first {MAX_MAPPING_BODIES} bodies by journal body ID were checked. Use Exploration → Current system to review the rest."));
         }
         if let Some(survey) = &self.survey {
             lines.extend(survey.lines());
