@@ -66,7 +66,7 @@ impl Journal {
                         offset: event.offset,
                     },
                     scope: generation,
-                    fid: Some(owner),
+                    fid: (!owner.is_empty()).then_some(owner),
                     name: events.name(event),
                     line,
                 },
@@ -346,7 +346,9 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
 #[test]
 fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
     for case in ["unique", "no inventory proof", "competing before acceptance", "competing after analysis",
-        "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "legacy checkpoint", "coverage gap"] {
+        "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "legacy checkpoint", "coverage gap",
+        "unowned analysis before", "unowned sale before", "unowned death before",
+        "unowned analysis after", "unowned sale after", "unowned death after"] {
         let fixture = Fixture::new("core0609-outcome");
         let db = fixture.db();
         let profile = db.parent().unwrap();
@@ -359,6 +361,15 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         }
         if case == "competing before acceptance" {
             journal.write("F100", 2, sample("Analyse", 8));
+        }
+        match case {
+            "unowned analysis before" => journal.write("", 2, sample("Analyse", 8)),
+            "unowned sale before" => journal.write("", 2, json!({"event":"SellOrganicData"})),
+            "unowned death before" => journal.write("", 2, json!({"event":"Died"})),
+            _ => {}
+        }
+        if case.ends_with("before") && case.starts_with("unowned") {
+            journal.write("F100", 2, jump());
         }
         let scope = Scope {
             fid: "F100".into(),
@@ -419,6 +430,9 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         assert!(foreign.memory.mission_lines(id).unwrap().join("\n").contains("Biology reward · held"));
         match case {
             "competing after analysis" => journal.write("F100", 2, analysis("Analyse", 8)),
+            "unowned analysis after" => journal.write("", 2, analysis("Analyse", 8)),
+            "unowned sale after" => journal.write("", 2, sale.clone()),
+            "unowned death after" => journal.write("", 2, json!({"event":"Died"})),
             "unlisted" => sale["BioData"] = json!([]),
             "missing bonus" => { sale["BioData"][0].as_object_mut().unwrap().remove("Bonus"); }
             "duplicate sale rows" => sale["BioData"] = json!([item.clone(), item]),
@@ -437,6 +451,11 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("redeemed 150 Cr (120 Cr base, 30 Cr bonus)"), "{lines}");
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
+                journal.write("", 2, json!({"event":"Died"}));
+                let after_uncertainty = update(&mut store, &journal, 2, None);
+                let history = after_uncertainty.memory.mission_lines(id).unwrap().join("\n");
+                assert!(history.contains("redeemed 150 Cr") && history.contains("Net Cr/h 300"), "{history}");
+                continue;
             }
             "expense" | "cartographic batch" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
@@ -445,7 +464,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             "death" => {
                 assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");
             }
-            "legacy checkpoint" | "coverage gap" => {
+            "legacy checkpoint" | "coverage gap" | "unowned sale after" | "unowned death after" => {
                 assert!(lines.contains("held when recorded · current status unknown"), "{lines}");
                 assert!(!lines.contains("redeemed"), "{lines}");
             }

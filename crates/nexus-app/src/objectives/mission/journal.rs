@@ -26,6 +26,15 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn may_add_organic_reward(&self) -> bool {
+        matches!(&self.event, Event::ScanOrganic(scan)
+            if !matches!(scan.scan_type.as_str(), "Log" | "Sample"))
+    }
+
+    pub fn may_remove_organic_reward(&self) -> bool {
+        self.organic_sale || matches!(self.event, Event::Died(_))
+    }
+
     pub fn organic(&self) -> bool {
         matches!(self.event, Event::ScanOrganic(_))
     }
@@ -428,8 +437,8 @@ pub(in crate::objectives) fn empty_biology(
             if event.cursor.order() > activation.order() {
                 break;
             }
-            if (event.scoped || event.unowned)
-                && matches!(&event.event, Event::ScanOrganic(scan) if scan.scan_type == "Analyse")
+            if (event.scoped && event.may_add_organic_reward())
+                || (event.unowned && (event.may_add_organic_reward() || event.may_remove_organic_reward()))
             {
                 return false;
             }

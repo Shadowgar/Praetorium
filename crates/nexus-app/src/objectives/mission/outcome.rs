@@ -133,8 +133,14 @@ impl Track {
             return;
         };
         if !event.scoped {
-            if event.unowned && !event.credit_neutral {
-                track.interrupt();
+            if event.unowned {
+                if !event.credit_neutral || event.may_remove_organic_reward() {
+                    track.interrupt();
+                } else if event.may_add_organic_reward() {
+                    // Another possible specimen defeats uniqueness. The
+                    // mission's own analysis remains held until a sale or loss.
+                    track.clean_biology = false;
+                }
             }
             return;
         }
