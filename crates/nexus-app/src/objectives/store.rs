@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod migration;
 mod relational;
+pub(super) use relational::MissionContext;
 
 pub(super) const OBJECTIVE_DB: &str = "objectives.sqlite3";
 
@@ -55,6 +56,11 @@ pub(super) enum StorageAction {
     Export,
     RollbackOriginal,
     RollbackLatest,
+    InitializeV3,
+    MigrateV3,
+    RecoverV3,
+    RollbackV3,
+    RestoreV3,
 }
 
 pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
@@ -92,12 +98,14 @@ impl ProfileStore {
         matches!(self, Self::RolledBack(_))
     }
 
-    pub fn update(
+    pub fn update<Guard>(
         &mut self,
         path: &Path,
         scope: &Scope,
         edit: Option<(i64, Command)>,
         at: Timestamp,
+        mission_context: Option<MissionContext<'_>>,
+        guard_commit: impl FnOnce() -> Result<Guard, Error>,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
     ) -> Result<Snapshot, Error> {
         let authorize_write = || migration::check_write_space(path);
@@ -108,7 +116,7 @@ impl ProfileStore {
         match self {
             Self::Legacy(store) => store.update_checked(scope, edit, at, observe, authorize_write),
             Self::Relational(store) => {
-                store.update_checked(scope, edit, at, observe, authorize_write)
+                store.update_with_missions(scope, edit, at, observe, authorize_write, mission_context, guard_commit)
             }
             Self::RolledBack(store) => {
                 if edit.is_some() {

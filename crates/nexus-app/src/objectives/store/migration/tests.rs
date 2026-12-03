@@ -59,6 +59,87 @@ fn read_new(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
 }
 
 #[test]
+fn core03d_conversion_round_trips_latest_v2() {
+    let (fixture, mut old) = legacy("core03d-roundtrip");
+    let active = fixture.db();
+    let journals = active.parent().unwrap().join("journals");
+    fs::create_dir(&journals).unwrap();
+    fs::write(
+        journals.join("Journal.2026-12-03T120000.01.log"),
+        concat!(
+            "{\"timestamp\":\"2026-12-03T12:00:00Z\",\"event\":\"Fileheader\",\"part\":1}\n",
+            "{\"timestamp\":\"2026-12-03T12:00:01Z\",\"event\":\"LoadGame\",\"FID\":\"F100\",\"Commander\":\"Synthetic CORE03D\"}\n",
+        ),
+    ).unwrap();
+    let owner = Scope { fid: "F100".into(), source: journals.canonicalize().unwrap().to_str().unwrap().into() };
+    old.update(&owner, Some((0, Command::CreateActive(draft(Criterion::Manual(5))))), Timestamp(1), |_| Ok(false)).unwrap();
+    drop(old);
+    migrate(&active).unwrap();
+    let mut files = Files::lock(&active).unwrap();
+    let v2_hash = hash(&active).unwrap();
+    let core01_hash = hash(&files.backup).unwrap();
+    files.available_override = Some(1);
+    assert!(v3::offline(&files, StorageAction::MigrateV3).is_err());
+    assert_eq!(hash(&active).unwrap(), v2_hash);
+    files.available_override = None;
+    v3::offline(&files, StorageAction::MigrateV3).unwrap();
+    assert_eq!(hash(&files.backup).unwrap(), core01_hash);
+    let Startup::Relational(conn) = startup(&active).unwrap() else { panic!("expected V3") };
+    let mut store = RelationalStore::open(conn).unwrap();
+    let saved = read_new(&mut store, &owner);
+    let id = saved.memory.active.unwrap();
+    assert!(saved.memory.mission_available());
+    let latest = store.update(
+        &owner, Some((saved.revision, Command::Report(id, 3))), Timestamp(2), |_| Ok(false),
+    ).unwrap();
+    drop(store);
+    let v3_hash = hash(&active).unwrap();
+    v3::offline(&files, StorageAction::RollbackV3).unwrap();
+    let Startup::Relational(conn) = startup(&active).unwrap() else { panic!("expected V2") };
+    assert_eq!(db_version(&conn).unwrap(), 2);
+    let mut store = RelationalStore::open(conn).unwrap();
+    let restored = read_new(&mut store, &owner);
+    assert_eq!(restored.revision, latest.revision);
+    assert_eq!(restored.memory.objective(id), latest.memory.objective(id));
+    assert!(!restored.memory.mission_available());
+    drop(store);
+    // Opt-in compatibility rehearsal with the preserved alpha.6 binary.
+    if let (Some(executable), Some(screenshot)) = (
+        std::env::var_os("CORE03D_ALPHA6"),
+        std::env::var_os("CORE03D_ALPHA6_SCREENSHOT"),
+    ) {
+        assert!(Path::new(&executable).is_absolute() && Path::new(&screenshot).is_absolute());
+        assert!(!Path::new(&screenshot).exists());
+        drop(files);
+        let result = std::process::Command::new(executable)
+            .env("PRAETORIUM_HOME", active.parent().unwrap())
+            .args(["--isolated", "--mute", "--page", "Objectives", "--shot-delay", "4"])
+            .arg("--journal-dir").arg(&journals)
+            .arg("--screenshot").arg(&screenshot)
+            .output().unwrap();
+        assert!(result.status.success(), "alpha.6 exit: {}", result.status);
+        assert!(Path::new(&screenshot).is_file());
+        files = Files::lock(&active).unwrap();
+    }
+    v3::offline(&files, StorageAction::RestoreV3).unwrap();
+    assert_eq!(hash(&active).unwrap(), v3_hash);
+    v3::offline(&files, StorageAction::RecoverV3).unwrap();
+}
+
+#[test]
+fn core03d_fresh_v3_has_no_compatible_v2_origin() {
+    let fixture = Fixture::new("core03d-fresh");
+    let active = fixture.db();
+    let files = Files::lock(&active).unwrap();
+    v3::offline(&files, StorageAction::InitializeV3).unwrap();
+    assert!(matches!(startup(&active), Ok(Startup::Relational(_))));
+    assert!(v3::offline(&files, StorageAction::RollbackV3).is_err());
+    let state = suffixed(&active, ".core03d-state").unwrap();
+    fs::write(state, br#"{"version":2}"#).unwrap();
+    assert!(startup(&active).is_err());
+}
+
+#[test]
 fn migrates_all_scopes_and_exports_post_migration_edits() {
     let (fixture, mut old) = legacy("migration-and-export");
     let active = fixture.db();

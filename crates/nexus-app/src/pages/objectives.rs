@@ -424,7 +424,9 @@ pub fn show(
         return None;
     }
     if service.busy() {
-        ui.label("Loading or saving objectives and notes…");
+        if service.memory(model).is_none() {
+            ui.label("Loading objectives and notes…");
+        }
     } else {
         let saved_offer = state.saving_offer.take();
         if service.issue().is_none() {
@@ -580,6 +582,7 @@ fn show_memory(
             ui,
             state,
             objective,
+            memory,
             Some(objective.id) == memory.active,
             plan_input,
             editable,
@@ -614,6 +617,7 @@ fn show_objective(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
     objective: &Objective,
+    memory: &Memory,
     active: bool,
     plan_input: Option<PlanInput<'_>>,
     editable: bool,
@@ -634,7 +638,9 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
-    let generated = active
+    let mission_lines = memory.mission_lines(id);
+    let has_current_mission = memory.has_current_mission(id);
+    let generated = (active && !has_current_mission)
         .then(|| plan_input.and_then(|input| input.generate(id).ok()))
         .flatten()
         .filter(|plan| plan.mission.is_some());
@@ -705,7 +711,14 @@ fn show_objective(
             })
         });
         cards.add(|ui| widgets::card(ui, "Next action", |ui| {
-            if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+            if let Some(lines) = &mission_lines {
+                for line in lines {
+                    ui.label(line);
+                }
+                if editable && has_current_mission && widgets::button(ui, "Abandon mission").clicked() {
+                    command = Some(Command::AbandonMission(id));
+                }
+            } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
                 ui.label(mission.summary());
                 for action in mission.action_lines() {
                     ui.label(action);
@@ -749,7 +762,9 @@ fn show_objective(
     if command.is_some() {
         return command;
     }
-    if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+    if let Some(proposal) = generated.as_ref()
+        && let Some(mission) = proposal.mission.as_ref()
+    {
         let options = mission.options();
         if !options.is_empty() {
             egui::CollapsingHeader::new("Mission alternatives and evidence")
@@ -761,7 +776,29 @@ fn show_objective(
                     }
                 });
         }
-    } else {
+        if !memory.mission_available() {
+            ui.small("Accepted missions require explicitly enabled V3 objective storage. See the offline objective storage procedure in the user guide.");
+        } else if editable && let Some(input) = plan_input {
+            let choices = input.mission_choices(proposal);
+            if !choices.is_empty() {
+                let selection = widgets::card(ui, "Accept a mission", |ui| {
+                    ui.small("Review your saved conditions and the destination before accepting.");
+                    for (position, choice) in choices.into_iter().enumerate() {
+                        let chosen = ui.push_id((id, position), |ui| {
+                            widgets::button(ui, &format!("{} · {}", choice.label(), choice.destination())).clicked()
+                        }).inner;
+                        if chosen && input.is_current(proposal) {
+                            return Some(Command::AcceptMission(id, choice));
+                        }
+                    }
+                    None
+                });
+                if selection.is_some() {
+                    return selection;
+                }
+            }
+        }
+    } else if mission_lines.is_none() {
         ui.collapsing("Plan", |ui| show_plan_preview(ui, state, id, plan_input));
     }
     if editable {
@@ -1238,6 +1275,36 @@ mod tests {
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx.enable_accesskit();
         ctx
+    }
+
+    #[test]
+    fn core03d_objective_scroll_position_survives_committed_update() {
+        let ctx = context();
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let mut state = ObjectiveUi::default();
+        let mut offset = 0.0;
+        for (revision, blocked) in [(1, false), (2, false), (3, true)] {
+            crate::objectives::populate_mission_fixture(&mut memory, blocked);
+            let mut input = frame();
+            input.screen_rect.as_mut().unwrap().max.y = 240.0;
+            let _ = render(&ctx, input, |ui| {
+                let mut scroll = egui::ScrollArea::vertical().id_salt("objectives-scroll-fixture")
+                    .auto_shrink([false, false]);
+                if revision == 2 {
+                    scroll = scroll.vertical_scroll_offset(65.0);
+                }
+                let area = scroll.show(ui, |ui| {
+                    show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, revision, &model, true)), true);
+                });
+                if revision == 2 {
+                    offset = area.state.offset.y;
+                    assert!(offset >= 60.0);
+                } else if blocked {
+                    assert_eq!(offset, area.state.offset.y);
+                }
+            });
+        }
     }
 
     #[test]

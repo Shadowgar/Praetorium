@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.7] - 2026-12-03
+
+- With explicitly enabled V3 storage, accept a survey destination or a local mapping mission from Objectives. The accepted destination, original conditions, and verified steps remain available after travel, search expiration, and restart. Objectives and native Ask display the same committed plan. Manual checklist tasks remain available separately.
+- Verified journal arrivals, body scans, maps, and complete organic sampling chains advance eligible tasks. Partial samples and held analysis are reported separately. Mission-specific sale proceeds remain unverified where the journal lacks body-level attribution.
+- Added offline V3 initialization, V2 conversion, recovery, latest V2 rollback and retained V3 restoration. Ordinary startup keeps the existing V1 or V2 format. See the V3 storage contract for isolated verification and recovery limits.
+
 ## [0.1.0-alpha.6] - 2026-12-02
 
 - Objectives automatically proposes a local mission for an active exploration or exobiology credit goal. It can compare mapping value and distance from system arrival for unmapped planets, guide you through completing a recorded organic sample, or suggest redeeming verified held samples at the Vista Genomics outlet where you just docked. Saved conditions, incomplete measurements and older journal records are visible when they affect a recommendation.

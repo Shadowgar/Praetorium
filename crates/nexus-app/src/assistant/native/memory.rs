@@ -358,7 +358,7 @@ pub(super) fn answer(
     } else if !verified {
         "I need a verified commander in the selected journal to read local memory.".into()
     } else if matches!(intent, Intent::AssessActive) {
-        show_assessment(assess(snapshot, Selection::Active, gameplay), gameplay, &mut anchor, &mut evidence)
+        show_assessment(assess(snapshot, Selection::Active, gameplay), snapshot.map(|(memory, _)| memory), gameplay, &mut anchor, &mut evidence)
     } else if let Some((memory, revision)) = snapshot {
         anchor.revision = revision;
         let retrieval = MemoryRetrieval::local(Some(memory), gameplay.game());
@@ -373,6 +373,7 @@ pub(super) fn answer(
 
 fn show_assessment(
     result: AssessmentResult<'_>,
+    memory: Option<&crate::objectives::Memory>,
     gameplay: AssessmentEvidence<'_>,
     anchor: &mut Anchor,
     evidence: &mut Vec<String>,
@@ -424,7 +425,9 @@ fn show_assessment(
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
     }
-    if let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
+    if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
+        let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
+    } else if let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
         let _ = write!(answer, "\nMission plan\n{}", mission.summary());
         for action in mission.action_lines() {
             let _ = write!(answer, "\n{action}");

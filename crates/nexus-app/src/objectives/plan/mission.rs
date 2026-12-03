@@ -6,6 +6,7 @@ use crate::objectives::assessment::{
 };
 use crate::objectives::goal::{Domain, domain};
 use crate::objectives::{Criterion, MAX_TEXT, Status};
+use crate::objectives::mission::{Activity, Choice, Provenance, Target};
 use nexus_journal::Timestamp;
 use survey::Survey;
 
@@ -349,6 +350,31 @@ pub(crate) struct Mission {
 }
 
 impl Mission {
+    pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
+        let mut choices = Vec::new();
+        for &index in self.frontier.iter().take(MAX_SHOWN) {
+            let candidate = &self.candidates[index];
+            if let CandidateId::Map { system, body } = candidate.id {
+                choices.push(Choice {
+                    target: Target {
+                        system: system_name.to_owned(),
+                        body: candidate.name.clone(),
+                        system_id: Some(system),
+                        body_id: Some(body),
+                    },
+                    activity: Activity::Mapping,
+                    provenance: Provenance::Local { observed_at: candidate.observed_at },
+                });
+            }
+        }
+        if let Some(survey) = &self.survey {
+            for lead in &survey.leads {
+                choices.extend(lead.choices());
+            }
+        }
+        choices
+    }
+
     pub(super) fn generate(
         assessment: &Assessment<'_>,
         evidence: AssessmentEvidence<'_>,

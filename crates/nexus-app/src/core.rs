@@ -512,14 +512,17 @@ fn begin_file(model: &mut Model, current: &mut Option<JournalFile>, file: &Journ
 }
 
 fn index_observation(index: &mut JournalIndex, model: &Model, file: u32, offset: u64, ctx: &EventCtx<'_>) {
-    index.push_observation(IndexedObservation {
+    let previous = index.entries.last().filter(|entry| entry.file == file)
+        .map_or([0; 32], |entry| entry.coverage);
+    let coverage = nexus_update::sha256_bytes(&[&previous, &offset.to_be_bytes(), ctx.line.as_bytes()]);
+    index.push_contextual_observation(IndexedObservation {
         timestamp: ctx.ts,
         source: LineSource { file, offset },
         scope: model.active_generation(),
         fid: model.verified_fid(),
         name: ctx.name,
         line: ctx.line,
-    });
+    }, model.active().map_or(0, |game| game.location.system_address), coverage);
 }
 
 #[derive(Default)]
