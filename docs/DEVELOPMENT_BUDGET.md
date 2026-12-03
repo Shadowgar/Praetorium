@@ -27,9 +27,9 @@ Choose only the command needed. Run never builds automatically and always uses a
 
 ## Playable checkpoints and focused acceptance
 
-Budget for one local Release build at the end of a coherent gameplay-facing assignment, or batch two or three small internal changes into one stable checkpoint (no later than the end of a coding session with stable executable changes). Reserve the existing Windows target, avoid repeated builds of identical code, and keep the previous usable executable and permanent gameplay profile intact. Documentation-only changes do not require compilation. The owner can request a playable checkpoint at any time.
+Under the owner-approved rapid-alpha policy (2026-12-03), batch related functionality into a useful playable Release checkpoint at substantial milestones or on owner request; no mandatory per-assignment build or repeated verified rehearsal. Reserve the existing Windows target, avoid repeated builds of identical code, and keep the previous usable executable and permanent gameplay profile intact. Documentation-only changes do not require compilation. The owner can request a playable checkpoint at any time.
 
-Use ordinary shell operations for compilation; do not spend model turns polling. Report build success and the exact artifact path/revision, or report the blocker and identify the previous usable build. An ordinary gameplay checkpoint is not a public release. Local owner tests should normally take 5–15 minutes, cover the changed behavior only and include instructions and expected outcomes. Broader release verification is separately authorized and may span multiple gameplay sessions.
+Use ordinary shell operations for compilation; do not spend model turns polling. Report build success and the exact artifact path/revision, or report the blocker and identify the previous usable build. An ordinary gameplay checkpoint is not a public release. Prefer short representative checks during natural owner gameplay across related changes. Technical integration may precede live acceptance; record deferred checks and preserve Core/package acceptance requirements. Broader release verification is separately authorized and may span multiple gameplay sessions.
 
 ## First measurement
 

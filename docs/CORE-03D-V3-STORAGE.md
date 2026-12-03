@@ -1,6 +1,6 @@
 # CORE-03D — V3 mission storage contract
 
-Owner approved CORE-03D, alpha.7 and V3 architecture on 2026-12-03. This reviewed design authorizes implementation and disposable-profile rehearsals only. Production migration and rollback require separate explicit approval. Review baseline: d8e10e3172fcec4fcfc9b6012dc6e0c70dacbe9a. No implementation or runtime verification claimed.
+Owner approved CORE-03D, alpha.7 and V3 architecture on 2026-12-03. This reviewed design authorizes implementation and disposable-profile rehearsals only. Production migration and rollback require separate explicit approval. Review baseline: d8e10e3172fcec4fcfc9b6012dc6e0c70dacbe9a. Original design baseline only. Subsequent status: PR #41 technically integrated at bfaf255 from 91f6217; corrected alpha.7 Release and two disposable rollback/restoration cycles verified in owner report. On 2026-12-03 the owner separately approved one offline migration of the ordinary verified V2 profile using that executable. Production conversion not yet reported; live acceptance open; rollback/reset remain separately held. No further repeated rehearsals required on current evidence.
 
 ## Schema and transactions
 Keep objectives.sqlite3, its application ID, exact FID/canonical journal-source scope, existing four V2 STRICT table definitions and unsigned eight-byte encoding, single ObjectiveService writer, profile lock, durability, size and privacy safeguards. Add three STRICT tables, user_version=3, exact format and version-specific receipt validation:
