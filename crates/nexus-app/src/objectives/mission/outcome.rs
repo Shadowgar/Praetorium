@@ -320,8 +320,11 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         record.no_spend && matches!(record.result, ResultKind::Redeemed { .. })
     });
     let verified_net = organic.zip(track).and_then(|(record, track)| {
-        (covered_costs && mapped != Some(ResultKind::UnattributedSale))
-            .then_some((gross?, elapsed(track.accepted_at, record.at)?))
+        let ambiguous_mapping_in_interval = mapping.is_some_and(|sale| {
+            sale.result == ResultKind::UnattributedSale
+                && sale.event.order() <= record.event.order()
+        });
+        (covered_costs && !ambiguous_mapping_in_interval).then_some((gross?, elapsed(track.accepted_at, record.at)?))
     });
     lines.push(format!(
         "Confirmed Vista receipts {} · Expenses {} · Net {} · Net Cr/h {}",

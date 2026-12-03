@@ -346,7 +346,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
 #[test]
 fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
     for case in ["unique", "no inventory proof", "competing before acceptance", "competing after analysis",
-        "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "legacy checkpoint", "coverage gap",
+        "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "later cartographic batch", "legacy checkpoint", "coverage gap",
         "unowned analysis before", "unowned sale before", "unowned death before",
         "unowned analysis after", "unowned sale after", "unowned death after"] {
         let fixture = Fixture::new("core0609-outcome");
@@ -444,7 +444,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             _ => {}
         }
         journal.write("F100", 2, sale);
-        let settled = update(&mut store, &journal, 2, None);
+        let mut settled = update(&mut store, &journal, 2, None);
         let lines = settled.memory.mission_lines(id).unwrap().join("\n");
         match case {
             "unique" => {
@@ -456,6 +456,20 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 let history = after_uncertainty.memory.mission_lines(id).unwrap().join("\n");
                 assert!(history.contains("redeemed 150 Cr") && history.contains("Net Cr/h 300"), "{history}");
                 continue;
+            }
+            "later cartographic batch" => {
+                assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
+                // Same timestamp as the Vista sale. Journal cursor order breaks the tie.
+                journal.write("F100", 2, json!({
+                    "event":"MultiSellExplorationData","TotalEarnings":999,
+                    "Discovered":[{"SystemName":"Target","NumBodies":1}],
+                    "timestamp":"2026-12-03T17:30:00Z"
+                }));
+                let after_sale = update(&mut store, &journal, 2, None);
+                let history = after_sale.memory.mission_lines(id).unwrap().join("\n");
+                assert!(history.contains("Mapping reward · unknown attribution"), "{history}");
+                assert!(history.contains("Net 150 Cr · Net Cr/h 300"), "{history}");
+                settled = after_sale;
             }
             "expense" | "cartographic batch" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
