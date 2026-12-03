@@ -1,14 +1,20 @@
+mod mission;
+
 use super::assessment::{
-    AssessedProgress, AssessmentEvidence, AssessmentResult, EvidenceState, Selection, assess,
+    AssessedProgress, Assessment, AssessmentEvidence, AssessmentResult, EvidenceState, Selection,
+    assess,
 };
 use super::guidance::Guidance;
 use super::store::Scope;
 use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
+pub(crate) use mission::Completion;
+use mission::Mission;
+use crate::pages::exobio::evidence::SearchEvidence;
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 
 const MAX_PLAN_STEPS: usize = 5;
-const MAX_PREREQUISITES: usize = 3;
+const MAX_PREREQUISITES: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PlanInput<'a> {
@@ -17,6 +23,7 @@ pub(crate) struct PlanInput<'a> {
     snapshot: (&'a Memory, i64),
     model: &'a Model,
     live: bool,
+    searches: Option<&'a SearchEvidence>,
 }
 
 impl<'a> PlanInput<'a> {
@@ -33,7 +40,13 @@ impl<'a> PlanInput<'a> {
             snapshot,
             model,
             live,
+            searches: None,
         }
+    }
+
+    pub(crate) fn with_searches(mut self, searches: &'a SearchEvidence) -> Self {
+        self.searches = Some(searches);
+        self
     }
 
     pub(crate) fn assess(self, selection: Selection) -> AssessmentResult<'a> {
@@ -46,6 +59,13 @@ impl<'a> PlanInput<'a> {
         )
     }
 
+    pub(crate) fn mission_for(
+        assessment: &Assessment<'_>,
+        evidence: AssessmentEvidence<'_>,
+    ) -> Option<Mission> {
+        Mission::generate(assessment, evidence)
+    }
+
     pub(crate) fn generate(self, id: Id) -> Result<PlanProposal, PlanError> {
         let AssessmentResult::Assessed(assessment) = self.assess(Selection::Selected(id)) else {
             return Err(PlanError::Unavailable);
@@ -54,6 +74,14 @@ impl<'a> PlanInput<'a> {
         if id == 0 || assessment.revision < 0 || objective.draft.validate().is_err() {
             return Err(PlanError::InvalidObjective);
         }
+        let mission = (self.snapshot.0.active == Some(id))
+            .then(|| {
+                Self::mission_for(
+                    &assessment,
+                    AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches),
+                )
+            })
+            .flatten();
         let game = self.model.active();
         let (arrival, balance_adjusted_at) = match (&objective.draft.criterion, objective.status) {
             (Criterion::Destination(_), Status::Running) if assessment.progress.is_some() => {
@@ -80,7 +108,22 @@ impl<'a> PlanInput<'a> {
             balance_adjusted_at,
             guidance: assessment.guidance,
         };
-        let (state, prerequisites, mut steps) = workflow(&revision);
+        let (mut state, mut prerequisites, mut steps) = workflow(&revision);
+        if let Some(mission) = &mission {
+            state = if mission.blocked() {
+                PlanState::NeedsVerification
+            } else {
+                PlanState::ReadyForReview
+            };
+            if mission.blocked() && mission.has_survey() {
+                prerequisites.push(Prerequisite {
+                    fact: Fact::SurveyAccess,
+                    state: PrerequisiteState::Unknown,
+                });
+            }
+            mission.validate(&prerequisites)?;
+            steps = mission.steps();
+        }
         validate_and_order(&prerequisites, &mut steps)?;
         Ok(PlanProposal {
             id: ProposalId {
@@ -92,6 +135,7 @@ impl<'a> PlanInput<'a> {
             state,
             prerequisites,
             steps,
+            mission,
         })
     }
 
@@ -131,6 +175,7 @@ pub(crate) struct PlanProposal {
     pub(crate) state: PlanState,
     pub(crate) prerequisites: Vec<Prerequisite>,
     pub(crate) steps: Vec<PlanStep>,
+    pub(crate) mission: Option<Mission>,
 }
 
 impl PlanProposal {
@@ -143,6 +188,14 @@ impl PlanProposal {
     }
 
     pub(crate) fn step_text(&self, step: &PlanStep) -> String {
+        if let Some(mission) = &self.mission
+            && matches!(
+                step.action,
+                Action::MissionActivity | Action::MissionSale | Action::MissionBalance
+            )
+        {
+            return mission.step_text(step.action);
+        }
         if step.action == Action::GoalGuidance
             && let Some(guidance) = &self.revision.guidance
         {
@@ -165,6 +218,7 @@ pub(crate) enum Fact {
     Baseline,
     SavedConditions,
     TargetReached,
+    SurveyAccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +242,9 @@ pub(crate) enum Action {
     GoalGuidance,
     VerifyProgress,
     ReviewTarget,
+    MissionActivity,
+    MissionSale,
+    MissionBalance,
 }
 
 impl Action {
@@ -236,6 +293,7 @@ impl Action {
             (Self::VerifyProgress, Criterion::Manual(_)) => {
                 "Update your reported total after the task and compare it with your target."
             }
+            (Self::MissionActivity | Self::MissionSale | Self::MissionBalance, _) => "",
             (Self::ReviewTarget, _) => "Review the recorded target and your conditions.",
         }
     }
@@ -247,6 +305,7 @@ pub(crate) struct PlanStep {
     pub(crate) action: Action,
     pub(crate) after: Vec<u8>,
     pub(crate) requires: Vec<Fact>,
+    pub(crate) completion: Option<Completion>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -305,6 +364,7 @@ fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<P
             action: Action::ReviewConditions,
             after: vec![],
             requires: vec![],
+            completion: None,
         });
         preparation.push(1);
         required.push(Fact::SavedConditions);
@@ -315,6 +375,7 @@ fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<P
             action: Action::VerifyBaseline,
             after: vec![],
             requires: vec![],
+            completion: None,
         });
         preparation.push(2);
     }
@@ -325,6 +386,7 @@ fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<P
             action: Action::ReviewTarget,
             after: preparation,
             requires: required,
+            completion: None,
         });
     } else {
         steps.push(PlanStep {
@@ -336,18 +398,21 @@ fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<P
             },
             after: preparation,
             requires: required,
+            completion: None,
         });
         steps.push(PlanStep {
             id: 4,
             action: Action::VerifyProgress,
             after: vec![3],
             requires: vec![],
+            completion: None,
         });
         steps.push(PlanStep {
             id: 5,
             action: Action::ReviewTarget,
             after: vec![4],
             requires: vec![Fact::TargetReached],
+            completion: None,
         });
     }
     let state = if baseline == PrerequisiteState::Unknown || has_conditions {
@@ -428,10 +493,14 @@ pub(crate) fn fixture_input<'a>(
     memory: &'a Memory,
     revision: i64,
     model: &'a Model,
+    live: bool,
 ) -> PlanInput<'a> {
     static SCOPE: std::sync::LazyLock<Scope> = std::sync::LazyLock::new(|| Scope {
         fid: "F1".into(),
         source: "fixture".into(),
     });
-    PlanInput::new(&SCOPE, 1, (memory, revision), model, false)
+    PlanInput::new(&SCOPE, 1, (memory, revision), model, live)
 }
+
+#[cfg(test)]
+pub(crate) use tests::mapping_fixture;

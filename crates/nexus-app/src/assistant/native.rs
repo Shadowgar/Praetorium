@@ -53,7 +53,16 @@ fn classify(question: &str) -> Option<Fact> {
 
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
+    #[cfg(test)]
     pub(crate) fn dispatch_native(&mut self, question: &str, model: &Model, live: bool, snapshot: Option<(&crate::objectives::Memory, i64)>) -> bool {
+        self.dispatch_native_with_searches(question, model, live, snapshot, None)
+    }
+
+    pub(super) fn dispatch_native_with_searches(
+        &mut self, question: &str, model: &Model, live: bool,
+        snapshot: Option<(&crate::objectives::Memory, i64)>,
+        searches: Option<&crate::pages::exobio::evidence::SearchEvidence>,
+    ) -> bool {
         let started = Instant::now();
         if self.busy() || self.draining() {
             return true;
@@ -79,7 +88,7 @@ impl AssistantService {
                 self.native_memory.as_ref(),
                 verified,
                 snapshot,
-                AssessmentEvidence::capture(model, live),
+                AssessmentEvidence::capture(model, live).with_searches(searches),
             );
             self.record_native(question, answer, evidence, started);
             self.native_memory = Some(anchor);

@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.6] - 2026-12-02
+
+- Objectives automatically proposes a local mission for an active exploration or exobiology credit goal. It can compare mapping value and distance from system arrival for unmapped planets, guide you through completing a recorded organic sample, or suggest redeeming verified held samples at the Vista Genomics outlet where you just docked. Saved conditions, incomplete measurements and older journal records are visible when they affect a recommendation.
+- Native Ask shows the same mission and evidence when you ask for the next step for your active objective. Mission proposals use local journal evidence and require zero model requests. The commander remains in control of every gameplay action.
+
 ## [0.1.0-alpha.5] - 2026-12-02
 
 - Galaxy Map uses verified X, Y and Z coordinates for Sol, Shinrarta Dezhra, Colonia, Sagittarius A* and Beagle Point. Landmark distances include height, and Colonia appears once.

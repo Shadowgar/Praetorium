@@ -1,3 +1,6 @@
+pub(crate) mod evidence;
+
+use evidence::{Request, SearchEvidence};
 use crate::theme::{display, pal, size};
 use crate::widgets::{self, GAP, badge, button, card_tinted, cards, credits, empty, footnote, kv, short_credits, th};
 use egui::{Color32, Grid, Pos2, RichText, Sense, Stroke, Ui, Vec2};
@@ -72,6 +75,7 @@ struct KnownSpecies {
     show_options: bool,
     job: Slot<Result<Tour, String>>,
     searched: Option<(String, f64, u32, u32, u64)>,
+    request: Option<Request>,
 }
 
 /// State of the Exobiology page.
@@ -87,6 +91,10 @@ pub struct ExobioUi {
     /// The search the results belong to (species, radius, origin).
     searched: Option<(&'static str, u32, [f64; 3])>,
     known: KnownSpecies,
+    bonus_request: Option<Request>,
+    search_context: Option<Request>,
+    pub(crate) search_evidence: SearchEvidence,
+    evidence_filters: Filters,
     /// Start a search on the first frame (screenshot runs: `--tab untouched` / `--tab known`).
     autorun: bool,
     /// Clear list was clicked on the unsold list: it asks before clearing.
@@ -124,7 +132,11 @@ impl Default for ExobioUi {
             shown: ROWS,
             job: Slot::default(),
             searched: None,
-            known: KnownSpecies { radius: 50, systems: 25, min_value: 5_000_000, show_options: false, job: Slot::default(), searched: None },
+            known: KnownSpecies { radius: 50, systems: 25, min_value: 5_000_000, show_options: false, job: Slot::default(), searched: None, request: None },
+            bonus_request: None,
+            search_context: None,
+            search_evidence: SearchEvidence::default(),
+            evidence_filters: Filters::default(),
             autorun: false,
             confirm_clear: false,
         }
@@ -138,6 +150,10 @@ const TOUR_PLANETS: usize = 15;
 
 impl ExobioUi {
     pub fn retire_commander_results(&mut self) {
+        self.bonus_request = None;
+        self.known.request = None;
+        self.search_context = None;
+        self.search_evidence = SearchEvidence::default();
         self.job = Slot::default();
         self.known.job = Slot::default();
         self.known.searched = None;
@@ -229,10 +245,9 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             let key = origin.zip(cur).map(|(origin, species)| (species.name, st.radius, origin));
             if st.searched != key {
                 st.searched = None;
+                st.bonus_request = None;
+                st.search_evidence.bonus = None;
                 st.job = Slot::default();
-            }
-            if st.job.tick_result() {
-                st.shown = ROWS;
             }
             let busy = st.job.busy();
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
@@ -242,8 +257,10 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                 && let (Some(origin), Some(species)) = (origin, cur)
             {
                 // Collect plenty, so the filters below have something to choose from.
-                let q = untouched::Query { species, origin, radius_ly: f64::from(st.radius), limit: 200 };
+                let q = untouched::Query { species, origin, radius_ly: f64::from(st.radius), limit: evidence::BONUS_LIMIT };
                 st.searched = key;
+                st.bonus_request = clicked.then(|| st.search_context.clone()).flatten();
+                st.search_evidence.bonus = None;
                 st.job = Slot::default();
                 let sp = spansh.clone();
                 let db = db.cloned();
@@ -485,13 +502,16 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
         let key = (gs.location.system.clone(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
         if k.searched.as_ref() != Some(&key) {
             k.searched = None;
+            k.request = None;
+            st.search_evidence.known = None;
             k.job = Slot::default();
         }
-        k.job.tick_result();
         if (clicked || std::mem::take(&mut st.autorun)) && !k.job.busy() && !key.0.is_empty() {
             let req = nexus_spansh::ExobiologyRouteRequest::new(key.0.clone(), key.1).radius(k.radius).max_results(k.systems).min_value(k.min_value);
             let sp = spansh.clone();
             k.searched = Some(key);
+            k.request = clicked.then(|| st.search_context.clone()).flatten();
+            st.search_evidence.known = None;
             k.job = Slot::default();
             k.job.run_async(ui.ctx(), rt, async move { tours::known_species(&sp, req).await });
         }
