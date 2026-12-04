@@ -4,6 +4,10 @@ Praetorium is an independently maintained modified version of [Elite Nexus](http
 
 The [changelog](../CHANGELOG.md) describes user-facing changes. The [architecture notes](ARCHITECTURE.md) describe the current design. This register preserves implementation history, evidence and upstream applicability as the design evolves.
 
+## CORE-11 hybrid mission advice
+
+Praetorium reuses the inherited journal, exploration, exobiology, overlay, galaxy catalog and provider infrastructure to compare scoped opportunities for the active objective. The executive can propose a sequence of evidence-backed actions under explicit destination-scoped consent. Journal observers retain sole authority over mission progression and earnings. See the [implementation checkpoint](CORE-11.md) for verification and remaining acceptance gates.
+
 ## UPSTREAM-M01 bounded maintenance
 
 - Verified Sol, Shinrarta Dezhra, Colonia, Sagittarius A* and Beagle Point XYZ against the [EDSM system API](https://www.edsm.net/api-v1/system?showCoordinates=1&systemName=Shinrarta%20Dezhra). The map uses the verified heights for 3D distances and removes the obsolete Colonia alias. Other markers still require actual height evidence for a distance.

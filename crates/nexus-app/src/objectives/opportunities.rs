@@ -10,7 +10,14 @@ use std::cmp::Reverse;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Activity {
-    Map, Survey, Sample, Redeem, Travel, Prepare, Replace,
+    Map,
+    Survey,
+    Sample,
+    Redeem,
+    Travel,
+    Prepare,
+    Replace,
+    Service,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -27,8 +34,13 @@ pub(crate) struct Opportunity {
 impl Opportunity {
     pub fn short_action(&self) -> &'static str {
         match self.activity {
-            Activity::Map => "Map", Activity::Survey => "Survey", Activity::Sample => "Sample",
-            Activity::Redeem => "Redeem", Activity::Travel => "Travel", Activity::Replace => "Review replacement",
+            Activity::Map => "Map",
+            Activity::Survey => "Survey",
+            Activity::Sample => "Sample",
+            Activity::Redeem => "Redeem",
+            Activity::Travel => "Travel",
+            Activity::Replace => "Review replacement",
+            Activity::Service => "Ship services",
             Activity::Prepare => "Prepare expedition",
         }
     }
@@ -47,10 +59,48 @@ impl Opportunity {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CatalogRequest {
+    scope: Scope,
+    system: u64,
+    arrival: Timestamp,
+    origin: Option<[u64; 3]>,
+}
+
+impl CatalogRequest {
+    fn read(&self, db: &GalaxyDb) -> Vec<StationInfo> {
+        let mut rows = db.stations_in_system(self.system).unwrap_or_default();
+        let Some(origin) = self.origin.map(|p| p.map(f64::from_bits)) else {
+            return rows;
+        };
+        for services in [Services::VISTA_GENOMICS, Services::UNIVERSAL_CARTOGRAPHICS] {
+            let query = nexus_galaxy::StationQuery {
+                origin,
+                services,
+                max_distance_ly: Some(50.0),
+                limit: 24,
+                ..Default::default()
+            };
+            for hit in db
+                .stations_near(&query)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|h| h.station.system_id64 != Some(self.system))
+                .take(8)
+            {
+                if !rows.iter().any(|s| s.market_id == hit.station.market_id) {
+                    rows.push(hit.station);
+                }
+            }
+        }
+        rows
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Outlets {
-    key: Option<(Scope, u64, Timestamp)>,
-    pending: Option<Job<(Scope, u64, Timestamp, Vec<StationInfo>)>>,
+    key: Option<CatalogRequest>,
+    pending: Option<(CatalogRequest, Job<Vec<StationInfo>>)>,
     rows: Vec<StationInfo>,
 }
 
@@ -59,34 +109,44 @@ impl Outlets {
         &mut self,
         ctx: &egui::Context,
         key: Option<(Scope, u64, Timestamp)>,
+        origin: Option<[f64; 3]>,
         db: Option<&GalaxyDb>,
     ) -> bool {
-        let key = key.filter(|_| db.is_some());
+        let key = key
+            .filter(|_| db.is_some())
+            .map(|(scope, system, arrival)| CatalogRequest {
+                scope,
+                system,
+                arrival,
+                origin: origin
+                    .filter(|p| p.iter().all(|v| v.is_finite()))
+                    .map(|p| p.map(f64::to_bits)),
+            });
         let changed = self.key != key;
         if changed {
             self.rows.clear();
             self.key = key.clone();
         }
-        if let Some(result) = self.pending.as_mut().and_then(Job::poll_outcome) {
+        let completed = self
+            .pending
+            .as_mut()
+            .and_then(|(key, job)| job.poll_outcome().map(|result| (key.clone(), result)));
+        let mut read_needed = changed;
+        if let Some((original, result)) = completed {
             self.pending = None;
-            if let Ok((scope, system, at, rows)) = result
-                && Some((scope, system, at)) == self.key
-            {
-                self.rows = rows;
+            if key.as_ref() == Some(&original) {
+                self.rows = result.unwrap_or_default();
                 return true;
             }
-            // A jump while the previous read ran coalesces into one read at the latest arrival.
-            self.key = None;
+            read_needed = true;
         }
-        if (changed || self.key.is_none())
+        if read_needed
             && self.pending.is_none()
-            && let (Some((scope, system, at)), Some(db)) = (key.clone(), db.cloned())
+            && let (Some(request), Some(db)) = (key, db.cloned())
         {
-            self.key = key;
-            self.pending = Some(Job::spawn(ctx, move || {
-                let rows = db.stations_in_system(system).unwrap_or_default();
-                (scope, system, at, rows)
-            }));
+            let query = request.clone();
+            let job = Job::spawn(ctx, move || query.read(&db));
+            self.pending = Some((request, job));
         }
         changed
     }
@@ -95,7 +155,7 @@ impl Outlets {
         if self
             .key
             .as_ref()
-            .is_some_and(|(s, id, t)| Some(s) == scope && *id == system && *t == at)
+            .is_some_and(|r| Some(&r.scope) == scope && r.system == system && r.arrival == at)
         {
             &self.rows
         } else {
@@ -118,11 +178,29 @@ pub(super) fn biology(game: &GameState) -> Option<Opportunity> {
                 && b.bio_signals > 0
                 && !b.bio_done()
                 && !b.name.trim().is_empty()
+                && !b.name.chars().any(char::is_control)
                 && b.name.len() <= super::MAX_TEXT
                 && !b.scanned.is_zero()
                 && b.scanned <= game.last_event
         })
-        .min_by_key(|b| (Reverse(b.bio_signals), b.id))?;
+        .map(|body| {
+            let prediction = body
+                .predictions
+                .iter()
+                .filter(|p| {
+                    p.value > 0
+                        && p.likelihood.is_finite()
+                        && p.likelihood > 0.0
+                        && !body
+                            .organics
+                            .iter()
+                            .any(|o| o.analysed && o.genus_key().eq_ignore_ascii_case(&p.genus))
+                })
+                .max_by_key(|p| p.value);
+            (body, prediction)
+        })
+        .min_by_key(|(b, p)| (Reverse(p.map(|p| p.value)), Reverse(b.bio_signals), b.id))?;
+    let (body, prediction) = body;
     Some(Opportunity {
         activity: Activity::Survey,
         id: format!("survey/{}/{}", system.address, body.id),
@@ -132,9 +210,112 @@ pub(super) fn biology(game: &GameState) -> Option<Opportunity> {
             body.bio_signals
         ),
         evidence: format!("Journal body {} scan at {}", body.id, body.scanned.0),
-        outcome: "Species, base payout and first-logged bonus remain unverified".into(),
+        outcome: prediction.map_or_else(|| "Species, base payout and first-logged bonus remain unverified".into(), |p| {
+            format!("Predicted {} · {} Cr base if found, analysed and sold. First-logged bonus unverified", p.species, nexus_data::names::group_digits(p.value))
+        }),
         requires: "Check landing access and Genetic Sampler equipment".into(),
     })
+}
+
+pub(crate) fn biological_records(game: &GameState) -> Option<&[nexus_model::exobio::BioRecord]> {
+    game.objective_sample_records().filter(|r| {
+        r.iter().all(|s| {
+            !s.ts.is_zero()
+                && s.ts <= game.last_event
+                && game.exobio.cleared.is_none_or(|t| s.ts > t)
+                && game.exobio.unlisted_sales.last().is_none_or(|t| s.ts > *t)
+        })
+    })
+}
+
+/// Base and conditional total for the same verified inventory. An empty list has a known zero value.
+pub(crate) fn biological_value(
+    records: Option<&[nexus_model::exobio::BioRecord]>,
+) -> Option<(i64, i64)> {
+    records?
+        .iter()
+        .try_fold((0_i64, 0_i64), |(base, conditional), sample| {
+            let amount = (sample.value > 0).then_some(sample.value)?;
+            let multiplier = if sample.bonus_expected {
+                1 + nexus_data::exobio::FIRST_LOGGED_BONUS_FACTOR
+            } else {
+                1
+            };
+            Some((
+                base.checked_add(amount)?,
+                conditional.checked_add(amount.checked_mul(multiplier)?)?,
+            ))
+        })
+}
+
+/// Straight-line eligibility from the current system. A missing position or estimate leaves the quote unknown.
+pub(crate) fn cartographic_value(game: &GameState) -> Option<i64> {
+    cartographic_value_at(game, game.location.system_address, game.location.star_pos)
+}
+
+fn cartographic_value_at(
+    game: &GameState,
+    system_id: u64,
+    position: Option<[f64; 3]>,
+) -> Option<i64> {
+    let mut estimate = 0_i64;
+    for system in game
+        .exploration
+        .unsold()
+        .filter(|s| s.address != system_id && !s.lost)
+    {
+        let (a, b) = position.zip(system.star_pos)?;
+        let distance = nexus_model::location::distance(a, b);
+        if !distance.is_finite() {
+            return None;
+        }
+        if distance >= 20.0 {
+            let amount = system.unsold_value();
+            estimate = estimate.checked_add((amount > 0).then_some(amount)?)?;
+        }
+    }
+    Some(estimate)
+}
+
+/// Universal Cartographics retains one quarter on fleet carriers. Compute an integral estimate without overflow.
+pub(crate) fn station_carto(gross: i64, carrier: bool) -> i64 {
+    if carrier {
+        gross / 4 * 3 + (gross % 4) * 3 / 4
+    } else {
+        gross
+    }
+}
+
+pub(crate) fn needed_services(evidence: super::assessment::AssessmentEvidence<'_>) -> Services {
+    let Some(game) = evidence.game() else {
+        return Services::NONE;
+    };
+    let loc = &game.location;
+    if !evidence.verified_arrival()
+        || loc.in_taxi
+        || loc.multicrew
+        || loc.on_foot
+        || loc.in_srv
+        || loc.in_fighter
+    {
+        return Services::NONE;
+    }
+    let mut needed = Services::NONE;
+    if game.status.as_ref().is_some_and(|s| {
+        evidence.current(s.timestamp) && s.flags & nexus_journal::companion::flags::LOW_FUEL != 0
+    }) {
+        needed |= Services::REFUEL;
+    }
+    if evidence.mapping_ship().is_some()
+        && game
+            .fleet
+            .measurements
+            .hull_health
+            .is_some_and(|v| (0.0..1.0).contains(&v))
+    {
+        needed |= Services::REPAIR;
+    }
+    needed
 }
 
 /// Rank service coverage for the same held inventory. The outlet confirms eligibility and net proceeds.
@@ -143,45 +324,17 @@ pub(super) fn redemption(
     stations: &[StationInfo],
     biology: bool,
     cartography: bool,
+    in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
+    needed: Services,
 ) -> Vec<Opportunity> {
     let loc = &game.location;
-    let held = game.objective_sample_records().filter(|r| {
-        !r.is_empty()
-            && r.iter().all(|s| {
-                !s.ts.is_zero()
-                    && s.ts <= game.last_event
-                    && game.exobio.cleared.is_none_or(|t| s.ts > t)
-                    && game.exobio.unlisted_sales.last().is_none_or(|t| s.ts > *t)
-            })
-    });
-    let bio = biology && held.is_some();
-    let mut carto = false;
-    let mut carto_estimate = Some(0_i64);
-    if cartography {
-        for system in game
-            .exploration
-            .unsold()
-            .filter(|s| s.address != loc.system_address && !s.lost)
-        {
-            let distance = loc
-                .star_pos
-                .zip(system.star_pos)
-                .map(|(a, b)| nexus_model::location::distance(a, b))
-                .filter(|d| d.is_finite());
-            if distance.is_some_and(|d| d < 20.0) {
-                continue;
-            }
-            carto = true;
-            carto_estimate = carto_estimate.and_then(|sum| {
-                distance?;
-                let amount = system.unsold_value();
-                sum.checked_add((amount > 0).then_some(amount)?)
-            });
-        }
-    }
-    if !bio && !carto {
+    let held = biological_records(game);
+    let bio = biology && held.is_some_and(|r| !r.is_empty());
+    let (base, conditional) = biological_value(held).unzip();
+    if !bio && !cartography && needed == Services::NONE {
         return Vec::new();
     }
+    let mut quotes = std::collections::BTreeMap::new();
     let ship_pad = game
         .fleet
         .current()
@@ -194,24 +347,42 @@ pub(super) fn redemption(
     };
     let mut options = Vec::new();
     for st in stations {
-        if st.system_id64 != Some(loc.system_address)
-            || st.market_id == 0
-            || !st.system.eq_ignore_ascii_case(&loc.system)
-            || st.name.trim().is_empty()
-            || st.name.len() > super::MAX_TEXT
-            || st.updated_unix <= 0
-            || st.is_carrier
-                && !st
-                    .carrier_docking_access
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case("all"))
-        {
-            continue;
-        }
         let docked = loc.docked
             && loc.station.as_ref().is_some_and(|s| {
                 s.market_id == st.market_id && s.system_address == loc.system_address
             });
+        let Some(system_id) = st.system_id64.filter(|id| *id != 0) else {
+            continue;
+        };
+        let here = system_id == loc.system_address;
+        let position = if here { loc.star_pos } else { st.pos };
+        let ly = if here {
+            Some(0.0)
+        } else {
+            loc.star_pos
+                .zip(position)
+                .map(|(a, b)| nexus_model::location::distance(a, b))
+        };
+        let Some(ly) = ly.filter(|d| d.is_finite() && *d <= 50.0) else {
+            continue;
+        };
+        if !in_area(&st.system, position)
+            || st.market_id == 0
+            || here != st.system.eq_ignore_ascii_case(&loc.system)
+            || st.system.trim().is_empty()
+            || st.system.len() > super::MAX_TEXT
+            || st.name.trim().is_empty()
+            || st.name.chars().any(char::is_control)
+            || st.name.len() > super::MAX_TEXT
+            || st.updated_unix <= 0
+            || !docked
+                && !nexus_galaxy::CarrierAccess::allows_public_docking(
+                    st.is_carrier,
+                    st.carrier_docking_access.as_deref(),
+                )
+        {
+            continue;
+        }
         let pads = ship_pad.and_then(pad).zip(st.max_pad.and_then(pad));
         if !docked && pads.is_some_and(|(need, have)| have < need) {
             continue;
@@ -225,17 +396,34 @@ pub(super) fn redemption(
             }
         };
         let vista = bio && has(Services::VISTA_GENOMICS, "vistagenomics");
-        let uc = carto && has(Services::UNIVERSAL_CARTOGRAPHICS, "exploration");
+        let carto_estimate = if cartography && has(Services::UNIVERSAL_CARTOGRAPHICS, "exploration")
+        {
+            *quotes
+                .entry(system_id)
+                .or_insert_with(|| cartographic_value_at(game, system_id, position))
+        } else {
+            Some(0)
+        };
+        let uc = carto_estimate != Some(0);
+        let refuel = here && needed.contains(Services::REFUEL) && has(Services::REFUEL, "refuel");
+        let repair = here && needed.contains(Services::REPAIR) && has(Services::REPAIR, "repair");
         let count = u8::from(vista) + u8::from(uc);
-        if count == 0 {
+        if count == 0 && !refuel && !repair {
             continue;
         }
         let distance = st.dist_ls.filter(|d| d.is_finite() && *d >= 0.0);
+        let uc_net = carto_estimate.map(|amount| station_carto(amount, st.is_carrier));
+        let estimated = (if vista { base } else { Some(0) })
+            .zip(if uc { uc_net } else { Some(0) })
+            .and_then(|(bio, carto)| bio.checked_add(carto));
         let rank = (
+            Reverse(refuel),
             Reverse(docked),
             Reverse(count),
             pads.is_none(),
+            Reverse(estimated),
             st.is_carrier,
+            ly.to_bits(),
             distance.map(f64::to_bits).unwrap_or(u64::MAX),
             Reverse(st.updated_unix),
             st.market_id,
@@ -248,11 +436,6 @@ pub(super) fn redemption(
         let mut values = Vec::new();
         if vista {
             services.push("Vista Genomics");
-            let base = held.and_then(|r| {
-                r.iter().try_fold(0i64, |total, s| {
-                    total.checked_add((s.value > 0).then_some(s.value)?)
-                })
-            });
             values.push(base.map_or_else(
                 || "Bio base unknown".into(),
                 |n| {
@@ -263,21 +446,7 @@ pub(super) fn redemption(
                 },
             ));
         }
-        if vista
-            && let Some(expected) = held
-                .filter(|r| r.iter().any(|s| s.bonus_expected))
-                .and_then(|r| {
-                    r.iter().try_fold(0_i64, |total, s| {
-                        let base = (s.value > 0).then_some(s.value)?;
-                        let payout = if s.bonus_expected {
-                            base.checked_mul(1 + nexus_data::exobio::FIRST_LOGGED_BONUS_FACTOR)?
-                        } else {
-                            base
-                        };
-                        total.checked_add(payout)
-                    })
-                })
-        {
+        if vista && let Some(expected) = conditional.filter(|v| Some(*v) != base) {
             values.push(format!(
                 "{} Cr if expected first-logged bonuses apply",
                 nexus_data::names::group_digits(expected)
@@ -296,12 +465,36 @@ pub(super) fn redemption(
             ));
         }
         if uc && st.is_carrier {
-            values.push("Fleet carrier cartographics deducts 25%".into());
+            values.push(uc_net.map_or_else(
+                || "Fleet carrier cartographics deducts 25%".into(),
+                |net| {
+                    format!(
+                        "About {} Cr after the 25% carrier cartographics fee",
+                        nexus_data::names::group_digits(net)
+                    )
+                },
+            ));
         }
         let extras: Vec<_> = [(Services::REPAIR, "repair"), (Services::REFUEL, "refuel")]
             .into_iter()
             .filter_map(|(flag, label)| st.services.contains(flag).then_some(label))
             .collect();
+        let access = if docked {
+            "Docking confirmed"
+        } else if pads.is_some() {
+            "Catalog pad fits the recorded ship; verify docking permission"
+        } else {
+            "Pad compatibility and docking permission unverified"
+        };
+        if refuel {
+            services.push("refuel");
+        }
+        if repair {
+            services.push("repair");
+        }
+        if count == 0 {
+            values.push("Service cost unknown".into());
+        }
         let travel = if docked {
             "Docked".into()
         } else {
@@ -310,17 +503,41 @@ pub(super) fn redemption(
                 |d| format!("{d:.0} ls from arrival"),
             )
         };
+        let travel = if here {
+            travel
+        } else {
+            format!("{ly:.1} ly straight-line. {travel}")
+        };
         options.insert(
             at,
             (
                 rank,
                 Opportunity {
-                    activity: Activity::Redeem,
-                    id: format!("redeem/{}/{}", loc.system_address, st.market_id),
-                    destination: st.name.clone(),
+                    activity: if count == 0 {
+                        Activity::Service
+                    } else {
+                        Activity::Redeem
+                    },
+                    id: format!(
+                        "{}/{}/{}",
+                        if count == 0 { "service" } else { "redeem" },
+                        system_id,
+                        st.market_id
+                    ),
+                    destination: if here {
+                        st.name.clone()
+                    } else {
+                        format!("{} · {}", st.system, st.name)
+                    },
                     action: format!(
                         "{} {}",
-                        if docked { "Redeem at" } else { "Travel to" },
+                        if docked && count > 0 {
+                            "Redeem at"
+                        } else if docked {
+                            "Use station services:"
+                        } else {
+                            "Travel to"
+                        },
                         services.join(" and ")
                     ),
                     evidence: format!(
@@ -335,7 +552,7 @@ pub(super) fn redemption(
                     ),
                     outcome: values.join(". "),
                     requires: format!(
-                        "{travel}. Confirm access, fees and final payout at the outlet"
+                        "{travel}. {access}. Confirm fees and final payout at the outlet"
                     ),
                 },
             ),
@@ -393,7 +610,12 @@ mod tests {
         db.flush().unwrap();
         let scope = Scope::capture(&model, AssessmentEvidence::capture(&model, true)).unwrap();
         let mut searches = SearchEvidence::default();
-        searches.outlets.key = Some((scope, 12345, Timestamp(7)));
+        searches.outlets.key = Some(CatalogRequest {
+            scope,
+            system: 12345,
+            arrival: Timestamp(7),
+            origin: Some([100.0, 0.0, 0.0].map(f64::to_bits)),
+        });
         searches.outlets.rows = db.stations_in_system(12345).unwrap();
         let mission = fixture_input(&memory, 1, &model, true)
             .with_searches(&searches)
@@ -413,6 +635,51 @@ mod tests {
                 && advice.offers[0].evidence.contains("repair")
         );
         assert!(!advice.offers.iter().any(|o| o.destination == "Only fuel"));
+        let mut remote = searches
+            .outlets
+            .rows
+            .iter()
+            .find(|st| st.market_id == 43)
+            .unwrap()
+            .clone();
+        remote.market_id = 44;
+        remote.system_id64 = Some(6789);
+        remote.system = "Nearby".into();
+        remote.pos = Some([108.0, 0.0, 0.0]);
+        remote.name = "Remote outlet".into();
+        let candidates = redemption(
+            model.active().unwrap(),
+            std::slice::from_ref(&remote),
+            true,
+            true,
+            |_, _| true,
+            Services::NONE,
+        );
+        assert!(candidates[0].line().contains("Nearby") && candidates[0].line().contains("8.0 ly"));
+        assert_eq!(candidates[0].id, "redeem/6789/44");
+        assert!(
+            redemption(
+                model.active().unwrap(),
+                &[remote],
+                true,
+                true,
+                |name, _| name == "Colonia",
+                Services::NONE
+            )
+            .is_empty()
+        );
+        let servicing = redemption(
+            model.active().unwrap(),
+            &searches.outlets.rows,
+            false,
+            false,
+            |_, _| true,
+            Services::REFUEL,
+        );
+        assert!(
+            servicing.iter().all(|s| s.activity == Activity::Service)
+                && servicing.iter().any(|s| s.destination == "Only fuel")
+        );
         event(
             &mut model,
             8,

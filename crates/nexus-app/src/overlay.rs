@@ -408,16 +408,16 @@ pub struct Docked {
     pub system: String,
     pub market_id: u64,
     /// Exobiology data this station buys (Vista Genomics), with the bonuses expected.
-    pub exobio: i64,
+    pub exobio: Option<i64>,
     /// Exploration data it buys (Universal Cartographics).
-    pub carto: i64,
+    pub carto: Option<i64>,
     /// Pinned orders here: (you buy, commodity, price).
     pub orders: Vec<(bool, String, i64)>,
 }
 
 impl Docked {
     fn has_news(&self) -> bool {
-        self.exobio > 0 || self.carto > 0 || !self.orders.is_empty()
+        self.exobio != Some(0) || self.carto != Some(0) || !self.orders.is_empty()
     }
 }
 
@@ -756,8 +756,12 @@ fn read_docked(gs: &GameState, pins: &[Pin]) -> Option<Docked> {
         station: st.name.clone(),
         system: loc.system.clone(),
         market_id: st.market_id,
-        exobio: if st.has_service("vistagenomics") { gs.exobio.unsold_value() } else { 0 },
-        carto: if st.has_service("exploration") { gs.exploration.unsold_value() } else { 0 },
+        exobio: if st.has_service("vistagenomics") {
+            crate::objectives::opportunities::biological_value(crate::objectives::opportunities::biological_records(gs)).map(|(_, conditional)| conditional)
+        } else { Some(0) },
+        carto: if st.has_service("exploration") {
+            crate::objectives::opportunities::cartographic_value(gs).map(|v| crate::objectives::opportunities::station_carto(v, st.is_fleet_carrier()))
+        } else { Some(0) },
         orders: pins.iter().filter(|p| p.market_id == st.market_id).map(|p| (!p.sell_here, p.name.clone(), p.price)).take(2).collect(),
     })
 }
@@ -1325,13 +1329,14 @@ fn trade_card(t: &Trade) -> Card {
 }
 
 fn docked_card(d: &Docked) -> Card {
-    let total = d.exobio + d.carto;
+    let total = d.exobio.zip(d.carto).and_then(|(a,b)| a.checked_add(b));
+    let quote = |amount: Option<i64>| amount.map_or_else(|| "Quote unknown".into(), compact_credits);
     let compact = match d.orders.first() {
-        Some((buy, name, _)) if total == 0 => Compact {
+        Some((buy, name, _)) if total == Some(0) => Compact {
             lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Pinned here", Style::Label, Tint::Dim)],
             trail: vec![text(format!("{} {name}", if *buy { "Buy" } else { "Sell" }), Style::Value, Tint::Blue)],
         },
-        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Sell here", Style::Label, Tint::Dim)], trail: vec![text(compact_credits(total), Style::Value, Tint::Gold)] },
+        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Sell here", Style::Label, Tint::Dim)], trail: vec![text(quote(total), Style::Value, Tint::Gold)] },
     };
     let mut rows = vec![Row::Header {
         lead: Some(icon(glyph::BUILDINGS, Tint::White, 30)),
@@ -1340,11 +1345,11 @@ fn docked_card(d: &Docked) -> Card {
         right: Vec::new(),
     }];
     let mut lines: Vec<(Glyph, String, String, Tint)> = Vec::new();
-    if d.exobio > 0 {
-        lines.push((icon(glyph::LEAF, Tint::Mint, 16), "Vista Genomics".into(), compact_credits(d.exobio), Tint::Gold));
+    if d.exobio != Some(0) {
+        lines.push((icon(glyph::LEAF, Tint::Mint, 16), "Vista Genomics".into(), quote(d.exobio), Tint::Gold));
     }
-    if d.carto > 0 {
-        lines.push((icon(glyph::SPARKLE, Tint::Cyan, 16), "Universal Cartographics".into(), compact_credits(d.carto), Tint::Gold));
+    if d.carto != Some(0) {
+        lines.push((icon(glyph::SPARKLE, Tint::Cyan, 16), "Universal Cartographics".into(), quote(d.carto), Tint::Gold));
     }
     for (buy, name, price) in &d.orders {
         lines.push((icon(glyph::PACKAGE, Tint::Blue, 16), format!("{} {name}", if *buy { "Buy" } else { "Sell" }), format!("{} Cr/t", group_digits(*price)), Tint::White));
@@ -1514,8 +1519,8 @@ pub fn demo(name: &str) -> Option<(IslandView, IslandView)> {
             station: "Jameson Memorial".into(),
             system: "Shinrarta Dezhra".into(),
             market_id: 1,
-            exobio: 87_200_000,
-            carto: 14_600_000,
+            exobio: Some(87_200_000),
+            carto: Some(14_600_000),
             orders: Vec::new(),
         }),
         "carrier" => carrier_card(&carrier, now),
@@ -1714,7 +1719,7 @@ mod tests {
     #[test]
     fn docked_opens_for_six_seconds_then_stays_compact() {
         let mut r = Rhythm::default();
-        let docked = Docked { station: "Jameson Memorial".into(), system: "Shinrarta Dezhra".into(), market_id: 9, exobio: 87_200_000, carto: 14_600_000, orders: Vec::new() };
+        let docked = Docked { station: "Jameson Memorial".into(), system: "Shinrarta Dezhra".into(), market_id: 9, exobio: Some(87_200_000), carto: Some(14_600_000), orders: Vec::new() };
         let i = Inputs { context: ctx(Activity::Docked), docked: Some(docked), ..Inputs::default() };
         assert_eq!(r.view(&i, false, 0.0).size, Size::Expanded);
         let v = r.view(&i, false, 6.0);
@@ -1789,13 +1794,13 @@ mod tests {
         let alone = Inputs { context: ctx(Activity::Supercruise), now, carrier: Some(CarrierJump { to: "Colonia".into(), departs: now + 462 }), ..Inputs::default() };
         let v = r.view(&alone, false, 6.0);
         assert_eq!((v.moment, v.side.is_none()), (Some(Moment::Carrier), true));
-        assert_eq!(compact_words(&v), ("Carrier → Colonia".into(), "7:42".into()));
+        assert_eq!(compact_words(&v), ("Scheduled carrier jump to Colonia".into(), "7:42".into()));
     }
 
     #[test]
     fn expansions_are_at_least_two_seconds_apart() {
         let mut r = Rhythm::default();
-        let docked = Docked { station: "A".into(), system: "S".into(), market_id: 1, exobio: 1, carto: 0, orders: Vec::new() };
+        let docked = Docked { station: "A".into(), system: "S".into(), market_id: 1, exobio: Some(1), carto: Some(0), orders: Vec::new() };
         let mut i = Inputs { context: ctx(Activity::Docked), docked: Some(docked), ..Inputs::default() };
         assert_eq!(r.view(&i, false, 0.0).size, Size::Expanded);
         // A sample right after docking can't happen, but any second trigger within two seconds waits its turn.

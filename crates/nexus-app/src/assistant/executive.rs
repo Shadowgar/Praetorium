@@ -14,6 +14,8 @@ struct InputRevision {
     events: u64,
     searches: u64,
     aboard: bool,
+    route: u64,
+    services: nexus_galaxy::Services,
 }
 
 struct Flight {
@@ -27,14 +29,28 @@ pub(crate) struct Executive {
     schedule: Schedule,
     flight: Option<Flight>,
     pub last_usage: Option<QuestionUsage>,
-    pub overlay: Option<(String, String)>,
+    overlay: Option<(String, String)>,
 }
 
 impl Executive {
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn overlay_for(&self, model: &Model, live: bool) -> Option<&(String, String)> {
+        let key = self.input.as_ref()?;
+        let evidence = AssessmentEvidence::capture(model, live);
+        (key.events == model.events_applied
+            && key.aboard == evidence.aboard_mapping_ship()
+            && Scope::capture(model, evidence).as_ref() == Some(&key.scope))
+        .then_some(self.overlay.as_ref())
+        .flatten()
+    }
+
+    pub(super) fn cancel(&mut self) {
         if let Some(flight) = &self.flight {
             flight.stop.store(true, Ordering::Release);
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.cancel();
         self.input = None;
         self.schedule = Schedule::default();
         self.overlay = None;
@@ -105,7 +121,6 @@ impl AssistantService {
         shared: &Arc<parking_lot::RwLock<Model>>,
         live: bool,
         searches: &mut SearchEvidence,
-        outlets_changed: bool,
     ) {
         let now = Instant::now();
         let evidence = AssessmentEvidence::capture(model, live);
@@ -119,15 +134,18 @@ impl AssistantService {
                 events: model.events_applied,
                 searches: searches.revision(),
                 aboard: evidence.aboard_mapping_ship(),
+                route: model.active()?.nav_route_revision,
+                services: crate::objectives::opportunities::needed_services(evidence),
             })
         });
         let enabled = key.is_some()
+            && objectives.issue().is_none()
             && !crate::launch::isolated()
             && objectives
                 .ask_scope(model)
                 .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source))
             && !(ai.provider == ProviderKind::OpenAi && ai.openai_text_only);
-        if key != self.executive.input || outlets_changed {
+        if key != self.executive.input {
             self.executive.input = key;
             let context = snapshot
                 .filter(|_| self.executive.input.is_some())
@@ -165,7 +183,9 @@ impl AssistantService {
                 f.stop.store(true, Ordering::Release);
             }
         }
-        if let Some(flight) = &mut self.executive.flight
+        let storage_ready = objectives.local_memory(model).is_some();
+        if (!enabled || storage_ready)
+            && let Some(flight) = &mut self.executive.flight
             && let Some(result) = flight.result.poll_outcome()
         {
             if let Ok((advice, usage)) = result {
@@ -173,28 +193,21 @@ impl AssistantService {
                     searches.advice =
                         advice.filter(|a| Some(&a.context) == self.executive.schedule.current());
                 }
-                self.executive.last_usage = Some(usage);
+                if !flight.stop.load(Ordering::Acquire) {
+                    self.executive.last_usage = Some(usage);
+                }
             }
             self.executive.flight = None;
         }
         let current = self.executive.schedule.current();
-        self.executive.overlay = current.and_then(|c| {
-            let advice = searches.advice.as_ref().filter(|a| &a.context == c);
-            let item = c.offers.get(advice.map_or(0, |a| a.primary))?;
-            Some((
-                format!(
-                    "{} · {}",
-                    if advice.is_some() {
-                        "AI-assisted"
-                    } else {
-                        "Local"
-                    },
-                    item.short_action()
-                ),
-                item.destination.clone(),
-            ))
-        });
-        if !enabled || self.busy() || self.draining() || self.executive.flight.is_some() {
+        self.executive.overlay =
+            current.and_then(|context| context.overlay(searches.advice.as_ref()));
+        if !enabled
+            || !storage_ready
+            || self.busy()
+            || self.draining()
+            || self.executive.flight.is_some()
+        {
             return;
         }
         let Some(wait) = self.executive.schedule.wait(now) else {
@@ -259,8 +272,8 @@ impl AssistantService {
             usage.policy = Some(policy);
             usage.model_budget = Some(model_budget);
             usage.rates = rates;
-            let advice = owner
-                .matches(&shared.read())
+            let still_owned = owner.matches(&shared.read());
+            let advice = still_owned
                 .then(|| {
                     run_decision(
                         &remote, packet, context, &cancel, deadline, policy, &session, &mut usage,
@@ -384,6 +397,8 @@ mod tests {
         searches.advice = Some(Advice {
             context: initial,
             primary: 0,
+            basis: Default::default(),
+            after: None,
             alternatives: vec![],
         });
         let current = fixture_input(&memory, 1, &model, true)
@@ -393,6 +408,15 @@ mod tests {
             .mission
             .unwrap();
         assert!(!current.ai_source_local());
+        let mut other_source = model.clone();
+        other_source.set_source_generation(model.source_generation().wrapping_add(1));
+        let scoped = fixture_input(&memory, 1, &other_source, true)
+            .with_searches(&searches)
+            .generate(1)
+            .unwrap()
+            .mission
+            .unwrap();
+        assert!(scoped.ai_source_local());
         memory.objectives[0].draft.title = "Revised expedition".into();
         let changed = fixture_input(&memory, 2, &model, true)
             .with_searches(&searches)

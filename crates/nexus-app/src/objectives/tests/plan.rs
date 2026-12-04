@@ -572,16 +572,13 @@ fn objective_plan_uses_current_survey_and_unsold_cartographic_evidence() {
     let mut model = Model::default();
     event(&mut model, 1, "LoadGame", LOGIN);
     event(&mut model, 2, "Location", SOL);
+    event(&mut model, 3, "Scan", r#"{"ScanType":"Detailed","StarSystem":"Sol","SystemAddress":10477373803,"BodyID":8,"BodyName":"Fixture 8","StarType":"K","StellarMass":1.0}"#);
     let game = model.active_mut().unwrap();
     let system = game
         .exploration
         .system_mut(game.location.system_address, "Sol", Timestamp(2));
     system.fss_body_count = Some(2);
     system.fss_progress = 0.5;
-    let body = system.body_mut(8, "Fixture 8");
-    body.scanned = Timestamp(3);
-    body.has_scan = true;
-    body.unsold = true;
     let fixture = Fixture::new("goal-survey");
     let owner = scope("F1", "primary");
     let mut store = Store::open(&fixture.db()).unwrap();
@@ -615,7 +612,7 @@ fn objective_plan_uses_current_survey_and_unsold_cartographic_evidence() {
                 .contains(text)
         );
         if let Some(mission) = plan.mission {
-            assert!(mission.summary().contains("Mission blocked"));
+            assert!(mission.summary().contains("Cartographic discoveries held"), "{}", mission.summary());
             assert!(plan.steps.is_empty());
         } else {
             assert!(
@@ -991,7 +988,7 @@ fn objective_plan_dependency_validation_accepts_only_a_bounded_dag() {
         Err(PlanError::DuplicateId)
     );
     assert_eq!(
-        validate_and_order(&[fact(), fact(), fact(), fact()], &mut vec![]),
+        validate_and_order(&(0..=MAX_PREREQUISITES).map(|_| fact()).collect::<Vec<_>>(), &mut vec![]),
         Err(PlanError::ExcessiveInput)
     );
 }

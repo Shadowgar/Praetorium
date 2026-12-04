@@ -232,6 +232,35 @@ fn organic_sale(event: &Observation, sample: &super::Observed, unique: bool) -> 
     })
 }
 
+pub(in crate::objectives) fn estimate_line(estimate: Option<&Estimate>, accepted: bool) -> String {
+    let prefix = if accepted { "Accepted estimate" } else { "Replacement estimate" };
+    match estimate {
+        Some(Estimate::MappingAdded(amount)) => format!(
+            "{prefix} · {} added mapping value",
+            credits(*amount)
+        ),
+        Some(Estimate::BodyBiology(amount)) => format!(
+            "Search estimate · {} base for recorded biology on the body",
+            credits(*amount)
+        ),
+        Some(Estimate::Species {
+            name,
+            base,
+            conditional,
+        }) => {
+            let conditional = conditional.map_or_else(String::new, |amount| {
+                format!(" · {} if first logged", credits(amount))
+            });
+            format!(
+                "Search estimate · {name} · {} base{conditional}",
+                credits(*base)
+            )
+        }
+        None if accepted => "Accepted reward estimate · unknown".into(),
+        None => "Replacement reward estimate · unknown".into(),
+    }
+}
+
 pub(super) fn lines(plan: &Accepted) -> Vec<String> {
     let track = plan.outcome.as_ref();
     let map = acquired(&plan.steps, Kind::Mapping);
@@ -245,30 +274,7 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         .and_then(|evidence| evidence.observation.species.as_deref())
         .and_then(nexus_data::exobio::species);
     let mut lines = Vec::new();
-    match &plan.choice.estimate {
-        Some(Estimate::MappingAdded(amount)) => lines.push(format!(
-            "Accepted estimate · {} added mapping value",
-            credits(*amount)
-        )),
-        Some(Estimate::BodyBiology(amount)) => lines.push(format!(
-            "Search estimate · {} base for recorded biology on the body",
-            credits(*amount)
-        )),
-        Some(Estimate::Species {
-            name,
-            base,
-            conditional,
-        }) => {
-            let conditional = conditional.map_or_else(String::new, |amount| {
-                format!(" · {} if first logged", credits(amount))
-            });
-            lines.push(format!(
-                "Search estimate · {name} · {} base{conditional}",
-                credits(*base)
-            ));
-        }
-        None => lines.push("Accepted reward estimate · unknown".into()),
-    }
+    lines.push(estimate_line(plan.choice.estimate.as_ref(), true));
     lines.push(if map.is_some() && mapping.is_none() {
         "Mapping reward · unknown · map verified, sellable value unverified".into()
     } else {

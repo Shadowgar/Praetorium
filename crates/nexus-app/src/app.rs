@@ -1502,7 +1502,7 @@ impl eframe::App for NexusApp {
                 .and_then(|_| crate::pages::exobio::evidence::Scope::capture(&model, evidence))
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
-            let outlets_changed = self.exo.search_evidence.outlets.update(ctx, station_key, self.market.db.as_ref());
+            self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
             if live
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
@@ -1524,7 +1524,7 @@ impl eframe::App for NexusApp {
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
             self.assistant.update_executive(ctx, self.rt.handle(), &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence, outlets_changed);
+                &model, &self.core.model, live, &mut self.exo.search_evidence);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);
@@ -1615,7 +1615,7 @@ impl NexusApp {
             let src = crate::overlay::Sources {
                 // A finished tour hands over to the in-game route, as on Navigation and for the clipboard.
                 route: self.nav.planned.as_ref().filter(|p| !p.complete()),
-                objective: self.assistant.executive.overlay.as_ref(),
+                objective: self.assistant.executive.overlay_for(&model, live),
                 pins: &self.settings.market.pins,
                 mining: &self.settings.mining,
                 auto_copy: !crate::launch::isolated() && self.settings.auto_copy_next_system,

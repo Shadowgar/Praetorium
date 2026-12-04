@@ -591,6 +591,7 @@ impl AssistantService {
     }
 
     pub fn retire_objective_context(&mut self) {
+        self.executive.cancel();
         if self.pending.as_ref().is_some_and(|pending| pending.objective.is_some()) {
             self.stop();
         }

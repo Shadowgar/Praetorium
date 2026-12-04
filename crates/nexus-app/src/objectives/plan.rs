@@ -27,6 +27,22 @@ pub(crate) fn opportunity_needed(
 const MAX_PLAN_STEPS: usize = 5;
 const MAX_PREREQUISITES: usize = 4;
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct DisplayRevision {
+    objective: Id,
+    epoch: u64,
+    commander: u64,
+    source: u64,
+    snapshot: i64,
+    events: u64,
+    route: u64,
+    live: bool,
+    aboard: bool,
+    searches: u64,
+    needed_services: nexus_galaxy::Services,
+    advice: Option<(usize, Option<usize>, Vec<usize>)>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PlanInput<'a> {
     scope: &'a Scope,
@@ -68,6 +84,15 @@ impl<'a> PlanInput<'a> {
             selection,
             AssessmentEvidence::capture(self.model, self.live),
         )
+    }
+
+    pub(crate) fn display_revision(self, objective: Id) -> DisplayRevision {
+        let evidence = AssessmentEvidence::capture(self.model,self.live);
+        DisplayRevision { objective, epoch: self.epoch, commander: self.model.active_generation(),
+            source: self.model.source_generation(), snapshot: self.snapshot.1, events: self.model.events_applied,
+            route: self.model.active().map_or(0, |g| g.nav_route_revision), live: self.live,
+            aboard: evidence.aboard_mapping_ship(), needed_services: super::opportunities::needed_services(evidence), searches: self.searches.map_or(0, |s| s.revision()),
+            advice: self.searches.and_then(|s| s.advice.as_ref()).map(|a| (a.primary, a.after, a.alternatives.clone())) }
     }
 
     pub(crate) fn recovery_line(self, id: Id) -> Option<String> {

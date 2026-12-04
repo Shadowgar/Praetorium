@@ -14,6 +14,7 @@ use nexus_model::Model;
 pub struct ObjectiveUi {
     selected: Option<Id>,
     plan: Option<PlanProposal>,
+    recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
     editor: Option<Editor>,
     note: Option<Note>,
@@ -640,10 +641,17 @@ fn show_objective(
     let mut command = None;
     let mission_lines = memory.mission_lines(id);
     let has_current_mission = memory.has_current_mission(id);
-    let generated = (active && !has_current_mission)
-        .then(|| plan_input.and_then(|input| input.generate(id).ok()))
-        .flatten()
-        .filter(|plan| plan.mission.is_some());
+    let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
+        let key = input.display_revision(id);
+        if state.recommendation.as_ref().is_none_or(|(previous, _)| previous != &key) {
+            let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
+            state.recommendation = Some((key, proposal));
+        }
+        state.recommendation.as_ref().and_then(|(_, proposal)| proposal.clone())
+    } else {
+        state.recommendation = None;
+        None
+    };
     widgets::cards(ui, 2, 315.0, |cards| {
         cards.add(|ui| {
             widgets::card(ui, "Progress", |ui| {
@@ -1536,6 +1544,41 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn core11_mock_strategy_reaches_objectives_native_ask_and_pip_with_the_same_destination() {
+        use crate::assistant::AssistantService;
+        use crate::objectives::executive::Advice;
+        use crate::overlay::{Inputs, Rhythm, Size};
+        use nexus_model::context::{Activity, Context};
+        let (model, memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(true);
+        let local = fixture_input(&memory, 1, &model, true).with_searches(&searches).generate(1).unwrap();
+        let context = local.mission.unwrap().decision_context.unwrap();
+        assert!(context.offers.len() >= 2);
+        let selection = |i:usize| serde_json::json!({"id": context.offers[i].id, "evidence": i});
+        let packet = serde_json::json!({"primary":selection(1),"basis":"estimate", "after":selection(0),"alternatives":[]});
+        searches.advice = Advice::validate(context.clone(), &packet.to_string(), context.offers.len());
+        let display = context.overlay(searches.advice.as_ref()).unwrap();
+        assert_eq!(display.1, context.offers[1].destination);
+        let input = fixture_input(&memory,1,&model,true).with_searches(&searches);
+        let mission = input.generate(1).unwrap().mission.unwrap();
+        let text = mission.summary();
+        assert!(text.contains("AI-assisted") && text.contains(&display.1) && text.contains("After journal confirmation"));
+        let desktop = render(&self::context(), frame(), |ui| {
+            let mut state = ObjectiveUi {selected:Some(1), ..Default::default()};
+            assert!(show_memory(ui,&mut state,&memory,Some(input),true).is_none());
+        });
+        assert!(desktop.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()) == Some(text.as_str())));
+        let mut ask = AssistantService::default();
+        ask.sync_scope(&crate::settings::AiSettings::default(), &model);
+        ask.submit_question_with_searches("What's the next step for my active objective?".into(), &model,true,
+            Some((&memory,1)),Some(&searches),|_,_|panic!("native request reached provider"));
+        assert!(ask.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().contains(&text));
+        let pip = Inputs {context: Context {activity:Activity::Space, ..Default::default()},objective:Some(display.clone()),..Default::default()};
+        let view = Rhythm::default().view(&pip,false,0.0);
+        assert_eq!(view.size,Size::Compact);
+        assert!(view.compact.unwrap().trail.iter().any(|p| matches!(p,crate::overlay::Piece::Text(span) if span.text == display.1)));
     }
 
     #[test]

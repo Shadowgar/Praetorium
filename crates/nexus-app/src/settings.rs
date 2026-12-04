@@ -123,6 +123,25 @@ mod ai_credential_tests {
     use super::*;
 
     #[test]
+    fn core11_proactive_opt_in_is_off_by_default_and_bound_to_the_existing_sharing_scope() {
+        let mut ai: AiSettings = serde_json::from_str("{}").unwrap();
+        assert!(!ai.proactive_enabled("F1","source"));
+        ai.set_proactive("F1","source",true);
+        ai.set_memory_enabled("F1","source",true);
+        assert!(!ai.proactive_enabled("F1","source"));
+        ai.set_proactive("F1","source",true);
+        let mut loaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert!(loaded.proactive_enabled("F1","source"));
+        assert!(!loaded.proactive_enabled("F2","source") && !loaded.proactive_enabled("F1","other"));
+        loaded.provider = nexus_ai::ProviderKind::Custom;
+        loaded.base_url = "https://fixture.invalid/v1".into();
+        assert!(!loaded.proactive_enabled("F1","source"));
+        ai.set_memory_enabled("F1","source",false);
+        ai.set_memory_enabled("F1","source",true);
+        assert!(!ai.proactive_enabled("F1","source"));
+    }
+
+    #[test]
     fn persistent_model_and_memory_permissions_are_scope_specific() {
         use nexus_ai::ProviderKind::{Custom, OpenAi};
         let mut ai = AiSettings::default();

@@ -158,11 +158,18 @@ impl SurveyLead {
     }
 
     pub(super) fn opportunity(&self) -> crate::objectives::opportunities::Opportunity {
+        let lead = &self.lead;
+        let amount = if self.kind == Kind::Recorded && lead.partly_collected { lead.remaining } else { Some(lead.base) };
+        let estimate = amount.map_or_else(|| "Remaining base value unknown".into(), |v| format!("{} Cr estimated base", nexus_data::names::group_unsigned(v)));
+        let bonus = lead.conditional.map_or_else(String::new, |v| format!("; {} Cr only if first logged", nexus_data::names::group_unsigned(v)));
+        let basis = if self.kind == Kind::Recorded { "Community record" } else { "Prediction" };
         crate::objectives::opportunities::Opportunity {
             activity: crate::objectives::opportunities::Activity::Travel,
-            id: format!("travel/{}/{}", self.lead.system, self.lead.body),
-            destination: self.destination(), action: "Travel to survey the recorded body".into(),
-            evidence: self.provenance.clone(), outcome: self.text(),
+            id: format!("travel/{}/{}", lead.system, lead.body),
+            destination: self.destination(),
+            action: "Travel to survey the candidate body".into(),
+            evidence: self.provenance.clone(),
+            outcome: format!("{basis} · {} · {estimate}{bonus}", lead.species),
             requires: "Verify route, landing access and uncollected species".into(),
         }
     }

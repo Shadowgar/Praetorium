@@ -1,10 +1,25 @@
-# CORE-11 implementation checkpoint
+# CORE-11 hybrid executive handoff
 
-Base `bac0ea1f2ab64b46da88b833e6c12c4115f0e41c`. The overlay builds its arrival summary from every recorded body and its station estimate from service flags and the commander's held data. The objective mission adapter separately caps body IDs, rejects mapping under a biological preference, and checks docking and session age before considering held samples.
+[PR #46](https://github.com/Shadowgar/Praetorium/pull/46) carries the implementation on `feat/core-11-hybrid-executive`, based on `bac0ea1f2ab64b46da88b833e6c12c4115f0e41c`.
 
-Work proceeds through local opportunity selection, scoped provider proposals, event dispatch, shared presentation and fixture verification. Gameplay and Cognitive Core acceptance remain pending. Use the existing Rust 1.100.0 target for focused debug tests. C: had 30.9 GB free before development.
+## Implemented behavior
 
+| Stage | Result |
+| --- | --- |
+| A · Shared opportunities | The old PIP read every body while the objective adapter shortlisted by journal ID, treated biological preference as a mapping veto and required docking for redemption advice. Shared planning now ranks candidates across the recorded system, considers biology before sampling, and carries verified unsold inventory across sessions. A bounded station lookup compares known local and nearby outlets for access, services, distance, proceeds, fees and conditional bonuses. Destination and ship-service advice uses available evidence. |
+| B · Executive reasoning | The configured model can select a strategy from evidence-backed candidates using scoped intent, mission, ship, preferences, outcomes and destination context. The local validator resolves actions and evidence references and rejects unsupported proposals. Existing mission confirmation and journal-based progression remain authoritative. |
+| C · Proactive reasoning | Explicit commander-, source- and model-scoped opt-in defaults off. Material changes can schedule a coalesced request under the existing CORE-08 budgets. One worker, cooldown, deduplication and stale-result checks bound dispatch. Local guidance remains available during provider or validation failures. |
+| D · Commander experience | Objectives, native Ask and PIP share the recommendation and its origin. The desktop plan preserves its scroll state. The expedition loop identifies eligible outlets before docking, recognizes docking, reconciles itemized sales and reassesses the next expedition from available evidence. |
+| E · Focused verification | Local tests exercised synthetic journals, an isolated station catalog, mocked responses and headless presentation. Hosted Windows compilation, automated review and owner gameplay are tracked separately on the PR. |
 
-The vertical slice now covers whole-system mapping, local biology, cross-session held samples, current-system galaxy outlets, dock recognition and follow-on planning after itemized redemption. Objectives, native Ask and PIP use the same alternatives. The executive requests one validated proposal through the configured model after scoped opt-in, subject to shared CORE-08 limits.
+## Verification record
 
-Five focused Rust 1.100.0 tests passed on the development snapshot, covering mixed opportunities, sale and next cycle, pre-dock station selection, mocked provider failure paths and event coalescing. Continue with stale-scope validation, presentation and mission regression checks. Actual gameplay, hosted compilation and review remain pending.
+With Rust 1.100.0 and the existing `C:\PraetoriumBuild` target, 55 distinct focused tests passed across two invocations. The combined run passed 54 of 55. After correcting the survey fixture to record a classified star through a journal Scan, its individual rerun passed (1/1). The 54 successful cases were retained. The filter groups were `core11`, `objective_mission`, `objectives::mission::`, `core03d_objective_scroll`, `core0307_`, `core08_`, `overlay::tests::` and `objective_plan_`.
+
+The seven CORE-11 tests cover mixed mapping and biology, cross-session inventory and the next expedition after a sale, pre-dock outlet selection and ship services, shared presentation, provider validation and budget fallback, event coalescing and stale results, and scoped opt-in. Regression coverage includes verified mission progress, historical earnings, recovery, provider budgets, overlay behavior and objective scroll. Three stale regression fixtures or expectations also failed against the unchanged alpha.9 source before correction. Local logs are `core11-final-scenarios.log`, `core11-survey-fixture.log` and `core11-baseline-regressions.log` in the persistent target.
+
+## Remaining acceptance
+
+Use the exact-head Windows compile and automated review on PR #46 for technical integration. Owner gameplay still needs to exercise a mixed survey system and the pre-dock Colonia redemption loop, including the recommendation after sale. Outlet selection depends on recorded service and accessibility evidence and a bounded nearby search. Guidance can propose preparation when there is no verified next destination.
+
+The playable alpha.9 and its production profile were preserved. Development used no paid model calls and made no storage-format or version changes. Cognitive Core acceptance and all 181 requirements retain their existing gates. A distinct playable checkpoint would require separate authorization for `0.1.0-alpha.10`.

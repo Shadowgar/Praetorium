@@ -144,6 +144,12 @@ pub(crate) struct SearchEvidence {
 }
 
 impl SearchEvidence {
+    pub(crate) fn update_outlets(&mut self, ctx: &egui::Context, key: Option<(Scope, u64, Timestamp)>, origin: Option<[f64;3]>, db: Option<&nexus_galaxy::GalaxyDb>) -> bool {
+        let changed = self.outlets.update(ctx, key, origin, db);
+        if changed { self.revision = self.revision.wrapping_add(1); }
+        changed
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
