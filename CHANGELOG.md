@@ -4,7 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.9] - 2026-12-03
+
 - Objectives and native Ask use confirmed regional boundaries, carry eligible exobiology leads across jumps, and account for already analysed species. Sure Value can look for opportunities with session-only opt-in.
+- Ask checks native answers first and applies separate budgets for short explanations, ordinary tool reasoning and cross-domain planning. Expanded planning requires permission for each question.
+- Model requests use the configured model ID. Ask limits model attempts and tool calls per question and app session and shows reported usage, budget stops and optional token cost estimates.
 
 ## [0.1.0-alpha.8] - 2026-12-03
 

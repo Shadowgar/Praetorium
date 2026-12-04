@@ -102,12 +102,15 @@ pub struct AiSettings {
     credentials: Vec<SavedCredential>,
     #[serde(skip)]
     credential_generation: u64,
-    /// Empty = automatic (the cheapest suitable model the service offers).
+    /// An explicit model ID is required before sending a model request.
     pub model: String,
     /// Empty = the provider's default address (needed only for "Other").
     pub base_url: String,
     pub openai_enabled: bool,
     pub openai_text_only: bool,
+    pub confirmed_tool_support: bool,
+    pub usage_limits: nexus_ai::budget::UsageLimits,
+    pub token_rates: Option<nexus_ai::budget::TokenRates>,
     memory_disabled: Vec<MemoryScope>,
     memory_authorized: Vec<MemoryScope>,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
@@ -158,7 +161,7 @@ mod ai_credential_tests {
 
     #[test]
     fn provider_and_endpoint_keys_are_isolated() {
-        let mut ai = AiSettings::default();
+        let mut ai = AiSettings { model: "fixture".into(), ..AiSettings::default() };
         ai.bind("gemini-fixture").unwrap();
         ai.provider = nexus_ai::ProviderKind::Claude;
         assert!(!ai.is_ready());
@@ -182,7 +185,7 @@ mod ai_credential_tests {
 
     #[test]
     fn legacy_key_moves_only_when_explicitly_rebound() {
-        let mut ai: AiSettings = serde_json::from_str(r#"{"provider":"Claude","api_key":"b64:c3ludGhldGlj"}"#).unwrap();
+        let mut ai: AiSettings = serde_json::from_str(r#"{"provider":"Claude","model":"fixture","api_key":"b64:c3ludGhldGlj"}"#).unwrap();
         let migrated = serde_json::to_value(&ai).unwrap();
         assert!(migrated.get("api_key").is_none());
         assert!(migrated.get("legacy_api_key").is_some());
@@ -260,6 +263,7 @@ impl AiSettings {
         let mut config = nexus_ai::ProviderConfig::new(self.provider, self.base_url.clone(), self.model.trim().to_string());
         config.openai_enabled = self.openai_enabled;
         config.openai_text_only = self.openai_text_only;
+        config.confirmed_tool_support = self.confirmed_tool_support;
         let Ok(destination) = self.destination() else { return config };
         let Some(saved) = self.saved_credential(&destination) else { return config };
         config.with_credential(destination, crate::secrets::open(&saved.sealed))

@@ -1,12 +1,12 @@
 //! OpenAI-compatible Chat Completions with tool calling: Gemini's compatibility endpoint, local
 //! servers (Ollama, LM Studio, llama.cpp) and other compatible services.
 
-use crate::agent::{MAX_OUTPUT_TOKENS, Remote};
+use crate::agent::Remote;
 use crate::chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
-use crate::provider::{AiError, ProviderConfig, ProviderKind};
+use crate::provider::{AiError, ModelBudget, ProviderConfig, ProviderKind};
 use serde_json::{Value, json};
 
-pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Value {
+pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tools: &[ToolSpec], turns: &[Turn], budget: ModelBudget) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": system })];
     for t in turns {
         match t {
@@ -21,7 +21,7 @@ pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tool
     } else {
         "max_tokens"
     };
-    body[cap] = json!(MAX_OUTPUT_TOKENS);
+    body[cap] = json!(budget.output_tokens);
     if !tools.is_empty() {
         body["tools"] = tools
             .iter()
@@ -29,9 +29,8 @@ pub(crate) fn request_body(cfg: &ProviderConfig, model: &str, system: &str, tool
             .collect();
         body["tool_choice"] = json!("auto");
     }
-    if cfg.kind == ProviderKind::Gemini {
-        // Little visible reasoning is needed for tool use; keeps answers fast and cheap.
-        body["reasoning_effort"] = json!("low");
+    if let Some(effort) = budget.reasoning_effort {
+        body["reasoning_effort"] = json!(effort);
     }
     body
 }
@@ -95,7 +94,7 @@ fn parse_usage(v: &Value) -> Usage {
 
 pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
     let cfg = remote.cfg;
-    let body = request_body(cfg, &remote.model, system, tools, turns);
+    let body = request_body(cfg, &remote.model, system, tools, turns, remote.budget.model_budget(cfg));
     let v = remote.http.request(remote.rt, cfg, "chat/completions", Some(&body), remote.stop, remote.budget)?;
     report(parse_usage(&v));
     parse_reply(&v)
@@ -133,15 +132,17 @@ mod tests {
             },
             Turn::ToolResult { call_id: "c1".into(), name: "commander".into(), content: "{\"system\":\"Sol\"}".into(), is_error: false },
         ];
-        let b = request_body(&cfg, "gemini-3.5-flash-lite", "be brief", &[spec()], &turns);
+        let budget = ModelBudget { output_tokens: 768, reasoning_effort: Some("low") };
+        let b = request_body(&cfg, "gemini-3.5-flash-lite", "be brief", &[spec()], &turns, budget);
         assert_eq!(b["messages"][0]["role"], "system");
         assert_eq!(b["messages"][2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "sig", "hidden signature resent verbatim");
         assert_eq!(b["messages"][3]["role"], "tool");
         assert_eq!(b["messages"][3]["tool_call_id"], "c1");
         assert_eq!(b["tools"][0]["function"]["name"], "commander");
         assert_eq!(b["reasoning_effort"], "low");
+        assert_eq!(b["max_tokens"], 768);
         let local = ProviderConfig::new(ProviderKind::Local, String::new(), String::new());
-        assert!(request_body(&local, "m", "s", &[], &[]).get("reasoning_effort").is_none());
+        assert!(request_body(&local, "m", "s", &[], &[], ModelBudget { reasoning_effort: None, ..budget }).get("reasoning_effort").is_none());
     }
 
     #[test]

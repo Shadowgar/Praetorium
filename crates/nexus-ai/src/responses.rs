@@ -1,8 +1,8 @@
 //! Native OpenAI Responses. Replay response items locally for stateless tool continuation.
 
-use crate::agent::{MAX_OUTPUT_TOKENS, Remote};
+use crate::agent::Remote;
 use crate::chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
-use crate::provider::AiError;
+use crate::provider::{AiError, ModelBudget};
 use serde_json::{Value, json};
 
 pub const TEXT_ONLY_OUTPUT_TOKENS: u32 = 256;
@@ -13,6 +13,7 @@ fn request_body(
     tools: &[ToolSpec],
     turns: &[Turn],
     text_only: bool,
+    budget: ModelBudget,
 ) -> Result<Value, AiError> {
     let mut input = Vec::new();
     for turn in turns {
@@ -41,8 +42,11 @@ fn request_body(
     let mut body = json!({
         "model": model, "instructions": system, "input": input, "store": false,
         "include": ["reasoning.encrypted_content"],
-        "max_output_tokens": if text_only { TEXT_ONLY_OUTPUT_TOKENS } else { MAX_OUTPUT_TOKENS }
+        "max_output_tokens": budget.output_tokens
     });
+    if let Some(effort) = budget.reasoning_effort {
+        body["reasoning"] = json!({"effort": effort});
+    }
     if !text_only && !tools.is_empty() {
         body["parallel_tool_calls"] = json!(false);
         body["tools"] = tools
@@ -176,6 +180,7 @@ pub(crate) fn complete(
         tools,
         turns,
         remote.cfg.openai_text_only,
+        remote.budget.model_budget(remote.cfg),
     )?;
     let value = remote.http.request(
         remote.rt,
@@ -200,7 +205,7 @@ pub(crate) fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Backend, Step, ToolHost, ask};
+    use crate::agent::{Backend, MAX_OUTPUT_TOKENS, Step, ToolHost, ask};
     use std::cell::Cell;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
@@ -216,13 +221,15 @@ mod tests {
         ) -> Result<Reply, AiError> {
             let round = self.0.get();
             self.0.set(round + 1);
-            let body = request_body("fixture-model", system, tools, turns, false)?;
+            let budget = ModelBudget { output_tokens: MAX_OUTPUT_TOKENS, reasoning_effort: Some("low") };
+            let body = request_body("fixture-model", system, tools, turns, false, budget)?;
             assert_eq!(body["store"], false);
             assert_eq!(body["include"][0], "reasoning.encrypted_content");
             assert_eq!(body["instructions"], "system");
             assert_eq!(body["tools"][0]["type"], "function");
             assert_eq!(body["tools"][0]["name"], "commander");
             assert_eq!(body["max_output_tokens"], MAX_OUTPUT_TOKENS);
+            assert_eq!(body["reasoning"]["effort"], "low");
             assert!(body.get("previous_response_id").is_none());
             if round > 0 {
                 let input = body["input"].as_array().unwrap();
@@ -353,9 +360,11 @@ mod tests {
             &Fixture(Cell::new(0)).tools(),
             &[],
             true,
+            ModelBudget { output_tokens: TEXT_ONLY_OUTPUT_TOKENS, reasoning_effort: None },
         )
         .unwrap();
         assert!(body.get("tools").is_none());
+        assert!(body.get("reasoning").is_none());
         assert_eq!(body["max_output_tokens"], TEXT_ONLY_OUTPUT_TOKENS);
     }
 }
