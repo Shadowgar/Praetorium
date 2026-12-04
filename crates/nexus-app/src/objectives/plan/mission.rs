@@ -348,6 +348,7 @@ pub(crate) struct Mission {
     survey: Option<Survey>,
     survey_notice: Option<&'static str>,
     activity: Option<String>,
+    can_discover: bool,
 }
 
 impl Mission {
@@ -429,6 +430,7 @@ impl Mission {
             survey: None,
             survey_notice: None,
             activity: None,
+            can_discover: false,
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -440,6 +442,8 @@ impl Mission {
 
         let region = Region::capture(&goal.description, &goal.constraints, game);
         let restrictions = Restrictions::capture(&goal.constraints, region.contains(&loc.system, loc.star_pos), balance);
+        mission.can_discover = previous.is_none() && restrictions.area && restrictions.conditions
+            && matches!(domain, Domain::Both | Domain::Exobiology);
         if previous.is_none() {
             mission.activity = activity_line(game, domain, restrictions.area && restrictions.conditions);
         }
@@ -808,6 +812,10 @@ impl Mission {
         };
     }
 
+    pub(super) fn needs_opportunity(&self) -> bool {
+        self.can_discover && self.frontier.is_empty() && self.survey.is_none()
+    }
+
     pub(crate) fn summary(&self) -> String {
         if self.frontier.is_empty() {
             if let Some(survey) = &self.survey {
@@ -1082,21 +1090,6 @@ fn activity_line(game: &nexus_model::GameState, domain: Domain, in_area: bool) -
         observations.push("Confirm whether this activity fits your saved area and conditions. Its proceeds remain unverified.".into());
     }
     Some(observations.join(" "))
-}
-
-pub(crate) fn opportunity_allowed(goal: &crate::objectives::Objective, game: &nexus_model::GameState) -> bool {
-    let draft = &goal.draft;
-    if goal.status != Status::Running
-        || !matches!(draft.criterion, Criterion::CreditBalance(_) | Criterion::ExobiologyEarnings(_))
-        || !matches!(domain(&draft.description), Some(Domain::Both | Domain::Exobiology))
-        || game.exobio.current.is_some()
-        || game.objective_sample_records().is_some_and(|records| !records.is_empty())
-    {
-        return false;
-    }
-    let region = Region::capture(&draft.description, &draft.constraints, game);
-    let inside = region.contains(&game.location.system, game.location.star_pos);
-    inside && Restrictions::capture(&draft.constraints, inside, true).conditions
 }
 
 enum Region {

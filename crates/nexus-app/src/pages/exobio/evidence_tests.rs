@@ -50,7 +50,7 @@ fn example_tour() -> Tour {
                         name: format!("Fixture System {system:02} A {body}"),
                         landmark_value: value,
                         landmarks: vec![Landmark {
-                            subtype: "Fixture Recorded Species".into(),
+                            subtype: if (system, body) == (1, 1) { "Stratum Tectonicas" } else { "Bacterium Aurasus" }.into(),
                             value,
                             ..Default::default()
                         }],
@@ -267,11 +267,11 @@ fn core09a_regional_leads_require_confirmed_geometry_and_skip_collected_species(
         let game = model.active_mut().unwrap();
         game.exploration.system_mut(12347, "Fixture System 01", Timestamp(4))
             .body_mut(1, "Fixture System 01 A 1");
-        game.exobio.latest_analysis.insert((12347, 1, "Fixture Recorded Species".into(), None), Timestamp(4));
+        game.exobio.latest_analysis.insert((12347, 1, "Stratum Tectonicas".into(), None), Timestamp(4));
     }
     let after_collection = options(&model, &memory).1;
     assert!(!after_collection.contains("Fixture System 01 A 1"));
-    assert!(after_collection.contains("remaining collectible value unknown"));
+    assert!(after_collection.contains("estimated base for species still listed"));
     journal(&mut model, r#"{"timestamp":"2026-01-02T10:03:00Z","event":"ScanOrganic","ScanType":"Log","SystemAddress":12346,"Body":8,"Species":"$Fixture;","Species_Localised":"Active specimen","Genus":"$Fixture;"}"#);
     model.active_mut().unwrap().location.body_id = Some(8);
     let plan = fixture_input(&memory, 1, &model, true).with_searches(&searches).generate(1).unwrap();
@@ -298,4 +298,48 @@ fn core09a_automatic_search_is_deduplicated_and_cooled_down() {
     assert!(!opportunity_due(previous, now + MAX_AGE, Timestamp(1)));
     assert!(!opportunity_due(previous, now + Duration::from_secs(299), Timestamp(2)));
     assert!(opportunity_due(previous, now + Duration::from_secs(300), Timestamp(2)));
+}
+
+#[test]
+fn core09a_discovery_uses_planner_local_and_cache_eligibility() {
+    use crate::objectives::plan::{mapping_fixture, opportunity_needed};
+    let (mut model, mut memory, mut searches) = colonia_fixture(false);
+    assert!(!opportunity_needed(&model, (&memory, 1), &searches));
+    searches.known.as_mut().unwrap().leads.retain(|lead| lead.body == "Fixture System 01 A 1");
+    memory.objectives[0].draft.constraints = "within 1 ly of Colonia".into();
+    searches.known.as_mut().unwrap().leads[0].position = Some([2.0_f64.to_bits(), 0, 0]);
+    assert!(opportunity_needed(&model, (&memory, 2), &searches));
+    searches.known.as_mut().unwrap().leads[0].position = Some([1.0_f64.to_bits(), 0, 0]);
+    let game = model.active_mut().unwrap();
+    game.exploration.system_mut(12347, "Fixture System 01", Timestamp(4))
+        .body_mut(1, "Fixture System 01 A 1");
+    game.exobio.latest_analysis.insert((12347, 1, "Stratum Tectonicas".into(), None), Timestamp(4));
+    assert!(opportunity_needed(&model, (&memory, 2), &searches));
+
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft.description = "exploration and exobiology".into();
+    let empty = SearchEvidence::default();
+    assert!(!opportunity_needed(&model, (&memory, 1), &empty));
+    model.active_mut().unwrap().location.on_foot = true;
+    assert!(opportunity_needed(&model, (&memory, 1), &empty));
+}
+
+#[test]
+fn core09a_survey_ranks_remaining_value_and_keeps_unknown_incomparable() {
+    let (mut model, memory, mut searches) = colonia_fixture(false);
+    let leads = &mut searches.known.as_mut().unwrap().leads;
+    leads.truncate(3);
+    leads[0].species_names.push("Bacterium Aurasus".into());
+    leads[1].species_names = vec!["Stratum Tectonicas".into()];
+    leads[2].species_names = vec!["Unpriced fixture species".into()];
+    let game = model.active_mut().unwrap();
+    game.exploration.system_mut(12347, "Fixture System 01", Timestamp(4))
+        .body_mut(1, "Fixture System 01 A 1");
+    game.exobio.latest_analysis.insert((12347, 1, "Stratum Tectonicas".into(), None), Timestamp(4));
+    let mission = crate::objectives::plan::fixture_input(&memory, 1, &model, true)
+        .with_searches(&searches).generate(1).unwrap().mission.unwrap();
+    let options = mission.options().join("\n");
+    assert!(!options.contains("Fixture System 01 A 1"), "{options}");
+    assert!(options.contains("Fixture System 01 A 2"), "{options}");
+    assert!(options.contains("Fixture System 01 A 3") && options.contains("remaining collectible value unknown"), "{options}");
 }

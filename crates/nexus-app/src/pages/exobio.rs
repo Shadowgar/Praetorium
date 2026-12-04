@@ -98,6 +98,7 @@ pub struct ExobioUi {
     opportunity_consent: Option<evidence::Scope>,
     opportunity_attempt: Option<(std::time::Instant, Timestamp)>,
     automatic_known: bool,
+    opportunity_checked: Option<std::time::Instant>,
     /// Start a search on the first frame (screenshot runs: `--tab untouched` / `--tab known`).
     autorun: bool,
     /// Clear list was clicked on the unsold list: it asks before clearing.
@@ -143,6 +144,7 @@ impl Default for ExobioUi {
             opportunity_consent: None,
             opportunity_attempt: None,
             automatic_known: false,
+            opportunity_checked: None,
             autorun: false,
             confirm_clear: false,
         }

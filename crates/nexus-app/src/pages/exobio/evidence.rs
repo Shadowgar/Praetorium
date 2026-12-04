@@ -188,7 +188,8 @@ impl ExobioUi {
         rt: &tokio::runtime::Handle,
         spansh: &nexus_spansh::Spansh,
         game: &GameState,
-        objective: &crate::objectives::Objective,
+        model: &Model,
+        snapshot: (&crate::objectives::Memory, i64),
     ) {
         let now = Instant::now();
         let Some(request) = self.search_context.as_ref() else { return };
@@ -196,9 +197,12 @@ impl ExobioUi {
             || request.position.is_none()
             || self.known.job.busy() || self.job.busy()
             || !opportunity_due(self.opportunity_attempt, now, game.location.last_arrival)
-            || self.search_evidence.searches(Some(request.scope()), game, now).any(|search| !search.leads.is_empty())
-            || !crate::objectives::plan::opportunity_allowed(objective, game)
+            || self.opportunity_checked.is_some_and(|checked| now.duration_since(checked) < Duration::from_secs(1))
         {
+            return;
+        }
+        self.opportunity_checked = Some(now);
+        if !crate::objectives::plan::opportunity_needed(model, snapshot, &self.search_evidence) {
             return;
         }
         let radius = self.known.radius.min(50);

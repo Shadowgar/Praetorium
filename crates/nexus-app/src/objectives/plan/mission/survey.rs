@@ -55,7 +55,7 @@ impl Survey {
                 .collect();
             let mut frontier = nondominated(&leads, |other, lead| {
                 Some([
-                    other.base.cmp(&lead.base),
+                    other.remaining?.cmp(&lead.remaining?),
                     lead.distance?.cmp(&other.distance?),
                 ])
             });
@@ -63,8 +63,8 @@ impl Survey {
             frontier.sort_by_key(|&index| {
                 let lead = &leads[index];
                 (
-                    lead.distance.is_none(),
-                    std::cmp::Reverse(lead.base),
+                    lead.remaining.is_none(),
+                    std::cmp::Reverse(lead.remaining),
                     lead.distance,
                     index,
                 )
