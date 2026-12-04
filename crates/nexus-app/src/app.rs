@@ -1497,6 +1497,13 @@ impl eframe::App for NexusApp {
             self.sync_navigation_scope(&model);
             let live = self.live_run() && game_live(source.is_some(), last_live, model.active());
             self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
+            if live
+                && let Some(snapshot) = self.objectives.local_snapshot(&model)
+                && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
+                && let Some(game) = model.active()
+            {
+                self.exo.discover_opportunity(ctx, self.rt.handle(), &self.spansh, game, &model, snapshot);
+            }
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
                 self.objective_ui = Default::default();

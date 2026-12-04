@@ -14,6 +14,17 @@ use crate::pages::exobio::evidence::SearchEvidence;
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 
+pub(crate) fn opportunity_needed(
+    model: &Model,
+    snapshot: (&Memory, i64),
+    searches: &SearchEvidence,
+) -> bool {
+    let evidence = AssessmentEvidence::capture(model, true).with_searches(Some(searches));
+    matches!(assess(Some(snapshot), Selection::Active, evidence),
+        AssessmentResult::Assessed(assessment)
+            if Mission::generate(&assessment, evidence).is_some_and(|mission| mission.needs_opportunity()))
+}
+
 const MAX_PLAN_STEPS: usize = 5;
 const MAX_PREREQUISITES: usize = 4;
 

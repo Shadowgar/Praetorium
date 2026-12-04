@@ -863,3 +863,7 @@ CORE-03/07 adds scoped local recovery for accepted missions. The existing journa
 ### CORE-06/09 outcome measurement
 
 Alpha.8 records the accepted reward estimate and attributable journal outcomes in the existing V3 mission checkpoint. A verified inventory reset and unique Vista sale item can establish base and bonus receipts. Cartographic sale batches, unattributed debits and incomplete coverage leave affected amounts unknown. Objectives and native Ask use the same assessment for the active attempt and earlier missions. Alpha.8 reads earlier V3 checkpoints. The expanded checkpoint payload requires alpha.8 once a new measured mission has been saved. Representative gameplay acceptance remains pending.
+
+### CORE-09A — regional opportunity planning
+
+Objectives and native Ask share regional boundaries saved in objective conditions, journal activity guidance, and revalidated Sure Value and Bonus Hunt leads. The optional automatic Sure Value search uses the existing Spansh service, commander-session consent, an arrival trigger and a cooldown. Search estimates remain separate from objective credit evidence and accepted-mission progression. Representative gameplay acceptance remains pending.

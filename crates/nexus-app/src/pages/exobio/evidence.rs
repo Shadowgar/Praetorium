@@ -38,19 +38,13 @@ impl Scope {
 pub(super) struct Request {
     scope: Scope,
     origin: String,
-    address: u64,
     position: Option<[f64; 3]>,
     started: Instant,
     at: Timestamp,
 }
 
 impl Request {
-    fn at_origin(&self, game: &GameState) -> bool {
-        let loc = &game.location;
-        self.address == loc.system_address
-            && self.origin == loc.system
-            && self.position == finite_position(game)
-    }
+    pub(super) fn scope(&self) -> &Scope { &self.scope }
 
     pub(super) fn fresh(&self, now: Instant) -> bool {
         now.checked_duration_since(self.started)
@@ -70,8 +64,13 @@ pub(crate) struct Lead {
     pub(crate) body: String,
     pub(crate) species: String,
     pub(crate) base: u64,
+    pub(crate) remaining: Option<u64>,
+    pub(crate) partly_collected: bool,
+    species_names: Vec<String>,
+    complete_species_list: bool,
     pub(crate) conditional: Option<u64>,
     pub(crate) distance: Option<u64>,
+    position: Option<[u64; 3]>,
     pub(crate) observed_at: Option<Timestamp>,
     pub(crate) detail: &'static str,
 }
@@ -85,6 +84,25 @@ pub(crate) struct Search {
     pub(crate) leads: Vec<Lead>,
     pub(crate) limited: bool,
     parameters: String,
+}
+
+impl Lead {
+    pub(crate) fn exclude_collected(&mut self, collected: impl Fn(&str) -> bool) -> bool {
+        let original = self.species_names.len();
+        self.species_names.retain(|name| !collected(name));
+        self.partly_collected = original != self.species_names.len();
+        self.species = self.species_names.join(", ");
+        if self.complete_species_list && self.conditional.is_none() {
+            self.remaining = self.species_names.iter().try_fold(0_u64, |sum, name| {
+                sum.checked_add(u64::try_from(nexus_data::exobio::species(name)?.value).ok()?)
+            });
+        }
+        !self.species_names.is_empty()
+    }
+
+    pub(crate) fn position(&self) -> Option<[f64; 3]> {
+        self.position.map(|axes| axes.map(f64::from_bits))
+    }
 }
 
 impl Search {
@@ -151,19 +169,67 @@ impl SearchEvidence {
             .filter(move |search| {
                 scope == Some(&search.request.scope)
                     && search.request.fresh(now)
-                    && search.request.at_origin(game)
+                    && !game.location.hyperspace
             })
     }
 }
 
+fn opportunity_due(last: Option<(Instant, Timestamp)>, now: Instant, arrival: Timestamp) -> bool {
+    last.is_none_or(|(started, previous)| {
+        arrival != previous && now.checked_duration_since(started)
+            .is_some_and(|elapsed| elapsed >= Duration::from_secs(300))
+    })
+}
+
 impl ExobioUi {
+    pub(crate) fn discover_opportunity(
+        &mut self,
+        ctx: &egui::Context,
+        rt: &tokio::runtime::Handle,
+        spansh: &nexus_spansh::Spansh,
+        game: &GameState,
+        model: &Model,
+        snapshot: (&crate::objectives::Memory, i64),
+    ) {
+        let now = Instant::now();
+        let Some(request) = self.search_context.as_ref() else { return };
+        if self.opportunity_consent.as_ref() != Some(request.scope())
+            || request.position.is_none()
+            || self.known.job.busy() || self.job.busy()
+            || !opportunity_due(self.opportunity_attempt, now, game.location.last_arrival)
+            || self.opportunity_checked.is_some_and(|checked| now.duration_since(checked) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.opportunity_checked = Some(now);
+        if !crate::objectives::plan::opportunity_needed(model, snapshot, &self.search_evidence) {
+            return;
+        }
+        let radius = self.known.radius.min(50);
+        let stops = self.known.systems.min(25);
+        let minimum = self.known.min_value;
+        let jump = crate::tours::jump_range(game);
+        let req = nexus_spansh::ExobiologyRouteRequest::new(request.origin.clone(), jump)
+            .radius(radius).max_results(stops).min_value(minimum);
+        let sp = spansh.clone();
+        self.opportunity_attempt = Some((now, game.location.last_arrival));
+        self.automatic_known = true;
+        self.known.searched = Some((request.origin.clone(), jump, radius, stops, minimum));
+        self.known.request = Some(request.clone());
+        self.known.job.run_async(ctx, rt, async move {
+            let plotted = sp.exobiology_route(&req).await.map_err(|e| e.to_string())?;
+            Ok(Tour { route: plotted.route, web_url: plotted.web_url, radius, widened_from: None })
+        });
+    }
+
     pub(crate) fn update_search_evidence(
         &mut self,
         model: &Model,
         gameplay: AssessmentEvidence<'_>,
     ) {
         let now = Instant::now();
-        self.search_context = Scope::capture(model, gameplay)
+        let scope = Scope::capture(model, gameplay);
+        self.search_context = scope.clone()
             .zip(gameplay.game())
             .and_then(|(scope, game)| {
                 let loc = &game.location;
@@ -176,7 +242,6 @@ impl ExobioUi {
                 .then(|| Request {
                     scope,
                     origin: loc.system.clone(),
-                    address: loc.system_address,
                     position: finite_position(game),
                     started: now,
                     at: Timestamp::now(),
@@ -195,7 +260,12 @@ impl ExobioUi {
             self.known.job = Default::default();
             self.search_evidence.set(Kind::Recorded, None);
         }
-        self.refresh_search_evidence(now);
+        if self.search_context.is_some()
+            || [&self.known.request, &self.bonus_request].into_iter().flatten()
+                .any(|request| Some(request.scope()) != scope.as_ref())
+        {
+            self.refresh_search_evidence(now);
+        }
     }
 
     fn refresh_search_evidence(&mut self, now: Instant) {
@@ -203,9 +273,6 @@ impl ExobioUi {
             request.fresh(now)
                 && self.search_context.as_ref().is_some_and(|context| {
                     request.scope == context.scope
-                        && request.address == context.address
-                        && request.origin == context.origin
-                        && request.position == context.position
                 })
         };
         if self
@@ -305,7 +372,7 @@ fn recorded(
             .zip(system.y)
             .zip(system.z)
             .map(|((x, y), z)| [x, y, z]);
-        let ly = distance(request.position, target, tour.radius);
+        let ly = distance(request.position, target, asked);
         if request.position.is_some() && target.is_some() && ly.is_none() {
             continue;
         }
@@ -328,8 +395,13 @@ fn recorded(
             body: body.name.clone(),
             species: species.join(", "),
             base: body.landmark_value,
+            remaining: None,
+            partly_collected: false,
+            species_names: species.into_iter().map(str::to_owned).collect(),
+            complete_species_list: !more,
             conditional: None,
             distance: ly,
+            position: target.map(|axes| axes.map(f64::to_bits)),
             observed_at: None,
             detail: if more {
                 "Recorded species list shortened. First-logged eligibility unknown."
@@ -374,8 +446,13 @@ fn predicted(
             body: candidate.body.clone(),
             species: species.to_owned(),
             base: candidate.value_base as u64,
+            remaining: Some(candidate.value_base as u64),
+            partly_collected: false,
+            species_names: vec![species.into()],
+            complete_species_list: false,
             conditional: u64::try_from(candidate.value_first_logged).ok().filter(|value| *value > candidate.value_base as u64),
             distance: ly,
+            position: candidate.system_pos.map(|axes| axes.map(f64::to_bits)),
             observed_at: candidate.last_data.filter(|at| *at > 0 && *at <= request.at.0).map(Timestamp),
             detail: match candidate.evidence {
                 Evidence::NoTrace => "No mapping or sampling report was available. First-logged eligibility unknown.",

@@ -23,7 +23,8 @@ pub(super) struct SurveyLead {
 impl Survey {
     pub(super) fn compare<'a>(
         searches: impl Iterator<Item = &'a Search>,
-        eligible: impl Fn(&Lead) -> bool,
+        current: Option<[f64; 3]>,
+        eligible: impl Fn(&mut Lead) -> bool,
     ) -> Self {
         let mut options = Self {
             leads: Vec::new(),
@@ -33,26 +34,37 @@ impl Survey {
         let mut frontiers = Vec::new();
         for search in searches {
             options.limited |= search.limited;
-            let mut leads: Vec<_> = search.leads.iter().collect();
+            let mut leads: Vec<_> = search.leads.iter().filter(|lead| lead.distance.is_some())
+                .filter_map(|lead| {
+                    let mut lead = lead.clone();
+                    let [x, y, z] = lead.position()?;
+                    let [a, b, c] = current?;
+                    let ly = (x-a).hypot(y-b).hypot(z-c);
+                    lead.distance = ly.is_finite().then(|| ly.to_bits());
+                    lead.distance.map(|_| lead)
+                }).collect();
             leads.sort_by(|a, b| (&a.system, &a.body).cmp(&(&b.system, &b.body)));
             // Conflicting rows for the same body cannot establish a trustworthy estimate.
             let groups = leads.chunk_by(|a, b| a.system == b.system && a.body == b.body);
             let leads: Vec<_> = groups
-                .filter(|group| group.iter().all(|lead| *lead == group[0]) && eligible(group[0]))
-                .map(|group| group[0])
+                .filter(|group| group.iter().all(|lead| *lead == group[0]))
+                .filter_map(|group| {
+                    let mut lead = group[0].clone();
+                    eligible(&mut lead).then_some(lead)
+                })
                 .collect();
             let mut frontier = nondominated(&leads, |other, lead| {
                 Some([
-                    other.base.cmp(&lead.base),
+                    other.remaining?.cmp(&lead.remaining?),
                     lead.distance?.cmp(&other.distance?),
                 ])
             });
             // Put options with both measurements first for display; keep ties in body order.
             frontier.sort_by_key(|&index| {
-                let lead = leads[index];
+                let lead = &leads[index];
                 (
-                    lead.distance.is_none(),
-                    std::cmp::Reverse(lead.base),
+                    lead.remaining.is_none(),
+                    std::cmp::Reverse(lead.remaining),
                     lead.distance,
                     index,
                 )
@@ -61,7 +73,7 @@ impl Survey {
             frontiers.push(
                 frontier
                     .into_iter()
-                    .map(move |index| (search, leads[index])),
+                    .map(move |index| (search, leads[index].clone())),
             );
         }
         // Give each search a turn. Recorded and predicted values have different evidence bases.
@@ -125,14 +137,15 @@ impl SurveyLead {
                 body_id: None,
             },
             activity,
-            estimate: Some(match self.kind {
-                Kind::Predicted => Estimate::Species {
+            estimate: match self.kind {
+                Kind::Predicted => Some(Estimate::Species {
                     name: self.lead.species.clone(),
                     base: self.lead.base,
                     conditional: self.lead.conditional,
-                },
-                Kind::Recorded => Estimate::BodyBiology(self.lead.base),
-            }),
+                }),
+                Kind::Recorded if !self.lead.partly_collected => Some(Estimate::BodyBiology(self.lead.base)),
+                Kind::Recorded => None,
+            },
             provenance: Provenance::Search {
                 origin: self.origin.clone(),
                 requested_radius: self.requested_radius,
@@ -175,11 +188,18 @@ impl SurveyLead {
             Kind::Recorded => "Community-recorded species",
             Kind::Predicted => "Predicted species",
         };
+        let remaining = if self.kind == Kind::Recorded {
+            lead.remaining.map_or_else(|| " · remaining collectible value unknown".into(), |amount| {
+                format!(" · {} Cr estimated base for species still listed as opportunities", credits(amount))
+            })
+        } else {
+            String::new()
+        };
         let distance = lead.distance.map_or_else(
             || "distance unknown".into(),
             |ly| {
                 format!(
-                    "{:.1} ly straight-line from search origin",
+                    "{:.1} ly straight-line from current system",
                     f64::from_bits(ly)
                 )
             },
@@ -198,7 +218,7 @@ impl SurveyLead {
         );
         format!(
             "{} · Survey candidate
-{species} ? {} · Estimated base value {} Cr{conditional} · {distance}
+{species} ? {} · Estimated base value {} Cr{conditional}{remaining} · {distance}
 {}
 {} · {time}
 {}",

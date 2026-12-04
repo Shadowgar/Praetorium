@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Objectives and native Ask use confirmed regional boundaries, carry eligible exobiology leads across jumps, and account for already analysed species. Sure Value can look for opportunities with session-only opt-in.
+
 ## [0.1.0-alpha.8] - 2026-12-03
 
 - Objectives and native Ask show journal-based recovery guidance for accepted missions. Commander-approved replacements retain prior verified mission steps under Earlier missions.

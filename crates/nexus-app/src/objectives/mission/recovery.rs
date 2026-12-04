@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn core0307_search_recovery_excludes_the_previous_lead_and_stale_origin() {
+    fn core0307_search_recovery_revalidates_leads_after_leaving_origin() {
         let (mut model, mut memory, searches) =
             crate::pages::exobio::evidence::colonia_fixture(false);
         let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
@@ -421,6 +421,7 @@ mod tests {
                 .with_searches(&searches)
                 .recovery_choices(&plan)
         });
-        assert!(recovery.choices.is_empty());
+        assert!(!recovery.choices.is_empty());
+        assert!(recovery.choices.iter().all(|choice| !plan.same_destination(choice)));
     }
 }
