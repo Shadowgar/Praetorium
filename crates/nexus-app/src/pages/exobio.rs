@@ -95,6 +95,9 @@ pub struct ExobioUi {
     search_context: Option<Request>,
     pub(crate) search_evidence: SearchEvidence,
     evidence_filters: Filters,
+    opportunity_consent: Option<evidence::Scope>,
+    opportunity_attempt: Option<(std::time::Instant, Timestamp)>,
+    automatic_known: bool,
     /// Start a search on the first frame (screenshot runs: `--tab untouched` / `--tab known`).
     autorun: bool,
     /// Clear list was clicked on the unsold list: it asks before clearing.
@@ -137,6 +140,9 @@ impl Default for ExobioUi {
             search_context: None,
             search_evidence: SearchEvidence::default(),
             evidence_filters: Filters::default(),
+            opportunity_consent: None,
+            opportunity_attempt: None,
+            automatic_known: false,
             autorun: false,
             confirm_clear: false,
         }
@@ -150,6 +156,8 @@ const TOUR_PLANETS: usize = 15;
 
 impl ExobioUi {
     pub fn retire_commander_results(&mut self) {
+        self.opportunity_consent = None;
+        self.automatic_known = false;
         self.bonus_request = None;
         self.known.request = None;
         self.search_context = None;
@@ -243,7 +251,9 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             let origin = gs.location.star_pos;
             let cur = targets.get(st.target).or(targets.first()).copied();
             let key = origin.zip(cur).map(|(origin, species)| (species.name, st.radius, origin));
-            if st.searched != key {
+            if st.searched.as_ref().map(|(species, radius, _)| (species, radius))
+                != key.as_ref().map(|(species, radius, _)| (species, radius))
+            {
                 st.searched = None;
                 st.bonus_request = None;
                 st.search_evidence.set(evidence::Kind::Predicted, None);
@@ -499,8 +509,16 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                 }
             });
         }
+        let scope = st.search_context.as_ref().map(Request::scope);
+        let mut automatic = scope.is_some() && st.opportunity_consent.as_ref() == scope;
+        if ui.add_enabled(scope.is_some(), egui::Checkbox::new(
+            &mut automatic, "Auto-search active objectives with Spansh this session",
+        )).on_hover_text("Sends your current system to Spansh when an active objective needs leads.").changed() {
+            st.opportunity_consent = scope.filter(|_| automatic).cloned();
+        }
         let key = (gs.location.system.clone(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
-        if k.searched.as_ref() != Some(&key) {
+        let (radius, stops) = if st.automatic_known { (key.2.min(50), key.3.min(25)) } else { (key.2, key.3) };
+        if k.searched.as_ref().is_some_and(|old| old.1 != key.1 || old.2 != radius || old.3 != stops || old.4 != key.4) {
             k.searched = None;
             k.request = None;
             st.search_evidence.set(evidence::Kind::Recorded, None);
@@ -509,6 +527,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
         if (clicked || std::mem::take(&mut st.autorun)) && !k.job.busy() && !key.0.is_empty() {
             let req = nexus_spansh::ExobiologyRouteRequest::new(key.0.clone(), key.1).radius(k.radius).max_results(k.systems).min_value(k.min_value);
             let sp = spansh.clone();
+            st.automatic_known = false;
             k.searched = Some(key);
             k.request = clicked.then(|| st.search_context.clone()).flatten();
             st.search_evidence.set(evidence::Kind::Recorded, None);

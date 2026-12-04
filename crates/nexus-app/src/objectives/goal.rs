@@ -151,6 +151,7 @@ pub(super) fn domain(text: &str) -> Option<Domain> {
     let (activity, region) = text
         .split_once(" around ")
         .or_else(|| text.split_once(" near "))
+        .or_else(|| text.split_once(" in "))
         .map_or((text, None), |(activity, place)| (activity, Some(place)));
     if let Some(place) = region
         && !named_area(place)
@@ -158,8 +159,8 @@ pub(super) fn domain(text: &str) -> Option<Domain> {
         return None;
     }
     match activity {
-        "exploration" | "explore" | "earn through exploration" => Some(Domain::Exploration),
-        "exobiology" | "do exobiology" | "earn through exobiology" => Some(Domain::Exobiology),
+        "exploration" | "explore" | "earn through exploration" | "earn credits through exploration" => Some(Domain::Exploration),
+        "exobiology" | "do exobiology" | "earn through exobiology" | "earn credits through exobiology" => Some(Domain::Exobiology),
         "exploration and exobiology"
         | "exploration/exobiology"
         | "exobiology and exploration"

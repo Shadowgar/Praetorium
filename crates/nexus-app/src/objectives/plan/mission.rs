@@ -347,6 +347,7 @@ pub(crate) struct Mission {
     follow_balance: bool,
     survey: Option<Survey>,
     survey_notice: Option<&'static str>,
+    activity: Option<String>,
 }
 
 impl Mission {
@@ -427,6 +428,7 @@ impl Mission {
             follow_balance,
             survey: None,
             survey_notice: None,
+            activity: None,
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -436,8 +438,11 @@ impl Mission {
             return Some(mission);
         }
 
-        let restrictions =
-            Restrictions::capture(&goal.description, &goal.constraints, &loc.system, balance);
+        let region = Region::capture(&goal.description, &goal.constraints, game);
+        let restrictions = Restrictions::capture(&goal.constraints, region.contains(&loc.system, loc.star_pos), balance);
+        if previous.is_none() {
+            mission.activity = activity_line(game, domain, restrictions.area && restrictions.conditions);
+        }
         if matches!(domain, Domain::Exploration | Domain::Both)
             && previous.is_none_or(|plan| plan.choice.activity == Activity::Mapping)
         {
@@ -457,15 +462,19 @@ impl Mission {
                     .peekable();
                 mission.survey_notice = if !restrictions.conditions {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
-                } else if !restrictions.area {
-                    Some(
-                        "Run Find planets from the area named in your saved objective to review survey destinations.",
-                    )
+                } else if matches!(region, Region::Unverified) {
+                    Some("Confirm the area in your objective conditions using “within 50 ly of Colonia” with your chosen distance and system. The named system needs verified coordinates.")
                 } else if searches.peek().is_none() {
                     Some(
                         "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
                     )
                 } else {
+                    let analysed: Vec<_> = game.exobio.latest_analysis.keys()
+                        .filter_map(|(system, body, species, _)| {
+                            let system = game.exploration.systems.get(system)?;
+                            let body = system.bodies.get(body)?;
+                            Some((&system.name, &body.name, species))
+                        }).collect();
                     let survey = Survey::compare(
                         searches.filter(|search| {
                             search.radius == search.asked && previous.is_none_or(|plan| {
@@ -473,17 +482,26 @@ impl Mission {
                                     if search.asked <= *requested_radius)
                             })
                         }),
-                        |lead| previous.is_none_or(|plan| {
-                            !plan.choice.target.named(&lead.system, &lead.body)
-                                && lead.distance.is_some()
-                                && (lead.system != loc.system || game.exploration.current_system()
-                                    .filter(|system| system.address == loc.system_address)
-                                    .is_none_or(|system| !system.bodies.values().take(256).any(|body| {
-                                        body.name == lead.body
-                                            && (body.mapped || body.map_sold
-                                                || body.has_scan && body.star_type.is_some())
-                                    })))
-                        }),
+                        loc.star_pos,
+                        |lead| region.contains(&lead.system, lead.position())
+                            && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
+                            && !game.exploration.current_system().filter(|system| {
+                                system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
+                            }).is_some_and(|system| system.bodies.values().take(256).any(|body| {
+                                body.name.eq_ignore_ascii_case(&lead.body)
+                                    && body.has_scan && body.star_type.is_some()
+                            }))
+                            && {
+                                let system_name = lead.system.clone();
+                                let body_name = lead.body.clone();
+                                lead.exclude_collected(|name| analysed.iter().any(|(system, body, species)| {
+                                    system.eq_ignore_ascii_case(&system_name)
+                                        && body.eq_ignore_ascii_case(&body_name)
+                                        && (name.eq_ignore_ascii_case(species)
+                                            || nexus_data::exobio::species(name).zip(nexus_data::exobio::species(species))
+                                                .is_some_and(|(candidate, collected)| candidate.codex == collected.codex))
+                                }))
+                            },
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
@@ -803,6 +821,9 @@ impl Mission {
                     "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimated base values depend on finding, sampling and selling the species."
                 );
             }
+            if let Some(activity) = &self.activity {
+                return format!("{activity} {}", self.survey_notice.unwrap_or_default()).trim_end().into();
+            }
             if let Some(notice) = self.survey_notice {
                 let local = self.local_summary();
                 return format!("{local} {notice}");
@@ -970,10 +991,9 @@ impl Mission {
     }
 
     pub(crate) fn action_lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.steps()
-            .into_iter()
-            .skip(1)
-            .map(|step| self.step_text(step.action))
+        self.activity.iter().filter(|_| !self.frontier.is_empty() || self.survey.is_some()).cloned().chain(
+            self.steps().into_iter().skip(1).map(|step| self.step_text(step.action))
+        )
     }
 
     pub(super) fn validate(
@@ -1033,8 +1053,114 @@ fn verified(value: bool) -> PrerequisiteState {
     }
 }
 
-/// Verify only conditions whose meaning the local activities can preserve. A named
-/// area has no implied radius. An exact current system match suffices for a local activity.
+fn activity_line(game: &nexus_model::GameState, domain: Domain, in_area: bool) -> Option<String> {
+    let loc = &game.location;
+    let mut observations = Vec::new();
+    if matches!(domain, Domain::Exobiology | Domain::Both) {
+        if let Some(sample) = game.exobio.current.as_ref().filter(|sample| {
+            sample.system_address == loc.system_address && Some(sample.body_id) == loc.body_id
+        }) {
+            observations.push(format!("Sampling {} on {} · {}/3 recorded. Continue the current Genetic Sampler chain if the site meets your conditions.", sample.species, sample.body_name, sample.stage));
+        }
+        if game.objective_sample_records().is_some_and(|samples| !samples.is_empty()) {
+            observations.push("Biological discoveries held. Check Vista Genomics for redemption and confirm the journal sale before counting credits.".into());
+        }
+    }
+    if matches!(domain, Domain::Exploration | Domain::Both) {
+        if game.exploration.unsold().next().is_some() {
+            observations.push("Cartographic discoveries held. Check Exploration → Unsold data and redeem eligible scans at Universal Cartographics.".into());
+        } else if game.exploration.current_system().is_some_and(|system| {
+            system.address == loc.system_address && system.bodies.values().any(|body| body.has_scan)
+        }) {
+            observations.push("Exploration scans are recorded in this system. Review the system for unmapped bodies.".into());
+        }
+    }
+    if observations.is_empty() {
+        return None;
+    }
+    if !in_area {
+        observations.push("Confirm whether this activity fits your saved area and conditions. Its proceeds remain unverified.".into());
+    }
+    Some(observations.join(" "))
+}
+
+pub(crate) fn opportunity_allowed(goal: &crate::objectives::Objective, game: &nexus_model::GameState) -> bool {
+    let draft = &goal.draft;
+    if goal.status != Status::Running
+        || !matches!(draft.criterion, Criterion::CreditBalance(_) | Criterion::ExobiologyEarnings(_))
+        || !matches!(domain(&draft.description), Some(Domain::Both | Domain::Exobiology))
+        || game.exobio.current.is_some()
+        || game.objective_sample_records().is_some_and(|records| !records.is_empty())
+    {
+        return false;
+    }
+    let region = Region::capture(&draft.description, &draft.constraints, game);
+    let inside = region.contains(&game.location.system, game.location.star_pos);
+    inside && Restrictions::capture(&draft.constraints, inside, true).conditions
+}
+
+enum Region {
+    Any,
+    Exact(String),
+    Radius { center: [f64; 3], ly: u32 },
+    Unverified,
+}
+
+fn radius_clause(clause: &str) -> Option<(u32, &str)> {
+    let (ly, name) = clause.strip_prefix("within ")?.split_once(" ly of ")?;
+    let ly = ly.parse::<u32>().ok().filter(|ly| (1..=1000).contains(ly))?;
+    (!name.trim().is_empty()).then_some((ly, name.trim()))
+}
+
+impl Region {
+    fn capture(description: &str, constraints: &str, game: &nexus_model::GameState) -> Self {
+        let purpose = description.trim().trim_end_matches('.').to_ascii_lowercase();
+        let constraints = constraints.to_ascii_lowercase();
+        let clauses: Vec<_> = constraints.split([',', ';', '.', '\n']).map(str::trim).collect();
+        let named = purpose.split_once(" around ").or_else(|| purpose.split_once(" near "))
+            .map(|(_, name)| name.trim());
+        let exact: Vec<_> = clauses.iter().filter_map(|clause| clause.strip_prefix("stay in "))
+            .chain(purpose.split_once(" in ").map(|(_, name)| name.trim()).filter(|_| named.is_none()))
+            .collect();
+        let circles: Vec<_> = clauses.iter().filter_map(|clause| radius_clause(clause)).collect();
+        let near: Vec<_> = clauses.iter().filter_map(|clause| {
+            clause.strip_prefix("stay near ").or_else(|| clause.strip_prefix("stay around "))
+        }).collect();
+        match (circles.as_slice(), exact.as_slice()) {
+            ([(ly, name)], []) if named.is_none_or(|hint| hint == *name)
+                && near.iter().all(|hint| hint == name) =>
+            {
+                let loc = &game.location;
+                let center = if loc.system.eq_ignore_ascii_case(name) {
+                    loc.star_pos
+                } else {
+                    let mut matches = game.exploration.systems.values()
+                        .filter(|system| system.name.eq_ignore_ascii_case(name));
+                    matches.next().and_then(|system| system.star_pos)
+                        .filter(|_| matches.next().is_none())
+                };
+                center.filter(|pos| pos.iter().all(|axis| axis.is_finite()))
+                    .map_or(Self::Unverified, |center| Self::Radius { center, ly: *ly })
+            }
+            ([], [name, ..]) if named.is_none() && near.is_empty() && !name.is_empty()
+                && exact.iter().all(|other| other == name) => Self::Exact((*name).into()),
+            ([], []) if named.is_none() && near.is_empty() => Self::Any,
+            _ => Self::Unverified,
+        }
+    }
+
+    fn contains(&self, name: &str, position: Option<[f64; 3]>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(system) => system.eq_ignore_ascii_case(name),
+            Self::Radius { center: [a, b, c], ly } => position.is_some_and(|[x,y,z]| {
+                (x-a).hypot(y-b).hypot(z-c) <= f64::from(*ly)
+            }),
+            Self::Unverified => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Restrictions {
     area: bool,
@@ -1044,20 +1170,8 @@ struct Restrictions {
 }
 
 impl Restrictions {
-    fn capture(description: &str, constraints: &str, system: &str, balance: bool) -> Self {
-        let purpose = description
-            .trim()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        let hinted_area = purpose
-            .split_once(" around ")
-            .or_else(|| purpose.split_once(" near "));
-        let mut result = Self {
-            area: hinted_area.is_none_or(|(_, area)| area.eq_ignore_ascii_case(system)),
-            conditions: true,
-            biology_priority: false,
-            balance,
-        };
+    fn capture(constraints: &str, area: bool, balance: bool) -> Self {
+        let mut result = Self { area, conditions: true, biology_priority: false, balance };
         for clause in constraints
             .to_ascii_lowercase()
             .split([',', ';', '.', '\n'])
@@ -1074,12 +1188,9 @@ impl Restrictions {
                     result.biology_priority = true;
                 }
                 other => {
-                    if let Some(area) = other
-                        .strip_prefix("stay near ")
-                        .or_else(|| other.strip_prefix("stay around "))
+                    if radius_clause(other).is_none()
+                        && !["stay in ", "stay near ", "stay around "].iter().any(|prefix| other.starts_with(prefix))
                     {
-                        result.area &= area.eq_ignore_ascii_case(system);
-                    } else {
                         result.conditions = false;
                     }
                 }

@@ -1,4 +1,5 @@
 mod mission;
+pub(crate) use mission::opportunity_allowed;
 
 use super::assessment::{
     AssessedProgress, Assessment, AssessmentEvidence, AssessmentResult, EvidenceState, Selection,
