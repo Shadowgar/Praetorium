@@ -1,5 +1,9 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
+## Current development priority (2026-12-04)
+
+Frontier native OAuth/CAPI and journal/game-state readiness precede the remaining Cognitive Core correction. Registration is documented; live authentication, endpoint coverage and implementation are unverified. The existing agent and domain services will be reused for cross-profession mission intelligence after the data foundation is ready. Alpha.10 is not final Core acceptance; the 181 requirements and specialist order remain unchanged. See [ROADMAP.md](ROADMAP.md), [BACKLOG.md](BACKLOG.md) and [AGENTS.md](AGENTS.md).
+
 **All systems. One command.**
 
 *Omnia sub uno imperio.*
