@@ -306,6 +306,7 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
     ai.provider = nexus_ai::ProviderKind::Local;
     ai.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
     ai.model = "fixture".into();
+    ai.confirmed_tool_support = true;
     assert!(ai.is_ready());
     let model = parking_lot::RwLock::new(model_with_evidence(None, false));
     let model = Arc::new(model);
@@ -401,7 +402,8 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
             };
             svc.ask(
                 question,
-                ai.provider(),
+                &ai,
+                false,
                 tools,
                 &live,
                 None,

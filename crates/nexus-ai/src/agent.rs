@@ -1,6 +1,7 @@
 //! The question → tools → answer loop.
 
 use crate::chat::{Reply, ToolSpec, Turn, Usage};
+use crate::budget::{QuestionPolicy, SessionUsage, TaskClass, UsageLimits};
 use crate::provider::{AiError, ProviderConfig, ProviderHttp, ProviderKind, RequestBudget};
 use crate::{anthropic, openai, responses};
 use serde_json::Value;
@@ -16,7 +17,6 @@ pub const MAX_QUESTION_BYTES: usize = 4096;
 pub const MAX_RESULT_CHARS: usize = 12_000; // UTF-8 bytes, including the truncation note.
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
 const MAX_ARGUMENT_BYTES: usize = 4096;
-const MAX_CONTEXT_BYTES: usize = 80 * 1024;
 const MAX_HISTORY_BYTES: usize = 32 * 1024;
 const MAX_HISTORY_QUESTIONS: usize = 6;
 
@@ -40,6 +40,8 @@ pub trait Backend {
         report(reply.usage);
         Ok(reply)
     }
+
+    fn take_reported_model(&self) -> Option<String> { None }
 }
 
 /// Runs the tools the model asks for (the app's data: markets, journal, routes, …).
@@ -71,6 +73,10 @@ impl Backend for Remote<'_> {
             _ => openai::complete(self, system, tools, turns, report),
         }
     }
+
+    fn take_reported_model(&self) -> Option<String> {
+        self.budget.take_reported_model()
+    }
 }
 
 /// What the agent is doing (for a status line).
@@ -79,6 +85,7 @@ pub enum Step {
     Thinking { tools_offered: usize },
     Tool(String),
     Usage(Usage),
+    ReportedModel(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,15 +100,27 @@ pub struct Answer {
 /// Stage a question privately, committing only when its final answer succeeds.
 pub fn ask(
     backend: &dyn Backend, system: &str, host: &dyn ToolHost, conv: &mut Vec<Turn>,
-    question: String, stop: &AtomicBool, deadline: Instant, mut step: impl FnMut(Step),
+    question: String, stop: &AtomicBool, deadline: Instant, step: impl FnMut(Step),
+) -> Result<Answer, AiError> {
+    let policy = QuestionPolicy::new(TaskClass::Planning, true, UsageLimits::default());
+    ask_with_budget(backend, system, host, conv, question, stop, deadline, policy, &SessionUsage::default(), step)
+}
+
+pub fn ask_with_budget(
+    backend: &dyn Backend, system: &str, host: &dyn ToolHost, conv: &mut Vec<Turn>,
+    question: String, stop: &AtomicBool, deadline: Instant, policy: QuestionPolicy,
+    session: &SessionUsage, mut step: impl FnMut(Step),
 ) -> Result<Answer, AiError> {
     check_active(stop, deadline)?;
     if question.len() > MAX_QUESTION_BYTES {
         return Err(AiError::Limit("question size"));
     }
+    if policy.requests == 0 {
+        return Err(AiError::Limit("question model requests"));
+    }
     let tools = host.tools();
     let mut draft = conv.clone();
-    trim_history(&mut draft, MAX_HISTORY_QUESTIONS - 1);
+    trim_history(&mut draft, policy.history_questions);
     let mut start = draft.len();
     draft.push(Turn::User(question));
     let mut usage = Usage::default();
@@ -111,25 +130,30 @@ pub fn ask(
     let fixed_size = system.len() + tools.iter().map(|tool| {
         tool.name.len() + tool.description.len() + tool.parameters.to_string().len()
     }).sum::<usize>();
-    for round in 0..MAX_ROUNDS {
+    for round in 0..policy.requests {
         check_active(stop, deadline)?;
-        while fixed_size.saturating_add(context_bytes(&draft)) > MAX_CONTEXT_BYTES {
+        while fixed_size.saturating_add(context_bytes(&draft)) > policy.context_bytes {
             if start == 0 {
                 return Err(AiError::Limit("conversation context"));
             }
             start -= drop_oldest(&mut draft);
         }
+        session.request(policy.limits)?;
         step(Step::Thinking { tools_offered: tools.len() });
         let reply = backend.complete_reported(system, &tools, &draft, &mut |reported| {
             if round == 0 { usage = reported; } else { usage += reported; }
             step(Step::Usage(reported));
-        })?;
+        });
+        if let Some(model) = backend.take_reported_model() {
+            step(Step::ReportedModel(model));
+        }
+        let reply = reply?;
         check_active(stop, deadline)?;
         if tools.is_empty() && !reply.calls.is_empty() {
             return Err(AiError::Parse("the model requested a tool when none were available".into()));
         }
         total_calls += reply.calls.len();
-        if total_calls > MAX_TOOL_CALLS {
+        if total_calls > policy.tools {
             return Err(AiError::Limit("tool calls"));
         }
         if reply.text.len() > MAX_ANSWER_BYTES {
@@ -152,9 +176,10 @@ pub fn ask(
             *conv = draft;
             return Ok(Answer { text, tools_used: used, usage, truncated: reply.truncated });
         }
-        if round + 1 == MAX_ROUNDS {
+        if round + 1 == policy.requests {
             return Err(AiError::Limit("tool rounds"));
         }
+        session.check_request(policy.limits)?;
         for (i, call) in calls.iter().enumerate() {
             if call.id.len() > 256 || call.id.is_empty() || calls[..i].iter().any(|prior| prior.id == call.id) {
                 return Err(AiError::Parse("invalid or duplicate tool call ID".into()));
@@ -170,6 +195,7 @@ pub fn ask(
             } else if attempted.iter().any(|(name, args)| *name == c.name && *args == c.args) {
                 Err("An identical tool call already ran for this question. Use its previous result.".into())
             } else {
+                session.tool(policy.limits)?;
                 attempted.push((c.name.clone(), c.args.clone()));
                 step(Step::Tool(c.name.clone()));
                 if !used.contains(&c.name) {
@@ -290,6 +316,34 @@ mod tests {
     }
 
     #[test]
+    fn core08_limits_stop_before_tools_and_followup_requests() {
+        let tool = || reply("", vec![ToolCall {
+            id: "1".into(), name: "commander".into(), args: json!({}),
+        }]);
+        let session = SessionUsage::default();
+        let mut history = Vec::new();
+        let stop = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        let script = Script { replies: RefCell::new(vec![tool(), tool(), tool()]), seen: RefCell::new(vec![]) };
+        for (limits, expected) in [
+            (UsageLimits { question_requests: 0, ..UsageLimits::default() }, "question model requests"),
+            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, "session model requests"),
+            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, "session model requests"),
+            (UsageLimits { session_tools: 0, ..UsageLimits::default() }, "session tool calls"),
+            (UsageLimits { question_tools: 0, ..UsageLimits::default() }, "tool calls"),
+        ] {
+            let policy = QuestionPolicy::new(TaskClass::ToolReasoning, false, limits);
+            assert_eq!(ask_with_budget(&script, "sys", &Host, &mut history, "question".into(),
+                &stop, deadline(), policy, &session, |step| steps.push(step)), Err(AiError::Limit(expected)));
+            assert!(history.is_empty());
+        }
+        assert_eq!(session.counts(), (3, 0));
+        assert_eq!(script.seen.borrow().len(), 3);
+        assert_eq!(steps.iter().filter(|step| matches!(step, Step::Usage(_))).count(), 3);
+        assert!(!steps.iter().any(|step| matches!(step, Step::Tool(_))));
+    }
+
+    #[test]
     fn errors_roll_back_and_history_trims() {
         let script = Script { replies: RefCell::new(vec![Err(AiError::Http("offline".into()))]), seen: RefCell::new(vec![]) };
         let mut conv = vec![Turn::User("old".into())];
@@ -357,7 +411,7 @@ mod tests {
             replies: RefCell::new(vec![reply("", oversized_batch), reply("valid", vec![])]),
             seen: RefCell::new(vec![]),
         };
-        let mut history = vec![Turn::User("x".repeat(MAX_CONTEXT_BYTES)), Turn::Assistant {
+        let mut history = vec![Turn::User("x".repeat(80 * 1024)), Turn::Assistant {
             text: "old".into(), calls: vec![], raw: json!({}),
         }];
         let stop = AtomicBool::new(false);

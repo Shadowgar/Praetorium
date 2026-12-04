@@ -2,11 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
+use crate::budget::{QuestionPolicy, TaskClass};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ProviderKind {
@@ -62,15 +63,6 @@ impl ProviderKind {
             ProviderKind::Local => "http://localhost:11434/v1/",
             ProviderKind::Custom => "",
             ProviderKind::OpenAi => "https://api.openai.com/v1/",
-        }
-    }
-
-    /// Models tried in order when none is configured: cheap ones with good tool calling first.
-    pub fn preferred_models(self) -> &'static [&'static str] {
-        match self {
-            ProviderKind::Gemini => &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"],
-            ProviderKind::Claude => &["claude-haiku-5-5", "claude-sonnet-5-5"],
-            ProviderKind::Local | ProviderKind::Custom | ProviderKind::OpenAi => &[],
         }
     }
 }
@@ -136,6 +128,7 @@ pub struct ProviderConfig {
     credential: Option<Credential>,
     pub openai_enabled: bool,
     pub openai_text_only: bool,
+    pub confirmed_tool_support: bool,
 }
 
 impl fmt::Debug for ProviderConfig {
@@ -194,8 +187,52 @@ impl ProviderConfig {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.authorize_kind().is_ok() && self.destination().is_ok() && (!self.kind.needs_key() || self.has_credential())
+        self.authorize_kind().is_ok() && !self.model.trim().is_empty() && self.model.len() <= 256
+            && self.destination().is_ok() && (!self.kind.needs_key() || self.has_credential())
     }
+
+    /// Known capability pairs are explicit. An unlisted model can use tools if the user confirms support.
+    pub fn known_tool_support(&self) -> bool {
+        matches!((self.kind, self.model.trim()),
+            (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "gpt-4.1" | "gpt-4.1-mini" | "gpt-4.1-nano")
+            | (ProviderKind::Gemini, "gemini-2.5-flash" | "gemini-2.5-flash-lite" | "gemini-3.1-flash-lite" | "gemini-3.5-flash")
+            | (ProviderKind::Claude, "claude-haiku-4-5" | "claude-sonnet-4-6" | "claude-opus-4-6"
+                | "claude-haiku-5-5" | "claude-sonnet-5-5" | "claude-opus-5-5"))
+    }
+
+    pub fn tools_enabled(&self) -> bool {
+        !(self.kind == ProviderKind::OpenAi && self.openai_text_only)
+            && (self.known_tool_support() || self.confirmed_tool_support)
+    }
+
+    pub fn model_budget(&self, policy: QuestionPolicy) -> ModelBudget {
+        let short = policy.class == TaskClass::Explanation;
+        let reasoning_effort = match (self.kind, self.model.trim()) {
+            (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano")
+            | (ProviderKind::Gemini, "gemini-3.1-flash-lite") => {
+                Some(if policy.expanded { "medium" } else if short { "minimal" } else { "low" })
+            }
+            (ProviderKind::Gemini, "gemini-2.5-flash" | "gemini-2.5-flash-lite") => {
+                Some(if short { "none" } else { "low" })
+            }
+            (ProviderKind::Claude, "claude-haiku-5-5" | "claude-sonnet-5-5" | "claude-opus-5-5") => {
+                Some(if policy.expanded { "medium" } else { "low" })
+            }
+            _ => None,
+        };
+        let output_tokens = if self.kind == ProviderKind::OpenAi && self.openai_text_only {
+            crate::TEXT_ONLY_OUTPUT_TOKENS
+        } else {
+            policy.output_tokens
+        };
+        ModelBudget { output_tokens, reasoning_effort }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelBudget {
+    pub output_tokens: u32,
+    pub reasoning_effort: Option<&'static str>,
 }
 
 pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(90);
@@ -208,11 +245,33 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 pub struct RequestBudget {
     pub deadline: Instant,
     retries: Cell<u8>,
+    model_budget: Option<ModelBudget>,
+    reported_model: RefCell<Option<String>>,
 }
 
 impl RequestBudget {
     pub fn new(deadline: Instant) -> Self {
-        Self { deadline, retries: Cell::new(MAX_RETRIES) }
+        Self { deadline, retries: Cell::new(MAX_RETRIES), model_budget: None, reported_model: RefCell::new(None) }
+    }
+
+    pub fn with_model_budget(mut self, model_budget: ModelBudget) -> Self {
+        self.model_budget = Some(model_budget);
+        self
+    }
+
+    pub(crate) fn model_budget(&self, cfg: &ProviderConfig) -> ModelBudget {
+        self.model_budget.unwrap_or(ModelBudget {
+            output_tokens: if cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only {
+                crate::TEXT_ONLY_OUTPUT_TOKENS
+            } else {
+                crate::agent::MAX_OUTPUT_TOKENS
+            },
+            reasoning_effort: None,
+        })
+    }
+
+    pub(crate) fn take_reported_model(&self) -> Option<String> {
+        self.reported_model.take()
     }
 
     fn retry(&self) -> bool {
@@ -249,7 +308,12 @@ impl ProviderHttp {
         let client = connection.as_ref().map_err(Clone::clone)?;
         let headers = auth_headers(cfg, &destination)?;
         let url = format!("{}{path}", destination.base_url());
-        send_json(client, rt, &url, &headers, body, stop, budget, cfg.kind != ProviderKind::OpenAi || body.is_none())
+        let value = send_json(client, rt, &url, &headers, body, stop, budget, body.is_none())?;
+        if body.is_some() {
+            budget.reported_model.replace(value.get("model").and_then(Value::as_str)
+                .and_then(|model| cfg.measurement_model(model)));
+        }
+        Ok(value)
     }
 }
 
@@ -294,7 +358,7 @@ impl AiError {
     }
 }
 
-/// A bounded request. Paid Responses POSTs are never automatically reissued.
+/// A bounded request. Completion POSTs are never automatically reissued.
 fn send_json(
     http: &reqwest::Client, rt: &Handle, url: &str, headers: &[(&str, String)],
     body: Option<&Value>, stop: Option<&AtomicBool>, budget: &RequestBudget, retryable_request: bool,
@@ -339,12 +403,12 @@ fn send_json(
         let res = rt.block_on(async {
             tokio::select! {
                 biased;
-                () = until_set(stop) => None,
                 result = request => Some(result),
+                () = until_set(stop) => None,
             }
         });
         let Some(res) = res else { return Err(AiError::Stopped) };
-        if Instant::now() >= budget.deadline {
+        if Instant::now() >= budget.deadline && !matches!(&res, Ok((200..=299, _, Some(_)))) {
             return Err(AiError::Deadline);
         }
         let (error, retry_delay) = match res {
@@ -428,23 +492,6 @@ pub fn list_models_with_budget(
     Ok(ids)
 }
 
-/// The configured model, else the first preferred model the provider offers, else its first model.
-pub fn resolve_model(cfg: &ProviderConfig, available: &[String]) -> Option<String> {
-    if !cfg.model.trim().is_empty() {
-        return Some(cfg.model.trim().to_string());
-    }
-    if cfg.kind == ProviderKind::OpenAi {
-        return None;
-    }
-    let preferred = cfg.kind.preferred_models();
-    preferred
-        .iter()
-        .find(|p| available.iter().any(|a| a == *p))
-        .map(|s| s.to_string())
-        .or_else(|| if available.is_empty() { preferred.first().map(|s| s.to_string()) } else { None })
-        .or_else(|| available.first().cloned())
-}
-
 fn auth_headers(cfg: &ProviderConfig, destination: &Destination) -> Result<Vec<(&'static str, String)>, AiError> {
     let key = cfg.key_for(destination);
     if cfg.kind.needs_key() && key.is_none() {
@@ -478,7 +525,6 @@ mod tests {
         assert!(!format!("{cfg:?}").contains("fixture-native-key"));
         cfg.model.clear();
         assert!(!cfg.is_ready());
-        assert_eq!(resolve_model(&cfg, &["different-model".into()]), None);
     }
 
     #[test]
@@ -525,23 +571,11 @@ mod tests {
     }
 
     #[test]
-    fn model_resolution() {
-        let gemini = ProviderConfig { kind: ProviderKind::Gemini, ..Default::default() };
-        let listed = vec!["gemini-2.5-flash".to_string(), "gemini-2.5-flash-lite".to_string()];
-        assert_eq!(resolve_model(&gemini, &listed).as_deref(), Some("gemini-2.5-flash-lite"), "cheapest preferred one that exists");
-        assert_eq!(resolve_model(&gemini, &[]).as_deref(), Some("gemini-3.5-flash-lite"), "no list: first preference");
-        let local = ProviderConfig { kind: ProviderKind::Local, ..Default::default() };
-        assert_eq!(resolve_model(&local, &["qwen3:8b".to_string()]).as_deref(), Some("qwen3:8b"));
-        let chosen = ProviderConfig { model: "my-model".into(), ..gemini };
-        assert_eq!(resolve_model(&chosen, &listed).as_deref(), Some("my-model"));
-    }
-
-    #[test]
     fn urls_keys_and_errors() {
         let c = ProviderConfig { kind: ProviderKind::Custom, base_url: "https://example.org/v1".into(), ..Default::default() };
         assert_eq!(c.destination().unwrap().base_url(), "https://example.org/v1/");
         assert!(!c.is_ready(), "custom services need a key");
-        assert!(ProviderConfig { kind: ProviderKind::Local, ..Default::default() }.is_ready());
+        assert!(ProviderConfig::new(ProviderKind::Local, String::new(), "fixture".into()).is_ready());
         let k = ProviderConfig::default();
         let destination = k.destination().unwrap();
         let k = k.with_credential(destination.clone(), "synthetic".into());

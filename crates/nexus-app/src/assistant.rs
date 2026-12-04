@@ -8,7 +8,8 @@ use crate::settings::AiSettings;
 use crossbeam_channel::{Receiver, TryRecvError};
 use nexus_ai::{AiError, Answer, Backend, Destination, ProviderConfig, ProviderHttp, ProviderKind, Remote, Reply, RequestBudget, Step, ToolHost, ToolSpec, Turn, Usage};
 use nexus_ai::agent::{MAX_QUESTION_BYTES, check_active};
-use nexus_ai::provider::QUESTION_TIMEOUT;
+use nexus_ai::budget::{QuestionPolicy, SessionUsage, TaskClass, TokenRates};
+use nexus_ai::provider::{ModelBudget, QUESTION_TIMEOUT};
 use nexus_model::Model;
 
 mod native;
@@ -35,6 +36,7 @@ pub struct Exchange {
 }
 
 /// In-memory measurements only. No question text, tool parameters, or player data.
+#[derive(Default)]
 pub struct QuestionUsage {
     pub provider: Option<ProviderKind>,
     pub model: Option<String>,
@@ -42,11 +44,18 @@ pub struct QuestionUsage {
     pub tools_invoked: usize,
     pub rounds: Vec<Usage>,
     pub elapsed: Duration,
+    pub policy: Option<QuestionPolicy>,
+    pub model_budget: Option<ModelBudget>,
+    pub text_fallback: bool,
+    pub limit: Option<&'static str>,
+    pub reported_model: Option<String>,
+    pub multiple_models: bool,
+    rates: Option<TokenRates>,
 }
 
 impl QuestionUsage {
     fn new(provider: ProviderKind, model: Option<String>) -> Self {
-        Self { provider: Some(provider), model, tools_offered: None, tools_invoked: 0, rounds: Vec::new(), elapsed: Duration::ZERO }
+        Self { provider: Some(provider), model, ..Default::default() }
     }
 
     fn record(&mut self, step: &Step) {
@@ -59,6 +68,13 @@ impl QuestionUsage {
                 if let Some(round) = self.rounds.last_mut() { *round = *usage; }
             }
             Step::Tool(_) => self.tools_invoked += 1,
+            Step::ReportedModel(model) => {
+                if let Some(first) = &self.reported_model {
+                    self.multiple_models |= first != model;
+                } else {
+                    self.reported_model = Some(model.clone());
+                }
+            }
             Step::Thinking { .. } => {}
         }
     }
@@ -68,6 +84,13 @@ impl QuestionUsage {
             total += round;
             total
         }).unwrap_or_default()
+    }
+
+    pub fn estimated_cost(&self) -> Option<f64> {
+        if self.multiple_models || self.reported_model.as_ref().is_some_and(|model| self.model.as_ref() != Some(model)) {
+            return None;
+        }
+        self.rates?.estimate(self.totals())
     }
 }
 
@@ -79,13 +102,13 @@ struct ConversationScope {
     model: String,
     openai_enabled: bool,
     openai_text_only: bool,
+    confirmed_tool_support: bool,
     commander: CommanderScope,
     source_generation: u64,
 }
 
 enum Event {
     Step(Step),
-    MeasurementModel(Option<String>),
     Done(Result<Answer, AiError>, Option<String>, Vec<Turn>, Duration),
 }
 
@@ -159,6 +182,8 @@ pub struct AssistantService {
     objective_offer: Option<(ObjectiveOffer, Instant)>,
     http: ProviderHttp,
     worker: Option<std::thread::JoinHandle<()>>,
+    stopped_events: Option<(usize, Receiver<Event>)>,
+    session_usage: Arc<SessionUsage>,
 }
 
 impl AssistantService {
@@ -179,6 +204,7 @@ impl AssistantService {
                     Usage { input_tokens: Some(2600), cached_tokens: Some(2000), output_tokens: Some(190), reasoning_tokens: None },
                 ],
                 elapsed: Duration::from_millis(2340),
+                ..Default::default()
             }),
             usage_open: false, native_evidence: Vec::new(),
             stopped: false,
@@ -198,6 +224,10 @@ impl AssistantService {
         !self.busy() && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
+    pub fn session_usage(&self) -> (usize, usize) {
+        self.session_usage.counts()
+    }
+
     /// Refresh the app-owned authorization before sending or applying worker results.
     pub fn sync_scope(&mut self, ai: &AiSettings, model: &Model) -> bool {
         let scope = ConversationScope {
@@ -207,6 +237,7 @@ impl AssistantService {
             model: ai.model.trim().to_string(),
             openai_enabled: ai.provider == ProviderKind::OpenAi && ai.openai_enabled,
             openai_text_only: ai.provider == ProviderKind::OpenAi && ai.openai_text_only,
+            confirmed_tool_support: ai.confirmed_tool_support,
             commander: CommanderScope::capture(model),
             source_generation: self.source_generation,
         };
@@ -246,24 +277,35 @@ impl AssistantService {
                 last.stopped = true;
                 if let Some(usage) = &mut last.usage {
                     usage.elapsed = pending.started.elapsed();
-                    // Retain queued counters without publishing a queued answer or proposal.
-                    let queued = pending.events.len();
-                    for event in pending.events.try_iter().take(queued) {
-                        match event {
-                            Event::Step(step) => usage.record(&step),
-                            Event::MeasurementModel(model) => usage.model = model,
-                            Event::Done(..) => {}
-                        }
-                    }
                 }
+                self.stopped_events = Some((self.exchanges.len() - 1, pending.events));
+                self.collect_stopped_usage();
             }
         }
+    }
+
+    fn collect_stopped_usage(&mut self) {
+        let Some((index, events)) = &self.stopped_events else { return };
+        loop {
+            match events.try_recv() {
+                Ok(Event::Step(step)) => {
+                    if let Some(usage) = self.exchanges.get_mut(*index).and_then(|exchange| exchange.usage.as_mut()) {
+                        usage.record(&step);
+                    }
+                }
+                Ok(Event::Done(..)) => {}
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        self.stopped_events = None;
     }
 
     pub fn clear(&mut self) {
         self.stop();
         self.generation = self.generation.wrapping_add(1);
         self.exchanges.clear();
+        self.stopped_events = None;
         self.conv.clear();
         self.native_roster.clear();
         self.native_memory = None;
@@ -272,12 +314,20 @@ impl AssistantService {
     }
 
     fn prepare_exchange(&mut self) {
+        self.collect_stopped_usage();
         self.native_memory = None;
         self.proposal = None;
         self.objective_offer = None;
         const MAX_VISIBLE_EXCHANGES: usize = 24;
         if self.exchanges.len() >= MAX_VISIBLE_EXCHANGES {
             self.exchanges.remove(0);
+            if let Some((index, _)) = &mut self.stopped_events {
+                if let Some(shifted) = index.checked_sub(1) {
+                    *index = shifted;
+                } else {
+                    self.stopped_events = None;
+                }
+            }
         }
     }
 
@@ -301,18 +351,28 @@ impl AssistantService {
         }
     }
 
-    pub fn ask(&mut self, question: String, cfg: ProviderConfig, mut tools: NexusTools, model: &Model, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
+    pub fn ask(&mut self, question: String, ai: &AiSettings, allow_expanded: bool, mut tools: NexusTools, model: &Model, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
         let started = Instant::now();
+        let cfg = ai.provider();
         let question = question.trim().to_string();
         let Some(scope) = self.scope.clone() else { return };
         if self.busy() || self.draining() || question.is_empty()
             || scope.provider != cfg.kind || scope.destination != cfg.destination().ok()
             || scope.model != cfg.model.trim()
+            || scope.confirmed_tool_support != cfg.confirmed_tool_support
             || cfg.kind == ProviderKind::OpenAi && (scope.openai_enabled != cfg.openai_enabled || scope.openai_text_only != cfg.openai_text_only)
         {
             return;
         }
-        let text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
+        let explicit_text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
+        let text_only = !cfg.tools_enabled();
+        let class = TaskClass::classify(&question);
+        let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits);
+        if text_only {
+            policy.requests = policy.requests.min(1);
+            policy.tools = 0;
+        }
+        let model_budget = cfg.model_budget(policy);
         let contextual = if !text_only && question.len() <= MAX_QUESTION_BYTES {
             self.contextual_selection(&question, model)
         } else { None };
@@ -323,13 +383,15 @@ impl AssistantService {
         ));
         let prompt = if let Some((_, evidence)) = &contextual {
             nexus_ai::with_context(evidence, &question)
-        } else if cfg.kind == ProviderKind::OpenAi {
+        } else if text_only || cfg.kind == ProviderKind::OpenAi {
             question.clone()
         } else {
             let context = model.active().map(crate::ai_tools::context_line).unwrap_or_default();
             nexus_ai::with_context(&context, &question)
         };
-        let error = if !cfg.is_ready() {
+        let error = if cfg.model.trim().is_empty() {
+            Some("Choose a model ID in Ask settings. Native answers are still available.".into())
+        } else if !cfg.is_ready() {
             Some("Set up a model connection in Ask settings for questions that need a model.".into())
         } else if !model_service_allowed(crate::launch::isolated(), &cfg) {
             Some("Model connections are unavailable in isolated mode.".into())
@@ -340,13 +402,17 @@ impl AssistantService {
         };
         let question = if question.len() > MAX_QUESTION_BYTES { "Question exceeded 4 KiB.".into() } else { question };
         let mut usage = QuestionUsage::new(cfg.kind, cfg.measurement_model(&cfg.model));
+        usage.policy = Some(policy);
+        usage.model_budget = Some(model_budget);
+        usage.text_fallback = error.is_none() && text_only && !explicit_text_only;
+        usage.rates = ai.token_rates;
         usage.elapsed = started.elapsed();
         self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
         }
-        let memory = available_memory(text_only, selection, memory);
+        let memory = available_memory(text_only || class == TaskClass::Explanation, selection, memory);
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
@@ -357,43 +423,28 @@ impl AssistantService {
             route: tools.routes.clone(), objective: memory.as_ref().map(|memory| memory.staged.clone()), navigation, started,
         });
         tools.commander_scope = Some(scope.commander.clone());
+        if class == TaskClass::Explanation {
+            tools.budget = tools.budget.min(4 * 1024);
+        }
         // One budget across all pooled SQLite read queries in the question.
         let db_budget = nexus_galaxy::ReadBudget::new(5_000, stop.clone(), deadline);
         tools.ask_work = Some(crate::ai_tools::AskWork { stop: stop.clone(), deadline, db_budget });
         ctx.request_repaint_after(QUESTION_TIMEOUT);
         let mut turns = self.conv.clone();
         let prior = contextual.map(|_| std::mem::take(&mut turns));
-        let (http, ctx, cached) = (self.http.clone(), ctx.clone(), self.model.clone());
+        let (http, ctx, session) = (self.http.clone(), ctx.clone(), self.session_usage.clone());
         let spawned = std::thread::Builder::new().name("assistant".into()).spawn(move || {
             let send = |e: Event| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            let budget = RequestBudget::new(deadline);
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, memory: memory.as_ref(), selection };
+            let budget = RequestBudget::new(deadline).with_model_budget(model_budget);
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, class, memory: memory.as_ref(), selection };
             if !host.current() {
                 return;
             }
             let rt = &tools.rt;
-            let model = if let Some(model) = cached {
-                Ok(model)
-            } else if !cfg.model.is_empty() {
-                Ok(cfg.model.clone())
-            } else {
-                match nexus_ai::list_models_with_budget(&http, rt, &cfg, &stop, &budget) {
-                    Ok(list) => nexus_ai::resolve_model(&cfg, &list).ok_or(AiError::NoModel),
-                    Err(e) if !e.is_auth() && !matches!(e, AiError::Stopped | AiError::Deadline) => nexus_ai::resolve_model(&cfg, &[]).ok_or(e),
-                    Err(e) => Err(e),
-                }
-            };
-            let model = match model {
-                Ok(model) => model,
-                Err(error) => {
-                    send(Event::Done(Err(error), None, Vec::new(), started.elapsed()));
-                    return;
-                }
-            };
-            send(Event::MeasurementModel(cfg.measurement_model(&model)));
+            let model = cfg.model.trim().to_string();
             let remote = Remote { http: &http, rt, cfg: &cfg, model: model.clone(), stop: Some(&stop), budget: &budget };
             let backend = ScopedBackend { remote, host: &host };
             let system = if text_only {
@@ -401,7 +452,7 @@ impl AssistantService {
             } else {
                 nexus_ai::SYSTEM_PROMPT
             };
-            let answer = nexus_ai::ask(&backend, system, &host, &mut turns, prompt, &stop, deadline, |s| send(Event::Step(s)));
+            let answer = nexus_ai::ask_with_budget(&backend, system, &host, &mut turns, prompt, &stop, deadline, policy, &session, |s| send(Event::Step(s)));
             if answer.is_ok() && !turns.is_empty() && let Some(mut prior) = prior {
                 prior.append(&mut turns);
                 nexus_ai::agent::bound_replay(&mut prior);
@@ -425,6 +476,7 @@ impl AssistantService {
 
     /// Publish only on the app thread, after checking the live scope.
     pub fn poll(&mut self) {
+        self.collect_stopped_usage();
         loop {
             let Some(pending) = &self.pending else { return };
             if pending.generation != self.generation {
@@ -436,15 +488,10 @@ impl AssistantService {
                     match &step {
                         Step::Thinking { .. } => self.status = Some("Thinking...".into()),
                         Step::Tool(name) => self.status = Some(crate::ai_tools::working(name).into()),
-                        Step::Usage(_) => {}
+                        Step::Usage(_) | Step::ReportedModel(_) => {}
                     }
                     if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
                         usage.record(&step);
-                    }
-                }
-                Ok(Event::MeasurementModel(model)) => {
-                    if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
-                        usage.model = model;
                     }
                 }
                 Ok(Event::Done(answer, model, turns, elapsed)) => {
@@ -463,7 +510,15 @@ impl AssistantService {
                     }
                     if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
-                        if let Some(usage) = &mut last.usage { usage.elapsed = elapsed; }
+                        if let Some(usage) = &mut last.usage {
+                            usage.elapsed = elapsed;
+                            usage.limit = match &answer {
+                                Err(AiError::Limit(limit)) => Some(limit),
+                                Err(AiError::Deadline) => Some("time"),
+                                Ok(answer) if answer.truncated => Some("output"),
+                                _ => None,
+                            };
+                        }
                         match answer {
                             Ok(a) => {
                                 // A model answer may introduce a different ordering even without a fleet tool call.
@@ -489,6 +544,7 @@ impl AssistantService {
                         if let Some(last) = self.exchanges.last_mut() {
                             last.stopped = false;
                             last.answer = Some(Err(friendly(&AiError::Deadline)));
+                            if let Some(usage) = &mut last.usage { usage.limit = Some("time"); }
                         }
                     }
                     return;
@@ -552,6 +608,7 @@ struct Guarded<'a> {
     stop: &'a AtomicBool,
     scope: &'a ConversationScope,
     text_only: bool,
+    class: TaskClass,
     memory: Option<&'a AskMemory>,
     selection: Option<Selection>,
 }
@@ -573,6 +630,9 @@ impl ToolHost for Guarded<'_> {
             return Vec::new();
         }
         let mut tools = self.tools.tools();
+        if self.class == TaskClass::Explanation {
+            tools.retain(|tool| tool.name == "knowledge");
+        }
         if let Some(memory) = self.memory {
             tools.extend(memory.specs());
         }
@@ -605,6 +665,9 @@ struct ScopedBackend<'a> {
 }
 
 impl Backend for ScopedBackend<'_> {
+    fn take_reported_model(&self) -> Option<String> {
+        self.remote.take_reported_model()
+    }
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
         self.complete_reported(system, tools, turns, &mut |_| {})
     }
@@ -734,7 +797,7 @@ mod tests {
         for scenario in [Scenario::Single, Scenario::Multi, Scenario::Failed, Scenario::Cancelled] {
             let mut svc = AssistantService::default();
             let (send, stop) = pending(&mut svc);
-            send.send(Event::MeasurementModel(Some("fixture-model".into()))).unwrap();
+            send.send(Event::Step(Step::ReportedModel("fixture-model".into()))).unwrap();
             let backend = Mock { scenario, next: Cell::new(0), fixture: expected, stop: &stop };
             let mut turns = Vec::new();
             let answer = nexus_ai::ask(&backend, "fixture", &Host, &mut turns,
@@ -752,7 +815,7 @@ mod tests {
             let exchange = svc.exchanges.last().unwrap();
             let usage = exchange.usage.as_ref().unwrap();
             assert_eq!(usage.provider, Some(ProviderKind::OpenAi));
-            assert_eq!(usage.model.as_deref(), Some("fixture-model"));
+            assert_eq!(usage.reported_model.as_deref(), Some("fixture-model"));
             assert_eq!(usage.tools_offered, expected["tools_offered"].as_u64().map(|n| n as usize));
             assert_eq!(usage.tools_invoked, if scenario == Scenario::Single { 0 } else {
                 expected["tools_invoked"].as_u64().unwrap() as usize
@@ -781,6 +844,21 @@ mod tests {
                 assert_eq!(exchange.answer.as_ref().unwrap().is_err(), scenario == Scenario::Failed);
             }
         }
+    }
+
+    #[test]
+    fn core08_stopped_exchange_keeps_late_counters_and_discards_late_answer() {
+        let mut svc = AssistantService::default();
+        let (send, _) = pending(&mut svc);
+        send.send(Event::Step(Step::Thinking { tools_offered: 0 })).unwrap();
+        svc.stop();
+        let counters = Usage { input_tokens: Some(200), output_tokens: Some(10), ..Usage::default() };
+        send.send(Event::Step(Step::Usage(counters))).unwrap();
+        send.send(done("discard")).unwrap();
+        svc.poll();
+        let exchange = &svc.exchanges[0];
+        assert!(exchange.stopped && exchange.answer.is_none() && svc.conv.is_empty());
+        assert_eq!(exchange.usage.as_ref().unwrap().totals(), counters);
     }
 
     #[test]

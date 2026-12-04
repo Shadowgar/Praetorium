@@ -867,3 +867,7 @@ Alpha.8 records the accepted reward estimate and attributable journal outcomes i
 ### CORE-09A — regional opportunity planning
 
 Objectives and native Ask share regional boundaries saved in objective conditions, journal activity guidance, and revalidated Sure Value and Bonus Hunt leads. The optional automatic Sure Value search uses the existing Spansh service, commander-session consent, an arrival trigger and a cooldown. Search estimates remain separate from objective credit evidence and accepted-mission progression. Representative gameplay acceptance remains pending.
+
+### CORE-08 adaptive Ask budgets
+
+Alpha.9 keeps native dispatch first and bounds model attempts, tool calls, context and output by question class. Ask uses the configured model with explicit capability settings. Expanded planning requires permission for the current question. Session limits persist across conversation changes until the app exits. Usage details distinguish provider-reported counters from optional flat-rate estimates. Representative gameplay and comparative efficiency remain pending.

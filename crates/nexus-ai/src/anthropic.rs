@@ -1,12 +1,12 @@
 //! Anthropic Messages API with tool use. The system prompt and tool list are marked for prompt
 //! caching, so follow-up requests in a conversation re-read them at a fraction of the price.
 
-use crate::agent::{MAX_OUTPUT_TOKENS, Remote};
+use crate::agent::Remote;
 use crate::chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
-use crate::provider::AiError;
+use crate::provider::{AiError, ModelBudget};
 use serde_json::{Value, json};
 
-pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Value {
+pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns: &[Turn], budget: ModelBudget) -> Value {
     let mut tool_list: Vec<Value> = tools
         .iter()
         .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.parameters }))
@@ -35,10 +35,13 @@ pub(crate) fn request_body(model: &str, system: &str, tools: &[ToolSpec], turns:
     }
     let mut body = json!({
         "model": model,
-        "max_tokens": MAX_OUTPUT_TOKENS,
+        "max_tokens": budget.output_tokens,
         "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
         "messages": messages,
     });
+    if let Some(effort) = budget.reasoning_effort {
+        body["output_config"] = json!({ "effort": effort });
+    }
     if !tool_list.is_empty() {
         body["tools"] = Value::Array(tool_list);
     }
@@ -79,7 +82,7 @@ fn parse_usage(v: &Value) -> Usage {
 }
 
 pub(crate) fn complete(remote: &Remote, system: &str, tools: &[ToolSpec], turns: &[Turn], report: &mut dyn FnMut(Usage)) -> Result<Reply, AiError> {
-    let body = request_body(&remote.model, system, tools, turns);
+    let body = request_body(&remote.model, system, tools, turns, remote.budget.model_budget(remote.cfg));
     let v = remote.http.request(remote.rt, remote.cfg, "messages", Some(&body), remote.stop, remote.budget)?;
     report(parse_usage(&v));
     parse_reply(&v)
@@ -114,7 +117,10 @@ mod tests {
             Turn::ToolResult { call_id: "t1".into(), name: "a".into(), content: "1".into(), is_error: false },
             Turn::ToolResult { call_id: "t2".into(), name: "b".into(), content: "boom".into(), is_error: true },
         ];
-        let b = request_body("claude-haiku-5-5", "sys", &tools, &turns);
+        let budget = ModelBudget { output_tokens: 768, reasoning_effort: Some("low") };
+        let b = request_body("claude-haiku-5-5", "sys", &tools, &turns, budget);
+        assert_eq!(b["max_tokens"], 768);
+        assert_eq!(b["output_config"]["effort"], "low");
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
         assert!(b["tools"][0].get("cache_control").is_none() && b["tools"][1]["cache_control"]["type"] == "ephemeral", "breakpoint on the last tool");
         assert_eq!(b["messages"][1]["content"][0]["signature"], "s1", "thinking block resent unchanged");

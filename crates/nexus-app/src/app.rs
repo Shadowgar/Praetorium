@@ -869,7 +869,7 @@ impl NexusApp {
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
-                    pages::ask::AskAction::Ask(question) => {
+                    pages::ask::AskAction::Ask { question, allow_expanded } => {
                         self.assistant.sync_scope(&self.settings.ai, &model);
                         self.assistant.submit_question_with_searches(question, &model, live, self.objectives.local_snapshot(&model), Some(&self.exo.search_evidence), |assistant, question| {
                             let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
@@ -885,7 +885,7 @@ impl NexusApp {
                                 caller,
                                 budget: caller.budget(),
                             };
-                            assistant.ask(question, self.settings.ai.provider(), tools, &model, navigation,
+                            assistant.ask(question, &self.settings.ai, allow_expanded, tools, &model, navigation,
                                 || memory_enabled.then(|| self.objectives.ask_memory(&model)), ui.ctx());
                         });
                     }

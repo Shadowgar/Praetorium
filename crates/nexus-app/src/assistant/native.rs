@@ -184,6 +184,7 @@ impl AssistantService {
             usage: Some(QuestionUsage {
                 provider: None, model: None, tools_offered: Some(0), tools_invoked: 0,
                 rounds: Vec::new(), elapsed: started.elapsed(),
+                ..Default::default()
             }),
             usage_open: false,
             native_evidence,

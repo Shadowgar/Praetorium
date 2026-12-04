@@ -1,5 +1,4 @@
-//! "Ask": the built-in assistant. One question box; setup is a single pasted key (other providers
-//! and the model choice are tucked away under a disclosure).
+//! Ask conversation, model setup, and usage controls.
 
 use crate::assistant::{AssistantService, Exchange};
 use crate::secrets;
@@ -10,6 +9,7 @@ use egui::text::LayoutJob;
 use egui::{Align, FontId, Label, Layout, RichText, ScrollArea, TextEdit, TextFormat, Ui};
 use egui_phosphor::regular as icon;
 use nexus_ai::ProviderKind;
+use nexus_ai::budget::{TaskClass, TokenRates};
 
 #[derive(Default)]
 pub struct AskUi {
@@ -18,6 +18,7 @@ pub struct AskUi {
     key_error: Option<String>,
     show_setup: bool,
     show_other: bool,
+    show_budgets: bool,
     /// What Ask can see and do, open.
     show_tools: bool,
 }
@@ -32,7 +33,7 @@ impl AskUi {
 
 pub enum AskAction {
     None,
-    Ask(String),
+    Ask { question: String, allow_expanded: bool },
     SettingsChanged,
     SetupDone,
 }
@@ -51,9 +52,10 @@ const COLUMN: f32 = 820.0;
 
 pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
     if st.show_setup {
-        return setup(ui, st, ai);
+        return setup(ui, st, ai, svc);
     }
-    chat(ui, svc, st, ai.provider, ai.openai_text_only && ai.provider == ProviderKind::OpenAi, ai.is_ready())
+    let cfg = ai.provider();
+    chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready())
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -81,7 +83,7 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
+fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantService) -> AskAction {
     let mut action = AskAction::None;
     ScrollArea::vertical().id_salt("ask-setup").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(36.0);
@@ -169,6 +171,8 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                                     // The address and model belonged to the previous provider.
                                     ai.base_url.clear();
                                     ai.model.clear();
+                                    ai.confirmed_tool_support = false;
+                                    ai.token_rates = None;
                                     st.key_input.clear();
                                     st.key_error = None;
                                     action = AskAction::SettingsChanged;
@@ -177,12 +181,9 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                         });
                         ui.end_row();
                         ui.label(RichText::new("Model").color(pal::DIM));
-                        let auto = if ai.provider == ProviderKind::OpenAi {
-                            "Required OpenAI model ID".into()
-                        } else {
-                            ai.provider.preferred_models().first().map(|m| format!("Automatic ({m})")).unwrap_or_else(|| "Automatic".into())
-                        };
-                        if ui.add(TextEdit::singleline(&mut ai.model).hint_text(auto).desired_width(300.0)).changed() {
+                        if ui.add(TextEdit::singleline(&mut ai.model).hint_text("Required model ID").desired_width(300.0)).changed() {
+                            ai.confirmed_tool_support = false;
+                            ai.token_rates = None;
                             action = AskAction::SettingsChanged;
                         }
                         ui.end_row();
@@ -193,6 +194,8 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                                 u => u,
                             };
                             if ui.add(TextEdit::singleline(&mut ai.base_url).hint_text(hint).desired_width(300.0)).changed() {
+                                ai.confirmed_tool_support = false;
+                                ai.token_rates = None;
                                 st.key_input.clear();
                                 st.key_error = None;
                                 action = AskAction::SettingsChanged;
@@ -200,6 +203,12 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                             ui.end_row();
                         }
                     });
+                    if !ai.model.trim().is_empty() && !ai.provider().known_tool_support() {
+                        if ui.checkbox(&mut ai.confirmed_tool_support, "This model supports function calling").changed() {
+                            action = AskAction::SettingsChanged;
+                        }
+                        widgets::footnote(ui, "Without confirmed function calling, model requests use text only.");
+                    }
                     if ai.provider == ProviderKind::OpenAi {
                         ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
                         widgets::footnote(ui, "Choose a Responses model with text output and function calling for grounded gameplay. The first successful answer verifies the connection.");
@@ -212,6 +221,11 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
                     }
                 });
             }
+            if widgets::disclosure(ui, &mut st.show_budgets, "Usage limits and cost estimates") {
+                if ui.add_enabled_ui(!svc.busy() && !svc.draining(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
+                    action = AskAction::SettingsChanged;
+                }
+            }
             if st.show_setup {
                 ui.add_space(12.0);
                 if widgets::button(ui, "Done").clicked() {
@@ -222,6 +236,45 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
         });
     });
     action
+}
+
+fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, usize)) -> bool {
+    let mut changed = false;
+    widgets::card_frame().show(ui, |ui| {
+        widgets::footnote(ui, &format!("This app session: {requests} model attempts / {tools} tool calls. A limit of 0 blocks that activity."));
+        egui::Grid::new("ask-budget-limits").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+            let limits = &mut ai.usage_limits;
+            for (label, count, max) in [
+                ("Model attempts per question", &mut limits.question_requests, nexus_ai::agent::MAX_ROUNDS),
+                ("Tool calls per question", &mut limits.question_tools, nexus_ai::agent::MAX_TOOL_CALLS),
+                ("Model attempts per session", &mut limits.session_requests, 10_000),
+                ("Tool calls per session", &mut limits.session_tools, 10_000),
+            ] {
+                ui.label(label);
+                changed |= ui.add(egui::DragValue::new(count).range(0..=max)).changed();
+                ui.end_row();
+            }
+        });
+        if !ai.model.trim().is_empty() {
+            let mut estimate = ai.token_rates.is_some();
+            if ui.checkbox(&mut estimate, "Use my model's token rates for cost estimates").changed() {
+                ai.token_rates = estimate.then(TokenRates::default);
+                changed = true;
+            }
+            if let Some(rates) = &mut ai.token_rates {
+                ui.horizontal(|ui| {
+                    ui.label("USD / million input tokens");
+                    changed |= ui.add(egui::DragValue::new(&mut rates.input_usd_per_million).range(0.0..=10_000.0).speed(0.01)).changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("USD / million output tokens");
+                    changed |= ui.add(egui::DragValue::new(&mut rates.output_usd_per_million).range(0.0..=10_000.0).speed(0.01)).changed();
+                });
+                widgets::footnote(ui, "Enter both rates. Estimates apply flat rates to reported tokens and exclude billing adjustments.");
+            }
+        }
+    });
+    changed
 }
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
@@ -261,7 +314,9 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         widgets::footnote(ui, "Waiting for the previous task to finish stopping.");
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
     }
-    let input_h = 82.0;
+    let offer_expanded = ready && !text_only && !svc.busy()
+        && TaskClass::classify(&st.input) == TaskClass::Planning;
+    let input_h = if offer_expanded { 124.0 } else { 82.0 };
     ScrollArea::vertical()
         .id_salt("ask-chat")
         .max_height((ui.available_height() - input_h).max(120.0))
@@ -280,7 +335,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                     ui.vertical_centered(|ui| {
                         for s in NATIVE_SUGGESTIONS.iter().chain(SUGGESTIONS.iter().filter(|_| ready && !text_only)) {
                             if ui.add_enabled_ui(!svc.draining(), |ui| widgets::chip(ui, s)).inner.clicked() {
-                                action = AskAction::Ask(s.to_string());
+                                action = AskAction::Ask { question: s.to_string(), allow_expanded: false };
                             }
                             ui.add_space(2.0);
                         }
@@ -363,11 +418,16 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                     let can_send = !svc.draining() && !st.input.trim().is_empty();
                     let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
                     if can_send && (enter || send.clicked()) {
-                        action = AskAction::Ask(std::mem::take(&mut st.input));
+                        action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: false };
                         field.request_focus();
                     }
                 }
             });
+            if offer_expanded && !st.input.trim().is_empty()
+                && ui.add_enabled_ui(!svc.draining(), |ui| widgets::button(ui, "Send with expanded budget (may cost more)")).inner.clicked()
+            {
+                action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
+            }
         });
     });
     action
@@ -390,16 +450,33 @@ fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
         }
         return;
     };
+    widgets::footnote(ui, &format!("{} / {outcome} / {:.2} s", provider.label(), usage.elapsed.as_secs_f64()));
     let model = usage.model.as_deref().unwrap_or("Unavailable");
-    widgets::footnote(ui, &format!("{} / {model} / {outcome} / {:.2} s", provider.label(), usage.elapsed.as_secs_f64()));
+    let reported = if usage.multiple_models { "Multiple models reported" } else { usage.reported_model.as_deref().unwrap_or("Unavailable") };
+    widgets::footnote(ui, &format!("Configured model: {model} / Reported model: {reported}"));
+    if let (Some(policy), Some(model_budget)) = (usage.policy, usage.model_budget) {
+        let budget = if policy.expanded { "Expanded with permission" } else { "Standard" };
+        let effort = model_budget.reasoning_effort.unwrap_or("Provider default");
+        widgets::footnote(ui, &format!("{} / {budget} / Reasoning: {effort}", policy.class.label()));
+        widgets::footnote(ui, &format!("Per question: up to {} model attempts and {} tool calls", policy.requests, policy.tools));
+        widgets::footnote(ui, &format!("Per attempt: up to {} KiB context and {} output tokens",
+            policy.context_bytes / 1024, model_budget.output_tokens));
+    }
+    if usage.text_fallback {
+        widgets::footnote(ui, "Text-only fallback. Function calling support is unconfirmed.");
+    }
+    if let Some(limit) = usage.limit {
+        widgets::footnote(ui, &format!("Budget reached: {limit}"));
+    }
     let offered = usage.tools_offered.map_or_else(|| "unavailable".into(), |n| n.to_string());
-    widgets::footnote(ui, &format!("Model requests: {} / Tools offered: {offered} / Tool calls run: {}", usage.rounds.len(), usage.tools_invoked));
+    widgets::footnote(ui, &format!("Model attempts: {} / Tools offered: {offered} / Tool calls run: {}", usage.rounds.len(), usage.tools_invoked));
 
     let totals = usage.totals();
     if usage.rounds.is_empty() {
-        widgets::footnote(ui, "No model requests started.");
         return;
     }
+    let cost = usage.estimated_cost().map_or_else(|| "Unavailable".into(), |cost| format!("US${cost:.6}"));
+    widgets::footnote(ui, &format!("Estimated token cost: {cost}"));
     let complete = [totals.input_tokens, totals.cached_tokens, totals.output_tokens, totals.reasoning_tokens]
         .iter().all(Option::is_some);
     let coverage = if complete { "Totals" } else { "Totals (incomplete reporting)" };

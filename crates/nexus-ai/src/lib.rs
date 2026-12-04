@@ -8,16 +8,17 @@
 
 mod anthropic;
 pub mod agent;
+pub mod budget;
 pub mod chat;
 pub mod knowledge;
 mod openai;
 mod responses;
 pub mod provider;
 
-pub use agent::{Answer, Backend, Remote, Step, ToolHost, ask, trim_history};
+pub use agent::{Answer, Backend, Remote, Step, ToolHost, ask, ask_with_budget, trim_history};
 pub use chat::{Reply, ToolCall, ToolSpec, Turn, Usage};
 pub use responses::TEXT_ONLY_OUTPUT_TOKENS;
-pub use provider::{AiError, Destination, ProviderConfig, ProviderHttp, ProviderKind, RequestBudget, list_models, list_models_with_budget, resolve_model};
+pub use provider::{AiError, Destination, ProviderConfig, ProviderHttp, ProviderKind, RequestBudget, list_models, list_models_with_budget};
 
 /// Instructions for the model. Static, so providers can cache it; the commander's situation is
 /// added to each question instead.
