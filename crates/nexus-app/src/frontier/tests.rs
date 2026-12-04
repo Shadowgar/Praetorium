@@ -1,0 +1,492 @@
+use super::*;
+use nexus_journal::{Event, EventCtx};
+use nexus_model::Alerts;
+use std::net::Ipv4Addr;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn local_event(model: &mut Model, time: Timestamp, event: &str, line: &str, live: bool) {
+    model.apply(
+        &EventCtx {
+            ts: time,
+            name: event,
+            line,
+            live,
+        },
+        &Event::parse(event, line).unwrap(),
+        &mut Alerts::disabled(),
+    );
+}
+
+fn commander_at(now: Timestamp) -> Model {
+    let mut model = Model::default();
+    model.set_source_generation(1);
+    local_event(
+        &mut model,
+        now,
+        "LoadGame",
+        r#"{"Commander":"Test Pilot","FID":"F42","gameversion":"4.2.0","Credits":1200,"Ship":"sidewinder","ShipID":1}"#,
+        false,
+    );
+    model
+}
+
+fn scope(model: &Model) -> Scope {
+    Scope::capture(model, Path::new("test-journals")).unwrap()
+}
+
+fn response(mode: Endpoint, body: &str, scope: &Scope, at: Timestamp) -> Observation {
+    Observation {
+        payload: Payload::parse(mode, body.as_bytes(), scope).unwrap(),
+        source_time: Some(at),
+        received: at,
+    }
+}
+
+#[test]
+fn commander_source_and_galaxy_bindings_are_independent() {
+    let mut model = commander_at(Timestamp::now());
+    let original = scope(&model);
+    assert!(original.matches(&model));
+    assert_ne!(
+        original.binding,
+        Scope::capture(&model, Path::new("other-source"))
+            .unwrap()
+            .binding
+    );
+    model.set_source_generation(2);
+    assert!(!original.matches(&model));
+    let other = scope(&model);
+    assert_eq!(original.binding, other.binding);
+    local_event(
+        &mut model,
+        Timestamp::now(),
+        "LoadGame",
+        r#"{"Commander":"Other","FID":"F43","gameversion":"3.8.0"}"#,
+        true,
+    );
+    assert!(!other.matches(&model));
+    assert_ne!(other.binding, scope(&model).binding);
+    assert_eq!(scope(&model).galaxy, Galaxy::Legacy);
+}
+
+#[test]
+fn profile_optional_fields_and_sparse_ship_collections_are_typed() {
+    let scope = scope(&commander_at(Timestamp::now()));
+    for ships in [
+        r#"[null,{"name":"sidewinder"}]"#,
+        r#"{"2":{"name":"sidewinder"}}"#,
+    ] {
+        let body = format!(
+            r#"{{"commander":{{"name":"TEST PILOT","email":"synthetic"}},"ships":{ships},"unexpected":{{}}}}"#
+        );
+        let Payload::Profile(parsed) =
+            Payload::parse(Endpoint::Profile, body.as_bytes(), &scope).unwrap()
+        else {
+            panic!("wrong response type")
+        };
+        assert_eq!(parsed.fleet_size(), Some(1));
+        assert_eq!(parsed.credits(), None);
+    }
+    assert!(matches!(
+        Payload::parse(
+            Endpoint::Profile,
+            br#"{"commander":{"name":"Other"}}"#,
+            &scope
+        ),
+        Err(Error::Identity)
+    ));
+    assert!(matches!(
+        Payload::parse(Endpoint::Market, br#"{"id":0}"#, &scope),
+        Err(Error::NoData)
+    ));
+    assert!(matches!(
+        Payload::parse(Endpoint::Shipyard, br#"{"id":"bad-id"}"#, &scope),
+        Err(Error::Malformed)
+    ));
+}
+
+#[test]
+fn directory_market_shipyard_and_carrier_only_decode_known_fields() {
+    let scope = scope(&commander_at(Timestamp::now()));
+    let directory = Payload::parse(
+        Endpoint::Directory,
+        br#"{"links":[
+        {"href":"/profile","type":"GET"},{"href":"/journal","type":"GET"},
+        {"href":"/market","type":"POST"},{"href":"https://elsewhere/market","type":"GET"}]}"#,
+        &scope,
+    )
+    .unwrap();
+    let Payload::Directory(directory) = directory else {
+        panic!("wrong response type")
+    };
+    assert!(directory.advertises("/journal"));
+    assert!(!directory.advertises("/market"));
+    let market = Payload::parse(Endpoint::Market,
+        br#"{"id":55,"commodities":[{"name":"gold","buyPrice":12,"sellPrice":20,"stock":2,"demand":3,"added":true}]}"#, &scope).unwrap();
+    let Payload::Market(market) = market else {
+        panic!("wrong response type")
+    };
+    assert_eq!(market.id, 55);
+    let item = market
+        .commodities
+        .as_ref()
+        .and_then(|items| items.first())
+        .unwrap();
+    assert_eq!(
+        (item.buy_price, item.sell_price, item.stock, item.demand),
+        (Some(12), Some(20), Some(2), Some(3))
+    );
+    let yard = Payload::parse(Endpoint::Shipyard,
+        br#"{"id":55,"ships":{"shipyard_list":{"sidewinder":{"name":"sidewinder"}}},"modules":{"75":{"name":"module"}}}"#, &scope).unwrap();
+    let Payload::Shipyard(yard) = yard else {
+        panic!("wrong response type")
+    };
+    assert_eq!((yard.ship_count(), yard.module_count()), (Some(1), Some(1)));
+    let carrier = Payload::parse(Endpoint::Carrier,
+        br#"{"name":{"callsign":"ABC-123","vanityName":"discarded"},"currentStarSystem":"Sol","fuel":423,"balance":null}"#, &scope).unwrap();
+    let Payload::Carrier(carrier) = carrier else {
+        panic!("wrong response type")
+    };
+    assert_eq!(carrier.callsign(), Some("ABC-123"));
+    assert_eq!((carrier.fuel, carrier.balance), (Some(423), None));
+}
+
+#[test]
+fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downloads() {
+    let now = Timestamp::now();
+    let model = commander_at(now);
+    let scope = scope(&model);
+    let local = model.active().unwrap();
+    let balance = r#"{"commander":{"name":"Test Pilot","credits":1200}}"#;
+    let conflict = r#"{"commander":{"name":"Test Pilot","credits":7}}"#;
+    let endpoint = Endpoint::Profile;
+    let agreed = response(endpoint, balance, &scope, now);
+    assert_eq!(agreed.assess(endpoint, local, now), Evidence::Confirmed);
+    assert_eq!(
+        response(endpoint, conflict, &scope, Timestamp(now.0 - 60)).assess(endpoint, local, now),
+        Evidence::Stale
+    );
+    assert_eq!(
+        response(endpoint, conflict, &scope, now).assess(endpoint, local, now),
+        Evidence::Conflict
+    );
+    let mut cache = Reading::default();
+    cache.set(Ok(agreed));
+    let mut old = response(endpoint, conflict, &scope, Timestamp(now.0 - 60));
+    old.received = Timestamp(now.0 + 1);
+    cache.set(Ok(old));
+    assert_eq!(cache.observation.as_ref().unwrap().source_time, Some(now));
+    assert_eq!(cache.issue, Some(Error::Incomplete));
+    assert_eq!(local.cmdr.credits, 1200);
+    cache.set(Err(Error::NoData));
+    assert!(cache.observation.is_none());
+    assert!(cache.last_success.is_some());
+}
+
+#[test]
+fn native_read_only_projection_is_scoped_and_allowlisted() {
+    let now = Timestamp::now();
+    let mut model = commander_at(now);
+    let scope = scope(&model);
+    let profile = response(
+        Endpoint::Profile,
+        r#"{"commander":{"name":"Test Pilot","credits":1200,"email":"synthetic"},"ships":[{}],
+            "ship":{"modules":{"Slot":{"module":{"name":"Game item"}}}}}"#,
+        &scope,
+        now,
+    );
+    let mut cache = Cache {
+        scope: Some(scope),
+        active_until: Some(Instant::now() + Duration::from_secs(60)),
+        ..Cache::default()
+    };
+    cache
+        .snapshots
+        .entry(Endpoint::Profile)
+        .or_default()
+        .set(Ok(profile));
+    let projection = cache.local_commander(&model).unwrap();
+    assert_eq!(projection["owned_ship_count"], 1);
+    assert_eq!(projection["active_ship_module_count"], 1);
+    let text = projection.to_string();
+    assert!(
+        !text.contains("Game item")
+            && !text.contains("synthetic")
+            && !text.contains("Test Pilot")
+            && !text.contains("credits")
+    );
+    model.set_source_generation(3);
+    assert!(cache.local_commander(&model).is_none());
+    assert!(Cache::default().local_commander(&model).is_none());
+}
+
+#[test]
+fn provider_backoff_is_shared_and_endpoint_cooldowns_are_distinct() {
+    let mut limits = Limits::default();
+    let now = Instant::now();
+    limits.begin(Galaxy::Live, Endpoint::Carrier, now);
+    assert_eq!(
+        limits
+            .remaining(Galaxy::Live, Endpoint::Carrier, now)
+            .as_secs(),
+        900
+    );
+    assert_eq!(
+        limits
+            .remaining(Galaxy::Live, Endpoint::Market, now)
+            .as_secs(),
+        1
+    );
+    assert_eq!(
+        limits
+            .remaining(Galaxy::Legacy, Endpoint::Carrier, now)
+            .as_secs(),
+        1
+    );
+    limits.backoff(Some(Error::Backoff(120)), now);
+    assert!(!limits.allows_auth(now + Duration::from_secs(119)));
+    assert_eq!(
+        limits
+            .remaining(Galaxy::Legacy, Endpoint::Market, now)
+            .as_secs(),
+        120
+    );
+    assert!(limits.allows_auth(now + Duration::from_secs(120)));
+}
+
+#[cfg(windows)]
+#[test]
+fn credentials_are_dpapi_only_bound_to_source_and_replaceable_on_disconnect() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "praetorium-frontier-test-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let model = commander_at(Timestamp::now());
+    let scope = scope(&model);
+    let store = Store::new(&dir, &scope);
+    assert!(matches!(store.load(&scope), Ok(Stored::Missing)));
+    store.save(&scope, "fixture-refresh").unwrap();
+    let file = dir.join(format!("frontier-{}.credential", scope.binding));
+    let first = std::fs::read_to_string(&file).unwrap();
+    assert!(first.starts_with("dpapi:"));
+    assert!(!first.contains("fixture-refresh"));
+    assert!(
+        matches!(store.load(&scope), Ok(Stored::Refresh(value)) if value.as_str() == "fixture-refresh")
+    );
+    let other = Scope::capture(&model, Path::new("other-source")).unwrap();
+    assert!(matches!(store.load(&other), Err(Error::Credential)));
+    store.save(&scope, "rotated-fixture").unwrap();
+    assert!(
+        matches!(store.load(&scope), Ok(Stored::Refresh(value)) if value.as_str() == "rotated-fixture")
+    );
+    store.disconnect().unwrap();
+    assert!(matches!(store.load(&scope), Ok(Stored::Disconnected)));
+}
+
+struct MockResponse {
+    method_path: &'static str,
+    expect: &'static str,
+    status: u16,
+    headers: &'static str,
+    body: &'static str,
+}
+
+async fn mock(responses: Vec<MockResponse>) -> (Api, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for expected in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            loop {
+                let mut chunk = [0; 1024];
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0 && buf.len() < 8192);
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(split) = buf.windows(4).position(|b| b == b"\r\n\r\n") else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&buf[..split]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= split + 4 + length {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&buf);
+            assert!(request.starts_with(expected.method_path));
+            assert!(request.contains(expected.expect));
+            let reply = format!(
+                "HTTP/1.1 {} Mock\r\nConnection: close\r\nContent-Length: {}\r\n{}\r\n{}",
+                expected.status,
+                expected.body.len(),
+                expected.headers,
+                expected.body
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    (Api::mock(format!("http://{address}")), server)
+}
+
+fn reply(
+    method_path: &'static str,
+    expect: &'static str,
+    status: u16,
+    body: &'static str,
+) -> MockResponse {
+    MockResponse {
+        method_path,
+        expect,
+        status,
+        headers: "",
+        body,
+    }
+}
+
+#[tokio::test]
+async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transport() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "grant_type=authorization_code", 200,
+            r#"{"access_token":"fixture-a","refresh_token":"fixture-r1","expires_in":3600,"token_type":"bearer","scope":"capi auth"}"#),
+        reply("GET /decode ", "Bearer fixture-a", 200, r#"{"usr":{"customer_id":42,"email":"discarded"}}"#),
+        reply("POST /token ", "refresh_token=fixture-r1", 200,
+            r#"{"access_token":"fixture-b","refresh_token":"fixture-r2","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-b", 200, r#"{"usr":{"customer_id":"42"}}"#),
+        MockResponse { headers: "Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+            ..reply("GET /profile ", "Bearer fixture-b", 200, r#"{"commander":{"name":"Test Pilot"}}"#) },
+        reply("GET /fleetcarrier ", "Bearer fixture-b", 204, ""),
+        reply("GET /shipyard ", "Bearer fixture-b", 404, ""),
+        reply("GET /market ", "Bearer fixture-b", 403, ""),
+        MockResponse { headers: "Retry-After: 125\r\n", ..reply("GET / ", "Bearer fixture-b", 429, "ignore this") },
+        reply("POST /token ", "refresh_token=fixture-r2", 400, r#"{"error":"invalid_grant"}"#),
+    ]).await;
+    let scope = scope(&commander_at(Timestamp::now()));
+    let pending = Pending::new().unwrap();
+    let session = api
+        .exchange(pending, Zeroizing::new("fixture-code".into()), &scope)
+        .await
+        .unwrap();
+    assert!(session.refresh.as_str() == "fixture-r1");
+    let session = api.refresh(&session.refresh, &scope).await.unwrap();
+    assert!(session.refresh.as_str() == "fixture-r2");
+    let profile = api
+        .snapshot(&session, &scope, Endpoint::Profile)
+        .await
+        .unwrap();
+    assert_eq!(
+        profile.source_time,
+        Timestamp::parse("2015-10-21T07:28:00Z")
+    );
+    for (endpoint, issue) in [
+        (Endpoint::Carrier, Error::NoData),
+        (Endpoint::Shipyard, Error::Unavailable),
+        (Endpoint::Market, Error::Permissions),
+        (Endpoint::Directory, Error::Backoff(125)),
+    ] {
+        assert!(matches!(api.snapshot(&session, &scope, endpoint).await, Err(err) if err == issue));
+    }
+    assert!(matches!(
+        api.refresh(&session.refresh, &scope).await,
+        Err(Error::AuthorizationExpired)
+    ));
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn mismatched_account_and_excess_scope_never_yield_a_session() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "grant_type=refresh_token", 200,
+            r#"{"access_token":"fixture","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture", 200, r#"{"usr":{"customer_id":43}}"#),
+        reply("POST /token ", "grant_type=refresh_token", 200,
+            r#"{"access_token":"fixture","expires_in":3600,"token_type":"bearer","scope":"auth capi extra"}"#),
+    ]).await;
+    let scope = scope(&commander_at(Timestamp::now()));
+    assert!(matches!(
+        api.refresh("fixture-r", &scope).await,
+        Err(Error::Identity)
+    ));
+    assert!(matches!(
+        api.refresh("fixture-r", &scope).await,
+        Err(Error::Permissions)
+    ));
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn scope_retirement_cancels_an_inflight_job_without_publishing_it() {
+    let mut frontier = Frontier::new(PathBuf::new(), false);
+    let model = commander_at(Timestamp::now());
+    frontier.cache.write().scope = Some(scope(&model));
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (dropped, stopped) = tokio::sync::oneshot::channel();
+    struct Notify(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for Notify {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(());
+        }
+    }
+    let notify = Notify(Some(dropped));
+    frontier.job = Some(Job::spawn_async(
+        &egui::Context::default(),
+        &tokio::runtime::Handle::current(),
+        async move {
+            let _notify = notify;
+            let _ = started.send(());
+            std::future::pending::<ResultOf>().await
+        },
+    ));
+    waiting.await.unwrap();
+    frontier.change_scope(None);
+    tokio::time::timeout(Duration::from_secs(2), stopped)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(frontier.job.is_none());
+    assert!(frontier.cache.read().scope.is_none());
+}
+
+#[test]
+fn disconnected_frontier_cannot_change_journal_mission_state() {
+    let at = Timestamp::now();
+    let mut model = commander_at(at);
+    local_event(
+        &mut model,
+        Timestamp(at.0 + 1),
+        "MissionAccepted",
+        r#"{"MissionID":88,"Name":"Mission_Delivery","DestinationSystem":"Sol"}"#,
+        false,
+    );
+    let applied = model.events_applied;
+    let frontier = Frontier::new(PathBuf::new(), false);
+    assert!(frontier.cache.read().local_commander(&model).is_none());
+    assert_eq!(model.events_applied, applied);
+    assert!(model.active().unwrap().missions.active.contains_key(&88));
+    local_event(
+        &mut model,
+        Timestamp(at.0 + 2),
+        "MissionCompleted",
+        r#"{"MissionID":88,"Reward":150}"#,
+        true,
+    );
+    assert!(!model.active().unwrap().missions.active.contains_key(&88));
+}

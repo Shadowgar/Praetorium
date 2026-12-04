@@ -12,6 +12,7 @@ mod desktop_entry;
 mod export;
 mod finder;
 mod folders;
+mod frontier;
 mod follow;
 mod game_process;
 mod gpu;
@@ -132,6 +133,9 @@ fn desktop_entry_cli() -> Option<i32> {
 
 fn main() -> eframe::Result {
     let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if frontier::callback_launch(&launch_args) {
+        return Ok(());
+    }
     if let Some(code) = objectives::storage_cli(&launch_args) {
         std::process::exit(code);
     }
@@ -253,6 +257,7 @@ fn main() -> eframe::Result {
     let see_through = !screenshot_mode && settings::Settings::overlay_see_through(&data_dir);
     let overrides = app::Overrides {
         journal_dir,
+        frontier_proof: isolated && args.iter().any(|a| a == "--frontier-proof"),
         mute: isolated || args.iter().any(|a| a == "--mute"),
         tab: arg("--tab"),
         demo: args.iter().any(|a| a == "--demo"),

@@ -1,0 +1,315 @@
+use nexus_journal::Timestamp;
+use nexus_model::GameState;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use super::{Endpoint, Error, Scope};
+
+#[derive(Deserialize)]
+pub(super) struct Directory {
+    links: Vec<Link>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    href: String,
+    #[serde(rename = "type")]
+    method: String,
+}
+
+impl Directory {
+    pub(super) fn advertises(&self, path: &str) -> bool {
+        self.links
+            .iter()
+            .any(|link| link.method == "GET" && link.href == path)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Profile {
+    commander: Commander,
+    pub(super) ship: Option<Ship>,
+    ships: Option<Ships>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Commander {
+    name: String,
+    credits: Option<u64>,
+    debt: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Ship {
+    name: Option<String>,
+    modules: Option<BTreeMap<String, Option<Slot>>>,
+}
+
+#[derive(Deserialize)]
+struct Slot {
+    module: Option<Named>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Ships {
+    Array(Vec<Option<Ship>>),
+    Indexed(BTreeMap<String, Option<Ship>>),
+}
+
+impl Profile {
+    pub(super) fn fleet_size(&self) -> Option<usize> {
+        Some(match self.ships.as_ref()? {
+            Ships::Array(ships) => ships.iter().flatten().count(),
+            Ships::Indexed(ships) => ships.values().flatten().count(),
+        })
+    }
+
+    pub(super) fn credits(&self) -> Option<u64> {
+        self.commander.credits
+    }
+
+    pub(super) fn debt(&self) -> Option<u64> {
+        self.commander.debt
+    }
+}
+
+impl Ship {
+    pub(super) fn name(&self) -> Option<&str> {
+        self.name.as_deref().filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn module_count(&self) -> Option<usize> {
+        Some(
+            self.modules
+                .as_ref()?
+                .values()
+                .flatten()
+                .filter(|slot| {
+                    slot.module
+                        .as_ref()
+                        .and_then(|module| module.name.as_deref())
+                        .is_some_and(|name| !name.is_empty())
+                })
+                .count(),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Market {
+    pub(super) id: u64,
+    pub(super) name: Option<String>,
+    pub(super) commodities: Option<Vec<Commodity>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Commodity {
+    pub(super) name: Option<String>,
+    pub(super) buy_price: Option<u64>,
+    pub(super) sell_price: Option<u64>,
+    pub(super) stock: Option<u64>,
+    pub(super) demand: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Shipyard {
+    pub(super) id: u64,
+    pub(super) name: Option<String>,
+    ships: Option<ShipyardList>,
+    modules: Option<Outfitting>,
+}
+
+#[derive(Deserialize)]
+struct ShipyardList {
+    shipyard_list: Option<BTreeMap<String, Listing>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Outfitting {
+    Indexed(BTreeMap<String, Listing>),
+    Array(Vec<Listing>),
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    name: Option<String>,
+}
+
+impl Shipyard {
+    pub(super) fn ship_count(&self) -> Option<usize> {
+        Some(
+            self.ships
+                .as_ref()?
+                .shipyard_list
+                .as_ref()?
+                .values()
+                .filter(|item| item.name.is_some())
+                .count(),
+        )
+    }
+
+    pub(super) fn module_count(&self) -> Option<usize> {
+        Some(match self.modules.as_ref()? {
+            Outfitting::Indexed(items) => items.values().filter(|item| item.name.is_some()).count(),
+            Outfitting::Array(items) => items.iter().filter(|item| item.name.is_some()).count(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Carrier {
+    name: Option<CarrierName>,
+    pub(super) current_star_system: Option<String>,
+    pub(super) balance: Option<u64>,
+    pub(super) fuel: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CarrierName {
+    callsign: Option<String>,
+}
+
+impl Carrier {
+    pub(super) fn callsign(&self) -> Option<&str> {
+        self.name.as_ref()?.callsign.as_deref()
+    }
+}
+
+pub(super) enum Payload {
+    Directory(Directory),
+    Profile(Profile),
+    Market(Market),
+    Shipyard(Shipyard),
+    Carrier(Carrier),
+}
+
+impl Payload {
+    pub(super) fn parse(endpoint: Endpoint, bytes: &[u8], scope: &Scope) -> Result<Self, Error> {
+        let malformed = |_| Error::Malformed;
+        Ok(match endpoint {
+            Endpoint::Directory => {
+                Self::Directory(serde_json::from_slice(bytes).map_err(malformed)?)
+            }
+            Endpoint::Profile => {
+                let profile: Profile = serde_json::from_slice(bytes).map_err(malformed)?;
+                if !profile
+                    .commander
+                    .name
+                    .eq_ignore_ascii_case(&scope.commander)
+                {
+                    return Err(Error::Identity);
+                }
+                Self::Profile(profile)
+            }
+            Endpoint::Market => {
+                let market: Market = serde_json::from_slice(bytes).map_err(malformed)?;
+                if market.id == 0 {
+                    return Err(Error::NoData);
+                }
+                Self::Market(market)
+            }
+            Endpoint::Shipyard => {
+                let shipyard: Shipyard = serde_json::from_slice(bytes).map_err(malformed)?;
+                if shipyard.id == 0 {
+                    return Err(Error::NoData);
+                }
+                Self::Shipyard(shipyard)
+            }
+            Endpoint::Carrier => Self::Carrier(serde_json::from_slice(bytes).map_err(malformed)?),
+        })
+    }
+}
+
+pub(super) struct Observation {
+    pub(super) received: Timestamp,
+    pub(super) source_time: Option<Timestamp>,
+    pub(super) payload: Payload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Evidence {
+    Confirmed,
+    Supplemental,
+    UnknownAge,
+    Stale,
+    Conflict,
+}
+
+impl Evidence {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Confirmed => "Agrees with the local journal",
+            Self::Supplemental => "Supplemental snapshot",
+            Self::UnknownAge => "Gameplay observation time unknown",
+            Self::Stale => "Stale",
+            Self::Conflict => "Conflicts with the local journal",
+        }
+    }
+}
+
+impl Observation {
+    pub(super) fn assess(&self, endpoint: Endpoint, local: &GameState, now: Timestamp) -> Evidence {
+        if elapsed(self.received, now) >= endpoint.freshness()
+            || self
+                .source_time
+                .is_some_and(|ts| elapsed(ts, now) >= endpoint.freshness())
+        {
+            return Evidence::Stale;
+        }
+        let station_match = |remote| {
+            local
+                .location
+                .station
+                .as_ref()
+                .filter(|station| local.location.docked && station.market_id != 0)
+                .map(|station| station.market_id == remote)
+        };
+        let (comparison, local_time) = match &self.payload {
+            Payload::Profile(profile) => {
+                let credit = local.history.credit_samples.last().zip(profile.credits());
+                (
+                    credit
+                        .map(|((_, balance), remote)| u64::try_from(*balance).ok() == Some(remote)),
+                    credit.map(|((at, _), _)| *at),
+                )
+            }
+            Payload::Market(market) => {
+                (station_match(market.id), Some(local.location.last_arrival))
+            }
+            Payload::Shipyard(yard) => (station_match(yard.id), Some(local.location.last_arrival)),
+            Payload::Carrier(carrier) => {
+                let local_name =
+                    (!local.carrier.callsign.is_empty()).then_some(local.carrier.callsign.as_str());
+                (
+                    local_name
+                        .zip(carrier.callsign())
+                        .map(|(a, b)| a.eq_ignore_ascii_case(b)),
+                    Some(local.carrier.located),
+                )
+            }
+            Payload::Directory(_) => return Evidence::Supplemental,
+        };
+        match (comparison, self.source_time) {
+            (Some(false), Some(at)) if local_time.is_some_and(|ts| ts > at) => Evidence::Stale,
+            (Some(false), _) => Evidence::Conflict,
+            (Some(true), _) => Evidence::Confirmed,
+            (None, Some(_)) => Evidence::Supplemental,
+            (None, None) => Evidence::UnknownAge,
+        }
+    }
+}
+
+fn elapsed(from: Timestamp, to: Timestamp) -> Duration {
+    Duration::from_secs(to.0.saturating_sub(from.0).max(0) as u64)
+}

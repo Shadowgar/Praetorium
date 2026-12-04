@@ -11,7 +11,7 @@ pub mod stdio;
 #[cfg(not(windows))]
 mod unix;
 #[cfg(windows)]
-mod win;
+pub(crate) mod win;
 
 use crate::ai_tools::{Caller, CommanderScope, NexusTools};
 use nexus_ai::ToolHost;
@@ -483,6 +483,7 @@ mod tests {
             spansh: nexus_spansh::Spansh::new(),
             rt: rt.handle().clone(),
             routes: Default::default(),
+            frontier: None,
             caller: Caller::Mcp,
             budget: Caller::Mcp.budget(),
         };
