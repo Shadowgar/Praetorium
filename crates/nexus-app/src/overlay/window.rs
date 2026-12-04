@@ -219,6 +219,7 @@ pub struct Overlay {
 /// What the island's inputs are read from: when none of it changed, the model isn't read again.
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
+    objective: u64,
     events: u64,
     status: u64,
     /// The pinned orders and the planned route, hashed.
@@ -234,6 +235,7 @@ struct Key {
 impl Key {
     fn of(gs: &GameState, src: &Sources<'_>, ticking: bool) -> Key {
         Key {
+            objective: hash(src.objective),
             events: gs.events_applied,
             status: gs.status_writes,
             pins: hash(src.pins.iter().map(|p| (p.market_id, p.pinned_unix, p.sell_here, p.price, p.qty)).collect::<Vec<_>>()),

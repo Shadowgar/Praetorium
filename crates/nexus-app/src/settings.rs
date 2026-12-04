@@ -113,6 +113,7 @@ pub struct AiSettings {
     pub token_rates: Option<nexus_ai::budget::TokenRates>,
     memory_disabled: Vec<MemoryScope>,
     memory_authorized: Vec<MemoryScope>,
+    proactive_authorized: Vec<MemoryScope>,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
     pub agents: bool,
 }
@@ -240,11 +241,25 @@ impl AiSettings {
         })
     }
 
+    pub fn proactive_enabled(&self, fid: &str, source: &str) -> bool {
+        self.memory_enabled(fid, source) && self.destination().is_ok_and(|destination| {
+            self.proactive_authorized.iter().any(|s| s.destination == destination && s.fid == fid && s.source == source)
+        })
+    }
+
+    pub fn set_proactive(&mut self, fid: &str, source: &str, enabled: bool) {
+        let Ok(destination) = self.destination() else { return };
+        let scope = MemoryScope { destination, fid: fid.into(), source: source.into() };
+        self.proactive_authorized.retain(|s| s != &scope);
+        if enabled && self.memory_enabled(fid, source) { self.proactive_authorized.push(scope); }
+    }
+
     pub fn set_memory_enabled(&mut self, fid: &str, source: &str, enabled: bool) {
         let Ok(destination) = self.destination() else { return };
         let scope = MemoryScope { destination, fid: fid.into(), source: source.into() };
         self.memory_disabled.retain(|entry| entry != &scope);
         if !enabled {
+            self.proactive_authorized.retain(|s| s != &scope);
             self.memory_disabled.push(scope);
         } else if !self.memory_authorized.contains(&scope) {
             self.memory_authorized.push(scope);

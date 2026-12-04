@@ -711,10 +711,11 @@ fn show_objective(
             })
         });
         cards.add(|ui| widgets::card(ui, "Next action", |ui| {
-            if let Some(lines) = &mission_lines {
+            if let Some(lines) = mission_lines.as_ref().filter(|_| has_current_mission || generated.is_none()) {
                 for line in lines {
                     ui.label(line);
                 }
+                if let Some(line) = plan_input.and_then(|input| input.recovery_line(id)) { ui.label(line); }
                 if editable
                     && let Some(recovery) = memory.mission_recovery(id)
                     && !recovery.choices.is_empty()
@@ -737,6 +738,7 @@ fn show_objective(
                     command = Some(Command::AbandonMission(id));
                 }
             } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+                if mission.ai_source_local() { ui.small("Local recommendation"); }
                 ui.label(mission.summary());
                 for action in mission.action_lines() {
                     ui.label(action);
@@ -780,7 +782,7 @@ fn show_objective(
     if command.is_some() {
         return command;
     }
-    let mut history = memory.earlier_missions(id).peekable();
+    let mut history = mission_lines.clone().filter(|_| !has_current_mission && generated.is_some()).into_iter().chain(memory.earlier_missions(id)).peekable();
     if history.peek().is_some() {
         ui.collapsing("Earlier missions", |ui| {
             for mission in history {

@@ -8,7 +8,6 @@ use super::guidance::Guidance;
 use super::store::Scope;
 use super::{Author, Criterion, Draft, Id, MAX_TEXT, Memory, Status};
 pub(crate) use mission::Completion;
-pub(super) use mission::MAX_MAPPING_BODIES;
 use mission::Mission;
 use crate::pages::exobio::evidence::SearchEvidence;
 use nexus_journal::Timestamp;
@@ -69,6 +68,12 @@ impl<'a> PlanInput<'a> {
             selection,
             AssessmentEvidence::capture(self.model, self.live),
         )
+    }
+
+    pub(crate) fn recovery_line(self, id: Id) -> Option<String> {
+        if self.snapshot.0.active != Some(id) { return None; }
+        super::executive::DecisionContext::recovery_line(self.snapshot.0, self.snapshot.1,
+            AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches))
     }
 
     pub(crate) fn mission_for(

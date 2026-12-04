@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
     NextJump,
+    Objective,
     Arrival,
     Approach,
     Sampling,
@@ -50,6 +51,7 @@ impl Moment {
     pub fn page(self) -> Page {
         match self {
             Moment::NextJump => Page::Navigation,
+            Moment::Objective => Page::Objectives,
             Moment::Arrival => Page::Exploration,
             Moment::Approach | Moment::Sampling => Page::Exobiology,
             Moment::Mining => Page::Mining,
@@ -257,6 +259,7 @@ pub struct IslandView {
 /// What the island needs from the model: small, owned and comparable, so it's rebuilt only when it changes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Inputs {
+    pub objective: Option<(String, String)>,
     pub context: Context,
     /// Unix seconds, for countdowns.
     pub now: i64,
@@ -427,6 +430,7 @@ pub struct CarrierJump {
 
 /// What [`Inputs::read`] needs besides the model.
 pub struct Sources<'a> {
+    pub objective: Option<&'a (String, String)>,
     pub route: Option<&'a PlannedRoute>,
     pub pins: &'a [Pin],
     pub mining: &'a MiningPrefs,
@@ -443,6 +447,7 @@ impl Inputs {
         let context = Context::of(gs);
         let here = position(gs);
         Inputs {
+            objective: src.objective.cloned(),
             jump: read_jump(gs, src),
             arrival: read_arrival(gs, src.high_value),
             approach: read_approach(gs, &context, src.mining, here),
@@ -1003,6 +1008,19 @@ fn main_card(i: &Inputs) -> Option<Card> {
         (Activity::Space, _) => docking().or_else(trade).or_else(worth),
         (Activity::NotInGame, _) => None,
     };
+    if matches!(c.activity, Activity::Space | Activity::Supercruise | Activity::Docked) && c.focus == GuiFocus::None
+        && card.as_ref().is_none_or(|c| matches!(c.moment, Moment::Arrival | Moment::Docked))
+        && let Some((action, destination)) = &i.objective {
+        let compact = Compact { lead: vec![text(action, Style::Label, Tint::Dim)], trail: vec![text(destination, Style::Value, Tint::White)] };
+        if let Some(mut existing) = card {
+            existing.compact = compact;
+            if let Some(detail) = &mut existing.expanded {
+                detail.rows.push(Row::Spread(vec![vec![text(action, Style::Label, Tint::Dim)], vec![text(destination, Style::Value, Tint::White)]]));
+            }
+            return Some(existing);
+        }
+        return Some(Card { moment: Moment::Objective, compact, expanded: None });
+    }
     card.or_else(|| i.carrier.as_ref().map(|cj| carrier_card(cj, i.now)))
 }
 
@@ -1862,7 +1880,7 @@ mod tests {
         gs.location.star_pos = Some([0.0, 0.0, 0.0]);
         gs.nav_route = vec![hop("Leesti", 1, 0.0), hop("Uszaa", 2, 14.2), hop("Orrere", 3, 23.44)];
         let mining = MiningPrefs::default();
-        let src = Sources { route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
+        let src = Sources { objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
         let j = read_jump(&gs, &src).expect("a route");
         assert_eq!((j.system.as_str(), j.jumps_left), ("Uszaa", Some(2)));
         assert_eq!(j.destination, Some(Destination { system: "Orrere".into(), tenths_ly: Some(234) }), "straight-line distance from here");

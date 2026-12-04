@@ -157,6 +157,16 @@ impl SurveyLead {
         })
     }
 
+    pub(super) fn opportunity(&self) -> crate::objectives::opportunities::Opportunity {
+        crate::objectives::opportunities::Opportunity {
+            activity: crate::objectives::opportunities::Activity::Travel,
+            id: format!("travel/{}/{}", self.lead.system, self.lead.body),
+            destination: self.destination(), action: "Travel to survey the recorded body".into(),
+            evidence: self.provenance.clone(), outcome: self.text(),
+            requires: "Verify route, landing access and uncollected species".into(),
+        }
+    }
+
     pub(super) fn destination(&self) -> String {
         format!("{} · {}", self.lead.system, self.lead.body)
     }

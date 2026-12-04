@@ -202,7 +202,7 @@ fn organic(stage: &str) -> String {
     .to_string()
 }
 
-const SAMPLE_LOCATION: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A","BodyID":1,"BodyType":"Planet","OnFoot":true}"#;
+const SAMPLE_LOCATION: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A","BodyID":1,"BodyType":"Planet","OnFoot":true,"StarPos":[0,0,0]}"#;
 
 #[test]
 fn objective_mission_resumes_sampling_from_a_later_session_without_coordinates() {
@@ -994,4 +994,56 @@ fn objective_plan_dependency_validation_accepts_only_a_bounded_dag() {
         validate_and_order(&[fact(), fact(), fact(), fact()], &mut vec![]),
         Err(PlanError::ExcessiveInput)
     );
+}
+
+#[test]
+fn core11_shortlists_the_whole_system_and_keeps_biology_as_a_preference() {
+    let (mut model, mut memory) = mapping_fixture();
+    let draft = &mut memory.objectives[0].draft;
+    draft.description = "Exploration and exobiology around Sol".into();
+    draft.constraints = "Prioritize high-value biology".into();
+    event(&mut model, 6, "Location", r#"{"StarSystem":"Sol","SystemAddress":10477373803,"StarPos":[0,0,0]}"#);
+    for id in 3..=35 {
+        event(&mut model, 7 + id, "Scan", &serde_json::json!({
+            "ScanType":"Detailed","StarSystem":"Sol","SystemAddress":10477373803_u64,
+            "BodyID":id,"BodyName":format!("Sol {id}"),"MassEM":1.0,"DistanceFromArrivalLS":30,
+            "PlanetClass": if id == 35 { "Earthlike body" } else { "Icy body" },
+            "WasMapped":false,"WasDiscovered":false,"Landable": id == 34
+        }).to_string());
+    }
+    event(&mut model, 44, "FSSBodySignals", r#"{"SystemAddress":10477373803,"BodyID":34,"BodyName":"Sol 34","Signals":[{"Type":"$SAA_SignalType_Biological;","Count":3}]}"#);
+    let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    let mission = plan.mission.unwrap();
+    assert!(mission.summary().contains("Sol 34") && mission.summary().contains("3 recorded biological"), "{}", mission.summary());
+    let context = mission.decision_context.unwrap();
+    assert!(context.offers.iter().any(|o| o.id.starts_with("map/")));
+    // Give the late-ID mapping candidate a dominant value/distance pair.
+    let body = model.active_mut().unwrap().exploration.systems.get_mut(&10477373803).unwrap().bodies.get_mut(&35).unwrap();
+    body.distance_ls = 1.0;
+    body.value.mapped += 1_000_000;
+    let mission = fixture_input(&memory, 1, &model, true).generate(1).unwrap().mission.unwrap();
+    assert!(mission.options().iter().any(|line| line.contains("Sol 35") && line.contains("mapping value")));
+    assert!(mission.options().iter().any(|line| line.contains("All bodies checked")));
+    memory.objectives[0].draft.constraints.push_str(". Only land below 0.2 g.");
+    assert!(fixture_input(&memory, 2, &model, true).generate(1).unwrap().mission.unwrap().decision_context.is_none());
+}
+
+#[test]
+fn core11_owned_samples_cross_login_and_an_itemized_sale_starts_the_next_cycle() {
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft.description = "Exobiology".into();
+    memory.objectives[0].draft.criterion = Criterion::CreditBalance(70_000_000);
+    event(&mut model, 6, "ScanOrganic", &organic("Analyse"));
+    event(&mut model, 7, "LoadGame", LOGIN);
+    event(&mut model, 8, "Location", SOL);
+    event(&mut model, 9, "Docked", r#"{"StarSystem":"Sol","SystemAddress":10477373803,"StationName":"Fixture Station","StationType":"Coriolis","MarketID":42,"StationServices":["vistagenomics"]}"#);
+    let proposal = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(matches!(&proposal.steps[0].completion, Some(Completion::ItemizedVistaSale {market:42,samples}) if samples[0].analysed_at == Timestamp(6)));
+    let before = memory.clone();
+    event(&mut model, 10, "SellOrganicData", r#"{"MarketID":42,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":19010800,"Bonus":0}]}"#);
+    let mission = fixture_input(&memory, 1, &model, true).generate(1).unwrap().mission.unwrap();
+    assert!(mission.summary().contains("Redemption recorded") && mission.summary().contains("next expedition"), "{}",mission.summary());
+    assert_eq!(model.active().unwrap().exobio.sold_total, 19_010_800);
+    assert_eq!(memory, before);
+    assert!(!mission.options().iter().any(|line| line.contains("Listed samples 1")));
 }

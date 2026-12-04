@@ -13,6 +13,7 @@ use nexus_ai::provider::{ModelBudget, QUESTION_TIMEOUT};
 use nexus_model::Model;
 
 mod native;
+mod executive;
 mod selective;
 
 use selective::Selection;
@@ -184,6 +185,7 @@ pub struct AssistantService {
     worker: Option<std::thread::JoinHandle<()>>,
     stopped_events: Option<(usize, Receiver<Event>)>,
     session_usage: Arc<SessionUsage>,
+    pub(crate) executive: executive::Executive,
 }
 
 impl AssistantService {
@@ -302,6 +304,7 @@ impl AssistantService {
     }
 
     pub fn clear(&mut self) {
+        self.executive.reset();
         self.stop();
         self.generation = self.generation.wrapping_add(1);
         self.exchanges.clear();

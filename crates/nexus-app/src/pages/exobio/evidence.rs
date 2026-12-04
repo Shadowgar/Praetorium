@@ -136,6 +136,8 @@ impl Search {
 
 #[derive(Default)]
 pub(crate) struct SearchEvidence {
+    pub(crate) outlets: crate::objectives::opportunities::Outlets,
+    pub(crate) advice: Option<crate::objectives::executive::Advice>,
     pub(super) known: Option<Search>,
     pub(super) bonus: Option<Search>,
     revision: u64,

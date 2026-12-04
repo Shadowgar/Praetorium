@@ -222,6 +222,12 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                 });
             }
             if widgets::disclosure(ui, &mut st.show_budgets, "Usage limits and cost estimates") {
+                if let Some(usage) = &svc.executive.last_usage {
+                    let totals = usage.totals();
+                    let tokens = |n: Option<u64>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
+                    ui.small(format!("Last proactive decision · {} request(s) · input {} tokens · output {} tokens",
+                        usage.rounds.len(), tokens(totals.input_tokens), tokens(totals.output_tokens)));
+                }
                 if ui.add_enabled_ui(!svc.busy() && !svc.draining(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
                     action = AskAction::SettingsChanged;
                 }

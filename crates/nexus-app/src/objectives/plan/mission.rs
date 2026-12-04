@@ -9,6 +9,8 @@ use crate::objectives::{Criterion, MAX_TEXT, Status};
 use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target, outcome::Estimate};
 use nexus_journal::Timestamp;
 use survey::Survey;
+use crate::objectives::opportunities::{self, Activity as OpportunityActivity, Opportunity};
+use crate::objectives::executive::{Advice, DecisionContext};
 
 pub(in crate::objectives) const MAX_MAPPING_BODIES: usize = 16;
 const MAX_HELD_SAMPLES: usize = 32;
@@ -83,7 +85,6 @@ enum Requirement {
     Position,
     Conditions,
     Area,
-    BiologyPriority,
     Inventory,
     Balance,
 }
@@ -108,9 +109,6 @@ impl Requirement {
             }
             (Self::Area, _) => {
                 "The journal does not establish that this activity is in the saved area. Use the specialist page to choose an activity within your intended area."
-            }
-            (Self::BiologyPriority, _) => {
-                "Mapping is held because this objective prioritizes biology. Look for an active sample on your current body."
             }
             (Self::Inventory, _) => {
                 "The held sample list is old, incomplete or too large to verify here. Compare Exobiology → This system with the in-game Vista Genomics inventory."
@@ -217,6 +215,14 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn key(&self) -> String {
+        match &self.id {
+            CandidateId::Map { system, body } => format!("map/{system}/{body}"),
+            CandidateId::Vista { system, market } => format!("redeem/{system}/{market}"),
+            CandidateId::Sample { system, body, started, .. } => format!("sample/{system}/{body}/{}", started.0),
+        }
+    }
+
     fn feasible(&self) -> bool {
         self.requirements
             .iter()
@@ -318,7 +324,7 @@ impl Candidate {
         }
         if let Some(newest) = self.held_samples.iter().map(|r| r.analysed_at).max() {
             text.push_str(&format!(
-                " · Latest journal organic analysis {} (current session)",
+                " · Latest journal organic analysis {}",
                 newest.to_local_string("%d %b %Y, %H:%M:%S")
             ));
         }
@@ -349,12 +355,19 @@ pub(crate) struct Mission {
     survey_notice: Option<&'static str>,
     activity: Option<String>,
     can_discover: bool,
+    pub(crate) decision_context: Option<DecisionContext>,
+    ai: Option<Advice>,
+    recent_sale: Option<Timestamp>,
 }
 
 impl Mission {
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
         let mut choices = Vec::new();
-        for &index in self.frontier.iter().take(MAX_SHOWN) {
+        let mut frontier = self.frontier.clone();
+        if let Some(context) = &self.decision_context {
+            frontier.sort_by_key(|&i| context.offers.iter().position(|o| o.id == self.candidates[i].key()).unwrap_or(usize::MAX));
+        }
+        for &index in frontier.iter().take(MAX_SHOWN) {
             let candidate = &self.candidates[index];
             if let CandidateId::Map { system, body } = candidate.id {
                 choices.push(Choice {
@@ -431,6 +444,9 @@ impl Mission {
             survey_notice: None,
             activity: None,
             can_discover: false,
+            decision_context: None,
+            ai: None,
+            recent_sale: None,
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -491,7 +507,7 @@ impl Mission {
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
                             && !game.exploration.current_system().filter(|system| {
                                 system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
-                            }).is_some_and(|system| system.bodies.values().take(256).any(|body| {
+                            }).is_some_and(|system| system.bodies.values().any(|body| {
                                 body.name.eq_ignore_ascii_case(&lead.body)
                                     && body.has_scan && body.star_type.is_some()
                             }))
@@ -525,6 +541,65 @@ impl Mission {
             }
         };
         mission.compare();
+        let sale = game.exobio.sales.last().filter(|(_, value)| *value > 0).map(|(at, _)| *at)
+                .into_iter().chain(game.exploration.last_sale().filter(|s| s.earnings > 0).map(|s| s.ts))
+                .filter(|at| evidence.current(*at) && *at >= loc.last_arrival && *at <= game.last_event).max();
+        // A sale changes the tracked balance before a fresh absolute balance arrives.
+        // Permit conditional expedition planning while retaining the verified-balance gate on mission steps.
+        if previous.is_none() && restrictions.area && restrictions.conditions && (restrictions.balance || sale.is_some()) {
+            let Some(scope) = evidence.search_scope() else { return Some(mission) };
+            let bio = matches!(domain, Domain::Both | Domain::Exobiology);
+            let carto = matches!(domain, Domain::Both | Domain::Exploration);
+            let mut offers = Vec::new();
+            let stations = evidence.searches.map_or(&[][..], |s| s.outlets.for_scope(Some(&scope), loc.system_address, loc.last_arrival));
+            let outlets = opportunities::redemption(game, stations, bio, carto);
+            let local_bio = bio.then(|| opportunities::biology(game)).flatten();
+            let mut mapping = Vec::new();
+            for &index in &mission.frontier {
+                let c = &mission.candidates[index];
+                let activity = match c.id {
+                    CandidateId::Vista { .. } => OpportunityActivity::Redeem,
+                    CandidateId::Map { .. } => OpportunityActivity::Map,
+                    CandidateId::Sample { .. } => OpportunityActivity::Sample,
+                };
+                let offer = Opportunity { activity, id: c.key(), destination: c.name.clone(), action: c.action(),
+                    evidence: c.evidence_text(), outcome: c.metrics.text(), requires: c.sale_action().to_owned() };
+                if let Metrics::Mapping { added_credits, arrival_ls } = c.metrics {
+                    mapping.push(((std::cmp::Reverse(added_credits), arrival_ls.unwrap_or(u64::MAX)), offer));
+                } else { offers.push(offer); }
+            }
+            // Preserve a live sampling chain and verified docking. Give each activity room in the packet.
+            for outlet in outlets.into_iter().take(2) {
+                if !offers.iter().any(|o| o.id == outlet.id) { offers.push(outlet); }
+            }
+            if restrictions.biology_priority { offers.extend(local_bio.clone()); }
+            mapping.sort_by_key(|(rank, _)| *rank);
+            offers.extend(mapping.into_iter().take(MAX_SHOWN).map(|(_, offer)| offer));
+            if !restrictions.biology_priority { offers.extend(local_bio); }
+            if let Some(survey) = &mission.survey {
+                offers.extend(survey.leads.iter().take(2).map(|lead| lead.opportunity()));
+            }
+            mission.recent_sale = sale;
+            if offers.is_empty() && sale.is_some() {
+                offers.push(Opportunity {
+                    activity: OpportunityActivity::Prepare,
+                    id: format!("expedition/{}", loc.system_address), destination: loc.system.clone(),
+                    action: "Prepare the next expedition".into(), evidence: "Journal redemption recorded".into(),
+                    outcome: "New expedition proceeds are unknown".into(),
+                    requires: if bio { "Review Find planets for a survey destination within your saved area; confirm a radius before travelling farther" }
+                        else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
+                });
+            }
+            if !offers.is_empty() {
+                let context = DecisionContext::new(scope, assessment, game, sale, offers);
+                mission.ai = evidence.searches.and_then(|s| s.advice.as_ref()).filter(|a| a.context == context).cloned();
+                let primary = &context.offers[mission.ai.as_ref().map_or(0, |advice| advice.primary)];
+                if mission.ai.is_some() || primary.activity != OpportunityActivity::Map {
+                    mission.selected = mission.frontier.iter().copied().find(|&i| mission.candidates[i].key() == primary.id);
+                }
+                mission.decision_context = Some(context);
+            }
+        }
         Some(mission)
     }
 
@@ -553,8 +628,9 @@ impl Mission {
             }))
         });
         let aboard = ship.is_some() && evidence.aboard_mapping_ship();
-        self.limited = system.bodies.len() > MAX_MAPPING_BODIES;
-        for body in system.bodies.values().take(MAX_MAPPING_BODIES) {
+        // Inspect every body, retaining a bounded shortlist before pairwise comparison.
+        let mut best = Vec::with_capacity(MAX_MAPPING_BODIES + 1);
+        for body in system.bodies.values() {
             if !body.has_scan
                 || !body.is_mappable()
                 || body.mapped
@@ -598,12 +674,15 @@ impl Mission {
                 ),
                 (Requirement::Position, known(aboard)),
                 (Requirement::Equipment, equipment),
-                (
-                    Requirement::BiologyPriority,
-                    known(!restrictions.biology_priority),
-                ),
             ]);
-            self.candidates.push(Candidate {
+            let rank = (std::cmp::Reverse(requirements.iter().all(|(_, state)| *state == PrerequisiteState::Satisfied)),
+                std::cmp::Reverse(added_credits), arrival_ls.unwrap_or(u64::MAX), body.id);
+            let slot = best.partition_point(|(key, _)| *key < rank);
+            if slot == MAX_MAPPING_BODIES {
+                self.limited = true;
+                continue;
+            }
+            best.insert(slot, (rank, Candidate {
                 id: CandidateId::Map {
                     system: system.address,
                     body: body.id,
@@ -617,8 +696,13 @@ impl Mission {
                 },
                 requirements,
                 held_samples: Vec::new(),
-            });
+            }));
+            if best.len() > MAX_MAPPING_BODIES {
+                best.pop();
+                self.limited = true;
+            }
         }
+        self.candidates.extend(best.into_iter().map(|(_, candidate)| candidate));
     }
 
     fn sampling(
@@ -708,7 +792,7 @@ impl Mission {
             (1..=MAX_HELD_SAMPLES).contains(&records.len())
                 && records.iter().all(|sample| {
                     game.exobio.cleared.is_none_or(|cutoff| sample.ts > cutoff)
-                        && evidence.current(sample.ts)
+                        && !sample.ts.is_zero()
                         && sample.ts <= game.last_event
                         && game
                             .exobio
@@ -813,11 +897,27 @@ impl Mission {
     }
 
     pub(super) fn needs_opportunity(&self) -> bool {
-        self.can_discover && self.frontier.is_empty() && self.survey.is_none()
+        self.can_discover && self.frontier.is_empty() && self.survey.is_none() && self.decision_context.as_ref().is_none_or(|c| c.offers.iter().all(|o| o.activity == OpportunityActivity::Prepare))
     }
 
+    pub(crate) fn ai_source_local(&self) -> bool { self.ai.is_none() }
+
     pub(crate) fn summary(&self) -> String {
+        if let Some(context) = &self.decision_context {
+            let primary = self.ai.as_ref().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
+            if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
+                return format!("{} Review {} for its estimated added mapping value. {}", self.local_summary(), primary.destination, primary.outcome);
+            }
+            if self.ai.is_some() || self.recent_sale.is_some() || primary.activity == OpportunityActivity::Survey || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
+                let source = if self.ai.is_some() { "AI-assisted" } else { "Local" };
+                let cycle = if self.recent_sale.is_some() { "Redemption recorded. Check the confirmed balance before committing to the next expedition. " } else { "" };
+                return format!("{cycle}{source} · {}", primary.line());
+            }
+        }
         if self.frontier.is_empty() {
+            if self.candidates.iter().any(|candidate| candidate.requirements.iter().any(|(req,state)| matches!(req, Requirement::Conditions | Requirement::Area) && *state != PrerequisiteState::Satisfied)) {
+                return self.local_summary();
+            }
             if let Some(survey) = &self.survey {
                 let destinations = survey
                     .leads
@@ -921,10 +1021,23 @@ impl Mission {
             ));
         }
         if self.limited {
-            lines.push(format!("Only the first {MAX_MAPPING_BODIES} bodies by journal body ID were checked. Use Exploration → Current system to review the rest."));
+            lines.push(format!("All bodies checked. Comparing {MAX_MAPPING_BODIES} mapping options by feasibility, estimated added credits and arrival distance."));
         }
         if let Some(survey) = &self.survey {
             lines.extend(survey.lines());
+        }
+        if let Some(advice) = &self.ai {
+            for &index in advice.alternatives.iter().rev() {
+                let offer = &advice.context.offers[index];
+                lines.insert(0, format!("AI-assisted alternative · {} · {}", offer.line(), offer.evidence));
+            }
+        }
+        if let Some(context) = &self.decision_context {
+            for offer in &context.offers {
+                if offer.activity == OpportunityActivity::Survey || offer.activity == OpportunityActivity::Redeem && !self.candidates.iter().any(|c| c.name == offer.destination) {
+                    lines.push(format!("{} · {}", offer.line(), offer.evidence));
+                }
+            }
         }
         lines
     }
@@ -934,6 +1047,13 @@ impl Mission {
     }
 
     fn single_survey(&self) -> Option<&survey::SurveyLead> {
+        if let Some(context) = &self.decision_context {
+            let primary = &context.offers[self.ai.as_ref().map_or(0, |advice| advice.primary)];
+            if primary.activity != OpportunityActivity::Travel { return None; }
+            if self.ai.is_some() {
+                return self.survey.as_ref()?.leads.iter().find(|lead| lead.opportunity().id == primary.id);
+            }
+        }
         match self.survey.as_ref()?.leads.as_slice() {
             [lead] if self.frontier.is_empty() => Some(lead),
             _ => None,
@@ -1095,6 +1215,7 @@ fn activity_line(game: &nexus_model::GameState, domain: Domain, in_area: bool) -
 enum Region {
     Any,
     Exact(String),
+    Anchor { name: String, position: [f64; 3] },
     Radius { center: [f64; 3], ly: u32 },
     Unverified,
 }
@@ -1137,6 +1258,11 @@ impl Region {
             }
             ([], [name, ..]) if named.is_none() && near.is_empty() && !name.is_empty()
                 && exact.iter().all(|other| other == name) => Self::Exact((*name).into()),
+            ([], []) if named.or_else(|| near.first().copied()).is_some_and(|anchor| {
+                near.iter().all(|name| *name == anchor)
+                    && game.location.system.eq_ignore_ascii_case(anchor)
+                    && game.location.star_pos.is_some_and(|p| p.iter().all(|axis| axis.is_finite()))
+            }) => game.location.star_pos.map_or(Self::Unverified, |position| Self::Anchor { name: game.location.system.clone(), position }),
             ([], []) if named.is_none() && near.is_empty() => Self::Any,
             _ => Self::Unverified,
         }
@@ -1145,6 +1271,7 @@ impl Region {
     fn contains(&self, name: &str, position: Option<[f64; 3]>) -> bool {
         match self {
             Self::Any => true,
+            Self::Anchor { name: anchor, position: center } => anchor.eq_ignore_ascii_case(name) && position.as_ref() == Some(center),
             Self::Exact(system) => system.eq_ignore_ascii_case(name),
             Self::Radius { center: [a, b, c], ly } => position.is_some_and(|[x,y,z]| {
                 (x-a).hypot(y-b).hypot(z-c) <= f64::from(*ly)

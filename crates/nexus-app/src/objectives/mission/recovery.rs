@@ -215,11 +215,6 @@ impl Inputs {
             bodies: system
                 .into_iter()
                 .flat_map(|system| system.bodies.values())
-                .take(if plan.choice.activity == Activity::Mapping {
-                    crate::objectives::plan::MAX_MAPPING_BODIES
-                } else {
-                    256
-                })
                 .filter(|_| here && scanner == Some(true))
                 .map(BodyInput::from)
                 .collect(),
