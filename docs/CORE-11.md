@@ -1,5 +1,9 @@
 # CORE-11 hybrid executive handoff
 
+## Follow-up decision — 2026-12-04
+
+CORE-11 technical integration is preserved, but its executive is limited to precomputed choices (one model request, zero tools). Owner-directed Frontier OAuth/CAPI and journal readiness now precede the remaining Core correction. The subsequent correction reuses the existing Ask agent loop with validated research-only tools, broad intent and flexible research geography, persistent mission/follow-on behavior, observable research and existing security/budgets. Final acceptance includes a broad cross-domain income objective, not just the mixed survey/redemption fixtures. See [ROADMAP](../ROADMAP.md) and [BACKLOG](../BACKLOG.md). No source changes or additional acceptance are implied.
+
 [PR #46](https://github.com/Shadowgar/Praetorium/pull/46) carries the implementation on `feat/core-11-hybrid-executive`, based on `bac0ea1f2ab64b46da88b833e6c12c4115f0e41c`.
 
 ## Implemented behavior
