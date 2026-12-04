@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.10] - 2026-12-04
+
 - Objectives, native Ask and PIP share exploration, biology and redemption recommendations. The planner considers every body in the current system, held discoveries across sessions and known station services before docking.
 - Optional proactive advice uses the configured gameplay model and Ask budget. The commander reviews material mission changes. Local planning remains available offline from recorded evidence with live-state limitations.
 

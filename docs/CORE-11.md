@@ -22,4 +22,4 @@ The seven CORE-11 tests cover mixed mapping and biology, cross-session inventory
 
 Use the exact-head Windows compile and automated review on PR #46 for technical integration. Owner gameplay still needs to exercise a mixed survey system and the pre-dock Colonia redemption loop, including the recommendation after sale. Outlet selection depends on recorded service and accessibility evidence and a bounded nearby search. Guidance can propose preparation when there is no verified next destination.
 
-The playable alpha.9 and its production profile were preserved. Development used no paid model calls and made no storage-format or version changes. Cognitive Core acceptance and all 181 requirements retain their existing gates. A distinct playable checkpoint would require separate authorization for `0.1.0-alpha.10`.
+The playable alpha.9 and its production profile were preserved. Development used no paid model calls and made no storage-format or version changes. Cognitive Core acceptance and all 181 requirements retain their existing gates. The owner subsequently authorized `0.1.0-alpha.10` as a distinct local playable checkpoint.
