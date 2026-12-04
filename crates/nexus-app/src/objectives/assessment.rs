@@ -57,7 +57,7 @@ impl<'a> AssessmentEvidence<'a> {
         })
     }
 
-    pub(super) fn aboard_mapping_ship(self) -> bool {
+    pub(crate) fn aboard_mapping_ship(self) -> bool {
         self.game.is_some_and(|game| {
             let loc = &game.location;
             game.fleet.left_at.is_none()

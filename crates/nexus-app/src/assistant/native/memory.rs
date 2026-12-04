@@ -429,11 +429,15 @@ fn show_assessment(
     if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
         let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
         if let Some(memory) = memory {
+            if let Some(line) = crate::objectives::executive::DecisionContext::recovery_line(memory, assessment.revision, gameplay) {
+                let _ = write!(answer, "\n{line}");
+            }
             for earlier in memory.earlier_missions(objective.id) {
                 let _ = write!(answer, "\nEarlier mission\n{}", earlier.join("\n"));
             }
         }
-    } else if let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
+    }
+    if memory.is_none_or(|m| !m.has_current_mission(objective.id)) && let Some(mission) = PlanInput::mission_for(&assessment, gameplay) {
         let _ = write!(answer, "\nMission plan\n{}", mission.summary());
         for action in mission.action_lines() {
             let _ = write!(answer, "\n{action}");
@@ -441,7 +445,7 @@ fn show_assessment(
         for option in mission.options() {
             let _ = write!(answer, "\n\n{option}");
         }
-    } else {
+    } else if memory.is_none_or(|m| !m.has_current_mission(objective.id)) {
         let _ = write!(answer, "\nNext step · {}", assessment.next_text());
     }
     if assessment.guidance.is_some() && let Some(notice) = assessment.evidence_notice() {

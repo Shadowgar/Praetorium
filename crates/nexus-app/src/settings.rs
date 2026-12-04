@@ -91,6 +91,14 @@ struct MemoryScope {
     source: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct ProactivePermission {
+    #[serde(flatten)]
+    scope: MemoryScope,
+    #[serde(default)]
+    model: Option<String>,
+}
+
 /// Which model answers Ask questions. Credentials are persisted by normalized destination.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -113,6 +121,7 @@ pub struct AiSettings {
     pub token_rates: Option<nexus_ai::budget::TokenRates>,
     memory_disabled: Vec<MemoryScope>,
     memory_authorized: Vec<MemoryScope>,
+    proactive_authorized: Vec<ProactivePermission>,
     /// AI agents on this computer (MCP clients such as Claude Code) may use the read-only tools: off until switched on.
     pub agents: bool,
 }
@@ -120,6 +129,57 @@ pub struct AiSettings {
 #[cfg(test)]
 mod ai_credential_tests {
     use super::*;
+
+    #[test]
+    fn core11_proactive_authorization_requires_explicit_consent_for_the_configured_model() {
+        let mut ai = AiSettings::default();
+        ai.model = " fixture-model ".into();
+        assert!(!ai.proactive_enabled("F1", "source"));
+        ai.set_proactive("F1", "source", true);
+        ai.set_memory_enabled("F1", "source", true);
+        assert!(!ai.proactive_enabled("F1", "source"));
+        ai.set_proactive("F1", "source", true);
+
+        let mut loaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        loaded.model = "fixture-model".into();
+        assert!(loaded.proactive_enabled("F1", "source"));
+        assert!(!loaded.proactive_enabled("F2", "source"));
+        assert!(!loaded.proactive_enabled("F1", "other"));
+        loaded.model = "Fixture-model".into();
+        assert!(loaded.memory_enabled("F1", "source"));
+        assert!(!loaded.proactive_enabled("F1", "source"));
+        loaded.set_proactive("F1", "source", true);
+        assert!(loaded.proactive_enabled("F1", "source"));
+        loaded.set_proactive("F1", "source", false);
+        assert!(!loaded.proactive_enabled("F1", "source"));
+        assert!(loaded.memory_enabled("F1", "source"));
+
+        loaded.set_proactive("F1", "source", true);
+        loaded.provider = nexus_ai::ProviderKind::Custom;
+        loaded.base_url = "https://fixture.invalid/v1".into();
+        assert!(!loaded.proactive_enabled("F1", "source"));
+        ai.set_memory_enabled("F1", "source", false);
+        ai.set_memory_enabled("F1", "source", true);
+        assert!(!ai.proactive_enabled("F1", "source"));
+        ai.model = " ".into();
+        ai.set_proactive("F1", "source", true);
+        assert!(!ai.proactive_enabled("F1", "source"));
+    }
+
+    #[test]
+    fn core11_proactive_authorization_rejects_persisted_unbound_consent() {
+        let mut ai = AiSettings::default();
+        ai.model = "fixture-model".into();
+        ai.set_memory_enabled("F1", "source", true);
+        let mut old_settings = serde_json::to_value(&ai).unwrap();
+        old_settings["proactive_authorized"] = old_settings["memory_authorized"].clone();
+        let mut loaded: AiSettings =
+            serde_json::from_str(&serde_json::to_string(&old_settings).unwrap()).unwrap();
+        assert!(loaded.memory_enabled("F1", "source"));
+        assert!(!loaded.proactive_enabled("F1", "source"));
+        loaded.set_proactive("F1", "source", true);
+        assert!(loaded.proactive_enabled("F1", "source"));
+    }
 
     #[test]
     fn persistent_model_and_memory_permissions_are_scope_specific() {
@@ -240,11 +300,34 @@ impl AiSettings {
         })
     }
 
+    pub fn proactive_enabled(&self, fid: &str, source: &str) -> bool {
+        let model = self.model.trim();
+        !model.is_empty() && self.memory_enabled(fid, source) && self.destination().is_ok_and(|destination| {
+            self.proactive_authorized.iter().any(|permission| {
+                permission.model.as_deref() == Some(model)
+                    && permission.scope.destination == destination
+                    && permission.scope.fid == fid
+                    && permission.scope.source == source
+            })
+        })
+    }
+
+    pub fn set_proactive(&mut self, fid: &str, source: &str, enabled: bool) {
+        let Ok(destination) = self.destination() else { return };
+        let scope = MemoryScope { destination, fid: fid.into(), source: source.into() };
+        self.proactive_authorized.retain(|permission| permission.scope != scope);
+        let model = self.model.trim();
+        if enabled && !model.is_empty() && self.memory_enabled(fid, source) {
+            self.proactive_authorized.push(ProactivePermission { scope, model: Some(model.into()) });
+        }
+    }
+
     pub fn set_memory_enabled(&mut self, fid: &str, source: &str, enabled: bool) {
         let Ok(destination) = self.destination() else { return };
         let scope = MemoryScope { destination, fid: fid.into(), source: source.into() };
         self.memory_disabled.retain(|entry| entry != &scope);
         if !enabled {
+            self.proactive_authorized.retain(|permission| permission.scope != scope);
             self.memory_disabled.push(scope);
         } else if !self.memory_authorized.contains(&scope) {
             self.memory_authorized.push(scope);

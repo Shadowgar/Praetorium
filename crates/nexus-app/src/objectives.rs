@@ -4,6 +4,8 @@ pub(crate) mod assessment;
 pub(crate) mod goal;
 mod guidance;
 mod mission;
+pub(crate) mod opportunities;
+pub(crate) mod executive;
 pub(crate) mod plan;
 pub(crate) mod retrieval;
 mod service;

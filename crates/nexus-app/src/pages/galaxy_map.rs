@@ -14,7 +14,7 @@ use nexus_model::GameState;
 use std::sync::Arc;
 
 /// Verified EDSM (name, [x, y, z]) coordinates in light years.
-const LANDMARKS: &[(&str, [f64; 3])] = &[
+pub(crate) const LANDMARKS: &[(&str, [f64; 3])] = &[
     ("Sol", [0.0, 0.0, 0.0]),
     ("Shinrarta Dezhra", [55.71875, 17.59375, 27.15625]),
     ("Colonia", [-9530.5, -910.28125, 19808.125]),

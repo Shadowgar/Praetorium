@@ -96,6 +96,14 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                         cx.memory_sharing_changed = true;
                         cx.changed = true;
                     }
+                    if enabled {
+                        let mut proactive = ai.proactive_enabled(fid, source);
+                        if g.switch(&mut proactive, "Proactive mission advice", "Send the active objective, shared preferences and bounded game evidence to this model when opportunities change. Requests use your Ask budget and may cost money.") {
+                            ai.set_proactive(fid, source, proactive);
+                            cx.memory_sharing_changed = true;
+                            cx.changed = true;
+                        }
+                    }
                 } else {
                     g.row("External memory sharing", "Requires a verified commander and an authorized gameplay model.", |_| {});
                 }
