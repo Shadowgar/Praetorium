@@ -75,3 +75,92 @@ impl Store {
         std::fs::rename(tmp, &self.0).map_err(|_| Error::Credential)
     }
 }
+
+/// A single FIFO for this profile. Work already accepted for a scope finishes before
+/// a later disconnect or load, even when the UI has retired its reply.
+pub(super) struct Worker {
+    requests: Option<crossbeam_channel::Sender<Request>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub(super) replies: crossbeam_channel::Receiver<(u64, Reply)>,
+}
+
+pub(super) enum Operation {
+    Load,
+    Save(Zeroizing<String>),
+    Clear(Option<Error>),
+}
+
+pub(super) enum Reply {
+    Loaded(Result<Stored, Error>),
+    Saved(Result<(), Error>),
+    Cleared(Result<(), Error>, Option<Error>),
+}
+
+struct Request {
+    generation: u64,
+    scope: Scope,
+    op: Operation,
+    ctx: egui::Context,
+}
+
+impl Worker {
+    pub(super) fn start(profile: PathBuf) -> Result<Self, Error> {
+        let (requests, rx) = crossbeam_channel::unbounded::<Request>();
+        let (tx, replies) = crossbeam_channel::unbounded();
+        let thread = std::thread::Builder::new()
+            .name("frontier-credentials".into())
+            .spawn(move || {
+                for Request {
+                    generation,
+                    scope,
+                    op,
+                    ctx,
+                } in rx
+                {
+                    let store = Store::new(&profile, &scope);
+                    let reply = match op {
+                        Operation::Load => Reply::Loaded(store.load(&scope)),
+                        Operation::Save(refresh) => Reply::Saved(store.save(&scope, &refresh)),
+                        Operation::Clear(reason) => Reply::Cleared(store.disconnect(), reason),
+                    };
+                    let _ = tx.send((generation, reply));
+                    ctx.request_repaint();
+                }
+            })
+            .map_err(|_| Error::Credential)?;
+        Ok(Self {
+            requests: Some(requests),
+            thread: Some(thread),
+            replies,
+        })
+    }
+
+    pub(super) fn submit(
+        &self,
+        generation: u64,
+        scope: Scope,
+        op: Operation,
+        ctx: &egui::Context,
+    ) -> Result<(), Error> {
+        self.requests
+            .as_ref()
+            .ok_or(Error::Credential)?
+            .send(Request {
+                generation,
+                scope,
+                op,
+                ctx: ctx.clone(),
+            })
+            .map_err(|_| Error::Credential)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // The UI is closing. Finish accepted writes before releasing the profile instance lock.
+        drop(self.requests.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

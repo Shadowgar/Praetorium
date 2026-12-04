@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::store::Store;
 use super::*;
 use nexus_journal::{Event, EventCtx};
 use nexus_model::Alerts;
@@ -256,8 +258,7 @@ fn provider_backoff_is_shared_and_endpoint_cooldowns_are_distinct() {
 }
 
 #[cfg(windows)]
-#[test]
-fn credentials_are_dpapi_only_bound_to_source_and_replaceable_on_disconnect() {
+fn credential_fixture() -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -267,6 +268,13 @@ fn credentials_are_dpapi_only_bound_to_source_and_replaceable_on_disconnect() {
         std::process::id()
     ));
     std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+#[cfg(windows)]
+#[test]
+fn credentials_are_dpapi_only_bound_to_source_and_replaceable_on_disconnect() {
+    let dir = credential_fixture();
     let model = commander_at(Timestamp::now());
     let scope = scope(&model);
     let store = Store::new(&dir, &scope);
@@ -376,12 +384,14 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
     let scope = scope(&commander_at(Timestamp::now()));
     let pending = Pending::new().unwrap();
     let session = api
-        .exchange(pending, Zeroizing::new("fixture-code".into()), &scope)
+        .exchange(pending, Zeroizing::new("fixture-code".into()))
         .await
         .unwrap();
     assert!(session.refresh.as_str() == "fixture-r1");
-    let session = api.refresh(&session.refresh, &scope).await.unwrap();
-    assert!(session.refresh.as_str() == "fixture-r2");
+    assert!(api.verify_account(&session, &scope).await.is_ok());
+    let token = api.refresh(&session.refresh).await.unwrap();
+    assert!(token.refresh.as_str() == "fixture-r2");
+    let session = api.verify_account(&token, &scope).await.unwrap();
     let profile = api
         .snapshot(&session, &scope, Endpoint::Profile)
         .await
@@ -399,7 +409,7 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
         assert!(matches!(api.snapshot(&session, &scope, endpoint).await, Err(err) if err == issue));
     }
     assert!(matches!(
-        api.refresh(&session.refresh, &scope).await,
+        api.refresh(&token.refresh).await,
         Err(Error::AuthorizationExpired)
     ));
     tokio::time::timeout(Duration::from_secs(2), server)
@@ -418,12 +428,13 @@ async fn mismatched_account_and_excess_scope_never_yield_a_session() {
             r#"{"access_token":"fixture","expires_in":3600,"token_type":"bearer","scope":"auth capi extra"}"#),
     ]).await;
     let scope = scope(&commander_at(Timestamp::now()));
+    let token = api.refresh("fixture-r").await.unwrap();
     assert!(matches!(
-        api.refresh("fixture-r", &scope).await,
+        api.verify_account(&token, &scope).await,
         Err(Error::Identity)
     ));
     assert!(matches!(
-        api.refresh("fixture-r", &scope).await,
+        api.refresh("fixture-r").await,
         Err(Error::Permissions)
     ));
     tokio::time::timeout(Duration::from_secs(2), server)
@@ -489,4 +500,131 @@ fn disconnected_frontier_cannot_change_journal_mission_state() {
         true,
     );
     assert!(!model.active().unwrap().missions.active.contains_key(&88));
+}
+
+#[cfg(windows)]
+async fn drive(frontier: &mut Frontier, model: &Model, path: &Path, ctx: &egui::Context) {
+    let rt = tokio::runtime::Handle::current();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            frontier.tick(model, Some(path), ctx, &rt);
+            if !frontier.busy() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn initial_and_rotated_credentials_survive_transient_verification_without_granting_access() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "grant_type=authorization_code", 200,
+            r#"{"access_token":"fixture-a","refresh_token":"fixture-r1","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-a", 500, ""),
+        reply("GET /decode ", "Bearer fixture-a", 200, r#"{"usr":{"customer_id":42}}"#),
+        reply("POST /token ", "refresh_token=fixture-r1", 200,
+            r#"{"access_token":"fixture-b","refresh_token":"fixture-r2","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-b", 500, ""),
+        // When the pending access token has expired, only the rotated credential is usable.
+        reply("POST /token ", "refresh_token=fixture-r2", 200,
+            r#"{"access_token":"fixture-c","refresh_token":"fixture-r3","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-c", 403, ""),
+    ]).await;
+    let dir = credential_fixture();
+    let model = commander_at(Timestamp::now());
+    let path = Path::new("test-journals");
+    let ctx = egui::Context::default();
+    let rt = tokio::runtime::Handle::current();
+    let mut frontier = Frontier::new(dir.clone(), true);
+    frontier.api = Some(api.clone());
+    drive(&mut frontier, &model, path, &ctx).await;
+    let token = api
+        .exchange(
+            Pending::new().unwrap(),
+            Zeroizing::new("fixture-code".into()),
+        )
+        .await;
+    frontier.job = Some(Job::spawn_async(&ctx, &rt, async {
+        ResultOf::Token(token, None)
+    }));
+    let scope = scope(&model);
+    let store = Store::new(&dir, &scope);
+    drive(&mut frontier, &model, path, &ctx).await;
+    assert_eq!(frontier.auth_issue, Some(Error::VerificationPending));
+    assert!(frontier.session.is_none() && frontier.cache.read().active_until.is_none());
+    assert!(
+        matches!(store.load(&scope), Ok(Stored::Refresh(value)) if value.as_str() == "fixture-r1")
+    );
+    frontier.limits.auth = None;
+    frontier.refresh(None, &ctx, &rt);
+    drive(&mut frontier, &model, path, &ctx).await;
+    assert!(frontier.session.is_some());
+
+    frontier.limits.auth = None;
+    frontier.refresh(None, &ctx, &rt);
+    drive(&mut frontier, &model, path, &ctx).await;
+    assert_eq!(frontier.auth_issue, Some(Error::VerificationPending));
+    assert!(frontier.session.is_none() && frontier.cache.read().active_until.is_none());
+    assert!(
+        matches!(store.load(&scope), Ok(Stored::Refresh(value)) if value.as_str() == "fixture-r2")
+    );
+    frontier.pending.as_mut().unwrap().expires = Instant::now();
+    frontier.limits.auth = None;
+    frontier.refresh(None, &ctx, &rt);
+    drive(&mut frontier, &model, path, &ctx).await;
+    assert_eq!(frontier.auth_issue, Some(Error::Permissions));
+    assert!(frontier.session.is_none() && frontier.pending.is_none());
+    assert!(matches!(store.load(&scope), Ok(Stored::Disconnected)));
+    server.await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn queued_save_then_disconnect_survives_scope_switch_and_ignores_retired_replies() {
+    let dir = credential_fixture();
+    let model = commander_at(Timestamp::now());
+    let original = scope(&model);
+    let alternate_path = Path::new("other-source");
+    let alternate = Scope::capture(&model, alternate_path).unwrap();
+    let ctx = egui::Context::default();
+    let mut frontier = Frontier::new(dir.clone(), true);
+    frontier.change_scope(Some(original.clone()));
+    frontier.disk(
+        Operation::Save(Zeroizing::new("fixture-rotation".into())),
+        "Saving",
+        &ctx,
+    );
+    let saved_generation = frontier.disk_generation;
+    frontier.clear(None, &ctx);
+    let cleared_generation = frontier.disk_generation;
+    assert!(frontier.session.is_none());
+    frontier.change_scope(Some(alternate.clone()));
+    frontier.disk(Operation::Load, "Loading", &ctx);
+    // A previous scope's delayed reply cannot replace the current load or publish its credential.
+    frontier.apply_disk(
+        saved_generation,
+        Reply::Loaded(Ok(Stored::Refresh(Zeroizing::new("fixture-stale".into())))),
+        &ctx,
+        &tokio::runtime::Handle::current(),
+    );
+    assert!(frontier.disk_busy);
+    assert!(matches!(frontier.stored, Stored::Missing));
+    drive(&mut frontier, &model, alternate_path, &ctx).await;
+    assert!(frontier.disk_generation > cleared_generation && cleared_generation > saved_generation);
+    assert!(matches!(frontier.stored, Stored::Missing));
+    assert!(frontier.session.is_none() && frontier.cache.read().active_until.is_none());
+    assert!(matches!(
+        Store::new(&dir, &original).load(&original),
+        Ok(Stored::Disconnected)
+    ));
+    assert!(matches!(
+        Store::new(&dir, &alternate).load(&alternate),
+        Ok(Stored::Missing)
+    ));
+    drive(&mut frontier, &model, Path::new("test-journals"), &ctx).await;
+    assert_eq!(frontier.status(), "Disconnected");
 }

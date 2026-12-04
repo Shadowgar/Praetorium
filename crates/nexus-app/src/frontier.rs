@@ -12,7 +12,7 @@ mod windows;
 use crate::jobs::Job;
 use base64::Engine as _;
 use data::{Evidence, Observation, Payload};
-use http::{Api, Pending, Session};
+use http::{Api, Pending, Session, Unverified};
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 use parking_lot::RwLock;
@@ -22,7 +22,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use store::{Store, Stored};
+use store::{Operation, Reply, Stored, Worker};
 use zeroize::Zeroizing;
 
 const TOKEN_MARGIN: Duration = Duration::from_secs(30);
@@ -61,6 +61,7 @@ enum Error {
     RefreshRequired,
     TooLarge,
     Unavailable,
+    VerificationPending,
 }
 
 impl Error {
@@ -89,6 +90,9 @@ impl Error {
             Self::RefreshRequired => "Frontier authorization needs refreshing",
             Self::TooLarge => "Frontier response exceeded the size limit",
             Self::Unavailable => "Endpoint unavailable",
+            Self::VerificationPending => {
+                "Account verification pending. Retry Frontier verification"
+            }
         }
     }
 }
@@ -328,7 +332,8 @@ impl Limits {
 }
 
 enum ResultOf {
-    Session(Result<Session, Error>, Option<Endpoint>),
+    Token(Result<Unverified, Error>, Option<Endpoint>),
+    Verified(Result<Session, Error>),
     Snapshot(Endpoint, Result<Observation, Error>),
 }
 
@@ -339,6 +344,12 @@ pub(crate) struct Frontier {
     scope: Option<Scope>,
     session: Option<Session>,
     stored: Stored,
+    pending: Option<Unverified>,
+    needs_save: bool,
+    follow: Option<Endpoint>,
+    credentials: Option<Worker>,
+    disk_generation: u64,
+    disk_busy: bool,
     disconnected: bool,
     auth_issue: Option<Error>,
     job: Option<Job<ResultOf>>,
@@ -359,6 +370,12 @@ impl Frontier {
             scope: None,
             session: None,
             stored: Stored::Missing,
+            pending: Default::default(),
+            needs_save: Default::default(),
+            follow: Default::default(),
+            credentials: Default::default(),
+            disk_generation: Default::default(),
+            disk_busy: Default::default(),
             disconnected: false,
             auth_issue,
             job: None,
@@ -385,41 +402,55 @@ impl Frontier {
         let scope = source.and_then(|dir| Scope::capture(model, dir));
         if scope != self.scope {
             self.change_scope(scope);
+            if self.scope.is_some() {
+                self.disk(Operation::Load, "Loading Frontier credentials", ctx);
+            }
+        }
+        while let Some((generation, reply)) = self
+            .credentials
+            .as_ref()
+            .and_then(|worker| worker.replies.try_recv().ok())
+        {
+            self.apply_disk(generation, reply, ctx, rt);
         }
         let Some(result) = self.job.as_mut().and_then(Job::poll_outcome) else {
             return;
         };
         self.job = None;
-        let Some(scope) = self.scope.as_ref() else {
-            return;
-        };
         match result {
-            Ok(ResultOf::Session(outcome, follow)) => {
-                self.auth_issue = outcome.as_ref().err().copied();
-                self.limits.backoff(self.auth_issue, Instant::now());
-                if let Ok(session) = outcome {
-                    match Store::new(&self.profile, scope).save(scope, &session.refresh) {
-                        Ok(()) => {
-                            self.disconnected = false;
-                            self.stored = Stored::Refresh(session.refresh.clone());
-                            self.cache.write().active_until = Some(session.expires);
-                            self.session = Some(session);
-                            if let Some(endpoint) = follow {
-                                self.fetch(endpoint, ctx, rt);
-                            }
-                        }
-                        Err(error) => {
-                            // Keep this verified session in memory so a rotated credential can be saved on retry.
-                            self.disconnected = false;
-                            self.auth_issue = Some(error);
-                            self.session = Some(session);
-                        }
-                    }
-                } else if matches!(
-                    self.auth_issue,
-                    Some(Error::AuthorizationExpired | Error::Identity | Error::Permissions)
-                ) {
-                    self.invalidate_access();
+            Ok(ResultOf::Token(Ok(token), follow)) => {
+                // The provider may already have invalidated the old refresh token.
+                self.stored = Stored::Refresh(token.refresh.clone());
+                self.disconnected = false;
+                self.pending = Some(token);
+                self.needs_save = true;
+                self.follow = follow;
+                self.save_pending(ctx);
+            }
+            Ok(ResultOf::Token(Err(issue), _)) => {
+                self.limits.backoff(Some(issue), Instant::now());
+                if Self::terminal(issue) {
+                    self.clear(Some(issue), ctx);
+                } else {
+                    self.auth_issue = Some(issue);
+                }
+            }
+            Ok(ResultOf::Verified(Ok(session))) => {
+                self.pending = None;
+                self.auth_issue = None;
+                self.cache.write().active_until = Some(session.expires);
+                self.session = Some(session);
+                if let Some(endpoint) = self.follow.take() {
+                    self.fetch(endpoint, ctx, rt);
+                }
+            }
+            Ok(ResultOf::Verified(Err(issue))) => {
+                if Self::terminal(issue) {
+                    self.clear(Some(issue), ctx);
+                } else {
+                    self.limits.backoff(Some(issue), Instant::now());
+                    self.auth_issue = Some(Error::VerificationPending);
+                    self.limits.auth = Some(Instant::now() + Duration::from_secs(5));
                 }
             }
             Ok(ResultOf::Snapshot(endpoint, outcome)) => {
@@ -445,7 +476,10 @@ impl Frontier {
     }
 
     fn change_scope(&mut self, scope: Option<Scope>) {
-        self.job = None;
+        self.retire_operations();
+        self.pending = None;
+        self.needs_save = false;
+        self.follow = None;
         self.session = None;
         self.stored = Stored::Missing;
         self.disconnected = false;
@@ -455,15 +489,103 @@ impl Frontier {
             ..Cache::default()
         };
         self.scope = scope;
-        if let Some(scope) = &self.scope {
-            match Store::new(&self.profile, scope).load(scope) {
-                Ok(stored) => {
-                    self.disconnected = matches!(stored, Stored::Disconnected);
-                    self.stored = stored;
-                }
-                Err(error) => self.auth_issue = Some(error),
+    }
+
+    fn busy(&self) -> bool {
+        self.disk_busy || self.job.is_some()
+    }
+
+    fn retire_operations(&mut self) {
+        self.job = None;
+        self.disk_generation = self.disk_generation.wrapping_add(1);
+        self.disk_busy = false;
+    }
+
+    fn disk(&mut self, op: Operation, status: &'static str, ctx: &egui::Context) {
+        let Some(scope) = self.scope.clone() else {
+            return;
+        };
+        let result = (|| {
+            if self.credentials.is_none() {
+                self.credentials = Some(Worker::start(self.profile.clone())?);
+            }
+            self.disk_generation = self.disk_generation.wrapping_add(1);
+            self.credentials.as_ref().ok_or(Error::Credential)?.submit(
+                self.disk_generation,
+                scope,
+                op,
+                ctx,
+            )
+        })();
+        self.disk_busy = result.is_ok();
+        self.busy = status;
+        if let Err(issue) = result {
+            self.auth_issue = Some(issue);
+        }
+    }
+
+    fn apply_disk(
+        &mut self,
+        generation: u64,
+        reply: Reply,
+        ctx: &egui::Context,
+        rt: &tokio::runtime::Handle,
+    ) {
+        if generation != self.disk_generation || !self.disk_busy {
+            return;
+        }
+        self.disk_busy = false;
+        match reply {
+            Reply::Loaded(Ok(stored)) => {
+                self.disconnected = matches!(stored, Stored::Disconnected);
+                self.stored = stored;
+            }
+            Reply::Saved(Ok(())) => {
+                self.needs_save = false;
+                self.verify_pending(ctx, rt);
+            }
+            Reply::Cleared(Ok(()), reason) => self.auth_issue = reason,
+            Reply::Loaded(Err(issue))
+            | Reply::Saved(Err(issue))
+            | Reply::Cleared(Err(issue), _) => {
+                self.auth_issue = Some(issue);
             }
         }
+    }
+
+    fn save_pending(&mut self, ctx: &egui::Context) {
+        if let Some(token) = &self.pending {
+            self.disk(
+                Operation::Save(token.refresh.clone()),
+                "Protecting Frontier credentials",
+                ctx,
+            );
+        }
+    }
+
+    fn verify_pending(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
+        let (Some(api), Some(scope), Some(pending)) =
+            (self.api.clone(), self.scope.clone(), self.pending.clone())
+        else {
+            return;
+        };
+        if pending.expires <= Instant::now() {
+            self.pending = None;
+            let follow = self.follow.take();
+            self.refresh(follow, ctx, rt);
+            return;
+        }
+        self.busy = "Verifying Frontier account";
+        self.job = Some(Job::spawn_async(ctx, rt, async move {
+            ResultOf::Verified(api.verify_account(&pending, &scope).await)
+        }));
+    }
+
+    fn terminal(issue: Error) -> bool {
+        matches!(
+            issue,
+            Error::Identity | Error::Permissions | Error::AuthorizationExpired
+        )
     }
 
     fn invalidate_access(&mut self) {
@@ -472,11 +594,11 @@ impl Frontier {
     }
 
     fn connect(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
-        let (Some(api), Some(scope)) = (self.api.clone(), self.scope.clone()) else {
+        let Some(api) = self.api.clone().filter(|_| self.scope.is_some()) else {
             return;
         };
         let now = Instant::now();
-        if self.job.is_some() || !self.limits.allows_auth(now) {
+        if self.busy() || !self.limits.allows_auth(now) {
             return;
         }
         self.invalidate_access();
@@ -489,10 +611,10 @@ impl Frontier {
                 let pending = Pending::new()?;
                 let url = api.authorization_url(&pending)?;
                 let code = browser_authorize(&pending, &url).await?;
-                api.exchange(pending, code, &scope).await
+                api.exchange(pending, code).await
             }
             .await;
-            ResultOf::Session(result, Some(Endpoint::Profile))
+            ResultOf::Token(result, Some(Endpoint::Profile))
         }));
     }
 
@@ -502,32 +624,30 @@ impl Frontier {
         ctx: &egui::Context,
         rt: &tokio::runtime::Handle,
     ) {
-        let (Some(api), Some(scope)) = (self.api.clone(), self.scope.clone()) else {
+        let Some(api) = self.api.clone().filter(|_| self.scope.is_some()) else {
             return;
         };
         let now = Instant::now();
-        if self.job.is_some() || !self.limits.allows_auth(now) {
+        if self.busy() || !self.limits.allows_auth(now) {
             return;
         }
-        if self.auth_issue == Some(Error::Credential)
-            && let Some(session) = &self.session
+        if self.auth_issue.is_some_and(Self::terminal) {
+            return;
+        }
+        self.follow = follow;
+        if self.needs_save {
+            self.save_pending(ctx);
+            return;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|token| token.expires > now)
         {
-            match Store::new(&self.profile, &scope).save(&scope, &session.refresh) {
-                Ok(()) => {
-                    self.stored = Stored::Refresh(session.refresh.clone());
-                    self.cache.write().active_until = Some(session.expires);
-                    self.auth_issue = None;
-                }
-                Err(error) => self.auth_issue = Some(error),
-            }
+            self.verify_pending(ctx, rt);
             return;
         }
-        if matches!(
-            self.auth_issue,
-            Some(Error::AuthorizationExpired | Error::Identity | Error::Permissions)
-        ) {
-            return;
-        }
+        self.pending = None;
         let Stored::Refresh(refresh) = &self.stored else {
             return;
         };
@@ -537,7 +657,7 @@ impl Frontier {
         self.limits.auth = Some(now + Duration::from_secs(5));
         self.busy = "Refreshing Frontier authorization";
         self.job = Some(Job::spawn_async(ctx, rt, async move {
-            ResultOf::Session(api.refresh(&refresh, &scope).await, follow)
+            ResultOf::Token(api.refresh(&refresh).await, follow)
         }));
     }
 
@@ -546,7 +666,7 @@ impl Frontier {
             return;
         };
         let now = Instant::now();
-        if self.job.is_some() || !self.limits.remaining(scope.galaxy, endpoint, now).is_zero() {
+        if self.busy() || !self.limits.remaining(scope.galaxy, endpoint, now).is_zero() {
             return;
         }
         let Some(session) = self
@@ -569,15 +689,27 @@ impl Frontier {
         }));
     }
 
-    fn disconnect(&mut self) {
-        let Some(scope) = &self.scope else { return };
-        self.job = None;
-        self.session = None;
+    fn cancel(&mut self) {
+        self.retire_operations();
+        self.follow = None;
+        self.auth_issue = Some(Error::Cancelled);
+    }
+
+    fn clear(&mut self, reason: Option<Error>, ctx: &egui::Context) {
+        self.retire_operations();
+        self.invalidate_access();
+        self.pending = None;
+        self.needs_save = false;
+        self.follow = None;
         self.stored = Stored::Disconnected;
         self.disconnected = true;
-        self.cache.write().active_until = None;
         self.cache.write().snapshots.clear();
-        self.auth_issue = Store::new(&self.profile, scope).disconnect().err();
+        self.auth_issue = reason;
+        self.disk(
+            Operation::Clear(reason),
+            "Clearing Frontier credentials",
+            ctx,
+        );
     }
 
     fn status(&self) -> &'static str {
@@ -594,7 +726,7 @@ impl Frontier {
         if self.scope.is_none() {
             return "Waiting for a verified Live or Legacy journal commander";
         }
-        if self.job.is_some() {
+        if self.busy() {
             return self.busy;
         }
         if let Some(issue) = self.auth_issue {

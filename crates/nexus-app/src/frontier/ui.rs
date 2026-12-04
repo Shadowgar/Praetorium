@@ -86,9 +86,15 @@ impl Frontier {
             return;
         }
         let ctx = ui.ctx().clone();
-        let busy = self.job.is_some();
+        let busy = self.busy();
         let now = Instant::now();
         let can_auth = !busy && self.limits.allows_auth(now);
+        if !can_auth
+            && !busy
+            && let Some(until) = self.limits.auth.max(self.limits.provider)
+        {
+            ctx.request_repaint_after(until.saturating_duration_since(now));
+        }
         let stored = matches!(self.stored, Stored::Refresh(_));
         let has_record =
             stored || self.session.is_some() || self.auth_issue == Some(Error::Credential);
@@ -112,20 +118,29 @@ impl Frontier {
                     Some(Error::AuthorizationExpired | Error::Identity | Error::Permissions)
                 );
             if ui
-                .add_enabled(can_refresh, egui::Button::new("Refresh authorization"))
+                .add_enabled(
+                    can_refresh,
+                    egui::Button::new(if self.pending.is_some() {
+                        "Retry verification"
+                    } else {
+                        "Refresh authorization"
+                    }),
+                )
                 .clicked()
             {
                 self.refresh(None, &ctx, rt);
             }
-            if busy && ui.button("Cancel").clicked() {
-                self.job = None;
-                self.auth_issue = Some(Error::Cancelled);
+            if self.job.is_some() && ui.button("Cancel").clicked() {
+                self.cancel();
             }
             if ui
-                .add_enabled(has_record || busy, egui::Button::new("Disconnect"))
+                .add_enabled(
+                    has_record || self.job.is_some(),
+                    egui::Button::new("Disconnect"),
+                )
                 .clicked()
             {
-                self.disconnect();
+                self.clear(None, &ctx);
             }
         });
         let Some(local) = model.active() else { return };

@@ -161,40 +161,37 @@ impl Api {
         &self,
         pending: Pending,
         code: Zeroizing<String>,
-        scope: &Scope,
-    ) -> Result<Session, Error> {
-        let session = self
-            .token(
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("client_id", CLIENT_ID),
-                    ("redirect_uri", CALLBACK),
-                    ("code", &code),
-                    ("code_verifier", &pending.verifier),
-                ],
-                None,
-            )
-            .await?;
-        self.verify_account(&session, scope).await?;
-        Ok(session)
+    ) -> Result<Unverified, Error> {
+        self.token(
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", CLIENT_ID),
+                ("redirect_uri", CALLBACK),
+                ("code", &code),
+                ("code_verifier", &pending.verifier),
+            ],
+            None,
+        )
+        .await
     }
 
-    pub(super) async fn refresh(&self, refresh: &str, scope: &Scope) -> Result<Session, Error> {
-        let session = self
-            .token(
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", CLIENT_ID),
-                    ("refresh_token", refresh),
-                ],
-                Some(refresh),
-            )
-            .await?;
-        self.verify_account(&session, scope).await?;
-        Ok(session)
+    pub(super) async fn refresh(&self, refresh: &str) -> Result<Unverified, Error> {
+        self.token(
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", CLIENT_ID),
+                ("refresh_token", refresh),
+            ],
+            Some(refresh),
+        )
+        .await
     }
 
-    async fn token(&self, form: &[(&str, &str)], previous: Option<&str>) -> Result<Session, Error> {
+    async fn token(
+        &self,
+        form: &[(&str, &str)],
+        previous: Option<&str>,
+    ) -> Result<Unverified, Error> {
         let res = self
             .client
             .post(format!("{}/token", self.auth))
@@ -218,7 +215,13 @@ impl Api {
                     Error::AuthorizationRejected
                 });
             }
-            401 => return Err(Error::AuthorizationRejected),
+            401 => {
+                return Err(if previous.is_some() {
+                    Error::AuthorizationExpired
+                } else {
+                    Error::AuthorizationRejected
+                });
+            }
             _ => return Err(response_error(&res)),
         }
         let mut wire: Token = decode(res, MAX_TOKEN).await?;
@@ -247,14 +250,18 @@ impl Api {
         let expires = Instant::now()
             .checked_add(Duration::from_secs(wire.expires_in.min(86_400)))
             .ok_or(Error::Malformed)?;
-        Ok(Session {
+        Ok(Unverified {
             access: Zeroizing::new(std::mem::take(&mut wire.access_token)),
             refresh: Zeroizing::new(refresh),
             expires,
         })
     }
 
-    async fn verify_account(&self, session: &Session, scope: &Scope) -> Result<(), Error> {
+    pub(super) async fn verify_account(
+        &self,
+        session: &Unverified,
+        scope: &Scope,
+    ) -> Result<Session, Error> {
         let res = self
             .client
             .get(format!("{}/decode", self.auth))
@@ -262,14 +269,20 @@ impl Api {
             .send()
             .await
             .map_err(|_| Error::Network)?;
-        if res.status().as_u16() != 200 {
-            return Err(response_error(&res));
+        match res.status().as_u16() {
+            200 => {}
+            401 if session.expires <= Instant::now() => return Err(Error::RefreshRequired),
+            401 => return Err(Error::AuthorizationExpired),
+            _ => return Err(response_error(&res)),
         }
         let identity: Identity = decode(res, MAX_TOKEN).await?;
         if !identity.usr.customer_id.matches_fid(&scope.fid) {
             return Err(Error::Identity);
         }
-        Ok(())
+        Ok(Session {
+            access: session.access.clone(),
+            expires: session.expires,
+        })
     }
 
     pub(super) async fn snapshot(
@@ -379,9 +392,15 @@ impl Drop for Token {
 }
 
 #[derive(Clone)]
-pub(super) struct Session {
+pub(super) struct Unverified {
     access: Zeroizing<String>,
     pub(super) refresh: Zeroizing<String>,
+    pub(super) expires: Instant,
+}
+
+#[derive(Clone)]
+pub(super) struct Session {
+    access: Zeroizing<String>,
     pub(super) expires: Instant,
 }
 
