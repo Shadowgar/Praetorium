@@ -1,5 +1,17 @@
 # Praetorium active backlog
 
+## Owner-approved development priority — 2026-12-04
+
+The owner directs Frontier authentication, CAPI and journal/game-state readiness before further Cognitive Core implementation. This supersedes the previous Core-first/CAPI-later sequence; it does not accept alpha.10 gameplay or change any of the 181 specialist requirements, P01–P12 ordering, per-ID/package acceptance, deferred redesign or publication gates.
+
+1. Verify the registered native OAuth client (AUTH/CAPI listed; `praetorium://auth` registered; shared key shown Inactive, which does not establish PKCE client rejection). Use a standalone or isolated owner-interactive PKCE proof before claiming live access; no shared secret required by the proposed public-client flow. Owner interaction and live authentication remain pending.
+2. Implement one bounded read-only Frontier OAuth/CAPI and journal integration slice: native browser authorization with state/PKCE, exact callback validation, protected scoped token storage/refresh/disconnect, documented endpoint capability discovery, provenance-aware commander/game-state reconciliation, and supported journal retrieval/deduplication only where actually available and appropriate. Preserve local journal authority for live events; do not replay remote history as live activity. Expose normalized read-only evidence to existing shared services/tool contracts, never credentials. Verify mocked/isolated cases and defer live owner acceptance where interaction is needed.
+3. Check existing external source readiness (EDDN, Spansh, EDSM, EDAstro, Inara) and existing permissions; report unavailable or stale sources without bypassing approval or making them permanent blockers.
+4. Resume the existing five-package Core correction (intent interpretation; tool-using executive; persistent mission lifecycle including post-sale restart; observable intelligence; efficiency/security). Reuse the existing Ask agent loop and validated specialist tools rather than introducing a second AI engine. Treat a broad goal such as “I am in Colonia and need to make the most money possible” as a research task: investigate all relevant supported income domains, compare feasible net returns/time/uncertainty, present choices, generate a specific mission after selection, monitor/replan and reconcile actual outcomes. A bounded cross-domain proof using existing services is permitted in the Core correction only after separate scope approval; it is not authorization to implement full P04/P05 early.
+5. Complete integrated Core acceptance (controlled fixtures, separately authorized live model trials and owner gameplay) before P01; no fabricated coverage or guaranteed global optimum.
+
+This planning decision authorizes preparation of the Frontier/journal assignment, not live sign-in while the owner is absent, protected production-profile access, paid model calls, migration, cleanup, version increment, Release, automatic merge or unrelated changes. Last reported C: free space 26.2 GB; preflight existing target and stop unsafe builds. Alpha.10 remains the latest recorded playable checkpoint; no executable changes or builds were made by this documentation update.
+
 One requirement or coherent slice at a time. Original G2 identifiers and phase numbering are retained; REL/AI/INT identifiers are aliases, not replacements. Findings below originated in the earlier audit; verify the current source before changing it. This is a concise public work queue, not the complete historical research record.
 
 ## Next
