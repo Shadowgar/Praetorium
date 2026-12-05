@@ -5,7 +5,7 @@ use crate::secrets;
 use crate::settings::Accounts;
 use crate::sync::{Approval, UploadService, UploadState};
 use crate::theme::{pal, size};
-use crate::widgets::{self, Group, ago, badge, cards, footnote, group, section};
+use crate::widgets::{self, Group, ago, badge, cards, footnote, group};
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
 use nexus_uplink::{ServiceStatus, UplinkStatus};
@@ -166,176 +166,169 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
     }
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
-            section(ui, "EDDN · Elite Dangerous Data Network");
-            group(ui, |g| {
-                if status.commander_ready {
-                    changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
-                    g.content(|ui| footnote(ui, status.eddn_reception.label()));
-                }
-                if let Some(f) = &status.eddn_feed {
-                    g.content(|ui| {
-                        ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::CYAN));
-                    });
-                }
-                changed |= g.switch(
-                    &mut acc.eddn_upload,
-                    "Prefer to share market and exploration data",
-                    "Includes station prices and services, system and body scans and routes. EDDN receives your commander name as the uploader identifier and publishes a gateway-hashed identifier to listeners.",
-                );
-                if acc.eddn_upload {
+            ui.collapsing("EDDN · Elite Dangerous Data Network", |ui| {
+                group(ui, |g| {
+                    if status.commander_ready {
+                        changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
+                        g.content(|ui| footnote(ui, status.eddn_reception.label()));
+                    }
+                    if let Some(f) = &status.eddn_feed {
+                        g.content(|ui| {
+                            ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::CYAN));
+                        });
+                    }
                     changed |= g.switch(
-                        &mut acc.eddn_paused,
-                        "Pause sharing",
-                        "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
+                        &mut acc.eddn_upload,
+                        "Prefer to share market and exploration data",
+                        "Includes station prices and services, system and body scans and routes. EDDN receives your commander name as the uploader identifier and publishes a gateway-hashed identifier to listeners.",
                     );
-                }
-                if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
-                    *UploadService::Eddn.consent(acc) = false;
-                    changed = true;
-                }
-                changed |= sharing_consent(g, UploadService::Eddn, acc.eddn_upload, acc, status);
-                upload_state(g, UploadService::Eddn, acc, status);
+                    if acc.eddn_upload {
+                        changed |= g.switch(
+                            &mut acc.eddn_paused,
+                            "Pause sharing",
+                            "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
+                        );
+                    }
+                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
+                        *UploadService::Eddn.consent(acc) = false;
+                        changed = true;
+                    }
+                    changed |= sharing_consent(g, UploadService::Eddn, acc.eddn_upload, acc, status);
+                    upload_state(g, UploadService::Eddn, acc, status);
+                });
             });
-            section(ui, "EDAstro");
-            group(ui, |g| {
-                changed |= g.switch(&mut acc.edastro_enabled, "Prefer to share with EDAstro", "Carrier jumps and stats, station docking and organic scans requested by EDAstro. No key needed.");
-                if acc.edastro_enabled {
-                    changed |= g.switch(&mut acc.edastro_paused, "Pause sharing", "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later.");
-                }
-                changed |= sharing_consent(g, UploadService::Edastro, acc.edastro_enabled, acc, status);
-                upload_state(g, UploadService::Edastro, acc, status);
+            ui.collapsing("EDAstro", |ui| {
+                group(ui, |g| {
+                    changed |= g.switch(&mut acc.edastro_enabled, "Prefer to share with EDAstro", "Carrier jumps and stats, station docking and organic scans requested by EDAstro. No key needed.");
+                    if acc.edastro_enabled {
+                        changed |= g.switch(&mut acc.edastro_paused, "Pause sharing", "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later.");
+                    }
+                    changed |= sharing_consent(g, UploadService::Edastro, acc.edastro_enabled, acc, status);
+                    upload_state(g, UploadService::Edastro, acc, status);
+                });
             });
-            section(ui, "EDGalaxyData");
-            group(ui, |g| g.content(|ui| {
+            ui.collapsing("EDGalaxyData", |ui| {
                 footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
-            }));
-            section(ui, "Frontier Companion API");
-            group(ui, |g| {
-                g.row(
-                    "Fleet-carrier market, crew and remote shipyard data",
-                    "Needs a client ID that Frontier approves for this app (Developer Zone at user.frontierstore.net). The journal already covers almost everything.",
-                    |ui| {
-                        badge(ui, "Not configured", pal::GRAY);
-                    },
-                );
             });
         });
         c.add(|ui| {
-            section(ui, "EDSM · flight log and star map");
-            group(ui, |g| {
-                changed |= g.switch(&mut acc.edsm_enabled, "Prefer to sync my journal to EDSM", "Shares supported live journal events and their current game context with your EDSM account.");
-                if acc.edsm_enabled {
-                    changed |= g.switch(
-                        &mut acc.edsm_paused,
-                        "Pause sync",
-                        "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later, so your EDSM flight log has a gap for that time.",
-                    );
-                }
-                g.row("EDSM account name", "", |ui| {
-                    if ui.add(egui::TextEdit::singleline(&mut acc.edsm_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6))).changed() {
+            ui.collapsing("EDSM · flight log and star map", |ui| {
+                group(ui, |g| {
+                    changed |= g.switch(&mut acc.edsm_enabled, "Prefer to sync my journal to EDSM", "Shares supported live journal events and their current game context with your EDSM account.");
+                    if acc.edsm_enabled {
+                        changed |= g.switch(
+                            &mut acc.edsm_paused,
+                            "Pause sync",
+                            "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later, so your EDSM flight log has a gap for that time.",
+                        );
+                    }
+                    g.row("EDSM account name", "", |ui| {
+                        if ui.add(egui::TextEdit::singleline(&mut acc.edsm_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6))).changed() {
+                            *UploadService::Edsm.consent(acc) = false;
+                            changed = true;
+                        }
+                    });
+                    g.row("In-game commander name", "Leave blank if it matches your EDSM account name.", |ui| {
+                        let field = egui::TextEdit::singleline(&mut acc.edsm_journal_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6));
+                        if ui.add(field).changed() {
+                            *UploadService::Edsm.consent(acc) = false;
+                            changed = true;
+                        }
+                    });
+                    if key_row(g, &mut acc.edsm_api_key, &mut st.edsm_key_input, &mut st.edsm_key_error, "EDSM API key") {
                         *UploadService::Edsm.consent(acc) = false;
                         changed = true;
                     }
+                    link_row(g, "Get your EDSM API key", "https://www.edsm.net/en/settings/api");
+                    changed |= sharing_consent(g, UploadService::Edsm, acc.edsm_enabled, acc, status);
+                    upload_state(g, UploadService::Edsm, acc, status);
                 });
-                g.row("In-game commander name", "Leave blank if it matches your EDSM account name.", |ui| {
-                    let field = egui::TextEdit::singleline(&mut acc.edsm_journal_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6));
-                    if ui.add(field).changed() {
-                        *UploadService::Edsm.consent(acc) = false;
-                        changed = true;
-                    }
-                });
-                if key_row(g, &mut acc.edsm_api_key, &mut st.edsm_key_input, &mut st.edsm_key_error, "EDSM API key") {
-                    *UploadService::Edsm.consent(acc) = false;
-                    changed = true;
-                }
-                link_row(g, "Get your EDSM API key", "https://www.edsm.net/en/settings/api");
-                changed |= sharing_consent(g, UploadService::Edsm, acc.edsm_enabled, acc, status);
-                upload_state(g, UploadService::Edsm, acc, status);
             });
-            section(ui, "Inara · commander profile");
-            group(ui, |g| {
-                changed |= g.switch(&mut acc.inara_enabled, "Prefer to sync my live activity to Inara", "When authorized, sends supported commander and activity events as they occur.");
-                if !acc.inara_enabled && acc.inara_profile_consent {
-                    acc.inara_profile_consent = false;
-                    changed = true;
-                }
-                if acc.inara_enabled {
-                    if g.switch(
-                        &mut acc.inara_paused,
-                        "Pause sync",
-                        "Pauses live synchronization and key checks. Resume and give fresh snapshot consent to share the current profile.",
-                    ) {
+            ui.collapsing("Inara · commander profile", |ui| {
+                group(ui, |g| {
+                    changed |= g.switch(&mut acc.inara_enabled, "Prefer to sync my live activity to Inara", "When authorized, sends supported commander and activity events as they occur.");
+                    if !acc.inara_enabled && acc.inara_profile_consent {
                         acc.inara_profile_consent = false;
                         changed = true;
                     }
-                }
-                if key_row(g, &mut acc.inara_api_key, &mut st.inara_key_input, &mut st.inara_key_error, "Inara API key") {
-                    *UploadService::Inara.consent(acc) = false;
-                    acc.inara_profile_consent = false;
-                    changed = true;
-                }
-                changed |= sharing_consent(g, UploadService::Inara, acc.inara_enabled, acc, status);
-                let inara_consent = *UploadService::Inara.consent(acc);
-                if inara_consent && !acc.inara_paused && !acc.inara_api_key.is_empty() {
-                    changed |= g.switch(
-                        &mut acc.inara_profile_consent,
-                        "Allow a current-session profile snapshot",
-                        "At startup, enablement or resume, Inara can receive credits, ranks, reputation, ship and loadout, materials, cargo and location from the verified current game session. Some entries can predate startup or consent. This sends state and excludes past activity.",
-                    );
-                } else {
-                    changed |= std::mem::take(&mut acc.inara_profile_consent);
-                }
-                g.content(|ui| footnote(ui, "Turn off sync or remove your key to withdraw authorization. Revoke the key at Inara to stop its reuse. Replacing it requires fresh snapshot consent."));
-                link_row(g, "Get your Inara API key", "https://inara.cz/elite/cmdr-settings-api/");
-                // Proof that it works: who Inara says the key belongs to, with a link to the profile.
-                let s = &status.uplink.inara;
-                // Paused, nothing goes to Inara: not even the question of who the key belongs to.
-                let paused = acc.inara_paused;
-                if inara_consent && !acc.inara_api_key.is_empty() && !paused {
-                    g.content(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            match (&s.account, s.checking) {
-                                (Some(a), _) => {
-                                    ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::GOOD));
-                                    if let Some(url) = &a.url {
-                                        ui.hyperlink_to(format!("View your Inara profile {}", icon::ARROW_SQUARE_OUT), url);
+                    if acc.inara_enabled {
+                        if g.switch(
+                            &mut acc.inara_paused,
+                            "Pause sync",
+                            "Pauses live synchronization and key checks. Resume and give fresh snapshot consent to share the current profile.",
+                        ) {
+                            acc.inara_profile_consent = false;
+                            changed = true;
+                        }
+                    }
+                    if key_row(g, &mut acc.inara_api_key, &mut st.inara_key_input, &mut st.inara_key_error, "Inara API key") {
+                        *UploadService::Inara.consent(acc) = false;
+                        acc.inara_profile_consent = false;
+                        changed = true;
+                    }
+                    changed |= sharing_consent(g, UploadService::Inara, acc.inara_enabled, acc, status);
+                    let inara_consent = *UploadService::Inara.consent(acc);
+                    if inara_consent && !acc.inara_paused && !acc.inara_api_key.is_empty() {
+                        changed |= g.switch(
+                            &mut acc.inara_profile_consent,
+                            "Allow a current-session profile snapshot",
+                            "At startup, enablement or resume, Inara can receive credits, ranks, reputation, ship and loadout, materials, cargo and location from the verified current game session. Some entries can predate startup or consent. This sends state and excludes past activity.",
+                        );
+                    } else {
+                        changed |= std::mem::take(&mut acc.inara_profile_consent);
+                    }
+                    g.content(|ui| footnote(ui, "Turn off sync or remove your key to withdraw authorization. Revoke the key at Inara to stop its reuse. Replacing it requires fresh snapshot consent."));
+                    link_row(g, "Get your Inara API key", "https://inara.cz/elite/cmdr-settings-api/");
+                    // Proof that it works: who Inara says the key belongs to, with a link to the profile.
+                    let s = &status.uplink.inara;
+                    // Paused, nothing goes to Inara: not even the question of who the key belongs to.
+                    let paused = acc.inara_paused;
+                    if inara_consent && !acc.inara_api_key.is_empty() && !paused {
+                        g.content(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                match (&s.account, s.checking) {
+                                    (Some(a), _) => {
+                                        ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::GOOD));
+                                        if let Some(url) = &a.url {
+                                            ui.hyperlink_to(format!("View your Inara profile {}", icon::ARROW_SQUARE_OUT), url);
+                                        }
+                                    }
+                                    (None, true) => {
+                                        ui.spinner();
+                                        ui.label(RichText::new("Checking the key with Inara…").color(pal::DIM));
+                                    }
+                                    (None, false) => {
+                                        ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::DIM));
                                     }
                                 }
-                                (None, true) => {
-                                    ui.spinner();
-                                    ui.label(RichText::new("Checking the key with Inara…").color(pal::DIM));
+                                if !s.checking
+                                    && !paused
+                                    && widgets::button(ui, "Check again").on_hover_text("Asks Inara who this key belongs to (counts towards its limit of about 2 requests a minute)").clicked()
+                                {
+                                    st.check_inara = true;
                                 }
-                                (None, false) => {
-                                    ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::DIM));
-                                }
-                            }
-                            if !s.checking
-                                && !paused
-                                && widgets::button(ui, "Check again").on_hover_text("Asks Inara who this key belongs to (counts towards its limit of about 2 requests a minute)").clicked()
-                            {
-                                st.check_inara = true;
-                            }
+                            });
                         });
-                    });
-                }
-                // An upstream approval does not authorize the Praetorium software identity.
-                let refused = s.last_error.as_deref().is_some_and(|e| e.to_ascii_lowercase().contains("no access allowed"));
-                if refused {
-                    g.content(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{} Inara answered \"no access allowed\": it is not accepting requests from this application identity.",
-                                    icon::WARNING
-                                ))
-                                .color(pal::WARN),
-                            )
-                            .wrap(),
-                        );
-                        ui.hyperlink_to(format!("Contact Inara {}", icon::ARROW_SQUARE_OUT), "https://inara.cz/elite/cmdr/1/");
-                    });
-                }
-                upload_state(g, UploadService::Inara, acc, status);
+                    }
+                    // An upstream approval does not authorize the Praetorium software identity.
+                    let refused = s.last_error.as_deref().is_some_and(|e| e.to_ascii_lowercase().contains("no access allowed"));
+                    if refused {
+                        g.content(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} Inara answered \"no access allowed\": it is not accepting requests from this application identity.",
+                                        icon::WARNING
+                                    ))
+                                    .color(pal::WARN),
+                                )
+                                .wrap(),
+                            );
+                            ui.hyperlink_to(format!("Contact Inara {}", icon::ARROW_SQUARE_OUT), "https://inara.cz/elite/cmdr/1/");
+                        });
+                    }
+                    upload_state(g, UploadService::Inara, acc, status);
+                });
             });
         });
     });

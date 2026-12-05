@@ -102,6 +102,7 @@ pub struct NexusApp {
     accounts: pages::accounts::AccountsUi,
     /// EDDN / EDSM / Inara / EDAstro uploads (all off until enabled in Accounts).
     sync: crate::sync::SyncService,
+    frontier: crate::frontier::Frontier,
     /// The game's screenshots saved again as PNG (off until enabled in Settings).
     shots: crate::screenshots::ScreenshotService,
     /// Local galaxy/market database + live EDDN feed.
@@ -239,6 +240,7 @@ impl NexusApp {
             egui::TextureOptions::LINEAR,
         );
         let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
+        let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
         NexusApp {
             brand_icon,
             core,
@@ -282,6 +284,7 @@ impl NexusApp {
             spansh: nexus_spansh::Spansh::gen2(isolated, 2),
             accounts: Default::default(),
             sync,
+            frontier,
             shots,
             market,
             market_ui,
@@ -802,6 +805,7 @@ impl NexusApp {
         // The Fleet carrier page asks Navigation for a route to the carrier, or its planner.
         let mut carrier_action = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
+        self.frontier.show_gameplay_snapshot(ui, &model, page);
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
@@ -882,6 +886,7 @@ impl NexusApp {
                                 spansh: self.spansh.clone(),
                                 rt: self.rt.handle().clone(),
                                 routes: Default::default(),
+                                frontier: (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache()),
                                 caller,
                                 budget: caller.budget(),
                             };
@@ -1029,6 +1034,8 @@ impl NexusApp {
         };
         self.page_header(ui, Page::Accounts.label(), "");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
+            ui.add_space(12.0);
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status)
         }).inner;
         if changed {
@@ -1132,6 +1139,7 @@ impl NexusApp {
             self.market.set_watch_scope(None);
             self.retire_navigation_results();
             self.assistant.replace_source();
+            self.frontier.retire_source();
             self.ask_ui.input.clear();
             self.objective_ui = Default::default();
             self.objectives.clear_scope();
@@ -1243,6 +1251,7 @@ fn agent_tools(core: &Core, db: Option<nexus_galaxy::GalaxyDb>, rt: &tokio::runt
         spansh: spansh.clone(),
         rt: rt.clone(),
         routes: Default::default(),
+        frontier: None,
         caller: crate::ai_tools::Caller::Mcp,
         budget: crate::ai_tools::Caller::Mcp.budget(),
     }
@@ -1490,6 +1499,7 @@ impl eframe::App for NexusApp {
             };
             let model = self.core.model.clone();
             let model = model.read();
+            self.frontier.tick(&model, source.as_deref(), ctx, self.rt.handle());
             let epoch = self.objectives.scope_epoch();
             if let Some(delay) = self.objectives.tick(source.as_deref(), &self.core.model, &model, Instant::now()) {
                 ctx.request_repaint_after(delay);

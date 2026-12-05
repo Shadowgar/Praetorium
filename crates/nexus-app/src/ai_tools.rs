@@ -44,6 +44,7 @@ pub struct NexusTools {
     pub rt: Handle,
     /// Request-local route candidates. Only a successful Ask turn can present one to the owner.
     pub routes: Arc<Mutex<Option<PlannedRoute>>>,
+    pub frontier: Option<Arc<RwLock<crate::frontier::Cache>>>,
     /// Who calls: decides which tools are offered.
     pub caller: Caller,
     /// The longest reply the caller takes, in UTF-8 bytes of JSON (usually [`Caller::budget`]): tools that could say
@@ -413,7 +414,7 @@ impl NexusTools {
         };
         let carrier = carrier_json(&gs.carrier);
         let squadron_carrier = carrier_json(&gs.squadron_carrier);
-        Ok(json!({
+        let mut result = json!({
             "commander": gs.cmdr.name,
             "source": "Active commander journal and game observations",
             "credits": balance,
@@ -440,7 +441,13 @@ impl NexusTools {
             "ranks": nexus_data::ranks::RankKind::ALL.iter().map(|k| json!({ "rank": format!("{k:?}"), "name": gs.cmdr.rank_name(*k) })).collect::<Vec<_>>(),
             "unsold_exploration_data_cr": gs.exploration.unsold_value(),
             "unsold_exobiology_data_cr": gs.exobio.unsold_value(),
-        }))
+        });
+        if self.caller == Caller::LocalAsk
+            && let Some(evidence) = self.frontier.as_ref().and_then(|frontier| frontier.read().local_commander(&model))
+        {
+            result["frontier_evidence"] = evidence;
+        }
+        Ok(result)
     }
 
     fn find_commodity(&self, a: &Value) -> Result<Value, String> {
@@ -2887,6 +2894,7 @@ mod tests {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -3118,6 +3126,7 @@ mod tests {
             spansh: Spansh::builder().base_url("http://127.0.0.1:9").connect_timeout(Duration::from_millis(200)).build().unwrap(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -3232,6 +3241,7 @@ mod tests {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -3282,6 +3292,7 @@ mod tests {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         }
@@ -4460,6 +4471,7 @@ mod tests {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -4557,6 +4569,7 @@ mod tests {
             spansh: offline,
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -4881,6 +4894,7 @@ mod real_data {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };
@@ -4952,6 +4966,7 @@ mod real_data {
             spansh: Spansh::new(),
             rt: rt.handle().clone(),
             routes: Arc::new(Mutex::new(None)),
+            frontier: None,
             caller: Caller::Ask,
             budget: Caller::Ask.budget(),
         };

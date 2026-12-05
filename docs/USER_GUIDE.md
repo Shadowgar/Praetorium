@@ -119,6 +119,10 @@ Market price alerts are evaluated from newly committed live reports for the acti
 system or watch settings discards pending evaluations. Distance-limited watches need your system coordinates.
 If several watches match the same commodity and trade direction in one report, you receive a single notification.
 
+## Frontier Companion API
+
+On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Accounts shows the service status. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and normal Windows acceptance.
+
 ## Ask with OpenAI
 
 1. Open **Ask**, then **Assistant settings** and **Provider and model**. Choose **OpenAI (Responses)**.

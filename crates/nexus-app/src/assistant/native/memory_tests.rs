@@ -397,6 +397,7 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
                 spansh: nexus_spansh::Spansh::new(),
                 rt: rt.handle().clone(),
                 routes: Default::default(),
+                frontier: None,
                 caller,
                 budget: caller.budget(),
             };
