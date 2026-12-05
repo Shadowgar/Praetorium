@@ -10,6 +10,7 @@ pub(crate) struct AssessmentEvidence<'a> {
     game: Option<&'a GameState>,
     live: bool,
     session_start: Timestamp,
+    pub(super) allow_frontier: bool,
     pub(super) searches: Option<&'a SearchEvidence>,
     model: &'a Model,
 }
@@ -21,6 +22,7 @@ impl<'a> AssessmentEvidence<'a> {
             live,
             session_start: model.journal_session_start(),
             searches: None,
+            allow_frontier: true,
             model,
         }
     }
@@ -31,6 +33,11 @@ impl<'a> AssessmentEvidence<'a> {
 
     pub(crate) fn with_searches(mut self, searches: Option<&'a SearchEvidence>) -> Self {
         self.searches = searches;
+        self
+    }
+
+    pub(crate) fn without_frontier(mut self) -> Self {
+        self.allow_frontier = false;
         self
     }
 

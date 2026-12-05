@@ -239,7 +239,7 @@ impl IncomeDomain {
             Self::Mining => matches!(word, "mine" | "mining"),
             Self::Exploration => matches!(word, "explore" | "exploration" | "mapping"),
             Self::Exobiology => matches!(word, "exobiology" | "biology" | "sampling"),
-            Self::Combat => matches!(word, "combat" | "bounties" | "bounty" | "fighting"),
+            Self::Combat => matches!(word, "combat" | "bounties" | "bounty" | "fight" | "fighting"),
         })
     }
 }
@@ -297,7 +297,7 @@ impl IncomeIntent {
 
         // Split attached clauses from the goal and from one another.
         let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
-            " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " never "];
+            " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
         if let Some(at) = markers.iter().filter_map(|marker| clause.find(marker)).min() {
             let prefix = clause[..at].trim_end_matches(" and");
             self.clause(prefix, conditions);
@@ -334,7 +334,7 @@ impl IncomeIntent {
             return;
         }
         for (prefixes, domains) in [
-            (&["no ", "avoid ", "without ", "except ", "do not ", "never "][..], &mut self.excluded),
+            (&["no ", "avoid ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
             (&["only ", "use only "][..], &mut self.required),
         ] {
             if let Some(rest) = prefixes.iter().find_map(|prefix| clause.strip_prefix(prefix)) {
@@ -401,6 +401,33 @@ pub(crate) fn exploration_fortune_fixture() -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn income_negation_distinguishes_a_goal_from_activity_restrictions() {
+        for text in [
+            "Maximize income, do not do combat",
+            "Maximize income and do not fight",
+            "Earn as many credits as possible but don't do combat",
+            "Do not do combat, maximize income",
+            "Maximize income without combat",
+            "Maximize income; never do combat",
+        ] {
+            let draft = interpret(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            let intent = IncomeIntent::from_draft(&draft).unwrap();
+            assert!(!intent.allows(IncomeDomain::Combat), "{text}");
+            assert!(intent.allows(IncomeDomain::Trading), "{text}");
+            assert!(intent.unresolved.is_empty(), "{text}: {:?}", intent.unresolved);
+        }
+        for text in [
+            "Do not maximize income",
+            "I don't want to make the most money possible",
+            "I do not need to earn as many credits as possible",
+            "Never maximize profit",
+        ] {
+            assert!(!nexus_ai::budget::TaskClass::is_income_objective(text), "{text}");
+            assert!(interpret(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn objective_goal_text_preserves_intent_and_recognizes_explicit_targets() {

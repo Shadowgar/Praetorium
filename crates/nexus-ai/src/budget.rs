@@ -13,20 +13,22 @@ pub enum TaskClass {
 
 impl TaskClass {
     pub fn is_income_objective(text: &str) -> bool {
-        let normalized: String = text.to_lowercase().chars().map(|ch| {
-            if ch.is_ascii_alphanumeric() { ch } else { ' ' }
-        }).collect();
-        let words: Vec<_> = normalized.split_whitespace().collect();
-        let quantity = words.iter().any(|word| {
-            matches!(*word, "most" | "maximize" | "maximise" | "maximum" | "best"
-                | "fastest" | "highest" | "more" | "profitable")
-        }) || words.windows(2).any(|pair| matches!(pair, ["as", "possible"]));
-        let income = words.iter().any(|word| {
-            matches!(*word, "money" | "credits" | "income" | "profit" | "earnings")
-        });
-        income && quantity
-            && !matches!(words.first(), Some(&("define" | "explain" | "reach")))
-            && !words.windows(2).any(|pair| matches!(pair, ["how", "much"] | ["do", "not"]))
+        let text = text.to_lowercase().replace('’', "'").replace("don't", "do not");
+        text.split([',', ';', '.', '\n', '!', '?']).flat_map(|clause| clause.split(" and ")).any(|clause| {
+            let words: Vec<_> = clause.split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty()).collect();
+            let quantity = words.iter().position(|word| {
+                matches!(*word, "most" | "maximize" | "maximise" | "maximum" | "best"
+                    | "fastest" | "highest" | "more" | "profitable")
+            }).or_else(|| words.windows(2).position(|pair| pair == ["as", "possible"]));
+            let Some(quantity) = quantity else { return false };
+            let income = words.iter().any(|word| {
+                matches!(*word, "money" | "credits" | "income" | "profit" | "earnings")
+            });
+            income && !matches!(words.first(), Some(&("define" | "explain" | "reach")))
+                && !words.windows(2).any(|pair| matches!(pair, ["how", "much"]))
+                && !words[..quantity].iter().any(|word| matches!(*word, "not" | "never"))
+        })
     }
 
     pub fn classify(question: &str) -> Self {

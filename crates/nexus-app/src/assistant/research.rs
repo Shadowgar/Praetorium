@@ -13,6 +13,7 @@ use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
     lines: Vec<String>,
+    frontier_readiness_at: Option<String>,
     pub(crate) regional: Vec<Search>,
     pub(crate) trades: Vec<TradeOpportunity>,
     pub(crate) mining: Vec<MiningLead>,
@@ -21,18 +22,30 @@ pub(crate) struct Report {
 impl Report {
     #[cfg(test)]
     pub(crate) fn trade_fixture(value: &Value) -> Self {
-        Self { lines: Vec::new(), regional: Vec::new(),
+        Self { lines: Vec::new(), frontier_readiness_at: None, regional: Vec::new(),
             trades: vec![TradeOpportunity::read(value, 20, Some(20_000)).unwrap()], mining: Vec::new() }
     }
 
     #[cfg(test)]
     pub(crate) fn mining_fixture(data: &Value) -> Self {
-        Self { lines: Vec::new(), regional: Vec::new(), trades: Vec::new(),
+        Self { lines: Vec::new(), frontier_readiness_at: None, regional: Vec::new(), trades: Vec::new(),
             mining: vec![MiningLead::read(data, data["hotspots"].as_array().unwrap().iter(),
                 data["best_sell_prices"].as_array().unwrap().iter()).unwrap()] }
     }
 
     pub(crate) fn summary(&self) -> String {
+        let mut summary = self.public_summary();
+        for quote in self.trades.iter().take(2).filter_map(TradeOpportunity::frontier_line) {
+            summary.push('\n');
+            summary.push_str(&quote);
+        }
+        if let Some(at) = &self.frontier_readiness_at {
+            summary.push_str(&format!("\nMatched Frontier fleet and equipment snapshot at {at}. Listed equipment is supplemental. Mission readiness depends on journal evidence."));
+        }
+        summary
+    }
+
+    pub(crate) fn public_summary(&self) -> String {
         self.lines.join("\n")
     }
 }
@@ -43,11 +56,12 @@ pub(super) struct DecisionEvidence<'a> {
     tools: &'a dyn ToolHost,
     context: &'a DecisionContext,
     report: &'a Report,
+    allow_frontier: bool,
 }
 
 impl<'a> DecisionEvidence<'a> {
-    pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report) -> Self {
-        Self { tools, context, report }
+    pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report, allow_frontier: bool) -> Self {
+        Self { tools, context, report, allow_frontier }
     }
 
     fn queries(&self) -> Vec<&'static str> {
@@ -109,7 +123,7 @@ impl ToolHost for DecisionEvidence<'_> {
             return Err("Use a single permitted evidence check.".into());
         }
         match check {
-            Some("comparison") => Ok(json!({"scope": self.context.system_name(), "findings": self.report.summary()})),
+            Some("comparison") => Ok(json!({"scope": self.context.system_name(), "findings": if self.allow_frontier { self.report.summary() } else { self.report.public_summary() }})),
             Some("vista") => self.outlet("vista_genomics"),
             Some("cartographics") => self.outlet("universal_cartographics"),
             _ => Err("That check is outside the authorized scope.".into()),
@@ -316,11 +330,10 @@ impl<'a> Research<'a> {
         for domain in IncomeDomain::ALL {
             lines.push(format!("{} · {}", domain.label(), self.investigate(domain)));
         }
-        if let Some(at) = self.readiness.as_ref().and_then(|evidence| evidence["frontier_observed_at"].as_str()) {
-            lines.push(format!("Matched Frontier fleet and equipment snapshot at {at}. Listed equipment is supplemental. Mission readiness depends on journal evidence."));
-        }
-        Report { lines, regional: self.surveys.borrow().clone(), trades: self.trades.borrow().clone(),
-            mining: self.mining.borrow().clone() }
+        let frontier_readiness_at = self.readiness.as_ref()
+            .and_then(|evidence| evidence["frontier_observed_at"].as_str()).map(str::to_owned);
+        Report { lines, frontier_readiness_at, regional: self.surveys.borrow().clone(),
+            trades: self.trades.borrow().clone(), mining: self.mining.borrow().clone() }
     }
 }
 
@@ -405,6 +418,7 @@ impl TradeOpportunity {
 
     pub(crate) fn route(
         &self, game: &nexus_model::GameState, intent: &IncomeIntent, now: nexus_journal::Timestamp,
+        allow_frontier: bool,
     ) -> Option<crate::objectives::mission::commerce::Trade> {
         use crate::objectives::mission::commerce::Trade;
         if !self.load_covered || !intent.allows(IncomeDomain::Trading) || !intent.unresolved.is_empty()
@@ -452,7 +466,7 @@ impl TradeOpportunity {
                 }
             } else if journal_market.is_some() {
                 return None;
-            } else if let Some(quote) = self.matched_dock_quote.as_ref()
+            } else if allow_frontier && let Some(quote) = self.matched_dock_quote.as_ref()
                 .filter(|quote| {
                     quote["market_id"].as_u64() == Some(pickup.id)
                         && quote["observed_at"].as_str().and_then(nexus_journal::Timestamp::parse)
@@ -491,23 +505,25 @@ impl TradeOpportunity {
         } else {
             "Free hold space or available capital is unverified or insufficient."
         };
-        let quote = self.matched_dock_quote.as_ref().map_or_else(String::new, |quote| {
-            let at = quote["observed_at"].as_str().unwrap_or_default();
-            let field = |key: &str| quote[key].as_u64().map_or_else(|| "unknown".to_owned(), number);
-            format!(" Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}.",
-                field("buy_price"), field("sell_price"), field("stock"), field("demand"))
-        });
         let timing = self.delivery_time_range.zip(self.margin_per_hour_range)
             .map_or_else(|| "Journey duration and Cr/hour are unavailable.".into(), |([fast, slow], [low, high])| {
                 format!("Recorded delivery intervals {:.1}–{:.1} min imply {}–{} Cr/hour commodity margin before operating costs.",
                     fast as f64 / 60.0, slow as f64 / 60.0, number(low), number(high))
             });
         format!(
-            "Trade lead · {} t {} from {} to {} ({:.1} ly to pickup, {:.1} ly delivery leg). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {readiness} {timing} Full net is unknown.{quote}",
+            "Trade lead · {} t {} from {} to {} ({:.1} ly to pickup, {:.1} ly delivery leg). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {readiness} {timing} Full net is unknown.",
             self.tonnes, self.commodity, self.pickup, self.delivery, self.pickup_ly, self.delivery_leg_ly,
             number(self.gross), number(self.margin), number(self.capital), self.oldest_quote_hours,
         )
     }
+    pub(crate) fn frontier_line(&self) -> Option<String> {
+        let quote = self.matched_dock_quote.as_ref()?;
+        let at = quote["observed_at"].as_str()?;
+        let field = |key: &str| quote[key].as_u64().map_or_else(|| "unknown".to_owned(), nexus_data::names::group_unsigned);
+        Some(format!("Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}.",
+            field("buy_price"), field("sell_price"), field("stock"), field("demand")))
+    }
+
 }
 
 #[derive(Clone, Debug, PartialEq)]

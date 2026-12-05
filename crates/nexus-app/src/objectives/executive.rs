@@ -275,6 +275,20 @@ pub(crate) struct Advice {
 }
 
 impl Advice {
+    /// Apply a model's order only to choices still offered by the native planner.
+    pub(crate) fn for_native(mut self, native: &DecisionContext) -> Option<Self> {
+        let remap = |index: usize| {
+            let id = &self.context.offers.get(index)?.id;
+            native.offers.iter().position(|offer| &offer.id == id)
+        };
+        let primary = remap(self.primary)?;
+        self.after = self.after.and_then(remap);
+        self.alternatives = self.alternatives.into_iter().filter_map(remap).collect();
+        self.primary = primary;
+        self.context = native.clone();
+        Some(self)
+    }
+
     pub fn rationale(&self) -> &str {
         let offer = &self.context.offers[self.primary];
         match self.basis {

@@ -127,6 +127,18 @@ fn run_decision(
     Advice::validate(context, &reply.text, offered)
 }
 
+fn hosted_income_context(
+    snapshot: (&crate::objectives::Memory, i64),
+    evidence: AssessmentEvidence<'_>,
+) -> Option<DecisionContext> {
+    use crate::objectives::assessment::{Selection, assess};
+    let evidence = evidence.without_frontier();
+    let AssessmentResult::Assessed(assessment) = assess(Some(snapshot), Selection::Active, evidence) else {
+        return None;
+    };
+    PlanInput::mission_for(&assessment, evidence)?.decision_context
+}
+
 impl AssistantService {
     pub(crate) fn update_executive(
         &mut self,
@@ -231,7 +243,8 @@ impl AssistantService {
                 let current = self.executive.schedule.current();
                 if enabled && !flight.stop.load(Ordering::Acquire) {
                     if model_allowed {
-                        searches.advice = advice.filter(|a| Some(&a.context) == current);
+                        searches.advice = current.filter(|context| *context == &flight.context)
+                            .and_then(|context| advice?.for_native(context));
                     }
                     if let Some((key, report)) = report
                         && current.is_some_and(|context| context.same_research(&key))
@@ -269,7 +282,7 @@ impl AssistantService {
         {
             return;
         }
-        let Some((context, (memory, _))) = current.cloned().zip(snapshot) else {
+        let Some((context, (memory, revision))) = current.cloned().zip(snapshot) else {
             return;
         };
         let cfg = ai.provider();
@@ -280,7 +293,15 @@ impl AssistantService {
         if let Some(expires) = expires.filter(|at| *at > now) {
             ctx.request_repaint_after(expires.saturating_duration_since(now));
         }
-        let rank_completed = self.executive.should_rank(&context, research_ready, model_allowed);
+        let allow_frontier = cfg.kind == ProviderKind::Local;
+        let model_context = if research_ready && model_allowed && !allow_frontier {
+            hosted_income_context((memory, revision), evidence.with_searches(Some(searches)))
+        } else {
+            Some(context.clone())
+        };
+        let rank_completed = model_context.as_ref().is_some_and(|context| {
+            self.executive.should_rank(context, research_ready, model_allowed)
+        });
         if !rank_completed {
             if research_ready {
                 return;
@@ -325,7 +346,7 @@ impl AssistantService {
             .take(3)
             .map(|line| line.chars().take(180).collect::<String>())
             .collect();
-        let packet = context.prompt(&notes, &history);
+        let packet = model_context.as_ref().and_then(|context| context.prompt(&notes, &history));
         let mut policy = QuestionPolicy::new(TaskClass::Planning, false, ai.usage_limits);
         if ranking_report.is_some() {
             policy.requests = policy.requests.min(2);
@@ -342,6 +363,10 @@ impl AssistantService {
         let cache_deadline = rank_completed.then_some(expires).flatten();
         let deadline = cache_deadline.map_or(now + QUESTION_TIMEOUT, |expiry| expiry.min(now + QUESTION_TIMEOUT));
         tools.commander_scope = Some(owner.clone());
+        if call_model && !allow_frontier {
+            tools.frontier = None;
+            tools.caller = crate::ai_tools::Caller::for_provider(cfg.kind);
+        }
         tools.ask_work = Some(crate::ai_tools::AskWork {
             stop: cancel.clone(),
             deadline,
@@ -379,11 +404,12 @@ impl AssistantService {
                 }
             });
             let mut model_failed = false;
-            let follow_up = ranking_report.as_ref().map(|report| DecisionEvidence::new(&tools, &context, report));
+            let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
+                .map(|(report, context)| DecisionEvidence::new(&tools, context, report, allow_frontier));
             let host: &dyn ToolHost = follow_up.as_ref().map_or(&NoTools as &dyn ToolHost, |host| host);
             let advice = if call_model {
-                packet.and_then(|packet| run_decision(
-                    &remote, host, packet, context.clone(), &cancel, deadline, policy, &session, &mut usage, &mut model_failed,
+                packet.zip(model_context.clone()).and_then(|(packet, context)| run_decision(
+                    &remote, host, packet, context, &cancel, deadline, policy, &session, &mut usage, &mut model_failed,
                 ))
             } else {
                 None
@@ -425,6 +451,60 @@ mod tests {
                 truncated: false,
             })
         }
+    }
+
+    #[test]
+    fn hosted_income_requests_exclude_frontier_values_and_native_vetoes() {
+        use crate::objectives::assessment::{Selection, assess};
+        use nexus_journal::{Event, EventCtx, Timestamp};
+        use serde_json::json;
+
+        let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+        let arrival = model.active().unwrap().location.last_arrival.0;
+        for (offset, name, line) in [
+            (1, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0}]}"#),
+            (2, "Docked", r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Port","MarketID":50}"#),
+        ] {
+            let ts = Timestamp(arrival + offset);
+            model.apply(&EventCtx { ts, name, line, live: false }, &Event::parse(name, line).unwrap(),
+                &mut nexus_model::Alerts::disabled());
+        }
+        model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrival + 2);
+        memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income. Only trading.").unwrap();
+        let evidence = AssessmentEvidence::capture(&model, true);
+        let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, evidence) else {
+            panic!("active fixture");
+        };
+        let key = DecisionContext::income(&assessment, evidence).unwrap();
+        let now = Timestamp::now();
+        let mut route = json!({
+            "commodity":"Gold", "commodity_symbol":"gold", "tonnes":10, "hop_ly":4.0,
+            "buy_at":{"station":"Fixture Port","system":"Colonia","system_address":12345,"market_id":50,
+                "observed_unix":now.0-60,"stock":10,"price":100,"distance_ly":0.0,"age_hours":0.02},
+            "sell_at":{"station":"Buyer Port","system":"Fixture Buyer","system_address":2,"market_id":70,
+                "observed_unix":now.0-60,"demand":10,"price":250,"age_hours":0.02},
+            "frontier_quote":{"market_id":50,"observed_at":now.to_iso(),"stock":73,"buy_price":101,"demand":987654}
+        });
+        let report = Report::trade_fixture(&route);
+        searches.set_income_report(key.clone(), report.clone());
+        let gameplay = evidence.with_searches(Some(&searches));
+        let native = PlanInput::mission_for(&assessment, gameplay).unwrap().decision_context.unwrap();
+        assert!(native.offers[0].outcome.contains("987,654"));
+        let hosted = hosted_income_context((&memory, 1), gameplay).unwrap();
+        let packet = hosted.prompt(&[], &[]).unwrap();
+        assert!(packet.contains("trade/50/70/gold/10"));
+        assert!(!packet.contains("Frontier") && !packet.contains("987,654"));
+        let comparison = |allow_frontier| DecisionEvidence::new(&NoTools, &hosted, &report, allow_frontier)
+            .call("investigate_income", &json!({"check":"comparison"})).unwrap().to_string();
+        assert!(comparison(true).contains("987,654"));
+        assert!(!comparison(false).contains("Frontier") && !comparison(false).contains("987,654"));
+
+        route["frontier_quote"]["stock"] = json!(1);
+        searches.set_income_report(key, Report::trade_fixture(&route));
+        let gameplay = evidence.with_searches(Some(&searches));
+        assert!(PlanInput::mission_for(&assessment, gameplay).unwrap().decision_context.is_none());
+        let projected = hosted_income_context((&memory, 1), gameplay).unwrap();
+        assert_eq!(hosted.offers, projected.offers);
     }
 
     #[test]
@@ -513,7 +593,7 @@ mod tests {
             "sell_at":{"station":"B","price":200,"demand":2,"age_hours":1}
         }));
         let local = LocalEvidence(Cell::new(0));
-        let host = DecisionEvidence::new(&local, &context, &report);
+        let host = DecisionEvidence::new(&local, &context, &report, false);
         assert!(host.call("investigate_income", &json!({"check":"vista"})).is_err());
         let mut executive = Executive::default();
         assert!(!executive.should_rank(&context, false, true));

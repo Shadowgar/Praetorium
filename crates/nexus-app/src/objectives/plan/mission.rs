@@ -520,14 +520,19 @@ impl Mission {
         {
             let now = nexus_journal::Timestamp::now();
             for candidate in searches.trades(&key) {
-                if let Some(route) = candidate.route(game, intent, now)
+                if let Some(route) = candidate.route(game, intent, now, evidence.allow_frontier)
                     && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                 {
                     mission.income_economics.push((route.key(), IncomeEconomics {
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
                         rate: (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten(),
                     }));
-                    mission.trades.push((route, candidate.line()));
+                    let mut summary = candidate.line();
+                    if evidence.allow_frontier && let Some(quote) = candidate.frontier_line() {
+                        summary.push(' ');
+                        summary.push_str(&quote);
+                    }
+                    mission.trades.push((route, summary));
                 }
             }
             if let Some(report) = searches.fresh_income_report(&key) {
