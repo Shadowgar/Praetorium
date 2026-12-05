@@ -73,6 +73,9 @@ impl DecisionContext {
         let game = evidence.game()?;
         let sale = game.exobio.sales.last().map(|(at, _)| *at)
             .into_iter().chain(game.exploration.last_sale().map(|sale| sale.ts))
+            .chain(game.history.deeds.iter().rev().find(|deed| {
+                matches!(deed.deed, nexus_model::history::Deed::Sale { .. })
+            }).map(|deed| deed.ts))
             .filter(|at| evidence.current(*at) && *at >= game.location.last_arrival)
             .max();
         let context = Self::new(
@@ -133,6 +136,7 @@ impl DecisionContext {
                         format!("Journal scan {}", observed_at.0)
                     }
                     super::mission::Provenance::Search { summary, .. } => summary.clone(),
+                    super::mission::Provenance::Trade { route } => route.instructions(),
                 },
                 outcome: super::mission::outcome::estimate_line(choice.estimate.as_ref(), false),
                 requires: "Review replacement and confirm in Objectives".into(),

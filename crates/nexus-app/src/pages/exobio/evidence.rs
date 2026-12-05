@@ -185,6 +185,15 @@ impl SearchEvidence {
         })
     }
 
+    pub(crate) fn trades<'a>(
+        &'a self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> &'a [crate::assistant::research::TradeOpportunity] {
+        self.income_report.as_ref()
+            .filter(|(key, _, created)| context.same_research(key) && created.elapsed() <= Duration::from_secs(900))
+            .map_or(&[], |(_, report, _)| &report.trades)
+    }
+
     pub(crate) fn set_income_report(
         &mut self,
         context: crate::objectives::executive::DecisionContext,

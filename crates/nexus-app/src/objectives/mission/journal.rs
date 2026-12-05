@@ -21,11 +21,14 @@ pub struct Observation {
     pub organic_sale: bool,
     pub itemized_sale: bool,
     pub cartographic_sale: bool,
+    pub cargo_uncertainty: bool,
     system: u64,
     sampling_boundary: bool,
 }
 
 impl Observation {
+    pub(super) fn system(&self) -> u64 { self.system }
+
     pub fn may_add_organic_reward(&self) -> bool {
         matches!(&self.event, Event::ScanOrganic(scan)
             if !matches!(scan.scan_type.as_str(), "Log" | "Sample"))
@@ -52,6 +55,7 @@ impl Observation {
             body: None,
             species: None,
             variant: None,
+            commerce: None,
         };
         let kind = match (task, &self.event) {
             (
@@ -330,7 +334,8 @@ pub fn after(
                 }
                 event
             }
-            "Died" | "SellOrganicData" => Event::parse(name, &line).unwrap_or(Event::Other),
+            "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
+            | "Docked" | "LoadGame" | "Loadout" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
         };
         let organic_sale = name == "SellOrganicData";
@@ -354,6 +359,11 @@ pub fn after(
             organic_sale,
             itemized_sale,
             cartographic_sale: matches!(name, "SellExplorationData" | "MultiSellExplorationData"),
+            cargo_uncertainty: matches!(name,
+                "Died" | "Resurrect" | "ShipyardSwap" | "ShipyardBuy" | "CargoTransfer"
+                | "EjectCargo" | "CollectCargo" | "CargoDepot" | "ColonisationContribution")
+                || matches!(name, "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout")
+                   && matches!(event, Event::Other),
             credit_neutral: credit_neutral(name),
             at: Timestamp(entry.ts),
             event,

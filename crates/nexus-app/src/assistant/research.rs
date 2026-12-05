@@ -14,9 +14,16 @@ use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 pub(crate) struct Report {
     lines: Vec<String>,
     pub(crate) regional: Vec<Search>,
+    pub(crate) trades: Vec<TradeOpportunity>,
 }
 
 impl Report {
+    #[cfg(test)]
+    pub(crate) fn trade_fixture(value: &Value) -> Self {
+        Self { lines: Vec::new(), regional: Vec::new(),
+            trades: vec![TradeOpportunity::read(value, 20, Some(20_000)).unwrap()] }
+    }
+
     pub(crate) fn summary(&self) -> String {
         self.lines.join("\n")
     }
@@ -106,7 +113,7 @@ impl<'a> Research<'a> {
         let same_system = self.intent.stay_in.is_some();
         let near = if same_system { 1 } else { radius };
         let (tool, args) = match domain {
-            IncomeDomain::Trading => ("trade_routes", json!({"radius_ly": near, "max_hop_ly": near, "limit": 5})),
+            IncomeDomain::Trading => ("trade_routes", json!({"radius_ly": near, "max_hop_ly": near, "limit": 5, "fit_current_ship": true})),
             IncomeDomain::Mining => return self.mining(near, same_system),
             IncomeDomain::Exploration => {
                 let local = self.context.offers.iter().find(|offer| offer.activity == Activity::Map)
@@ -216,7 +223,7 @@ impl<'a> Research<'a> {
         if let Some(at) = self.readiness.as_ref().and_then(|evidence| evidence["frontier_observed_at"].as_str()) {
             lines.push(format!("Matched Frontier fleet and equipment snapshot at {at}. Listed equipment is supplemental. Mission readiness depends on journal evidence."));
         }
-        Report { lines, regional: self.surveys.borrow().clone() }
+        Report { lines, regional: self.surveys.borrow().clone(), trades: self.trades.borrow().clone() }
     }
 }
 
@@ -228,8 +235,8 @@ fn survey_radii(intent: &IncomeIntent, jump: f64) -> [u32; 2] {
     [initial, initial * 2]
 }
 
-#[derive(serde::Serialize)]
-struct TradeOpportunity {
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct TradeOpportunity {
     commodity: String,
     pickup: String,
     delivery: String,
@@ -244,6 +251,10 @@ struct TradeOpportunity {
     observed_delivery_seconds: Option<u64>,
     margin_per_observed_hour: Option<u64>,
     matched_dock_quote: Option<Value>,
+    commodity_symbol: Option<String>,
+    pickup_market: Option<crate::objectives::mission::commerce::Market>,
+    delivery_market: Option<crate::objectives::mission::commerce::Market>,
+    oldest_quote_unix: Option<i64>,
 }
 
 impl TradeOpportunity {
@@ -261,6 +272,10 @@ impl TradeOpportunity {
         let margin = gross.checked_sub(capital).filter(|value| *value > 0)?;
         let observed_delivery_seconds = row["observed_delivery_seconds"].as_u64()
             .filter(|seconds| (60..=3_600).contains(seconds));
+        let market = |stop: &Value| Some(crate::objectives::mission::commerce::Market {
+            system: stop["system"].as_str()?.into(), station: stop["station"].as_str()?.into(),
+            address: stop["system_address"].as_u64()?, id: stop["market_id"].as_u64()?,
+        });
         Some(Self {
             commodity: row["commodity"].as_str()?.into(),
             pickup: buy["station"].as_str()?.into(),
@@ -278,14 +293,56 @@ impl TradeOpportunity {
             load_covered: u64::try_from(capacity).is_ok_and(|available| available >= tonnes)
                 && credits.and_then(|credits| u64::try_from(credits).ok()).is_some_and(|credits| credits >= capital),
             matched_dock_quote: row.get("frontier_quote").filter(|quote| quote["observed_at"].is_string()).cloned(),
+            commodity_symbol: row["commodity_symbol"].as_str().map(nexus_galaxy::normalize_symbol),
+            pickup_market: market(buy),
+            delivery_market: market(sell),
+            oldest_quote_unix: buy["observed_unix"].as_i64().zip(sell["observed_unix"].as_i64())
+                .map(|(a, b)| a.min(b)).filter(|at| *at > 0),
         })
+    }
+
+    pub(crate) fn route(
+        &self, game: &nexus_model::GameState, intent: &IncomeIntent, now: nexus_journal::Timestamp,
+    ) -> Option<crate::objectives::mission::commerce::Trade> {
+        use crate::objectives::mission::commerce::Trade;
+        if !self.load_covered || !intent.allows(IncomeDomain::Trading) || !intent.unresolved.is_empty()
+            || intent.minutes.is_some_and(|minutes| self.observed_delivery_seconds.is_none_or(|seconds| seconds > u64::from(minutes) * 60))
+        {
+            return None;
+        }
+        let pickup = self.pickup_market.as_ref()?;
+        let delivery = self.delivery_market.as_ref()?;
+        let oldest = self.oldest_quote_unix?;
+        let symbol = self.commodity_symbol.as_ref()?;
+        let ship = game.fleet.current()?;
+        let cargo = &game.inventory.cargo;
+        let session = game.cmdr.last_login;
+        if !(0..48 * 3600).contains(&now.0.checked_sub(oldest)?)
+            || ship.loadout_ts.is_zero() || ship.loadout_ts < session
+            || cargo.updated.is_zero() || cargo.updated < session
+            || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
+            || game.fleet.left_at.is_some()
+            || game.location.system_address != pickup.address
+            || !game.location.docked || game.location.station.as_ref()?.market_id != pickup.id
+            || cargo.count(symbol) != 0
+            || u64::try_from(i64::from(ship.cargo_capacity).checked_sub(cargo.total())?).ok()? < self.tonnes
+            || u64::try_from(game.trade_capital()?).ok()? < self.capital
+        {
+            return None;
+        }
+        let route = Trade {
+            pickup: pickup.clone(), delivery: delivery.clone(), symbol: symbol.clone(), commodity: self.commodity.clone(),
+            tonnes: self.tonnes, ship_id: ship.id, quoted_cost: self.capital, quoted_gross: self.gross,
+            oldest_quote_at: nexus_journal::Timestamp(oldest),
+        };
+        route.valid().then_some(route)
     }
 
     fn distance(&self) -> f64 {
         self.pickup_ly + self.delivery_leg_ly
     }
 
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let number = nexus_data::names::group_unsigned;
         let readiness = if self.load_covered {
             "Recorded free hold space and capital cover this load."

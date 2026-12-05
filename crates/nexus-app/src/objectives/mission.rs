@@ -2,6 +2,7 @@ use super::{Draft, Id, MAX_TEXT, Memory, Outcome, Status, validate_text};
 use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod commerce;
 pub(super) mod journal;
 pub(super) mod outcome;
 pub(super) mod recovery;
@@ -44,6 +45,7 @@ pub(super) enum Provenance {
     Local {
         observed_at: Timestamp,
     },
+    Trade { route: commerce::Trade },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +54,7 @@ pub(super) enum Activity {
     Survey,
     SurveyAndSample,
     Mapping,
+    Trade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +91,9 @@ pub(super) enum Task {
     Survey,
     Map,
     Sample,
+    Acquire,
+    Deliver,
+    Sell,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +145,9 @@ pub(super) enum Kind {
     Log,
     Sample,
     Analyse,
+    Acquired,
+    Delivered,
+    Sold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +165,8 @@ pub(super) struct Observed {
     pub body: Option<u32>,
     pub species: Option<String>,
     pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commerce: Option<commerce::Receipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +206,7 @@ impl Choice {
             Activity::Survey => "Survey and map",
             Activity::SurveyAndSample => "Survey, map and analyse a species",
             Activity::Mapping => "Map this body",
+            Activity::Trade => "Buy and deliver cargo",
         }
     }
 
@@ -204,6 +216,7 @@ impl Choice {
             Activity::Survey => &[Arrive, Survey, Map],
             Activity::SurveyAndSample => &[Arrive, Survey, Map, Sample],
             Activity::Mapping => &[Map],
+            Activity::Trade => &[Acquire, Deliver, Sell],
         }
     }
 
@@ -215,6 +228,9 @@ impl Choice {
             && target.system_id != Some(0)
             && target.system_id.is_some() == target.body_id.is_some()
             && match &self.provenance {
+                Provenance::Trade { route } => self.activity == Activity::Trade
+                    && route.valid() && target.system_id.is_none()
+                    && target.named(&route.delivery.system, &route.delivery.station),
                 Provenance::Local { .. } => {
                     self.activity == Activity::Mapping && target.body_id.is_some()
                 }
@@ -225,7 +241,7 @@ impl Choice {
                     summary,
                     ..
                 } => {
-                    self.activity != Activity::Mapping
+                    matches!(self.activity, Activity::Survey | Activity::SurveyAndSample)
                         && *requested_radius > 0
                         && radius >= requested_radius
                         && validate_text(origin, MAX_TEXT, true).is_ok()
@@ -424,7 +440,16 @@ impl Accepted {
         {
             return Ok(());
         }
-        let Some(evidence) = event.evidence(&self.choice.target, step.task) else {
+        let candidate = if let Provenance::Trade { route } = &self.choice.provenance {
+            let candidate = route.evidence(event, step.task);
+            if candidate.is_none() && (event.scoped || event.unowned) && route.disrupts(event) {
+                return Err("Cargo attribution needs verification.".into());
+            }
+            candidate
+        } else {
+            event.evidence(&self.choice.target, step.task)
+        };
+        let Some(evidence) = candidate else {
             if step.task == Task::Sample && (event.organic() || event.breaks_sampling()) {
                 self.sample_floor = Some(event.cursor.clone());
             }
@@ -459,6 +484,9 @@ impl Accepted {
     }
 
     fn matches_target(&self, task: Task, observed: &Observed) -> bool {
+        if let Provenance::Trade { route } = &self.choice.provenance {
+            return route.matches_observation(task, observed);
+        }
         let system = self.system_id();
         let body = self.body_id();
         system.is_none_or(|id| id == observed.system)
@@ -475,6 +503,22 @@ impl Accepted {
                 self.state.label()
             }
         )];
+        if let Provenance::Trade { route } = &self.choice.provenance {
+            lines.push(route.instructions());
+            let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
+            let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
+            if let Some(bought) = cash.next() {
+                lines.push(format!("Journal purchase · {} Cr", nexus_data::names::group_unsigned(bought)));
+                if let Some(sold) = cash.next() {
+                    let margin = i128::from(sold) - i128::from(bought);
+                    lines.push(format!("Journal sale · {} Cr gross · {margin} Cr commodity margin before operating costs",
+                        nexus_data::names::group_unsigned(sold)));
+                }
+            }
+            if self.state == Lifecycle::Blocked {
+                lines.push("Cargo attribution is interrupted. Review the hold and journal before abandoning this mission and planning another.".into());
+            }
+        }
         for step in &self.steps {
             let state = if let Some(at) = step.completed_at {
                 format!("Verified {}", at.to_local_string("%d %b %Y, %H:%M:%S"))
@@ -509,6 +553,9 @@ impl Task {
             Self::Survey => "Scan the destination body",
             Self::Map => "Complete the surface map",
             Self::Sample => "Collect and analyse one species",
+            Self::Acquire => "Purchase planned cargo",
+            Self::Deliver => "Dock at the delivery market",
+            Self::Sell => "Sell the planned cargo",
         }
     }
 }
@@ -521,12 +568,19 @@ impl Step {
                 | (Task::Survey, Kind::Scan)
                 | (Task::Map, Kind::Mapping)
                 | (Task::Sample, Kind::Analyse)
+                | (Task::Acquire, Kind::Acquired)
+                | (Task::Deliver, Kind::Delivered)
+                | (Task::Sell, Kind::Sold)
         )
     }
 
     fn accepts(&self, evidence: &Evidence) -> bool {
         let observed = &evidence.observation;
-        observed.system != 0
+        if matches!(self.task, Task::Acquire | Task::Deliver | Task::Sell) {
+            return self.completed(evidence.kind) && observed.commerce.is_some()
+                && observed.body.is_none() && observed.species.is_none() && observed.variant.is_none();
+        }
+        observed.system != 0 && observed.commerce.is_none()
             && (self.task == Task::Arrive || observed.body.is_some())
             && if self.task == Task::Sample {
                 matches!(evidence.kind, Kind::Log | Kind::Sample | Kind::Analyse)

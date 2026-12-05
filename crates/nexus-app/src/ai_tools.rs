@@ -617,7 +617,10 @@ impl NexusTools {
         let me = self.me()?;
         let (origin, near) = self.origin(a, &me)?;
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
-        let cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
+        let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
+        if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
+            cargo = free.clamp(1, 5_000);
+        }
         let capital = match a.get("capital_cr") {
             Some(value) => Some(value.as_i64().filter(|credits| *credits >= 0).ok_or("capital_cr must be a nonnegative integer.")?),
             None => me.trade_capital,
@@ -645,9 +648,9 @@ impl NexusTools {
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
             "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": me.free_cargo, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
             "routes": routes.iter().map(|r| json!({
-                "commodity": r.commodity_name, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
-                "buy_at": { "station": r.from.station, "system": r.from.system, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
-                "sell_at": { "station": r.to.station, "system": r.to.system, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
+                "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
+                "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
+                "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
                 "observed_delivery_seconds": docked.filter(|id| *id == r.from.market_id)
                     .and_then(|_| recent_delivery_seconds(local?, r.from.market_id, r.to.market_id)),
@@ -3081,6 +3084,11 @@ mod tests {
         assert_eq!((&routes["cargo_capacity_t"], &routes["routes"][0]["tonnes"]), (&json!(50), &json!(50)), "{routes}");
         assert_eq!(routes["landing_pad"], "L", "the flown Anaconda's pad, whatever cargo_t says");
         assert_eq!((&routes["routes"][0]["buy_at"]["stock"], &routes["routes"][0]["sell_at"]["demand"]), (&json!(500), &json!(1_000)));
+
+        let route = &routes["routes"][0];
+        assert_eq!(route["commodity_symbol"], "cobalt");
+        assert_eq!((route["buy_at"]["market_id"].as_u64(), route["buy_at"]["system_address"].as_u64()), (Some(6001), Some(2001)));
+        assert_eq!((route["sell_at"]["market_id"].as_u64(), route["sell_at"]["system_address"].as_u64()), (Some(6004), Some(2004)));
 
         tools.model.write().active_mut().unwrap().cmdr.credits = 0;
         let routes = tools.call("trade_routes", &json!({ "cargo_t": 50 })).unwrap();

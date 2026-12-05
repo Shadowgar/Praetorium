@@ -377,6 +377,17 @@ impl ObjectiveService {
                 AssessmentEvidence::capture(model, true).aboard_mapping_ship(),
             ));
         }
+        if let Command::AcceptMission(_, choice) = &command
+            && choice.activity == super::mission::Activity::Trade
+        {
+            if self.more_journal {
+                return false;
+            }
+            recovery_observation = Some((
+                model.events_applied,
+                AssessmentEvidence::capture(model, true).aboard_mapping_ship(),
+            ));
+        }
         self.queue(live, Some((revision, command)), recovery_observation)
     }
 
@@ -476,7 +487,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 if recovery_observation.is_some_and(|expected| {
                     expected != (current.events_applied, AssessmentEvidence::capture(&current, true).aboard_mapping_ship())
                 }) {
-                    return Err(Error::Rejected("New journal evidence arrived. Reload the mission before approving a replacement.".into()));
+                    return Err(Error::Rejected("New journal evidence arrived. Review the refreshed mission before accepting.".into()));
                 }
                 Ok(current)
             };
