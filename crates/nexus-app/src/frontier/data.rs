@@ -43,6 +43,7 @@ pub(super) struct Commander {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Ship {
+    pub(super) id: Option<u64>,
     name: Option<String>,
     modules: Option<BTreeMap<String, Option<Slot>>>,
 }

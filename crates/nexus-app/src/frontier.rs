@@ -316,7 +316,7 @@ impl Cache {
             "docked_market": market,
             "docked_shipyard": outfitting,
             "fleet_carrier": carrier,
-            "active_ship_module_count": data.ship.as_ref().and_then(|ship| ship.module_count()),
+            "active_ship_module_count": data.ship.as_ref().filter(|ship| ship.id.is_some() && ship.id == local.fleet.current_ship_id).and_then(|ship| ship.module_count()),
         }))
     }
 }
@@ -390,6 +390,7 @@ pub(crate) struct Frontier {
     limits: Limits,
     due: HashMap<Endpoint, Instant>,
     dock: Option<u64>,
+    active_ship: Option<u64>,
     auth_failures: u32,
     automatic: bool,
     snapshot_issue: Option<Error>,
@@ -421,6 +422,7 @@ impl Frontier {
             limits: Limits::default(),
             due: HashMap::default(),
             dock: None,
+            active_ship: None,
             auth_failures: 0,
             automatic: true,
             snapshot_issue: None,
@@ -588,6 +590,11 @@ impl Frontier {
             self.due.remove(&Endpoint::Shipyard);
         }
         self.dock = dock;
+        let ship = local.fleet.current_ship_id;
+        if self.active_ship != ship {
+            self.active_ship = ship;
+            self.due.remove(&Endpoint::Profile);
+        }
         let mut wake = renewal;
         for endpoint in [
             Endpoint::Profile,
@@ -624,6 +631,7 @@ impl Frontier {
         self.pending = None;
         self.due.clear();
         self.dock = None;
+        self.active_ship = None;
         self.auth_failures = 0;
         self.snapshot_issue = None;
         self.needs_save = false;

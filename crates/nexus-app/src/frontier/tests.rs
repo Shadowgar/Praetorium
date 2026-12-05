@@ -194,7 +194,7 @@ fn native_read_only_projection_is_scoped_and_allowlisted() {
     let profile = response(
         Endpoint::Profile,
         r#"{"commander":{"name":"Test Pilot","credits":1200,"email":"synthetic"},"ships":[{}],
-            "ship":{"modules":{"Slot":{"module":{"name":"Game item"}}}}}"#,
+            "ship":{"id":1,"modules":{"Slot":{"module":{"name":"Game item"}}}}}"#,
         &scope,
         now,
     );
@@ -218,6 +218,14 @@ fn native_read_only_projection_is_scoped_and_allowlisted() {
             && !text.contains("Test Pilot")
             && !text.contains("credits")
     );
+    local_event(
+        &mut model,
+        Timestamp(now.0 + 1),
+        "Loadout",
+        r#"{"Ship":"cobra","ShipID":2}"#,
+        true,
+    );
+    assert!(cache.local_commander(&model).unwrap()["active_ship_module_count"].is_null());
     model.set_source_generation(3);
     assert!(cache.local_commander(&model).is_none());
     assert!(Cache::default().local_commander(&model).is_none());
