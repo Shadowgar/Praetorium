@@ -513,7 +513,10 @@ impl Mission {
                         module.on && module.item.eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
                     }));
                 let scope = evidence.search_scope();
-                let mut searches = searches.searches(scope.as_ref(), game, std::time::Instant::now())
+                let now = std::time::Instant::now();
+                let research_key = DecisionContext::income(assessment, evidence);
+                let mut searches = searches.searches(scope.as_ref(), game, now)
+                    .chain(searches.regional(research_key.as_ref(), now))
                     .filter(|search| {
                         let cartography = search.kind == Kind::Cartography;
                         let matching = previous.is_none_or(|plan| matches!(

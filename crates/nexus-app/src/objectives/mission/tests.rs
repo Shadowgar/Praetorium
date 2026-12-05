@@ -491,3 +491,71 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         assert_eq!(update(&mut store, &journal, 3, None), settled, "{case}");
     }
 }
+
+#[test]
+fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
+    use crate::objectives::plan::fixture_input;
+    let (model, mut memory, searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let goal = crate::objectives::goal::interpret("Maximize credits within 50 ly. Only exobiology.").unwrap();
+    memory.objectives[0].draft = goal.clone();
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let plan = input.generate(1).unwrap();
+    let choice = input.mission_choices(&plan).into_iter()
+        .find(|choice| choice.activity == Activity::SurveyAndSample).expect("researched biology choice");
+    let system = choice.target.system.clone();
+    let body = choice.target.body.clone();
+
+    let fixture = Fixture::new("researched-income");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut journal = Journal::new(profile);
+    journal.write("F100", 1, json!({"event":"Died"}));
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let update = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(
+            &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            || Ok(()), |_| Ok(false),
+        ).unwrap()
+    };
+    let mut store = ProfileStore::open(&db).unwrap();
+    let saved = update(&mut store, &journal, Some((0, Command::CreateActive(goal.clone()))));
+    let id = saved.memory.active.unwrap();
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    assert_eq!(accepted.memory.missions[0].choice, choice);
+    drop(store);
+
+    let raw: Vec<u8> = rusqlite::Connection::open(&db).unwrap().query_row(
+        "SELECT definition FROM mission_plan", [], |row| row.get(0),
+    ).unwrap();
+    let rollback_definition: Draft = serde_json::from_slice(&raw).unwrap();
+    assert!(matches!(rollback_definition.criterion, Criterion::Manual(target) if target > 0));
+    assert_eq!(rollback_definition.from_storage(), goal);
+
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
+    journal.write("F100", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
+    journal.write("F100", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
+    journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
+    let species = &nexus_data::exobio::all_species()[0];
+    for kind in ["Log", "Sample", "Analyse"] {
+        let mut line = sample(kind, 7);
+        line["Species"] = species.codex.into();
+        journal.write("F100", 2, line);
+    }
+    let held = update(&mut store, &journal, None);
+    assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    let sale = json!({"event":"SellOrganicData","MarketID":1,
+        "BioData":[{"Species":species.codex,"Value":120,"Bonus":30}],
+        "timestamp":"2026-12-03T17:30:00Z"});
+    journal.write("F200", 2, sale.clone());
+    assert!(update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    journal.write("F100", 2, sale);
+    let settled = update(&mut store, &journal, None);
+    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("redeemed 150"));
+    assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
+    assert!(!settled.memory.has_current_mission(id));
+    assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
+}

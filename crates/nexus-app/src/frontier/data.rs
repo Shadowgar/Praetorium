@@ -87,6 +87,20 @@ impl Ship {
         self.name.as_deref().filter(|s| !s.is_empty())
     }
 
+    pub(super) fn fitted_research_equipment(&self) -> Option<serde_json::Value> {
+        let modules = self.modules.as_ref()?;
+        let fitted = |prefix: &str| modules.values().flatten().any(|slot| {
+            slot.module.as_ref().and_then(|module| module.name.as_deref()).is_some_and(|name| {
+                name.trim_start_matches('$').to_ascii_lowercase().starts_with(prefix)
+            })
+        });
+        Some(serde_json::json!({
+            "surface_scanner_listed": fitted("int_detailedsurfacescanner_"),
+            "mining_laser_listed": fitted("hpt_mininglaser_"),
+            "refinery_listed": fitted("int_refinery_"),
+        }))
+    }
+
     pub(super) fn module_count(&self) -> Option<usize> {
         Some(
             self.modules

@@ -135,7 +135,7 @@ impl AssistantService {
         if regional.is_some() != self.executive.regional_allowed {
             self.executive.reset();
             self.executive.regional_allowed = regional.is_some();
-            searches.set_regional(Vec::new());
+            searches.set_regional(None);
         }
         let evidence = AssessmentEvidence::capture(model, live);
         let snapshot = objectives.local_snapshot(model);
@@ -219,7 +219,7 @@ impl AssistantService {
                     if let Some((key, report)) = report
                         && current.is_some_and(|context| context.same_research(&key))
                     {
-                        searches.set_regional(report.regional.clone());
+                        searches.set_regional(Some((key.clone(), report.regional.clone())));
                         searches.set_income_report(key, report);
                     }
                 } else if flight.model_allowed && !model_allowed
@@ -320,6 +320,7 @@ impl AssistantService {
                 return (None, usage, None);
             }
             let research = Research::new(&tools, &context, position).map(|research| {
+                let research = research.with_readiness(&tools);
                 if let Some(request) = &regional {
                     research.with_regional(&tools, request, jump)
                 } else {
@@ -448,11 +449,11 @@ mod tests {
                     "trade_routes" => {
                         assert_eq!(args["radius_ly"], 20);
                         Ok(serde_json::json!({
-                            "observed_cargo_capacity_t": 24,
+                            "free_cargo_t": 24,
                             "capital_cr": 10_000,
                             "routes": [{"commodity":"Gold","tonnes":10,"hop_ly":4.5,
-                                "buy_at":{"station":"Hill Port","distance_ly":0.0,"price":100,"age_hours":2.0},
-                                "sell_at":{"station":"Dell Port","distance_ly":4.5,"price":250,"age_hours":3.0}}]
+                                "buy_at":{"station":"Hill Port","distance_ly":0.0,"price":100,"stock":10,"age_hours":2.0},
+                                "sell_at":{"station":"Dell Port","distance_ly":4.5,"price":250,"demand":10,"age_hours":3.0}}]
                         }))
                     }
                     "exobiology_here" => Ok(serde_json::json!({"bio_bodies":[{"body":"A 1"}]})),

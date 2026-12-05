@@ -142,7 +142,7 @@ pub(crate) struct SearchEvidence {
     pub(crate) advice: Option<crate::objectives::executive::Advice>,
     income_pending: Option<crate::objectives::executive::DecisionContext>,
     income_report: Option<(crate::objectives::executive::DecisionContext, crate::assistant::research::Report, Instant)>,
-    regional: Vec<Search>,
+    regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
     pub(super) known: Option<Search>,
     pub(super) bonus: Option<Search>,
     revision: u64,
@@ -194,11 +194,25 @@ impl SearchEvidence {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    pub(crate) fn set_regional(&mut self, regional: Vec<Search>) {
+    pub(crate) fn set_regional(
+        &mut self,
+        regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
+    ) {
         if self.regional != regional {
             self.regional = regional;
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    pub(crate) fn regional<'a>(
+        &'a self,
+        context: Option<&'a crate::objectives::executive::DecisionContext>,
+        now: Instant,
+    ) -> impl Iterator<Item = &'a Search> {
+        self.regional.as_ref().into_iter()
+            .filter(move |(key, _)| context.is_some_and(|context| context.same_research(key)))
+            .flat_map(|(_, searches)| searches)
+            .filter(move |search| search.request.fresh(now))
     }
 
     pub(super) fn set(&mut self, kind: Kind, search: Option<Search>) {
@@ -222,7 +236,6 @@ impl SearchEvidence {
         [&self.known, &self.bonus]
             .into_iter()
             .flatten()
-            .chain(self.regional.iter().filter(move |search| search.origin().eq_ignore_ascii_case(&game.location.system)))
             .filter(move |search| {
                 scope == Some(&search.request.scope)
                     && search.request.fresh(now)

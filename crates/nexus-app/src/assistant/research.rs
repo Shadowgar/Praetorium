@@ -31,14 +31,23 @@ pub(super) struct Research<'a> {
     results: RefCell<Vec<(IncomeDomain, String)>>,
     regional: Option<(&'a NexusTools, &'a Request, f64)>,
     surveys: RefCell<Vec<Search>>,
+    trades: RefCell<Vec<TradeOpportunity>>,
+    readiness: Option<Value>,
 }
 
 impl<'a> Research<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, journal_position: bool) -> Option<Self> {
         Some(Self {
             tools, context, intent: context.income.as_ref()?, system: context.system_name(),
-            journal_position, results: RefCell::new(Vec::new()), regional: None, surveys: RefCell::new(Vec::new()),
+            journal_position, results: RefCell::new(Vec::new()), regional: None, surveys: RefCell::new(Vec::new()), trades: RefCell::new(Vec::new()), readiness: None,
         })
+    }
+
+    pub(super) fn with_readiness(mut self, tools: &NexusTools) -> Self {
+        if [IncomeDomain::Exploration, IncomeDomain::Mining].into_iter().any(|domain| self.permitted(domain)) {
+            self.readiness = tools.income_readiness();
+        }
+        self
     }
 
     pub(super) fn with_regional(mut self, tools: &'a NexusTools, request: &'a Request, jump: f64) -> Self {
@@ -123,13 +132,25 @@ impl<'a> Research<'a> {
         };
         match domain {
             IncomeDomain::Trading => {
-                let capacity = data["observed_cargo_capacity_t"].as_i64().unwrap_or_default();
+                let capacity = data["free_cargo_t"].as_i64().unwrap_or_default();
                 let capital = data["capital_cr"].as_i64();
-                rows("routes").filter(|row| !same_system || in_system(&row["buy_at"]) && in_system(&row["sell_at"]))
+                let mut ranked = rows("routes").filter(|row| !same_system || in_system(&row["buy_at"]) && in_system(&row["sell_at"]))
                     .filter(|row| [ &row["buy_at"], &row["sell_at"] ].into_iter()
                         .all(|stop| stop["distance_ly"].as_f64().is_some_and(|distance| distance <= f64::from(near))))
-                    .find_map(|row| trade_line(row, capacity, capital))
-                    .unwrap_or_else(|| format!("No usable local market pair in the {near} ly query with quotes up to 48 hours old."))
+                    .filter_map(|row| TradeOpportunity::read(row, capacity, capital))
+                    .collect::<Vec<_>>();
+                ranked.sort_by(|a, b| {
+                    b.load_covered.cmp(&a.load_covered)
+                        .then_with(|| b.margin.cmp(&a.margin))
+                        .then_with(|| a.distance().total_cmp(&b.distance()))
+                });
+                let summary = ranked.iter().take(2).map(TradeOpportunity::line).collect::<Vec<_>>().join("\n");
+                *self.trades.borrow_mut() = ranked;
+                if summary.is_empty() {
+                    format!("No usable local market pair in the {near} ly query with quotes up to 48 hours old.")
+                } else {
+                    summary
+                }
             }
             IncomeDomain::Mining => unreachable!(),
             IncomeDomain::Exobiology => {
@@ -175,9 +196,9 @@ impl<'a> Research<'a> {
         let scope = if let Some(system) = &self.intent.stay_in {
             format!("Search limited to {system}.")
         } else if let Some((ly, anchor)) = &self.intent.radius {
-            format!("Search up to {} ly within your {ly} ly limit centered on {}.", self.radius(), anchor.as_deref().unwrap_or(self.system))
+            format!("Local database radius up to {} ly. Your maximum is {ly} ly from {}. Regional providers report their radius separately.", self.radius(), anchor.as_deref().unwrap_or(self.system))
         } else {
-            format!("Assumption: start within {} ly of the verified location.", self.radius())
+            format!("Local database radius {} ly from the verified location. Regional providers report their radius separately.", self.radius())
         };
         let mut lines = vec![scope];
         if model_failed {
@@ -192,6 +213,9 @@ impl<'a> Research<'a> {
         for domain in IncomeDomain::ALL {
             lines.push(format!("{} · {}", domain.label(), self.investigate(domain)));
         }
+        if let Some(at) = self.readiness.as_ref().and_then(|evidence| evidence["frontier_observed_at"].as_str()) {
+            lines.push(format!("Matched Frontier fleet and equipment snapshot at {at}. Listed equipment is supplemental. Mission readiness depends on journal evidence."));
+        }
         Report { lines, regional: self.surveys.borrow().clone() }
     }
 }
@@ -204,33 +228,87 @@ fn survey_radii(intent: &IncomeIntent, jump: f64) -> [u32; 2] {
     [initial, initial * 2]
 }
 
-fn trade_line(row: &Value, capacity: i64, credits: Option<i64>) -> Option<String> {
-    let tonnes = row["tonnes"].as_i64().filter(|value| *value > 0)?;
-    let buy = &row["buy_at"];
-    let sell = &row["sell_at"];
-    let cost = tonnes.checked_mul(buy["price"].as_i64().filter(|value| *value > 0)?)?;
-    let gross = tonnes.checked_mul(sell["price"].as_i64().filter(|value| *value > 0)?)?;
-    let margin = gross.checked_sub(cost).filter(|value| *value > 0)?;
-    let feasibility = if capacity >= tonnes && credits.is_some_and(|balance| balance >= cost) {
-        "Recorded capacity and available capital cover the load"
-    } else {
-        "Capacity or capital is unverified"
-    };
-    let frontier = &row["frontier_quote"];
-    let supplemental = frontier["observed_at"].as_str().map_or_else(String::new, |at| {
-        let field = |key: &str| frontier[key].as_u64().map_or_else(|| "unknown".to_owned(), nexus_data::names::group_unsigned);
-        format!(" Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}. Verify any price difference before committing.",
-            field("buy_price"), field("sell_price"), field("stock"), field("demand"))
-    });
-    Some(format!(
-        "{} t {} from {} to {} ({:.1} ly from origin to pickup, {:.1} ly between systems). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {feasibility}. Journey time unavailable.{supplemental}",
-        tonnes, row["commodity"].as_str()?, buy["station"].as_str()?, sell["station"].as_str()?,
-        buy["distance_ly"].as_f64()?, row["hop_ly"].as_f64()?,
-        nexus_data::names::group_unsigned(gross.try_into().ok()?),
-        nexus_data::names::group_unsigned(margin.try_into().ok()?),
-        nexus_data::names::group_unsigned(cost.try_into().ok()?),
-        buy["age_hours"].as_f64()?.max(sell["age_hours"].as_f64()?),
-    ))
+#[derive(serde::Serialize)]
+struct TradeOpportunity {
+    commodity: String,
+    pickup: String,
+    delivery: String,
+    tonnes: u64,
+    pickup_ly: f64,
+    delivery_leg_ly: f64,
+    gross: u64,
+    capital: u64,
+    margin: u64,
+    oldest_quote_hours: f64,
+    load_covered: bool,
+    observed_delivery_seconds: Option<u64>,
+    margin_per_observed_hour: Option<u64>,
+    matched_dock_quote: Option<Value>,
+}
+
+impl TradeOpportunity {
+    fn read(row: &Value, capacity: i64, credits: Option<i64>) -> Option<Self> {
+        let tonnes = row["tonnes"].as_u64().filter(|value| *value > 0)?;
+        let buy = &row["buy_at"];
+        let sell = &row["sell_at"];
+        if buy["stock"].as_u64()? < tonnes || sell["demand"].as_u64()? < tonnes {
+            return None;
+        }
+        let age = |stop: &Value| stop["age_hours"].as_f64().filter(|age| (0.0..=48.0).contains(age));
+        let distance = |value: &Value| value.as_f64().filter(|distance| distance.is_finite() && *distance >= 0.0);
+        let capital = tonnes.checked_mul(buy["price"].as_u64().filter(|value| *value > 0)?)?;
+        let gross = tonnes.checked_mul(sell["price"].as_u64().filter(|value| *value > 0)?)?;
+        let margin = gross.checked_sub(capital).filter(|value| *value > 0)?;
+        let observed_delivery_seconds = row["observed_delivery_seconds"].as_u64()
+            .filter(|seconds| (60..=3_600).contains(seconds));
+        Some(Self {
+            commodity: row["commodity"].as_str()?.into(),
+            pickup: buy["station"].as_str()?.into(),
+            delivery: sell["station"].as_str()?.into(),
+            tonnes,
+            pickup_ly: distance(&buy["distance_ly"])?,
+            delivery_leg_ly: distance(&row["hop_ly"])?,
+            gross,
+            capital,
+            margin,
+            observed_delivery_seconds,
+            margin_per_observed_hour: observed_delivery_seconds
+                .and_then(|seconds| u64::try_from(u128::from(margin) * 3600 / u128::from(seconds)).ok()),
+            oldest_quote_hours: age(buy)?.max(age(sell)?),
+            load_covered: u64::try_from(capacity).is_ok_and(|available| available >= tonnes)
+                && credits.and_then(|credits| u64::try_from(credits).ok()).is_some_and(|credits| credits >= capital),
+            matched_dock_quote: row.get("frontier_quote").filter(|quote| quote["observed_at"].is_string()).cloned(),
+        })
+    }
+
+    fn distance(&self) -> f64 {
+        self.pickup_ly + self.delivery_leg_ly
+    }
+
+    fn line(&self) -> String {
+        let number = nexus_data::names::group_unsigned;
+        let readiness = if self.load_covered {
+            "Recorded free hold space and capital cover this load."
+        } else {
+            "Free hold space or available capital is unverified or insufficient."
+        };
+        let quote = self.matched_dock_quote.as_ref().map_or_else(String::new, |quote| {
+            let at = quote["observed_at"].as_str().unwrap_or_default();
+            let field = |key: &str| quote[key].as_u64().map_or_else(|| "unknown".to_owned(), number);
+            format!(" Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}.",
+                field("buy_price"), field("sell_price"), field("stock"), field("demand"))
+        });
+        let timing = self.observed_delivery_seconds.zip(self.margin_per_observed_hour)
+            .map_or_else(|| "Journey duration and Cr/hour are unavailable.".into(), |(seconds, rate)| {
+                format!("Typical recorded dock-to-dock interval {:.1} min, implying {} Cr/hour commodity margin before travel costs.",
+                    seconds as f64 / 60.0, number(rate))
+            });
+        format!(
+            "Trade lead · {} t {} from {} to {} ({:.1} ly to pickup, {:.1} ly delivery leg). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {readiness} {timing} Full net is unknown.{quote}",
+            self.tonnes, self.commodity, self.pickup, self.delivery, self.pickup_ly, self.delivery_leg_ly,
+            number(self.gross), number(self.margin), number(self.capital), self.oldest_quote_hours,
+        )
+    }
 }
 
 impl ToolHost for Research<'_> {
@@ -259,6 +337,38 @@ impl ToolHost for Research<'_> {
         let domain = args["domain"].as_str().and_then(|name| {
             IncomeDomain::ALL.into_iter().find(|domain| domain.label() == name && self.permitted(*domain))
         }).ok_or("The domain is outside the authorized research scope.")?;
-        Ok(json!({"domain": domain.label(), "evidence": self.investigate(domain)}))
+        let summary = self.investigate(domain);
+        if domain == IncomeDomain::Trading {
+            let trades = self.trades.borrow();
+            return Ok(json!({"domain": domain.label(), "evidence": summary,
+                "trade_leads": &trades[..trades.len().min(2)]}));
+        }
+        let readiness = matches!(domain, IncomeDomain::Exploration | IncomeDomain::Mining)
+            .then_some(self.readiness.as_ref()).flatten();
+        Ok(json!({"domain": domain.label(), "evidence": summary, "supplemental_readiness": readiness}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trade_income_evidence_rejects_stale_or_insufficient_quotes() {
+        let mut route = json!({
+            "commodity": "Gold", "tonnes": 10, "hop_ly": 6.0,
+            "buy_at": {"station":"A", "price":100, "distance_ly":2.0, "stock":10, "age_hours":1.0},
+            "sell_at": {"station":"B", "price":300, "demand":10, "age_hours":48.1}
+        });
+        assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
+        route["sell_at"]["age_hours"] = json!(1.0);
+        route["sell_at"]["demand"] = json!(9);
+        assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
+        route["sell_at"]["demand"] = json!(10);
+        assert!(TradeOpportunity::read(&route, 15, Some(2000)).unwrap().line().contains("2,000 Cr commodity margin"));
+        route["observed_delivery_seconds"] = json!(600);
+        let measured = TradeOpportunity::read(&route, 15, Some(2000)).unwrap();
+        assert_eq!(measured.margin_per_observed_hour, Some(12_000));
+        assert!(measured.line().contains("10.0 min"));
     }
 }

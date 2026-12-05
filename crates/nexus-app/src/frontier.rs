@@ -288,6 +288,48 @@ impl Cache {
         }))
     }
 
+    pub(crate) fn research_readiness(&self, model: &Model) -> Option<serde_json::Value> {
+        let scope = self.scope.as_ref().filter(|scope| scope.matches(model))?;
+        self.active_until.filter(|until| *until > Instant::now())?;
+        let local = model.active()?;
+        let now = Timestamp::now();
+        let snapshot = |endpoint| {
+            let reading = self.snapshots.get(&endpoint).filter(|reading| reading.issue.is_none())?;
+            let observed = reading.observation.as_ref()?;
+            let at = observed.source_time.filter(|at| *at <= now)?;
+            matches!(observed.assess(endpoint, local, now), Evidence::Confirmed | Evidence::Supplemental)
+                .then_some((observed, at))
+        };
+        let (obs, at) = snapshot(Endpoint::Profile)?;
+        let Payload::Profile(profile) = &obs.payload else { return None };
+        let fitted = profile.ship.as_ref().filter(|ship| {
+            ship.id.is_some() && ship.id == local.fleet.current_ship_id && at >= local.fleet.measurements.since
+        }).and_then(|ship| ship.fitted_research_equipment());
+        let stock = snapshot(Endpoint::Shipyard).and_then(|(obs, at)| {
+            let Payload::Shipyard(yard) = &obs.payload else { return None };
+            (local.location.docked && at >= local.location.last_arrival
+                && local.location.station.as_ref().is_some_and(|station| station.market_id == yard.id))
+                .then(|| serde_json::json!({
+                    "observed_at": at.to_iso(),
+                    "ship_listings": yard.ship_count(),
+                    "outfitting_listings": yard.module_count(),
+                }))
+        });
+        let fsd_grade = local.fleet.current().filter(|ship| {
+            !ship.loadout_ts.is_zero() && ship.loadout_ts >= local.fleet.measurements.since
+        }).and_then(|ship| ship.modules.iter().find(|module| {
+            module.item.to_ascii_lowercase().starts_with("int_hyperdrive_")
+        })).and_then(|module| module.engineering.as_ref()).map(|engineering| engineering.level);
+        Some(serde_json::json!({
+            "frontier_observed_at": at.to_iso(),
+            "galaxy": if scope.galaxy == Galaxy::Live { "Live" } else { "Legacy" },
+            "owned_ships": profile.fleet_size(),
+            "fitted_listings": fitted,
+            "docked_stock_listings": stock,
+            "journal_fsd_engineering_grade": fsd_grade,
+        }))
+    }
+
     /// An allowlisted projection for the existing local read-only commander tool. A provider
     /// timestamp is required for numeric evidence. Raw responses and identifiers stay in the service.
     pub(crate) fn local_commander(&self, model: &Model) -> Option<serde_json::Value> {

@@ -154,6 +154,7 @@ struct Me {
     system: String,
     pad: Option<char>,
     cargo_capacity: i64,
+    free_cargo: Option<i64>,
     trade_capital: Option<i64>,
     jump_range: f64,
     /// The ship has the FSD Mk II: a neutron star boosts its jump ×6, not ×4.
@@ -213,6 +214,30 @@ fn docking_access(is_carrier: bool, raw: Option<&str>) -> Option<Value> {
     }))
 }
 
+/// A sample must be consecutive dockings in one recent logged play session.
+fn recent_delivery_seconds(game: &GameState, pickup: u64, delivery: u64) -> Option<u64> {
+    if pickup == 0 || delivery == 0 || pickup == delivery {
+        return None;
+    }
+    let now = game.last_event;
+    let oldest = now.0.saturating_sub(7 * 86_400);
+    let mut samples = game.history.docks.windows(2).rev().take(128)
+        .filter_map(|pair| {
+            let [from, to] = pair else { return None };
+            let seconds = to.ts.0.checked_sub(from.ts.0)?;
+            (from.market_id == pickup && to.market_id == delivery
+                && from.ts.0 >= oldest && to.ts <= now && (60..=3_600).contains(&seconds)
+                && game.history.play.iter().rev().take(64).any(|span| span.start <= from.ts && span.end >= to.ts))
+                .then_some(seconds as u64)
+        })
+        .take(5).collect::<Vec<_>>();
+    if samples.len() < 2 {
+        return None;
+    }
+    samples.sort_unstable();
+    Some(samples[samples.len() / 2])
+}
+
 fn quote_age_hours(unix: i64) -> Option<f64> {
     (unix > 0).then(|| hours_ago(unix))
 }
@@ -234,6 +259,12 @@ fn schema(props: Value, required: &[&str]) -> Value {
 const NEAR: &str = "Default: the commander's system.";
 
 impl NexusTools {
+    pub(crate) fn income_readiness(&self) -> Option<Value> {
+        self.check_work().ok()?;
+        let model = self.model_in_scope().ok()?;
+        self.frontier.as_ref()?.read().research_readiness(&model)
+    }
+
     fn check_work(&self) -> Result<(), String> {
         if let Some(work) = &self.ask_work {
             nexus_ai::agent::check_active(&work.stop, work.deadline).map_err(|e| e.to_string())?;
@@ -331,6 +362,14 @@ impl NexusTools {
             system: system.clone(),
             pad: finder::ship_pad(gs),
             cargo_capacity: ship.map(|s| i64::from(s.cargo_capacity)).filter(|c| *c > 0).unwrap_or(0),
+            free_cargo: ship.filter(|ship| {
+                ship.loadout_ts >= gs.cmdr.last_login
+                    && gs.inventory.cargo.updated >= gs.cmdr.last_login
+                    && !gs.inventory.cargo.updated.is_zero()
+                    && !ship.loadout_ts.is_zero()
+            }).map(|ship| {
+                i64::from(ship.cargo_capacity).saturating_sub(gs.inventory.cargo.total()).max(0)
+            }),
             trade_capital: gs.trade_capital(),
             jump_range: ship.map(|s| s.max_jump_range).unwrap_or(0.0),
             overcharge: overcharges(ship),
@@ -597,18 +636,21 @@ impl NexusTools {
             ..Default::default()
         };
         let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
-        let model = self.frontier.as_ref().map(|_| self.model_in_scope()).transpose()?;
-        let docked = model.as_ref().and_then(|model| model.active())
+        let model = (self.caller == Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
+        let local = model.as_ref().and_then(|model| model.active());
+        let docked = local.filter(|game| game.location.docked)
             .and_then(|game| game.location.station.as_ref()).map(|station| station.market_id);
         let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "observed_cargo_capacity_t": me.cargo_capacity, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": me.free_cargo, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
                 "buy_at": { "station": r.from.station, "system": r.from.system, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
                 "sell_at": { "station": r.to.station, "system": r.to.system, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
+                "observed_delivery_seconds": docked.filter(|id| *id == r.from.market_id)
+                    .and_then(|_| recent_delivery_seconds(local?, r.from.market_id, r.to.market_id)),
                 "frontier_quote": (|| {
                     let market = docked.filter(|id| *id == r.from.market_id || *id == r.to.market_id)?;
                     frontier.as_ref()?.research_quote(model.as_deref()?, market, &r.commodity)
@@ -2815,6 +2857,25 @@ pub fn context_line(gs: &GameState) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trade_income_evidence_uses_repeated_dockings_within_a_session() {
+        use nexus_model::history::{DockRecord, PlaySpan};
+        let time = nexus_journal::Timestamp;
+        let mut game = nexus_model::GameState::default();
+        game.last_event = time(3_600);
+        game.history.play.push(PlaySpan { start: time(100), end: time(2_000) });
+        for (at, market_id) in [(100, 1), (400, 2), (600, 1), (1_200, 2), (1_500, 1), (2_700, 2)] {
+            game.history.docks.push(DockRecord {
+                ts: time(at), market_id, station: String::new(),
+                station_type: String::new(), system: String::new(),
+            });
+        }
+        assert_eq!(super::recent_delivery_seconds(&game, 1, 2), Some(600));
+        assert_eq!(super::recent_delivery_seconds(&game, 2, 1), Some(300));
+        game.history.play.clear();
+        assert_eq!(super::recent_delivery_seconds(&game, 1, 2), None);
+    }
+
     use super::*;
     use crate::testutil::{TempDb, good, station};
     use nexus_journal::{Event, EventCtx, raw::scan_line};
