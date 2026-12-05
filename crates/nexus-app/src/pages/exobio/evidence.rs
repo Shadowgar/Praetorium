@@ -148,6 +148,8 @@ pub(crate) struct SearchEvidence {
     revision: u64,
 }
 
+pub(crate) const INCOME_TTL: Duration = Duration::from_secs(900);
+
 impl SearchEvidence {
     pub(crate) fn update_outlets(&mut self, ctx: &egui::Context, key: Option<(Scope, u64, Timestamp)>, origin: Option<[f64;3]>, db: Option<&nexus_galaxy::GalaxyDb>) -> bool {
         let changed = self.outlets.update(ctx, key, origin, db);
@@ -177,7 +179,7 @@ impl SearchEvidence {
         }
         let (key, report, created) = self.income_report.as_ref()?;
         context.same_research(key).then(|| {
-            if created.elapsed() > Duration::from_secs(900) {
+            if created.elapsed() >= INCOME_TTL {
                 format!("Previous research. Recheck time-sensitive evidence before travelling.\n{}", report.summary())
             } else {
                 report.summary()
@@ -185,12 +187,26 @@ impl SearchEvidence {
         })
     }
 
+    pub(crate) fn income_expires(
+        &self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> Option<Instant> {
+        let (key, _, created) = self.income_report.as_ref()?;
+        context.same_research(key).then_some(*created + INCOME_TTL)
+    }
+
     pub(crate) fn fresh_income_report(
         &self,
         context: &crate::objectives::executive::DecisionContext,
     ) -> Option<&crate::assistant::research::Report> {
         let (key, report, created) = self.income_report.as_ref()?;
-        (context.same_research(key) && created.elapsed() <= Duration::from_secs(900)).then_some(report)
+        (context.same_research(key) && created.elapsed() < INCOME_TTL).then_some(report)
+    }
+
+    pub(crate) fn clear_income_report(&mut self) {
+        if self.income_report.take().is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub(crate) fn trades(
@@ -225,7 +241,9 @@ impl SearchEvidence {
         now: Instant,
     ) -> impl Iterator<Item = &'a Search> {
         self.regional.as_ref().into_iter()
-            .filter(move |(key, _)| context.is_some_and(|context| context.same_research(key)))
+            .filter(move |(key, _)| context.is_some_and(|context| {
+                context.same_research(key) && self.income_expires(context).is_none_or(|expires| now < expires)
+            }))
             .flat_map(|(_, searches)| searches)
             .filter(move |search| search.request.fresh(now))
     }

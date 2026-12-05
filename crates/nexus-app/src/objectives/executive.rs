@@ -237,7 +237,7 @@ impl DecisionContext {
     }
 }
 
-pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. When investigate_income is available, use it to gather missing evidence across permitted domains before comparing existing choices. Use one turn for independent domain calls. If there is no evidenced mission choice, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
+pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. Compare the choices validated by the completed native research. If a missing station or readiness fact could change their order, use investigate_income within the same decision. Tool results can inform the order of offered choices only. If there is no evidenced mission choice, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -381,6 +381,19 @@ impl Schedule {
                 .map_or(now, |(_, at)| *at + Duration::from_secs(120)),
         );
         Some(due.saturating_duration_since(now))
+    }
+
+    pub(crate) fn wait_for_income(&self, now: Instant, expires: Option<Instant>) -> Option<Duration> {
+        let current = self.current.as_ref()?;
+        if let Some((last, started)) = &self.last
+            && current.same_research(last)
+        {
+            // The same scope can renew once its results expire. A worker that
+            // failed before publishing still respects the ordinary cooldown.
+            let cooldown = *started + Duration::from_secs(120);
+            return Some(expires.map_or(cooldown, |expiry| expiry.max(cooldown)).saturating_duration_since(now));
+        }
+        self.wait(now)
     }
 
     pub fn retry_native(&mut self, now: Instant) {

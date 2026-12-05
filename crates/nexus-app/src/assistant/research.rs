@@ -37,6 +37,86 @@ impl Report {
     }
 }
 
+/// A decision may fill specific evidence gaps after native discovery. Its tools
+/// cannot change the planner's validated choices or choose a different region.
+pub(super) struct DecisionEvidence<'a> {
+    tools: &'a dyn ToolHost,
+    context: &'a DecisionContext,
+    report: &'a Report,
+}
+
+impl<'a> DecisionEvidence<'a> {
+    pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report) -> Self {
+        Self { tools, context, report }
+    }
+
+    fn queries(&self) -> Vec<&'static str> {
+        let Some(intent) = &self.context.income else { return Vec::new() };
+        if !intent.unresolved.is_empty() {
+            return Vec::new();
+        }
+        let mut queries = vec!["comparison"];
+        let survey = self.context.offers.iter().any(|offer| matches!(
+            offer.activity, Activity::Map | Activity::Sample | Activity::Survey | Activity::Travel
+        ));
+        if survey && intent.allows(IncomeDomain::Exploration) {
+            queries.push("cartographics");
+        }
+        if survey && intent.allows(IncomeDomain::Exobiology) {
+            queries.push("vista");
+        }
+        queries
+    }
+
+    fn outlet(&self, service: &str) -> Result<Value, String> {
+        let intent = self.context.income.as_ref().ok_or("No income scope.")?;
+        let system = self.context.system_name();
+        let same = intent.stay_in.as_deref();
+        if same.is_some_and(|name| !system.eq_ignore_ascii_case(name))
+            || intent.radius.as_ref().and_then(|(_, anchor)| anchor.as_ref())
+                .is_some_and(|anchor| !system.eq_ignore_ascii_case(anchor))
+        {
+            return Err("An outlet lookup from the current location would be outside the saved area.".into());
+        }
+        let radius = same.map_or_else(|| intent.radius.as_ref().map_or(40, |(ly, _)| (*ly).min(100)), |_| 0);
+        let answer = self.tools.call("nearest_service", &json!({
+            "service": service, "max_distance_ly": radius, "exclude_carriers": true, "limit": 3,
+        }))?;
+        let stations: Vec<_> = answer["stations"].as_array().into_iter().flatten().filter(|row| {
+            same.is_none_or(|system| row["system"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(system)))
+        }).take(3).collect();
+        Ok(json!({"service": service, "stations": stations,
+            "source": "Local station catalog", "radius_ly": radius,
+            "caveat": "Catalog evidence only. Verify station access and redemption in game."}))
+    }
+}
+
+impl ToolHost for DecisionEvidence<'_> {
+    fn tools(&self) -> Vec<ToolSpec> {
+        let queries = self.queries();
+        if queries.is_empty() { return Vec::new(); }
+        vec![ToolSpec {
+            name: "investigate_income".into(),
+            description: "Read the completed native comparison, or check nearby redemption services missing from an offered survey. The tool enforces the saved geography. A reported outlet does not create a mission choice.".into(),
+            parameters: json!({"type":"object","properties":{"check":{"type":"string","enum":queries}},
+                "required":["check"],"additionalProperties":false}),
+        }]
+    }
+
+    fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let check = args["check"].as_str().filter(|check| self.queries().contains(check));
+        if name != "investigate_income" || args.as_object().is_none_or(|args| args.len() != 1) {
+            return Err("Use a single permitted evidence check.".into());
+        }
+        match check {
+            Some("comparison") => Ok(json!({"scope": self.context.system_name(), "findings": self.report.summary()})),
+            Some("vista") => self.outlet("vista_genomics"),
+            Some("cartographics") => self.outlet("universal_cartographics"),
+            _ => Err("That check is outside the authorized scope.".into()),
+        }
+    }
+}
+
 pub(super) struct Research<'a> {
     tools: &'a dyn ToolHost,
     intent: &'a IncomeIntent,
@@ -267,6 +347,8 @@ pub(crate) struct TradeOpportunity {
     load_covered: bool,
     observed_delivery_seconds: Option<u64>,
     margin_per_observed_hour: Option<u64>,
+    margin_per_hour_range: Option<[u64; 2]>,
+    delivery_time_range: Option<[u64; 2]>,
     matched_dock_quote: Option<Value>,
     commodity_symbol: Option<String>,
     pickup_market: Option<crate::objectives::mission::commerce::Market>,
@@ -287,8 +369,10 @@ impl TradeOpportunity {
         let capital = tonnes.checked_mul(buy["price"].as_u64().filter(|value| *value > 0)?)?;
         let gross = tonnes.checked_mul(sell["price"].as_u64().filter(|value| *value > 0)?)?;
         let margin = gross.checked_sub(capital).filter(|value| *value > 0)?;
-        let observed_delivery_seconds = row["observed_delivery_seconds"].as_u64()
-            .filter(|seconds| (60..=3_600).contains(seconds));
+        let times = serde_json::from_value::<[u64; 3]>(row["observed_delivery_times_s"].clone()).ok()
+            .filter(|[low, middle, high]| (60..=3_600).contains(low) && *low <= *middle && *middle <= *high && *high <= 3_600);
+        let observed_delivery_seconds = times.map(|times| times[1]);
+        let rate = |seconds: u64| u64::try_from(u128::from(margin) * 3600 / u128::from(seconds)).ok();
         let market = |stop: &Value| Some(crate::objectives::mission::commerce::Market {
             system: stop["system"].as_str()?.into(), station: stop["station"].as_str()?.into(),
             address: stop["system_address"].as_u64()?, id: stop["market_id"].as_u64()?,
@@ -304,8 +388,9 @@ impl TradeOpportunity {
             capital,
             margin,
             observed_delivery_seconds,
-            margin_per_observed_hour: observed_delivery_seconds
-                .and_then(|seconds| u64::try_from(u128::from(margin) * 3600 / u128::from(seconds)).ok()),
+            margin_per_observed_hour: observed_delivery_seconds.and_then(rate),
+            margin_per_hour_range: times.and_then(|[low, _, high]| Some([rate(high)?, rate(low)?])),
+            delivery_time_range: times.map(|[low, _, high]| [low, high]),
             oldest_quote_hours: age(buy)?.max(age(sell)?),
             load_covered: u64::try_from(capacity).is_ok_and(|available| available >= tonnes)
                 && credits.and_then(|credits| u64::try_from(credits).ok()).is_some_and(|credits| credits >= capital),
@@ -323,7 +408,7 @@ impl TradeOpportunity {
     ) -> Option<crate::objectives::mission::commerce::Trade> {
         use crate::objectives::mission::commerce::Trade;
         if !self.load_covered || !intent.allows(IncomeDomain::Trading) || !intent.unresolved.is_empty()
-            || intent.minutes.is_some_and(|minutes| self.observed_delivery_seconds.is_none_or(|seconds| seconds > u64::from(minutes) * 60))
+            || intent.minutes.is_some_and(|minutes| self.delivery_time_range.is_none_or(|[_, slow]| slow > u64::from(minutes) * 60))
         {
             return None;
         }
@@ -359,7 +444,7 @@ impl TradeOpportunity {
             let covers = |stock: Option<u64>, price: Option<u64>| {
                 stock.is_some_and(|stock| stock >= self.tonnes)
                     && price.filter(|price| *price > 0).and_then(|price| price.checked_mul(self.tonnes))
-                        .is_some_and(|cost| cost <= capital)
+                        .is_some_and(|cost| cost <= capital && cost < self.gross)
             };
             if let Some(item) = quote {
                 if !covers(item.stock.and_then(|stock| stock.try_into().ok()), item.buy_price.try_into().ok()) {
@@ -368,7 +453,12 @@ impl TradeOpportunity {
             } else if journal_market.is_some() {
                 return None;
             } else if let Some(quote) = self.matched_dock_quote.as_ref()
-                .filter(|quote| quote["market_id"].as_u64() == Some(pickup.id))
+                .filter(|quote| {
+                    quote["market_id"].as_u64() == Some(pickup.id)
+                        && quote["observed_at"].as_str().and_then(nexus_journal::Timestamp::parse)
+                            .is_some_and(|at| now.0.checked_sub(at.0).is_some_and(|age| (0..900).contains(&age)))
+                        && quote["stock"].as_u64().is_some() && quote["buy_price"].as_u64().is_some()
+                })
                 && !covers(quote["stock"].as_u64(), quote["buy_price"].as_u64())
             {
                 return None;
@@ -388,6 +478,12 @@ impl TradeOpportunity {
         self.pickup_ly + self.delivery_leg_ly
     }
 
+    pub(crate) fn comparable_margin_rate(&self) -> Option<[u64; 2]> {
+        self.margin_per_hour_range
+    }
+
+    pub(crate) fn pickup_distance_ly(&self) -> f64 { self.pickup_ly }
+
     pub(crate) fn line(&self) -> String {
         let number = nexus_data::names::group_unsigned;
         let readiness = if self.load_covered {
@@ -401,10 +497,10 @@ impl TradeOpportunity {
             format!(" Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}.",
                 field("buy_price"), field("sell_price"), field("stock"), field("demand"))
         });
-        let timing = self.observed_delivery_seconds.zip(self.margin_per_observed_hour)
-            .map_or_else(|| "Journey duration and Cr/hour are unavailable.".into(), |(seconds, rate)| {
-                format!("Typical recorded dock-to-dock interval {:.1} min, implying {} Cr/hour commodity margin before travel costs.",
-                    seconds as f64 / 60.0, number(rate))
+        let timing = self.delivery_time_range.zip(self.margin_per_hour_range)
+            .map_or_else(|| "Journey duration and Cr/hour are unavailable.".into(), |([fast, slow], [low, high])| {
+                format!("Recorded delivery intervals {:.1}–{:.1} min imply {}–{} Cr/hour commodity margin before operating costs.",
+                    fast as f64 / 60.0, slow as f64 / 60.0, number(low), number(high))
             });
         format!(
             "Trade lead · {} t {} from {} to {} ({:.1} ly to pickup, {:.1} ly delivery leg). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {readiness} {timing} Full net is unknown.{quote}",
@@ -491,6 +587,8 @@ impl MiningLead {
         route.valid().then_some(route)
     }
 
+    pub(crate) fn ring_distance_ly(&self) -> f64 { self.ring_from_origin_ly }
+
     pub(crate) fn line(&self) -> String {
         format!("{} Cr quoted gross for one tonne. Ring {:.1} ly and buyer {:.1} ly from the current system. The journal records an enabled mining laser and refinery. Yield, operating costs and duration are unknown.",
             nexus_data::names::group_unsigned(self.gross), self.ring_from_origin_ly, self.buyer_from_origin_ly)
@@ -552,9 +650,9 @@ mod tests {
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
         route["sell_at"]["demand"] = json!(10);
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).unwrap().line().contains("2,000 Cr commodity margin"));
-        route["observed_delivery_seconds"] = json!(600);
+        route["observed_delivery_times_s"] = json!([600, 750, 900]);
         let measured = TradeOpportunity::read(&route, 15, Some(2000)).unwrap();
-        assert_eq!(measured.margin_per_observed_hour, Some(12_000));
-        assert!(measured.line().contains("10.0 min"));
+        assert_eq!(measured.comparable_margin_rate(), Some([8_000, 12_000]));
+        assert!(measured.line().contains("10.0–15.0 min"));
     }
 }

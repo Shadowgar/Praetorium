@@ -215,7 +215,7 @@ fn docking_access(is_carrier: bool, raw: Option<&str>) -> Option<Value> {
 }
 
 /// A sample must be consecutive dockings in one recent logged play session.
-fn recent_delivery_seconds(game: &GameState, pickup: u64, delivery: u64) -> Option<u64> {
+fn recent_delivery_times(game: &GameState, pickup: u64, delivery: u64) -> Option<[u64; 3]> {
     if pickup == 0 || delivery == 0 || pickup == delivery {
         return None;
     }
@@ -235,7 +235,7 @@ fn recent_delivery_seconds(game: &GameState, pickup: u64, delivery: u64) -> Opti
         return None;
     }
     samples.sort_unstable();
-    Some(samples[samples.len() / 2])
+    Some([*samples.first()?, samples[samples.len() / 2], *samples.last()?])
 }
 
 fn quote_age_hours(unix: i64) -> Option<f64> {
@@ -652,8 +652,8 @@ impl NexusTools {
                 "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
                 "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
-                "observed_delivery_seconds": docked.filter(|id| *id == r.from.market_id)
-                    .and_then(|_| recent_delivery_seconds(local?, r.from.market_id, r.to.market_id)),
+                "observed_delivery_times_s": docked.filter(|id| *id == r.from.market_id)
+                    .and_then(|_| recent_delivery_times(local?, r.from.market_id, r.to.market_id)),
                 "frontier_quote": (|| {
                     let market = docked.filter(|id| *id == r.from.market_id || *id == r.to.market_id)?;
                     frontier.as_ref()?.research_quote(model.as_deref()?, market, &r.commodity)
@@ -711,6 +711,12 @@ impl NexusTools {
         let (origin, near) = self.origin(a, &me)?;
         let service = arg_str(a, "service").ok_or("service is required")?;
         let mut q = StationQuery { origin, min_pad: me.pad, limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(5).clamp(1, 15), ..Default::default() };
+        if let Some(radius) = arg_f64(a, "max_distance_ly") {
+            q.max_distance_ly = Some(radius.clamp(0.0, 1_000.0));
+        }
+        if arg_bool(a, "exclude_carriers") == Some(true) {
+            q.include_carriers = false;
+        }
         match service.as_str() {
             "raw_material_trader" => q.material_trader = Some(MaterialTrader::Raw),
             "manufactured_material_trader" => q.material_trader = Some(MaterialTrader::Manufactured),
@@ -2873,10 +2879,10 @@ mod tests {
                 station_type: String::new(), system: String::new(),
             });
         }
-        assert_eq!(super::recent_delivery_seconds(&game, 1, 2), Some(600));
-        assert_eq!(super::recent_delivery_seconds(&game, 2, 1), Some(300));
+        assert_eq!(super::recent_delivery_times(&game, 1, 2), Some([300, 600, 600]));
+        assert_eq!(super::recent_delivery_times(&game, 2, 1), Some([200, 300, 300]));
         game.history.play.clear();
-        assert_eq!(super::recent_delivery_seconds(&game, 1, 2), None);
+        assert_eq!(super::recent_delivery_times(&game, 1, 2), None);
     }
 
     use super::*;

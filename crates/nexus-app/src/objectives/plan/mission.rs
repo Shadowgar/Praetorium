@@ -361,6 +361,18 @@ pub(crate) struct Mission {
     recent_sale: Option<Timestamp>,
     income_report: Option<String>,
     trades: Vec<(super::super::mission::commerce::Trade, String)>,
+    income_economics: Vec<(String, IncomeEconomics)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IncomeEconomics {
+    // Float bits preserve positive straight-line distances in numerical order.
+    travel: Option<u64>,
+    rate: Option<[u64; 2]>,
+}
+
+fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
+    (group, std::cmp::Reverse(economics.rate.map(|[lower, _]| lower)), economics.travel.unwrap_or(u64::MAX))
 }
 
 impl Mission {
@@ -470,6 +482,7 @@ impl Mission {
             ai: None,
             recent_sale: None,
             trades: Vec::new(),
+            income_economics: Vec::new(),
             income_report: DecisionContext::income(assessment, evidence)
                 .and_then(|context| evidence.searches?.income_report(&context)),
         };
@@ -510,6 +523,10 @@ impl Mission {
                 if let Some(route) = candidate.route(game, intent, now)
                     && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                 {
+                    mission.income_economics.push((route.key(), IncomeEconomics {
+                        travel: Some(candidate.pickup_distance_ly().to_bits()),
+                        rate: (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten(),
+                    }));
                     mission.trades.push((route, candidate.line()));
                 }
             }
@@ -518,6 +535,9 @@ impl Mission {
                     if let Some(route) = candidate.route(game, intent, now)
                         && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                     {
+                        mission.income_economics.push((route.key(), IncomeEconomics {
+                            travel: Some(candidate.ring_distance_ly().to_bits()), rate: None,
+                        }));
                         mission.trades.push((route, candidate.line()));
                     }
                 }
@@ -808,37 +828,28 @@ impl Mission {
     }
 
     fn rank_income_offers(&self, offers: &mut [Opportunity]) {
-        use std::cmp::Reverse;
         offers.sort_by_cached_key(|offer| {
-            let mut estimate = None;
-            let group = match offer.activity {
-                OpportunityActivity::Service | OpportunityActivity::Sample => 0,
-                OpportunityActivity::Redeem => 1,
+            let (group, economics) = match offer.activity {
+                OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
+                OpportunityActivity::Redeem => (1, IncomeEconomics::default()),
                 OpportunityActivity::Trade | OpportunityActivity::Mining => {
-                    if let Some((route, _)) = self.trades.iter().find(|(route, _)| route.key() == offer.id) {
-                        estimate = route.quoted_gross.checked_sub(route.quoted_cost);
-                        if route.travel_to_pickup { 3 } else { 2 }
-                    } else { 4 }
+                    let ready = self.trades.iter().any(|(route, _)| route.key() == offer.id && !route.travel_to_pickup);
+                    let economics = self.income_economics.iter().find(|(key, _)| *key == offer.id)
+                        .map_or(IncomeEconomics::default(), |(_, economics)| *economics);
+                    (if ready { 2 } else { 3 }, economics)
                 }
-                OpportunityActivity::Map => {
-                    estimate = self.candidates.iter().find(|candidate| candidate.key() == offer.id)
-                        .and_then(|candidate| match candidate.metrics {
-                            Metrics::Mapping { added_credits, .. } => added_credits,
-                            _ => None,
-                        });
-                    2
-                }
+                OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), rate: None }),
                 OpportunityActivity::Travel => {
-                    if let Some(lead) = self.survey.as_ref().and_then(|survey| {
+                    let lead = self.survey.as_ref().and_then(|survey| {
                         survey.leads.iter().find(|lead| lead.opportunity().id == offer.id)
-                    }) {
-                        estimate = lead.estimate_before_costs();
-                        3
-                    } else { 4 }
+                    });
+                    (if lead.is_some() { 3 } else { 4 }, IncomeEconomics {
+                        travel: lead.and_then(|lead| lead.travel_distance_bits()), rate: None,
+                    })
                 }
-                _ => 4,
+                _ => (4, IncomeEconomics::default()),
             };
-            (group, Reverse(estimate))
+            income_order(group, economics)
         });
     }
 
@@ -1130,7 +1141,7 @@ impl Mission {
         self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
             let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
             let explanation = if ranked && self.ai.is_none() {
-                "\nContinued activities and redemption come first, followed by ready and conditional missions. Estimates compare one opportunity before operating costs where known."
+                "\nContinued activities and redemption come first. Among ready or conditional choices, compare the low end of supported credits per hour before operating costs, then distance to the first stop. Gross rewards and commodity margins without comparable durations are not ranked by raw payout."
             } else { "" };
             format!("{summary}{explanation}\n{report}")
         })
@@ -1596,4 +1607,17 @@ impl Restrictions {
             (Requirement::Balance, known(self.balance)),
         ]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown() {
+    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]) };
+    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]) };
+    let unknown_near = IncomeEconomics { travel: nearer.travel, rate: None };
+    let unknown_far = IncomeEconomics { travel: farther.travel, rate: None };
+    assert!(income_order(2, farther) < income_order(2, nearer));
+    assert!(income_order(2, nearer) < income_order(2, unknown_near));
+    assert!(income_order(3, unknown_near) < income_order(3, unknown_far));
+    assert!(income_order(2, unknown_far) < income_order(3, farther));
 }

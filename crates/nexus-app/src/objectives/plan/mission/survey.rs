@@ -164,6 +164,10 @@ impl SurveyLead {
         })
     }
 
+    pub(super) fn travel_distance_bits(&self) -> Option<u64> {
+        self.lead.distance
+    }
+
     pub(super) fn estimate_before_costs(&self) -> Option<u64> {
         if self.kind == Kind::Recorded && self.lead.partly_collected {
             self.lead.remaining
