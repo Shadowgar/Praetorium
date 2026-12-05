@@ -121,7 +121,7 @@ If several watches match the same commodity and trade direction in one report, y
 
 ## Frontier Companion API
 
-On Windows, open **Settings** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Accounts shows the service status. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and isolated acceptance.
+On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Accounts shows the service status. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and normal Windows acceptance.
 
 ## Ask with OpenAI
 

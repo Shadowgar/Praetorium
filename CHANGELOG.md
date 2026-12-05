@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.11] - 2026-12-05
+
+- **Accounts & Sync:** Connect Frontier from a normal Windows launch and retrieve commander, fleet, market, shipyard, outfitting and carrier snapshots.
+- Frontier credentials use Windows DPAPI and are scoped to the verified commander and journal source. Local journals continue to drive gameplay, missions and objectives.
+- Live Frontier acceptance remains pending. Historical journals and community goals are shown as advertised capabilities when listed by Frontier.
+
 ## [0.1.0-alpha.10] - 2026-12-04
 
 - Objectives, native Ask and PIP share exploration, biology and redemption recommendations. The planner considers every body in the current system, held discoveries across sessions and known station services before docking.

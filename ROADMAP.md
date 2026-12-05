@@ -14,7 +14,7 @@ This planning decision authorizes preparation of the Frontier/journal assignment
 
 All systems. One command.
 
-Current development source baseline is 0.1.0-alpha.10. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
+The 0.1.0-alpha.11 source checkpoint adds normal Windows Frontier access through Accounts & Sync. Live Frontier acceptance remains open. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
 
 Owner-approved rapid-alpha policy (2026-12-03): integrate technically verified scoped work, batch playable builds, accept naturally during gameplay, defer exhaustive qualification to beta/pre-release. All functional requirements and integrated acceptance gates remain. See [AGENTS.md](AGENTS.md#rapid-alpha-development--owner-decision-2026-12-03).
 

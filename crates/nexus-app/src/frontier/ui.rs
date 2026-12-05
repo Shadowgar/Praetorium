@@ -48,7 +48,7 @@ impl Frontier {
         }
     }
 
-    pub(crate) fn show_status(&self, ui: &mut Ui) {
+    fn show_status(&self, ui: &mut Ui) {
         section(ui, "Frontier Companion API");
         group(ui, |g| {
             g.row("Connection", self.status(), |_| {});
@@ -68,7 +68,7 @@ impl Frontier {
         });
     }
 
-    pub(crate) fn show_settings(
+    pub(crate) fn show_accounts(
         &mut self,
         ui: &mut Ui,
         model: &Model,

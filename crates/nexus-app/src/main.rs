@@ -257,7 +257,6 @@ fn main() -> eframe::Result {
     let see_through = !screenshot_mode && settings::Settings::overlay_see_through(&data_dir);
     let overrides = app::Overrides {
         journal_dir,
-        frontier_proof: isolated && args.iter().any(|a| a == "--frontier-proof"),
         mute: isolated || args.iter().any(|a| a == "--mute"),
         tab: arg("--tab"),
         demo: args.iter().any(|a| a == "--demo"),

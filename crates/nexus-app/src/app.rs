@@ -21,7 +21,6 @@ struct Toast {
 /// Command-line overrides (testing / special setups).
 #[derive(Default)]
 pub struct Overrides {
-    pub frontier_proof: bool,
     pub journal_dir: Option<PathBuf>,
     /// Never speak (tests).
     pub mute: bool,
@@ -241,7 +240,7 @@ impl NexusApp {
             egui::TextureOptions::LINEAR,
         );
         let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
-        let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && shot.is_none() && (live_run || ov.frontier_proof));
+        let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
         NexusApp {
             brand_icon,
             core,
@@ -1035,7 +1034,8 @@ impl NexusApp {
         };
         self.page_header(ui, Page::Accounts.label(), "");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            self.frontier.show_status(ui);
+            self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
+            ui.add_space(12.0);
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status)
         }).inner;
         if changed {
@@ -1098,8 +1098,6 @@ impl NexusApp {
                     widgets::card(ui, "Journal folder", |ui| pages::settings::journal_setup(ui, &mut cx));
                 });
             } else {
-                self.frontier.show_settings(ui, &self.core.model.read(), self.rt.handle());
-                ui.add_space(12.0);
                 pages::settings::show(ui, &mut cx);
             }
         });
