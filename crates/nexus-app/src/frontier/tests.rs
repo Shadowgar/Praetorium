@@ -259,12 +259,15 @@ fn provider_backoff_is_shared_and_endpoint_cooldowns_are_distinct() {
 
 #[cfg(windows)]
 fn credential_fixture() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "praetorium-frontier-test-{}-{stamp}",
+        "praetorium-frontier-test-{}-{stamp}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&dir).unwrap();
