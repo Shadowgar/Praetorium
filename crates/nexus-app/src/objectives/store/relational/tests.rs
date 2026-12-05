@@ -73,6 +73,24 @@ fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
 }
 
 #[test]
+fn ongoing_income_survives_reopen_in_the_existing_schema() {
+    let (fixture, mut store) = database("ongoing-income");
+    let owner = primary();
+    let draft = crate::objectives::goal::interpret("Earn as many credits as possible without trading.").unwrap();
+    let saved = edit(&mut store, &owner, 0, Command::CreateActive(draft.clone()));
+    drop(store);
+
+    let mut reopened = RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    let loaded = read(&mut reopened, &owner);
+    assert_eq!(loaded.memory.active, saved.memory.active);
+    let goal = loaded.memory.objective(loaded.memory.active.unwrap()).unwrap();
+    assert_eq!(goal.draft, draft);
+    assert_eq!(goal.status, Status::Running);
+    assert!(goal.progress.is_none());
+    assert!(read(&mut reopened, &scope("F200", "/other")).memory.active.is_none());
+}
+
+#[test]
 fn retrieval_reflects_edits_deletion_and_scope_across_reopen() {
     let (fixture, mut store) = database("v2-retrieval");
     let owner = primary();

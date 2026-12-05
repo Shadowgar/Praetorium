@@ -14,6 +14,7 @@ use nexus_model::Model;
 
 mod native;
 mod executive;
+pub(crate) mod research;
 mod selective;
 
 use selective::Selection;
@@ -180,7 +181,7 @@ pub struct AssistantService {
     model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
-    objective_offer: Option<(ObjectiveOffer, Instant)>,
+    objective_offer: Option<(ObjectiveOffer, Instant, bool)>,
     http: ProviderHttp,
     worker: Option<std::thread::JoinHandle<()>>,
     stopped_events: Option<(usize, Receiver<Event>)>,
@@ -509,7 +510,7 @@ impl AssistantService {
                     if answer.as_ref().is_ok_and(|answer| !answer.truncated)
                         && let Some(offer) = pending.objective.as_ref().and_then(|staged| staged.lock().take())
                     {
-                        self.objective_offer = Some((offer, pending.started + ROUTE_CONFIRMATION_WINDOW));
+                        self.objective_offer = Some((offer, pending.started + ROUTE_CONFIRMATION_WINDOW, false));
                     }
                     if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
@@ -577,13 +578,13 @@ impl AssistantService {
         (accept && proposal.valid(current, now)).then_some(proposal.route)
     }
 
-    pub fn objective_offer(&mut self, model: &Model, now: Instant) -> Option<&ObjectiveOffer> {
-        if self.objective_offer.as_ref().is_some_and(|(_, expires)| now >= *expires)
+    pub fn objective_offer(&mut self, model: &Model, now: Instant) -> Option<(&ObjectiveOffer, bool)> {
+        if self.objective_offer.as_ref().is_some_and(|(_, expires, _)| now >= *expires)
             || self.scope.as_ref().is_none_or(|scope| !scope.commander.matches(model))
         {
             self.objective_offer = None;
         }
-        self.objective_offer.as_ref().map(|(offer, _)| offer)
+        self.objective_offer.as_ref().map(|(offer, _, from_commander)| (offer, *from_commander))
     }
 
     pub fn dismiss_objective_offer(&mut self) {

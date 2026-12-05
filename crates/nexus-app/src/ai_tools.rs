@@ -599,7 +599,7 @@ impl NexusTools {
         let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "observed_cargo_capacity_t": me.cargo_capacity, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
                 "buy_at": { "station": r.from.station, "system": r.from.system, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },

@@ -37,6 +37,7 @@ enum Confirm {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Metric {
+    Income,
     Credit,
     Survey,
     Exobiology,
@@ -45,7 +46,8 @@ enum Metric {
 }
 
 impl Metric {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::Income,
         Self::Credit,
         Self::Survey,
         Self::Exobiology,
@@ -55,6 +57,7 @@ impl Metric {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Income => "Maximize ongoing income",
             Self::Credit => "Reach a credit balance",
             Self::Survey => "Fully survey systems",
             Self::Exobiology => "Total exobiology sales",
@@ -65,6 +68,7 @@ impl Metric {
 
     fn target_label(self) -> &'static str {
         match self {
+            Self::Income => "",
             Self::Credit => "Target credit balance (Cr)",
             Self::Survey => "Target number of fully surveyed systems",
             Self::Exobiology => "Target earnings (Cr)",
@@ -75,6 +79,7 @@ impl Metric {
 
     fn example(self) -> &'static str {
         match self {
+            Self::Income => "For example, earn as many credits as possible near your current system.",
             Self::Credit => "For example, build your balance to 7,000,000,000 Cr.",
             Self::Survey => {
                 "For example, fully survey 50 systems with the Full Spectrum System Scanner."
@@ -89,6 +94,7 @@ impl Metric {
 
     fn criterion(self, target: u64) -> Criterion {
         match self {
+            Self::Income => Criterion::OngoingIncome,
             Self::Credit => Criterion::CreditBalance(target),
             Self::Survey => Criterion::ScannedSystems(target),
             Self::Exobiology => Criterion::ExobiologyEarnings(target),
@@ -112,6 +118,7 @@ struct Editor {
 impl Editor {
     fn new(id: Option<Id>, draft: Draft) -> Self {
         let (metric, target) = match &draft.criterion {
+            Criterion::OngoingIncome => (Metric::Income, String::new()),
             Criterion::CreditBalance(n) => (Metric::Credit, group_unsigned(*n)),
             Criterion::ScannedSystems(n) => (Metric::Survey, group_unsigned(*n)),
             Criterion::ExobiologyEarnings(n) => (Metric::Exobiology, group_unsigned(*n)),
@@ -156,6 +163,8 @@ impl Editor {
                 return Err("Shorten the destination system name.".into());
             }
             Criterion::Destination(place.into())
+        } else if self.metric == Metric::Income {
+            Criterion::OngoingIncome
         } else {
             let target = whole_number(&self.target)
                 .filter(|n| (1..=i64::MAX as u64).contains(n))
@@ -191,8 +200,8 @@ impl Editor {
     ) -> Option<Command> {
         if let Some(text) = &mut self.goal_text {
             ui.heading("Describe a goal");
-            ui.label("Enter one target. Add separate Purpose: and Conditions: lines if useful.");
-            ui.small("Try Reach 7B Cr through exploration and exobiology around Colonia, Fully survey 50 systems total, Reach 500M Cr in total exobiology sales, Arrive in \"Colonia\", or Report 5 completed total.");
+            ui.label("Describe what you want to achieve. Include any time limit, restrictions or preferences.");
+            ui.small("Try Make as many credits as possible without combat, Reach 7B Cr through exploration and exobiology around Colonia, Fully survey 50 systems total, Reach 500M Cr in total exobiology sales, Arrive in \"Colonia\", or Report 5 completed total.");
             ui.add(
                 egui::TextEdit::multiline(text)
                     .desired_rows(4)
@@ -265,8 +274,10 @@ impl Editor {
         }
         ui.label(self.metric.criterion(1).measurement());
         ui.label(self.metric.example());
-        ui.label(self.metric.target_label());
-        ui.add(egui::TextEdit::singleline(&mut self.target).char_limit(MAX_TITLE));
+        if self.metric != Metric::Income {
+            ui.label(self.metric.target_label());
+            ui.add(egui::TextEdit::singleline(&mut self.target).char_limit(MAX_TITLE));
+        }
 
         egui::CollapsingHeader::new("Purpose and conditions (optional)")
             .id_salt(("purpose_and_conditions", self.interpreted))
@@ -1237,20 +1248,26 @@ fn confirmation(ui: &mut Ui, pending: &mut Option<Confirm>, action: Confirm, lab
     .inner
 }
 
-pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool) -> Option<bool> {
+pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool) -> Option<bool> {
     widgets::card(ui, "Review Ask’s proposed objective", |ui| {
         ui.heading(&offer.draft.title);
         draft_details(ui, &offer.draft);
-        ui.label("Accepting saves a running objective on this computer. To make it Ask’s focus, select Set active in Objectives.");
-        ui.label("Rejecting records your decision on this computer.");
+        if from_commander {
+            ui.label("Set this as your active income objective.");
+        } else {
+            ui.label("Accepting saves a running objective on this computer. To make it Ask’s focus, select Set active in Objectives.");
+            ui.label("Rejecting records your decision on this computer.");
+        }
         if !ready {
             ui.label("Local saving is unavailable. Check the storage message in Objectives.");
         }
         ui.add_enabled_ui(ready, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if widgets::primary_button(ui, "Accept and save locally").clicked() {
+                let accept = if from_commander { "Save and set active" } else { "Accept and save locally" };
+                let reject = if from_commander { "Cancel" } else { "Reject proposal" };
+                if widgets::primary_button(ui, accept).clicked() {
                     Some(true)
-                } else if widgets::button(ui, "Reject proposal").clicked() {
+                } else if widgets::button(ui, reject).clicked() {
                     Some(false)
                 } else {
                     None
@@ -1737,19 +1754,19 @@ mod tests {
             ("Reject proposal", false),
         ] {
             let output = render(&ctx, frame(), |ui| {
-                assert_eq!(confirm_offer(ui, &offer, true), None)
+                assert_eq!(confirm_offer(ui, &offer, true, false), None)
             });
             let mut choice = None;
             let _ = render(&ctx, click(output, label), |ui| {
-                choice = confirm_offer(ui, &offer, true)
+                choice = confirm_offer(ui, &offer, true, false)
             });
             assert_eq!(choice, Some(accept));
         }
         let output = render(&ctx, frame(), |ui| {
-            assert_eq!(confirm_offer(ui, &offer, true), None)
+            assert_eq!(confirm_offer(ui, &offer, true, false), None)
         });
         let _ = render(&ctx, click(output, "Accept and save locally"), |ui| {
-            assert_eq!(confirm_offer(ui, &offer, false), None)
+            assert_eq!(confirm_offer(ui, &offer, false, false), None)
         });
     }
 

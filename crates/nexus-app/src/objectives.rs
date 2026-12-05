@@ -100,6 +100,7 @@ pub enum Criterion {
     ExobiologyEarnings(u64),
     Destination(String),
     Manual(u64),
+    OngoingIncome,
 }
 
 impl Criterion {
@@ -110,6 +111,7 @@ impl Criterion {
             | Self::ExobiologyEarnings(n)
             | Self::Manual(n) => *n,
             Self::Destination(_) => 1,
+            Self::OngoingIncome => 0,
         }
     }
 
@@ -137,6 +139,7 @@ impl Criterion {
                 "Uses your latest verified arrival in the current game session."
             }
             Self::Manual(_) => "Uses the total you enter yourself.",
+            Self::OngoingIncome => "Tracks earnings through accepted missions as you pursue an ongoing goal.",
         }
     }
 
@@ -150,6 +153,7 @@ impl Criterion {
             }
             Self::Destination(place) => format!("Arrive in {place}"),
             Self::Manual(_) => format!("Report a total of {target} completed"),
+            Self::OngoingIncome => "Maximize income over successive missions".into(),
         }
     }
 }
@@ -272,7 +276,7 @@ pub fn evaluate(criterion: &Criterion, game: &GameState) -> Option<Progress> {
                 game.location.last_arrival,
             )
         }
-        Criterion::Manual(_) => return None,
+        Criterion::Manual(_) | Criterion::OngoingIncome => return None,
     };
     Some(progress)
 }
@@ -347,6 +351,7 @@ impl Draft {
         validate_text(&self.constraints, MAX_TEXT, false)?;
         match &self.criterion {
             Criterion::Destination(place) => validate_text(place, MAX_TITLE, true)?,
+            Criterion::OngoingIncome => {}
             criterion if criterion.target() == 0 || criterion.target() > i64::MAX as u64 => {
                 return Err("Enter a positive target within the supported range.".into());
             }

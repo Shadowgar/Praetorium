@@ -138,6 +138,8 @@ impl Search {
 pub(crate) struct SearchEvidence {
     pub(crate) outlets: crate::objectives::opportunities::Outlets,
     pub(crate) advice: Option<crate::objectives::executive::Advice>,
+    income_pending: Option<crate::objectives::executive::DecisionContext>,
+    income_report: Option<(crate::objectives::executive::DecisionContext, crate::assistant::research::Report, Instant)>,
     pub(super) known: Option<Search>,
     pub(super) bonus: Option<Search>,
     revision: u64,
@@ -152,6 +154,41 @@ impl SearchEvidence {
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn set_income_pending(&mut self, context: crate::objectives::executive::DecisionContext) {
+        self.income_pending = Some(context);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_income_pending(&mut self, context: &crate::objectives::executive::DecisionContext) {
+        if self.income_pending.as_ref().is_some_and(|key| key.same_research(context)) {
+            self.income_pending = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn income_report(&self, context: &crate::objectives::executive::DecisionContext) -> Option<String> {
+        if self.income_pending.as_ref().is_some_and(|key| key.same_research(context)) {
+            return Some("Researching permitted income opportunities.".into());
+        }
+        let (key, report, created) = self.income_report.as_ref()?;
+        context.same_research(key).then(|| {
+            if created.elapsed() > Duration::from_secs(900) {
+                format!("Previous research. Recheck time-sensitive evidence before travelling.\n{}", report.summary())
+            } else {
+                report.summary()
+            }
+        })
+    }
+
+    pub(crate) fn set_income_report(
+        &mut self,
+        context: crate::objectives::executive::DecisionContext,
+        report: crate::assistant::research::Report,
+    ) {
+        self.income_report = Some((context, report, Instant::now()));
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub(super) fn set(&mut self, kind: Kind, search: Option<Search>) {

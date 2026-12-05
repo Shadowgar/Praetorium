@@ -1,3 +1,4 @@
+use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 mod survey;
 
 use super::{Action, Fact, PlanStep, PrerequisiteState};
@@ -358,6 +359,7 @@ pub(crate) struct Mission {
     pub(crate) decision_context: Option<DecisionContext>,
     ai: Option<Advice>,
     recent_sale: Option<Timestamp>,
+    income_report: Option<String>,
 }
 
 impl Mission {
@@ -407,23 +409,33 @@ impl Mission {
         previous: Option<&Accepted>,
     ) -> Option<Self> {
         let goal = &assessment.objective.draft;
+        let income = IncomeIntent::from_draft(goal);
         let follow_balance = matches!(goal.criterion, Criterion::CreditBalance(_));
         let target = match goal.criterion {
-            Criterion::CreditBalance(target) | Criterion::ExobiologyEarnings(target) => target,
+            Criterion::CreditBalance(target) | Criterion::ExobiologyEarnings(target) => Some(target),
+            Criterion::OngoingIncome => None,
             _ => return None,
         };
-        let domain = match (&goal.criterion, domain(&goal.description)) {
-            (Criterion::ExobiologyEarnings(_), Some(Domain::Exobiology | Domain::Both)) => {
-                Domain::Exobiology
+        let domain = match (&goal.criterion, domain(&goal.description), &income) {
+            (Criterion::ExobiologyEarnings(_), Some(Domain::Exobiology | Domain::Both), _) => {
+                Some(Domain::Exobiology)
             }
-            (Criterion::CreditBalance(_), Some(domain)) => domain,
+            (Criterion::CreditBalance(_), Some(domain), _) => Some(domain),
+            (Criterion::OngoingIncome, _, Some(intent)) => {
+                match (intent.allows(IncomeDomain::Exploration), intent.allows(IncomeDomain::Exobiology)) {
+                    (true, true) => Some(Domain::Both),
+                    (true, false) => Some(Domain::Exploration),
+                    (false, true) => Some(Domain::Exobiology),
+                    (false, false) => None,
+                }
+            }
             _ => return None,
         };
         if assessment.objective.status != Status::Running
-            || assessment.progress.as_ref().is_some_and(|progress| {
+            || target.is_some_and(|target| assessment.progress.as_ref().is_some_and(|progress| {
                 (!follow_balance || progress.state == EvidenceState::CurrentJournal)
                     && progress.recorded.confirmed >= target
-            })
+            }))
         {
             return None;
         }
@@ -447,6 +459,8 @@ impl Mission {
             decision_context: None,
             ai: None,
             recent_sale: None,
+            income_report: DecisionContext::income(assessment, evidence)
+                .and_then(|context| evidence.searches?.income_report(&context)),
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -456,10 +470,28 @@ impl Mission {
             return Some(mission);
         }
 
-        let region = Region::capture(&goal.description, &goal.constraints, game);
-        let restrictions = Restrictions::capture(&goal.constraints, region.contains(&loc.system, loc.star_pos), balance);
+        let region = income.as_ref().map_or_else(
+            || Region::capture(&goal.description, &goal.constraints, game),
+            |intent| Region::for_income(intent, game),
+        );
+        let area = region.contains(&loc.system, loc.star_pos);
+        let restrictions = income.as_ref().map_or_else(
+            || Restrictions::capture(&goal.constraints, area, balance),
+            |intent| Restrictions {
+                area,
+                conditions: intent.unresolved.is_empty() && intent.minutes.is_none(),
+                biology_priority: intent.preferences.iter().any(|text| {
+                    text.contains("biology") || text.contains("sampling")
+                }),
+                balance,
+            },
+        );
         mission.can_discover = previous.is_none() && restrictions.area && restrictions.conditions
-            && matches!(domain, Domain::Both | Domain::Exobiology);
+            && matches!(domain, Some(Domain::Both | Domain::Exobiology));
+        let Some(domain) = domain else {
+            mission.refresh = "Your restrictions exclude exploration and exobiology. Current survey evidence is outside this goal.";
+            return Some(mission);
+        };
         if previous.is_none() {
             mission.activity = activity_line(game, domain, restrictions.area && restrictions.conditions);
         }
@@ -484,6 +516,8 @@ impl Mission {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
                 } else if matches!(region, Region::Unverified) {
                     Some("Confirm the area in your objective conditions using “within 50 ly of Colonia” with your chosen distance and system. The named system needs verified coordinates.")
+                } else if searches.peek().is_none() && income.is_some() {
+                    Some("No scoped regional survey evidence is available yet.")
                 } else if searches.peek().is_none() {
                     Some(
                         "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
@@ -981,6 +1015,11 @@ impl Mission {
     pub(crate) fn ai_source_local(&self) -> bool { self.ai.is_none() }
 
     pub(crate) fn summary(&self) -> String {
+        let summary = self.opportunity_summary();
+        self.income_report.as_ref().map_or_else(|| summary.clone(), |report| format!("{summary}\n{report}"))
+    }
+
+    fn opportunity_summary(&self) -> String {
         if let Some(context) = &self.decision_context {
             let primary = self.ai.as_ref().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
             if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
@@ -1355,6 +1394,22 @@ impl Region {
             ([], []) if named.is_none() && near.is_empty() => Self::Any,
             _ => Self::Unverified,
         }
+    }
+
+    fn for_income(intent: &IncomeIntent, game: &nexus_model::GameState) -> Self {
+        if let Some(system) = &intent.stay_in {
+            if intent.radius.as_ref().and_then(|(_, anchor)| anchor.as_ref())
+                .is_some_and(|anchor| !anchor.eq_ignore_ascii_case(system))
+            {
+                return Self::Unverified;
+            }
+            return Self::Exact(system.clone());
+        }
+        if let Some((ly, anchor)) = &intent.radius {
+            let anchor = anchor.as_deref().unwrap_or(&game.location.system);
+            return Self::capture("", &format!("within {ly} ly of {anchor}"), game);
+        }
+        Self::Any
     }
 
     fn contains(&self, name: &str, position: Option<[f64; 3]>) -> bool {

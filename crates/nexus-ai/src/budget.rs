@@ -12,6 +12,23 @@ pub enum TaskClass {
 }
 
 impl TaskClass {
+    pub fn is_income_objective(text: &str) -> bool {
+        let normalized: String = text.to_lowercase().chars().map(|ch| {
+            if ch.is_ascii_alphanumeric() { ch } else { ' ' }
+        }).collect();
+        let words: Vec<_> = normalized.split_whitespace().collect();
+        let quantity = words.iter().any(|word| {
+            matches!(*word, "most" | "maximize" | "maximise" | "maximum" | "best"
+                | "fastest" | "highest" | "more" | "profitable")
+        }) || words.windows(2).any(|pair| matches!(pair, ["as", "possible"]));
+        let income = words.iter().any(|word| {
+            matches!(*word, "money" | "credits" | "income" | "profit" | "earnings")
+        });
+        income && quantity
+            && !matches!(words.first(), Some(&("define" | "explain" | "reach")))
+            && !words.windows(2).any(|pair| matches!(pair, ["how", "much"] | ["do", "not"]))
+    }
+
     pub fn classify(question: &str) -> Self {
         let lower = question.trim().to_ascii_lowercase();
         let words: Vec<_> = lower.split(|ch: char| !ch.is_ascii_alphanumeric()).collect();
@@ -25,7 +42,7 @@ impl TaskClass {
         ];
         let multiple_domains = domains.iter().filter(|domain| domain.iter().any(|word| words.contains(word))).nth(1).is_some();
         let planning = ["plan", "compare", "optimize", "strategy"].iter().any(|word| words.contains(word));
-        if lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
+        if Self::is_income_objective(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
             Self::Planning
         } else if lower.len() <= 180 && !multiple_domains && !planning
             && (lower.starts_with("define ") || lower.starts_with("explain the term ")

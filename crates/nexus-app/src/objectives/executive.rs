@@ -21,6 +21,7 @@ pub(crate) struct DecisionContext {
     arrival: Timestamp,
     sale: Option<Timestamp>,
     pub offers: Vec<Opportunity>,
+    pub(crate) income: Option<super::goal::IncomeIntent>,
 }
 
 impl DecisionContext {
@@ -58,7 +59,47 @@ impl DecisionContext {
             arrival: game.location.last_arrival,
             sale,
             offers,
+            income: super::goal::IncomeIntent::from_draft(goal),
         }
+    }
+
+    pub(crate) fn income(
+        assessment: &Assessment<'_>,
+        evidence: super::assessment::AssessmentEvidence<'_>,
+    ) -> Option<Self> {
+        if assessment.objective.status != super::Status::Running || !evidence.verified_arrival() {
+            return None;
+        }
+        let game = evidence.game()?;
+        let sale = game.exobio.sales.last().map(|(at, _)| *at)
+            .into_iter().chain(game.exploration.last_sale().map(|sale| sale.ts))
+            .filter(|at| evidence.current(*at) && *at >= game.location.last_arrival)
+            .max();
+        let context = Self::new(
+            evidence.search_scope()?, assessment, game,
+            super::opportunities::needed_services(evidence), sale, Vec::new(),
+        );
+        context.income.is_some().then_some(context)
+    }
+
+    pub(crate) fn same_research(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.objective == other.objective
+            && self.income.is_some()
+            && self.income == other.income
+            && self.system == other.system
+            && self.arrival == other.arrival
+            && self.sale == other.sale
+            && self.ship == other.ship
+            && self.dock == other.dock
+    }
+
+    pub(crate) fn match_income_scope(&mut self, research: &Self) {
+        self.sale = research.sale;
+    }
+
+    pub(crate) fn system_name(&self) -> &str {
+        &self.system_name
     }
 
     pub(crate) fn recovery(
@@ -97,14 +138,16 @@ impl DecisionContext {
                 requires: "Review replacement and confirm in Objectives".into(),
             })
             .collect();
-        Some(Self::new(
+        let mut context = Self::new(
             evidence.search_scope()?,
             &assessment,
             game,
             super::opportunities::needed_services(evidence),
             None,
             choices,
-        ))
+        );
+        context.income = None;
+        Some(context)
     }
 
     pub(crate) fn recovery_line(
@@ -160,11 +203,16 @@ impl DecisionContext {
                 break;
             }
         }
-        (!packet["choices"].as_array()?.is_empty()).then(|| packet.to_string())
+        let packet = packet.to_string();
+        (packet.len() <= nexus_ai::agent::MAX_QUESTION_BYTES
+            && (!self.offers.is_empty() || self.income.is_some())).then_some(packet)
     }
 
     /// Changes to ordinary progress retire outdated advice without triggering another paid decision.
     pub fn same_strategy(&self, other: &Self) -> bool {
+        if self.income.is_some() || other.income.is_some() {
+            return self.same_research(other);
+        }
         self.scope == other.scope
             && self.objective == other.objective
             && self.intent == other.intent
@@ -185,7 +233,7 @@ impl DecisionContext {
     }
 }
 
-pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
+pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. When investigate_income is available, use it to gather missing evidence across permitted domains before comparing existing choices. Use one turn for independent domain calls. If there is no evidenced mission choice, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,6 +377,11 @@ impl Schedule {
                 .map_or(now, |(_, at)| *at + Duration::from_secs(120)),
         );
         Some(due.saturating_duration_since(now))
+    }
+
+    pub fn retry_native(&mut self, now: Instant) {
+        self.last = None;
+        self.changed = Some(now);
     }
 
     pub fn started(&mut self, now: Instant) {

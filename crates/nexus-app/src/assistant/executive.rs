@@ -1,4 +1,5 @@
 use super::*;
+use super::research::{Report, Research};
 use crate::jobs::Job;
 use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult};
 use crate::objectives::executive::{Advice, DecisionContext, INSTRUCTIONS, Schedule};
@@ -20,7 +21,9 @@ struct InputRevision {
 
 struct Flight {
     stop: Arc<AtomicBool>,
-    result: Job<(Option<Advice>, QuestionUsage)>,
+    context: DecisionContext,
+    model_allowed: bool,
+    result: Job<(Option<Advice>, QuestionUsage, Option<(DecisionContext, Report)>)>,
 }
 
 #[derive(Default)]
@@ -78,6 +81,7 @@ impl ToolHost for NoTools {
 
 fn run_decision(
     backend: &dyn Backend,
+    host: &dyn ToolHost,
     packet: String,
     context: DecisionContext,
     stop: &AtomicBool,
@@ -85,16 +89,17 @@ fn run_decision(
     policy: QuestionPolicy,
     session: &SessionUsage,
     usage: &mut QuestionUsage,
+    model_failed: &mut bool,
 ) -> Option<Advice> {
     let offered = serde_json::from_str::<Value>(&packet)
         .ok()?
         .get("choices")?
         .as_array()?
         .len();
-    let reply = nexus_ai::ask_with_budget(
+    let result = nexus_ai::ask_with_budget(
         backend,
         INSTRUCTIONS,
-        &NoTools,
+        host,
         &mut Vec::new(),
         packet,
         stop,
@@ -102,8 +107,9 @@ fn run_decision(
         policy,
         session,
         |step| usage.record(&step),
-    )
-    .ok()?;
+    );
+    *model_failed = result.is_err();
+    let reply = result.ok()?;
     if reply.truncated {
         return None;
     }
@@ -114,7 +120,7 @@ impl AssistantService {
     pub(crate) fn update_executive(
         &mut self,
         ctx: &egui::Context,
-        rt: &tokio::runtime::Handle,
+        mut tools: NexusTools,
         ai: &AiSettings,
         objectives: &ObjectiveService,
         model: &Model,
@@ -138,7 +144,7 @@ impl AssistantService {
                 services: crate::objectives::opportunities::needed_services(evidence),
             })
         });
-        let enabled = key.is_some()
+        let model_allowed = key.is_some()
             && objectives.issue().is_none()
             && !crate::launch::isolated()
             && objectives
@@ -167,36 +173,56 @@ impl AssistantService {
                     else {
                         return None;
                     };
-                    PlanInput::mission_for(&assessment, evidence.with_searches(Some(searches)))?
-                        .decision_context
+                    let gameplay = evidence.with_searches(Some(searches));
+                    let research = DecisionContext::income(&assessment, gameplay);
+                    let mut mission_context = PlanInput::mission_for(&assessment, gameplay)
+                        .and_then(|mission| mission.decision_context);
+                    if let (Some(research), Some(context)) = (research.as_ref(), mission_context.as_mut()) {
+                        context.match_income_scope(research);
+                    }
+                    mission_context.or(research)
                 });
             if self.executive.schedule.observe(context, now) {
                 searches.advice = None;
-                if let Some(f) = &self.executive.flight {
-                    f.stop.store(true, Ordering::Release);
-                }
             }
         }
-        if !enabled {
+        let native_research = self.executive.schedule.current().is_some_and(|context| context.income.is_some());
+        let enabled = model_allowed || native_research;
+        if !model_allowed {
             searches.advice = None;
-            if let Some(f) = &self.executive.flight {
-                f.stop.store(true, Ordering::Release);
-            }
+        }
+        if let Some(flight) = &self.executive.flight
+            && (flight.model_allowed && !model_allowed
+                || self.executive.schedule.current().is_none_or(|context| !context.same_strategy(&flight.context)))
+        {
+            flight.stop.store(true, Ordering::Release);
         }
         let storage_ready = objectives.local_memory(model).is_some();
         if (!enabled || storage_ready)
             && let Some(flight) = &mut self.executive.flight
             && let Some(result) = flight.result.poll_outcome()
         {
-            if let Ok((advice, usage)) = result {
+            if let Ok((advice, usage, report)) = result {
+                let current = self.executive.schedule.current();
                 if enabled && !flight.stop.load(Ordering::Acquire) {
-                    searches.advice =
-                        advice.filter(|a| Some(&a.context) == self.executive.schedule.current());
+                    if model_allowed {
+                        searches.advice = advice.filter(|a| Some(&a.context) == current);
+                    }
+                    if let Some((key, report)) = report
+                        && current.is_some_and(|context| context.same_research(&key))
+                    {
+                        searches.set_income_report(key, report);
+                    }
+                } else if flight.model_allowed && !model_allowed
+                    && current.is_some_and(|context| context.same_research(&flight.context))
+                {
+                    self.executive.schedule.retry_native(now);
                 }
-                if !flight.stop.load(Ordering::Acquire) {
+                if flight.model_allowed {
                     self.executive.last_usage = Some(usage);
                 }
             }
+            searches.clear_income_pending(&flight.context);
             self.executive.flight = None;
         }
         let current = self.executive.schedule.current();
@@ -222,12 +248,8 @@ impl AssistantService {
         };
         self.executive.schedule.started(now);
         let cfg = ai.provider();
-        if !cfg.is_ready()
-            || !cfg.tools_enabled()
-            || !model_service_allowed(crate::launch::isolated(), &cfg)
-        {
-            return;
-        }
+        let model_allowed = model_allowed && cfg.is_ready() && cfg.tools_enabled()
+            && model_service_allowed(crate::launch::isolated(), &cfg);
         let notes: Vec<_> = memory
             .notes
             .iter()
@@ -244,21 +266,33 @@ impl AssistantService {
             .take(3)
             .map(|line| line.chars().take(180).collect::<String>())
             .collect();
-        let Some(packet) = context.prompt(&notes, &history) else {
-            return;
-        };
+        let packet = context.prompt(&notes, &history);
         let mut policy = QuestionPolicy::new(TaskClass::Planning, false, ai.usage_limits);
-        policy.requests = policy.requests.min(1);
-        policy.tools = 0;
+        if native_research {
+            policy.requests = policy.requests.min(3);
+            policy.tools = policy.tools.min(5);
+        } else {
+            policy.requests = policy.requests.min(1);
+            policy.tools = 0;
+        }
         let model_budget = cfg.model_budget(policy);
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
         let owner = CommanderScope::capture(model);
         let shared = shared.clone();
-        let (http, session, rt) = (self.http.clone(), self.session_usage.clone(), rt.clone());
+        let deadline = now + QUESTION_TIMEOUT;
+        tools.commander_scope = Some(owner.clone());
+        tools.ask_work = Some(crate::ai_tools::AskWork {
+            stop: cancel.clone(),
+            deadline,
+            db_budget: nexus_galaxy::ReadBudget::new(5_000, cancel.clone(), deadline),
+        });
+        let position = model.active().is_some_and(|game| game.location.star_pos
+            .is_some_and(|coordinates| coordinates.iter().all(|coordinate| coordinate.is_finite())));
+        let (http, session, rt) = (self.http.clone(), self.session_usage.clone(), tools.rt.clone());
+        let flight_context = context.clone();
         let rates = ai.token_rates;
         let result = Job::spawn(ctx, move || {
-            let deadline = now + QUESTION_TIMEOUT;
             let budget = RequestBudget::new(deadline).with_model_budget(model_budget);
             let remote = Remote {
                 http: &http,
@@ -272,18 +306,31 @@ impl AssistantService {
             usage.policy = Some(policy);
             usage.model_budget = Some(model_budget);
             usage.rates = rates;
-            let still_owned = owner.matches(&shared.read());
-            let advice = still_owned
-                .then(|| {
-                    run_decision(
-                        &remote, packet, context, &cancel, deadline, policy, &session, &mut usage,
-                    )
-                })
-                .flatten();
+            if !owner.matches(&shared.read()) {
+                return (None, usage, None);
+            }
+            let research = Research::new(&tools, &context, position);
+            let mut model_failed = false;
+            let host: &dyn ToolHost = research.as_ref().map_or(&NoTools as &dyn ToolHost, |research| research);
+            let advice = if model_allowed {
+                packet.and_then(|packet| run_decision(
+                    &remote, host, packet, context.clone(), &cancel, deadline, policy, &session, &mut usage, &mut model_failed,
+                ))
+            } else {
+                None
+            };
+            let report = if cancel.load(Ordering::Acquire) {
+                None
+            } else {
+                research.map(|research| (context.clone(), research.finish(model_failed)))
+            };
             usage.elapsed = now.elapsed();
-            (advice, usage)
+            (advice, usage, report)
         });
-        self.executive.flight = Some(Flight { stop, result });
+        if flight_context.income.is_some() {
+            searches.set_income_pending(flight_context.clone());
+        }
+        self.executive.flight = Some(Flight { stop, context: flight_context, model_allowed, result });
     }
 }
 
@@ -338,6 +385,7 @@ mod tests {
         let mut run = |response, limits| {
             run_decision(
                 &Script(response),
+                &NoTools,
                 context.prompt(&[], &[]).unwrap(),
                 context.clone(),
                 &stop,
@@ -345,6 +393,7 @@ mod tests {
                 limits,
                 &session,
                 &mut usage,
+                &mut false,
             )
         };
         let advice = run(Some(reply.clone()), policy).unwrap();
@@ -367,6 +416,86 @@ mod tests {
         assert!(run(Some(reply), policy).is_none());
         assert_eq!(session.counts(), (3, 0));
         assert_eq!(usage.rounds.len(), 3);
+    }
+
+    #[test]
+    fn ongoing_income_agent_reads_scoped_tools_from_an_empty_cache_and_falls_back() {
+        use std::cell::{Cell, RefCell};
+        use nexus_ai::ToolCall;
+
+        struct LocalData(RefCell<Vec<String>>);
+        impl ToolHost for LocalData {
+            fn tools(&self) -> Vec<ToolSpec> { Vec::new() }
+            fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+                self.0.borrow_mut().push(name.into());
+                match name {
+                    "trade_routes" => {
+                        assert_eq!(args["radius_ly"], 20);
+                        Ok(serde_json::json!({
+                            "observed_cargo_capacity_t": 24,
+                            "capital_cr": 10_000,
+                            "routes": [{"commodity":"Gold","tonnes":10,"hop_ly":4.5,
+                                "buy_at":{"station":"Hill Port","distance_ly":0.0,"price":100,"age_hours":2.0},
+                                "sell_at":{"station":"Dell Port","distance_ly":4.5,"price":250,"age_hours":3.0}}]
+                        }))
+                    }
+                    "exobiology_here" => Ok(serde_json::json!({"bio_bodies":[{"body":"A 1"}]})),
+                    other => panic!("unexpected tool {other}"),
+                }
+            }
+        }
+        struct Investigate(Cell<u8>);
+        impl Backend for Investigate {
+            fn complete(&self, _: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+                assert_eq!(tools.iter().map(|tool| tool.name).collect::<Vec<_>>(), ["investigate_income"]);
+                let round = self.0.get();
+                self.0.set(round + 1);
+                if round != 0 {
+                    assert!(turns.iter().any(|turn| matches!(turn, Turn::ToolResult { content, .. } if content.contains("2,500 Cr gross"))));
+                    return Err(AiError::NoModel);
+                }
+                Ok(Reply {
+                    text: String::new(),
+                    calls: vec![ToolCall {
+                        id: "trade".into(), name: "investigate_income".into(),
+                        args: serde_json::json!({"domain": "Trading"}),
+                    }],
+                    raw: Value::Null,
+                    usage: Usage::default(),
+                    truncated: false,
+                })
+            }
+        }
+
+        let (model, mut memory) = mapping_fixture();
+        memory.objectives[0].draft = crate::objectives::goal::interpret(
+            "Maximize income within 20 ly without mining or combat.",
+        ).unwrap();
+        let evidence = AssessmentEvidence::capture(&model, true);
+        let AssessmentResult::Assessed(assessment) = crate::objectives::assessment::assess(
+            Some((&memory, 1)), crate::objectives::assessment::Selection::Active, evidence,
+        ) else { panic!("active objective should be assessable") };
+        let context = DecisionContext::income(&assessment, evidence).unwrap();
+        assert!(context.offers.is_empty());
+        let local = LocalData(RefCell::default());
+        let host = Research::new(&local, &context, true).unwrap();
+        let session = SessionUsage::default();
+        let mut usage = QuestionUsage::default();
+        let mut failed = false;
+        assert!(run_decision(
+            &Investigate(Cell::new(0)), &host, context.prompt(&[], &[]).unwrap(), context.clone(),
+            &AtomicBool::new(false), Instant::now() + Duration::from_secs(1),
+            QuestionPolicy::new(TaskClass::Planning, false, UsageLimits::default()),
+            &session, &mut usage, &mut failed,
+        ).is_none());
+        assert!(failed);
+        let output = host.finish(failed).summary();
+        assert!(output.contains("1,500 Cr commodity margin"));
+        assert!(output.contains("Exobiology · 1 current-system bodies"));
+        assert!(output.contains("Mining · Skipped"));
+        assert!(output.contains("Model advice unavailable"));
+        assert_eq!(session.counts(), (2, 1));
+        assert_eq!(&*local.0.borrow(), &["trade_routes", "exobiology_here"]);
     }
 
     #[test]
