@@ -31,36 +31,64 @@ pub(super) fn launch(args: &[OsString]) -> bool {
     }) {
         return false;
     }
-    if let [flag, raw] = args
-        && flag == FLAG
-        && let Some(raw) = raw.to_str().filter(|raw| http::callback_shape(raw))
-        && let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-    {
-        rt.block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(2), forward(raw)).await;
-        });
+    if let Err(reason) = deliver(args) {
+        // This process exits before the application logger and profile are opened.
+        if let Some(dir) = crate::settings::user_data_base() {
+            let _ = std::fs::write(dir.join("Praetorium-frontier-callback.log"), reason);
+        }
     }
     true
 }
 
-async fn forward(raw: &str) -> Option<()> {
-    let user = win::user_sid()?;
-    forward_to(&user, &name(&user), raw).await
+fn normalize(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    let uri = match raw.strip_prefix("praetorium://auth/?") {
+        Some(query) => Cow::Owned(format!("{}?{query}", http::CALLBACK)),
+        None => Cow::Borrowed(raw),
+    };
+    http::callback_shape(&uri).then_some(uri)
 }
 
-async fn forward_to(user: &UserSid, endpoint: &str, raw: &str) -> Option<()> {
+fn deliver(args: &[OsString]) -> Result<(), &'static str> {
+    let [flag, raw] = args else {
+        return Err("Unexpected callback arguments");
+    };
+    if flag != FLAG {
+        return Err("Missing callback argument flag");
+    }
+    let uri = raw
+        .to_str()
+        .and_then(normalize)
+        .ok_or("Invalid callback URI shape")?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Could not initialize callback delivery")?;
+    rt.block_on(async {
+        let user = win::user_sid().ok_or("Could not identify the Windows user")?;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            forward_to(&user, &name(&user), &uri),
+        )
+        .await
+        .map_err(|_| "Callback delivery timed out")?
+    })
+}
+
+async fn forward_to(user: &UserSid, endpoint: &str, raw: &str) -> Result<(), &'static str> {
     let mut pipe = ClientOptions::new()
         .security_qos_flags(win::SECURITY_IDENTIFICATION)
         .open(endpoint)
-        .ok()?;
+        .map_err(|_| "Could not open the callback pipe")?;
     if !win::owned_by(pipe.as_raw_handle(), user) {
-        return None;
+        return Err("Could not verify the callback pipe owner");
     }
-    pipe.write_u32(raw.len() as u32).await.ok()?;
-    pipe.write_all(raw.as_bytes()).await.ok()?;
-    Some(())
+    pipe.write_u32(raw.len() as u32)
+        .await
+        .map_err(|_| "Could not write the callback frame length")?;
+    pipe.write_all(raw.as_bytes())
+        .await
+        .map_err(|_| "Could not write the callback frame")
 }
 
 pub(super) async fn authorize(
@@ -106,8 +134,12 @@ async fn receive(
             match pending.callback(&raw, Instant::now()) {
                 Callback::Code(code) => return Ok(code),
                 Callback::Denied => return Err(Error::AuthorizationDenied),
-                Callback::Ignore => {}
+                Callback::Ignore => {
+                    tracing::warn!("Frontier callback did not match the pending authorization")
+                }
             }
+        } else {
+            tracing::warn!("Frontier callback frame could not be read");
         }
     }
 }
@@ -221,13 +253,41 @@ mod tests {
                 forward_to(&user, &endpoint, expected)
             );
             assert!(received.is_some_and(|raw| raw.as_str() == expected));
-            assert_eq!(sent, Some(()));
+            assert_eq!(sent, Ok(()));
         };
         tokio::time::timeout(Duration::from_secs(2), task)
             .await
             .unwrap();
         drop(server);
-        assert!(forward_to(&user, &endpoint, expected).await.is_none());
+        assert!(forward_to(&user, &endpoint, expected).await.is_err());
+    }
+
+    #[test]
+    fn windows_callback_normalization_preserves_query_and_state_validation() {
+        let pending = Pending::new().unwrap();
+        let url = pending.url("https://auth.frontierstore.net").unwrap();
+        let (_, state) = url.query_pairs().find(|(key, _)| key == "state").unwrap();
+        let query = format!("code=synthetic%2Bvalue&state={state}");
+        let canonical = format!("praetorium://auth?{query}");
+        for uri in [canonical.clone(), format!("praetorium://auth/?{query}")] {
+            let normalized = normalize(&uri).unwrap();
+            assert!(normalized == canonical);
+            assert!(
+                matches!(pending.callback(&normalized, Instant::now()), Callback::Code(code) if code.as_str() == "synthetic+value")
+            );
+        }
+        for uri in [
+            format!("praetorium://auth//?{query}"),
+            format!("praetorium://auth/other?{query}"),
+            format!("praetorium://auth.evil/?{query}"),
+        ] {
+            assert!(normalize(&uri).is_none());
+        }
+        let wrong = normalize("praetorium://auth/?code=synthetic&state=wrong").unwrap();
+        assert!(matches!(
+            pending.callback(&wrong, Instant::now()),
+            Callback::Ignore
+        ));
     }
 
     #[test]

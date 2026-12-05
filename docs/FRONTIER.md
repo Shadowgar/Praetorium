@@ -4,6 +4,8 @@ Praetorium uses Frontier's browser sign-in on Windows. In **Accounts & Sync → 
 
 Windows registers the URI handler for the current user on **Connect Frontier**. The handler relays the callback to the existing authorization through a same-user named pipe. Pending authorization expires after five minutes. **Disconnect** clears the session, snapshots and saved refresh credential for the selected journal source and commander. Frontier account-level revocation is available through the authorized applications list at Frontier. Praetorium keeps access tokens in memory and uses Windows DPAPI for refresh credentials. The credential file is scoped to the commander, canonical journal directory and galaxy. Praetorium saves newly issued refresh credentials before account verification. A temporary verification failure leaves access disabled. Select **Retry verification** to retry with the pending access token. After that token expires or the app restarts, Praetorium uses the saved replacement refresh credential and verifies the account before retrieving snapshots. Credential operations run in order on a background worker. A confirmed account mismatch, revoked authorization or permission denial clears the scoped credential.
 
+Windows ShellExecute can insert a slash after the callback host. The Windows handler accepts that exact form and removes the slash before validating the original query. The registered redirect stays `praetorium://auth`. The callback process records its latest delivery failure in `%LOCALAPPDATA%/Praetorium-frontier-callback.log` using fixed messages. The running app logs rejected frames without recording the URI, code or state.
+
 ## Data and availability
 
 | Capability | Implementation and evidence |
