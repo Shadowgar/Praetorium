@@ -351,8 +351,6 @@ fn read_draft(
                 "credit_balance" => Criterion::CreditBalance(target),
                 "scanned_systems" => Criterion::ScannedSystems(target),
                 "exobiology_earnings" => Criterion::ExobiologyEarnings(target),
-                // Zero was never a valid numbered objective. Keep the existing V3 schema.
-                "manual" if target == 0 => Criterion::OngoingIncome,
                 "manual" => Criterion::Manual(target),
                 _ => return Err(Error::DamagedScope),
             }
@@ -364,7 +362,7 @@ fn read_draft(
         constraints: row.get("constraints")?,
         criterion,
         steps,
-    })
+    }.from_storage())
 }
 
 fn read_history(
@@ -502,6 +500,8 @@ fn write_draft(
     draft: &Draft,
     owner: DraftOwner<'_>,
 ) -> Result<(), rusqlite::Error> {
+    let compatible = draft.compatibility_form();
+    let draft = compatible.as_ref();
     let (criterion, target_number, target_system) = match &draft.criterion {
         Criterion::CreditBalance(value) => ("credit_balance", Some(Unsigned(*value)), None),
         Criterion::ScannedSystems(value) => ("scanned_systems", Some(Unsigned(*value)), None),
@@ -509,7 +509,7 @@ fn write_draft(
             ("exobiology_earnings", Some(Unsigned(*value)), None)
         }
         Criterion::Manual(value) => ("manual", Some(Unsigned(*value)), None),
-        Criterion::OngoingIncome => ("manual", Some(Unsigned(0)), None),
+        Criterion::OngoingIncome => unreachable!("ongoing income uses the compatible manual representation"),
         Criterion::Destination(system) => ("destination", None, Some(system.as_str())),
     };
     let (kind, author, status, progress, at, accepted) = match owner {

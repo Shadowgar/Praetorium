@@ -33,6 +33,7 @@ pub(crate) struct Executive {
     flight: Option<Flight>,
     pub last_usage: Option<QuestionUsage>,
     overlay: Option<(String, String)>,
+    regional_allowed: bool,
 }
 
 impl Executive {
@@ -127,8 +128,15 @@ impl AssistantService {
         shared: &Arc<parking_lot::RwLock<Model>>,
         live: bool,
         searches: &mut SearchEvidence,
+        regional: Option<crate::pages::exobio::evidence::Request>,
     ) {
         let now = Instant::now();
+        let regional = regional.filter(|_| !crate::launch::isolated());
+        if regional.is_some() != self.executive.regional_allowed {
+            self.executive.reset();
+            self.executive.regional_allowed = regional.is_some();
+            searches.set_regional(Vec::new());
+        }
         let evidence = AssessmentEvidence::capture(model, live);
         let snapshot = objectives.local_snapshot(model);
         let key = snapshot.and_then(|(m, revision)| {
@@ -211,6 +219,7 @@ impl AssistantService {
                     if let Some((key, report)) = report
                         && current.is_some_and(|context| context.same_research(&key))
                     {
+                        searches.set_regional(report.regional.clone());
                         searches.set_income_report(key, report);
                     }
                 } else if flight.model_allowed && !model_allowed
@@ -290,6 +299,7 @@ impl AssistantService {
         let position = model.active().is_some_and(|game| game.location.star_pos
             .is_some_and(|coordinates| coordinates.iter().all(|coordinate| coordinate.is_finite())));
         let (http, session, rt) = (self.http.clone(), self.session_usage.clone(), tools.rt.clone());
+        let jump = model.active().map(crate::tours::jump_range).unwrap_or(20.0);
         let flight_context = context.clone();
         let rates = ai.token_rates;
         let result = Job::spawn(ctx, move || {
@@ -309,7 +319,13 @@ impl AssistantService {
             if !owner.matches(&shared.read()) {
                 return (None, usage, None);
             }
-            let research = Research::new(&tools, &context, position);
+            let research = Research::new(&tools, &context, position).map(|research| {
+                if let Some(request) = &regional {
+                    research.with_regional(&tools, request, jump)
+                } else {
+                    research
+                }
+            });
             let mut model_failed = false;
             let host: &dyn ToolHost = research.as_ref().map_or(&NoTools as &dyn ToolHost, |research| research);
             let advice = if model_allowed {

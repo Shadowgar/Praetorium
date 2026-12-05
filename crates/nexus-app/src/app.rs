@@ -809,6 +809,12 @@ impl NexusApp {
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
+                if self.objectives.local_snapshot(&model).is_some_and(|(memory, _)| {
+                    memory.active.and_then(|id| memory.objective(id))
+                        .is_some_and(|objective| objective.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+                }) {
+                    self.exo.regional_consent_ui(ui);
+                }
                 match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
@@ -1549,8 +1555,10 @@ impl eframe::App for NexusApp {
             let mut research_tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
             research_tools.caller = crate::ai_tools::Caller::LocalAsk;
             research_tools.budget = 5_000;
+            research_tools.frontier = Some(self.frontier.cache());
+            let regional = self.exo.regional_request();
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence);
+                &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

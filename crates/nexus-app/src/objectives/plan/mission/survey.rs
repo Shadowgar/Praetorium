@@ -24,7 +24,7 @@ impl Survey {
     pub(super) fn compare<'a>(
         searches: impl Iterator<Item = &'a Search>,
         current: Option<[f64; 3]>,
-        eligible: impl Fn(&mut Lead) -> bool,
+        eligible: impl Fn(Kind, &mut Lead) -> bool,
     ) -> Self {
         let mut options = Self {
             leads: Vec::new(),
@@ -50,7 +50,7 @@ impl Survey {
                 .filter(|group| group.iter().all(|lead| *lead == group[0]))
                 .filter_map(|group| {
                     let mut lead = group[0].clone();
-                    eligible(&mut lead).then_some(lead)
+                    eligible(search.kind, &mut lead).then_some(lead)
                 })
                 .collect();
             let mut frontier = nondominated(&leads, |other, lead| {
@@ -128,8 +128,10 @@ impl Survey {
 }
 
 impl SurveyLead {
-    pub(super) fn choices(&self) -> [Choice; 2] {
-        [Activity::Survey, Activity::SurveyAndSample].map(|activity| Choice {
+    pub(super) fn choices(&self) -> impl Iterator<Item = Choice> + '_ {
+        [Activity::Survey, Activity::SurveyAndSample].into_iter()
+            .filter(|activity| self.kind != Kind::Cartography || *activity == Activity::Survey)
+            .map(|activity| Choice {
             target: Target {
                 system: self.lead.system.clone(),
                 body: self.lead.body.clone(),
@@ -144,13 +146,18 @@ impl SurveyLead {
                     conditional: self.lead.conditional,
                 }),
                 Kind::Recorded if !self.lead.partly_collected => Some(Estimate::BodyBiology(self.lead.base)),
-                Kind::Recorded => None,
+                Kind::Recorded | Kind::Cartography => None,
             },
             provenance: Provenance::Search {
                 origin: self.origin.clone(),
                 requested_radius: self.requested_radius,
                 radius: self.radius,
-                summary: self.provenance.clone(),
+                summary: if self.kind == Kind::Cartography {
+                    format!("{} · {} Cr provider mapping estimate before fees. Verify on arrival.",
+                        self.provenance, nexus_data::names::group_unsigned(self.lead.base))
+                } else {
+                    self.provenance.clone()
+                },
                 requested_at: self.requested_at,
                 observed_at: self.lead.observed_at,
             },
@@ -162,15 +169,27 @@ impl SurveyLead {
         let amount = if self.kind == Kind::Recorded && lead.partly_collected { lead.remaining } else { Some(lead.base) };
         let estimate = amount.map_or_else(|| "Remaining base value unknown".into(), |v| format!("{} Cr estimated base", nexus_data::names::group_unsigned(v)));
         let bonus = lead.conditional.map_or_else(String::new, |v| format!("; {} Cr only if first logged", nexus_data::names::group_unsigned(v)));
-        let basis = if self.kind == Kind::Recorded { "Community record" } else { "Prediction" };
+        let basis = match self.kind {
+            Kind::Cartography => "Provider mapping estimate before fees",
+            Kind::Recorded => "Community record",
+            Kind::Predicted => "Prediction",
+        };
         crate::objectives::opportunities::Opportunity {
             activity: crate::objectives::opportunities::Activity::Travel,
             id: format!("travel/{}/{}", lead.system, lead.body),
             destination: self.destination(),
             action: "Travel to survey the candidate body".into(),
             evidence: self.provenance.clone(),
-            outcome: format!("{basis} · {} · {estimate}{bonus}", lead.species),
-            requires: "Verify route, landing access and uncollected species".into(),
+            outcome: if self.kind == Kind::Cartography {
+                format!("{basis} · {estimate}")
+            } else {
+                format!("{basis} · {} · {estimate}{bonus}", lead.species)
+            },
+            requires: if self.kind == Kind::Cartography {
+                "Verify route, arrive, scan and map with the Detailed Surface Scanner"
+            } else {
+                "Verify route, landing access and uncollected species"
+            }.into(),
         }
     }
 
@@ -179,6 +198,9 @@ impl SurveyLead {
     }
 
     pub(super) fn action(&self) -> String {
+        if self.kind == Kind::Cartography {
+            return format!("Travel to {}. Verify the body in the journal and map with the Detailed Surface Scanner.", self.destination());
+        }
         format!(
             "In Exobiology → Find planets, review {}. Check the route and your saved conditions before travelling. Survey the body in game and verify access and species before sampling.",
             self.destination(),
@@ -204,6 +226,7 @@ impl SurveyLead {
         let species = match self.kind {
             Kind::Recorded => "Community-recorded species",
             Kind::Predicted => "Predicted species",
+            Kind::Cartography => "Estimated mapping payout before fees",
         };
         let remaining = if self.kind == Kind::Recorded {
             lead.remaining.map_or_else(|| " · remaining collectible value unknown".into(), |amount| {
@@ -233,6 +256,10 @@ impl SurveyLead {
                 )
             },
         );
+        if self.kind == Kind::Cartography {
+            return format!("{} · {species} {} Cr · {distance}\n{} · {time}\n{}",
+                self.destination(), credits(lead.base), self.provenance, self.action());
+        }
         format!(
             "{} · Survey candidate
 {species} ? {} · Estimated base value {} Cr{conditional}{remaining} · {distance}

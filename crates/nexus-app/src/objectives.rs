@@ -344,14 +344,45 @@ pub fn validate_text(text: &str, max: usize, required: bool) -> Outcome<()> {
     Ok(())
 }
 
+const ONGOING_INCOME_MARKER: &str = "[Ongoing income]\n";
+const ONGOING_COMPAT_TARGET: u64 = i64::MAX as u64;
+
 impl Draft {
+    // V3 and alpha.11 can both read this representation of an open-ended objective.
+    fn compatibility_form(&self) -> std::borrow::Cow<'_, Self> {
+        if self.criterion != Criterion::OngoingIncome {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut compatible = self.clone();
+        compatible.criterion = Criterion::Manual(ONGOING_COMPAT_TARGET);
+        compatible.constraints.insert_str(0, ONGOING_INCOME_MARKER);
+        std::borrow::Cow::Owned(compatible)
+    }
+
+    fn from_storage(mut self) -> Self {
+        if self.criterion == Criterion::Manual(0) {
+            self.criterion = Criterion::OngoingIncome;
+        } else if self.criterion == Criterion::Manual(ONGOING_COMPAT_TARGET)
+            && let Some(conditions) = self.constraints.strip_prefix(ONGOING_INCOME_MARKER)
+        {
+            self.criterion = Criterion::OngoingIncome;
+            self.constraints = conditions.to_owned();
+        }
+        self
+    }
+
     pub fn validate(&self) -> Outcome<()> {
         validate_text(&self.title, MAX_TITLE, true)?;
         validate_text(&self.description, MAX_TEXT, false)?;
         validate_text(&self.constraints, MAX_TEXT, false)?;
         match &self.criterion {
             Criterion::Destination(place) => validate_text(place, MAX_TITLE, true)?,
-            Criterion::OngoingIncome => {}
+            Criterion::OngoingIncome => {
+                validate_text(&self.constraints, MAX_TEXT - ONGOING_INCOME_MARKER.len(), false)?;
+            }
+            Criterion::Manual(ONGOING_COMPAT_TARGET) if self.constraints.starts_with(ONGOING_INCOME_MARKER) => {
+                return Err("Use different wording for the reserved ongoing income label.".into());
+            }
             criterion if criterion.target() == 0 || criterion.target() > i64::MAX as u64 => {
                 return Err("Enter a positive target within the supported range.".into());
             }

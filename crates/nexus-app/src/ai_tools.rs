@@ -244,7 +244,7 @@ impl NexusTools {
         Ok(())
     }
 
-    fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
+    pub(crate) fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
         self.check_work()?;
         let limit = self.ask_work.as_ref().map_or(limit, |work| {
             limit.min(work.deadline.saturating_duration_since(std::time::Instant::now()))
@@ -597,6 +597,10 @@ impl NexusTools {
             ..Default::default()
         };
         let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        let model = self.frontier.as_ref().map(|_| self.model_in_scope()).transpose()?;
+        let docked = model.as_ref().and_then(|model| model.active())
+            .and_then(|game| game.location.station.as_ref()).map(|station| station.market_id);
+        let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
             "near": near, "cargo_capacity_t": q.cargo_capacity, "observed_cargo_capacity_t": me.cargo_capacity, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
@@ -605,6 +609,10 @@ impl NexusTools {
                 "buy_at": { "station": r.from.station, "system": r.from.system, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
                 "sell_at": { "station": r.to.station, "system": r.to.system, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
+                "frontier_quote": (|| {
+                    let market = docked.filter(|id| *id == r.from.market_id || *id == r.to.market_id)?;
+                    frontier.as_ref()?.research_quote(model.as_deref()?, market, &r.commodity)
+                })(),
             })).collect::<Vec<_>>(),
         }))
     }

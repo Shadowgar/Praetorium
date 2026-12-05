@@ -284,7 +284,7 @@ pub(super) fn read(
             id,
             accepted_revision: row.get("accepted_revision")?,
             revision: row.get("revision")?,
-            definition: load(row, "definition")?,
+            definition: load::<crate::objectives::Draft>(row, "definition")?.from_storage(),
             choice: Choice {
                 target,
                 provenance,
@@ -450,7 +450,7 @@ pub(super) fn write(
                 plan.id,
                 plan.accepted_revision,
                 plan.revision,
-                bytes(&plan.definition)?,
+                bytes(plan.definition.compatibility_form().as_ref())?,
                 bytes(&plan.choice.target)?,
                 bytes(&(&plan.choice.provenance, plan.choice.activity))?,
                 bytes(&plan.activation)?,

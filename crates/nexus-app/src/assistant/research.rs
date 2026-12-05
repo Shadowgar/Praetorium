@@ -1,4 +1,7 @@
 use std::cell::RefCell;
+use std::time::Duration;
+use crate::ai_tools::NexusTools;
+use crate::pages::exobio::evidence::{Request, Search, regional_search};
 
 use nexus_ai::{ToolHost, ToolSpec};
 use serde_json::{Value, json};
@@ -7,9 +10,10 @@ use crate::objectives::opportunities::Activity;
 use crate::objectives::executive::DecisionContext;
 use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
     lines: Vec<String>,
+    pub(crate) regional: Vec<Search>,
 }
 
 impl Report {
@@ -25,14 +29,39 @@ pub(super) struct Research<'a> {
     system: &'a str,
     journal_position: bool,
     results: RefCell<Vec<(IncomeDomain, String)>>,
+    regional: Option<(&'a NexusTools, &'a Request, f64)>,
+    surveys: RefCell<Vec<Search>>,
 }
 
 impl<'a> Research<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, journal_position: bool) -> Option<Self> {
         Some(Self {
             tools, context, intent: context.income.as_ref()?, system: context.system_name(),
-            journal_position, results: RefCell::new(Vec::new()),
+            journal_position, results: RefCell::new(Vec::new()), regional: None, surveys: RefCell::new(Vec::new()),
         })
+    }
+
+    pub(super) fn with_regional(mut self, tools: &'a NexusTools, request: &'a Request, jump: f64) -> Self {
+        self.regional = Some((tools, request, jump));
+        self
+    }
+
+    fn survey(&self, cartography: bool) -> String {
+        let Some((tools, request, jump)) = self.regional else {
+            return "Regional survey requires scoped Spansh permission and verified coordinates.".into();
+        };
+        let radii = survey_radii(self.intent, jump);
+        if self.intent.stay_in.is_some() {
+            return "Regional Spansh search skipped under the single-system restriction.".into();
+        }
+        match tools.run_online(Duration::from_secs(16), regional_search(request, &tools.spansh, jump, radii, cartography)) {
+            Ok(Ok(search)) => {
+                let summary = format!("{} validated leads within {} ly. {}", search.leads.len(), search.radius, search.provenance());
+                self.surveys.borrow_mut().push(search);
+                summary
+            }
+            _ => "Regional source unavailable or timed out. Local evidence is still available.".into(),
+        }
     }
 
     fn permitted(&self, domain: IncomeDomain) -> bool {
@@ -69,13 +98,14 @@ impl<'a> Research<'a> {
         let near = if same_system { 1 } else { radius };
         let (tool, args) = match domain {
             IncomeDomain::Trading => ("trade_routes", json!({"radius_ly": near, "max_hop_ly": near, "limit": 5})),
-            IncomeDomain::Mining => ("mining_hotspots", json!({"commodity": "Platinum", "max_distance_ly": near, "limit": 4})),
+            IncomeDomain::Mining => return self.mining(near, same_system),
             IncomeDomain::Exploration => {
-                return self.context.offers.iter().find(|offer| offer.activity == Activity::Map)
+                let local = self.context.offers.iter().find(|offer| offer.activity == Activity::Map)
                     .map_or_else(
-                        || "No feasible mapping candidate with verified scan and equipment evidence in the current system.".into(),
+                        || "No feasible local mapping candidate.".into(),
                         |offer| format!("{} · {}. {}", offer.destination, offer.outcome, offer.requires),
                     );
+                return format!("{local} {}", self.survey(true));
             }
             IncomeDomain::Exobiology => ("exobiology_here", json!({})),
             IncomeDomain::Combat => ("conflicts_near", json!({"max_distance_ly": near, "limit": 4})),
@@ -101,24 +131,43 @@ impl<'a> Research<'a> {
                     .find_map(|row| trade_line(row, capacity, capital))
                     .unwrap_or_else(|| format!("No usable local market pair in the {near} ly query with quotes up to 48 hours old."))
             }
-            IncomeDomain::Mining => {
-                let hits = rows("hotspots").filter(|row| !same_system || in_system(row)).count();
-                let buyers = rows("best_sell_prices").filter(|row| {
-                    if same_system { in_system(row) } else {
-                        row["distance_ly"].as_f64().is_some_and(|ly| ly <= f64::from(near))
-                    }
-                }).count();
-                format!("Platinum sample within {near} ly: {hits} recorded rings, {buyers} buyers with quotes up to 72 hours old. Yield, equipment readiness and time are unverified.")
-            }
+            IncomeDomain::Mining => unreachable!(),
             IncomeDomain::Exobiology => {
                 let count = rows("bio_bodies").count();
-                format!("{count} current-system bodies with recorded biological signals in the scoped query. Species, collection time and first-discovery bonuses require separate evidence.")
+                format!("{count} current-system bodies with recorded biological signals. {}", self.survey(false))
             }
             IncomeDomain::Combat => {
                 let count = rows("conflicts").filter(|row| !same_system || in_system(row)).count();
                 format!("{count} local conflict reports within {near} ly. No comparable payout or readiness estimate.")
             }
             IncomeDomain::Exploration => unreachable!(),
+        }
+    }
+
+    fn mining(&self, radius: u32, same_system: bool) -> String {
+        if !self.journal_position {
+            return "Verified coordinates are unavailable for mining research.".into();
+        }
+        let mut results = Vec::new();
+        // Bounded sample across laser and core commodities. A hotspot remains a lead.
+        for commodity in ["Platinum", "Painite", "Low Temperature Diamonds", "Monazite"] {
+            let Ok(data) = self.tools.call("mining_hotspots", &json!({
+                "commodity": commodity, "max_distance_ly": radius, "limit": 4,
+            })) else { continue };
+            let eligible = |row: &&Value| {
+                if same_system {
+                    row["system"].as_str().is_some_and(|system| system.eq_ignore_ascii_case(self.system))
+                } else {
+                    row["distance_ly"].as_f64().is_some_and(|ly| ly <= f64::from(radius))
+                }
+            };
+            let count = |key: &str| data[key].as_array().into_iter().flatten().filter(eligible).count();
+            results.push(format!("{commodity} ({}/{} rings/buyers)", count("hotspots"), count("best_sell_prices")));
+        }
+        if results.is_empty() {
+            "Mining data is unavailable.".into()
+        } else {
+            format!("Within {radius} ly: {}. Buyers use quotes up to 72 hours old. Yield, equipment readiness and time are unverified.", results.join(", "))
         }
     }
 
@@ -143,8 +192,16 @@ impl<'a> Research<'a> {
         for domain in IncomeDomain::ALL {
             lines.push(format!("{} · {}", domain.label(), self.investigate(domain)));
         }
-        Report { lines }
+        Report { lines, regional: self.surveys.borrow().clone() }
     }
+}
+
+fn survey_radii(intent: &IncomeIntent, jump: f64) -> [u32; 2] {
+    if let Some((ly, _)) = intent.radius {
+        return [ly.min(160); 2];
+    }
+    let initial = (jump * 2.0).round().clamp(20.0, 80.0) as u32;
+    [initial, initial * 2]
 }
 
 fn trade_line(row: &Value, capacity: i64, credits: Option<i64>) -> Option<String> {
@@ -159,8 +216,14 @@ fn trade_line(row: &Value, capacity: i64, credits: Option<i64>) -> Option<String
     } else {
         "Capacity or capital is unverified"
     };
+    let frontier = &row["frontier_quote"];
+    let supplemental = frontier["observed_at"].as_str().map_or_else(String::new, |at| {
+        let field = |key: &str| frontier[key].as_u64().map_or_else(|| "unknown".to_owned(), nexus_data::names::group_unsigned);
+        format!(" Matched Frontier dock quote at {at}: buy {} Cr, sell {} Cr, stock {}, demand {}. Verify any price difference before committing.",
+            field("buy_price"), field("sell_price"), field("stock"), field("demand"))
+    });
     Some(format!(
-        "{} t {} from {} to {} ({:.1} ly from origin to pickup, {:.1} ly between systems). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {feasibility}. Journey time unavailable.",
+        "{} t {} from {} to {} ({:.1} ly from origin to pickup, {:.1} ly between systems). Estimated {} Cr gross, {} Cr commodity margin before travel and risk, {} Cr required. Oldest quote {:.1} h. {feasibility}. Journey time unavailable.{supplemental}",
         tonnes, row["commodity"].as_str()?, buy["station"].as_str()?, sell["station"].as_str()?,
         buy["distance_ly"].as_f64()?, row["hop_ly"].as_f64()?,
         nexus_data::names::group_unsigned(gross.try_into().ok()?),

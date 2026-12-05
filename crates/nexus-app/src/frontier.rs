@@ -258,6 +258,36 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    /// Compact observational evidence for one matched, docked market and commodity.
+    pub(crate) fn research_quote(&self, model: &Model, market_id: u64, symbol: &str) -> Option<serde_json::Value> {
+        self.scope.as_ref().filter(|scope| scope.matches(model))?;
+        self.active_until.filter(|until| *until > Instant::now())?;
+        let local = model.active()?;
+        let reading = self.snapshots.get(&Endpoint::Market).filter(|reading| reading.issue.is_none())?;
+        let observation = reading.observation.as_ref()?;
+        let at = observation.source_time.filter(|at| *at >= local.location.last_arrival && *at <= Timestamp::now())?;
+        if observation.assess(Endpoint::Market, local, Timestamp::now()) != Evidence::Confirmed {
+            return None;
+        }
+        let Payload::Market(market) = &observation.payload else { return None };
+        if market.id != market_id {
+            return None;
+        }
+        let mut quotes = market.commodities.as_ref()?.iter().filter(|quote| {
+            quote.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(symbol))
+        });
+        let quote = quotes.next()?;
+        if quotes.next().is_some() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "source": "Frontier Companion API",
+            "observed_at": at.to_iso(),
+            "buy_price": quote.buy_price, "sell_price": quote.sell_price,
+            "stock": quote.stock, "demand": quote.demand,
+        }))
+    }
+
     /// An allowlisted projection for the existing local read-only commander tool. A provider
     /// timestamp is required for numeric evidence. Raw responses and identifiers stay in the service.
     pub(crate) fn local_commander(&self, model: &Model) -> Option<serde_json::Value> {

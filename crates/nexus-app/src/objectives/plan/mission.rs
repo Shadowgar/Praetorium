@@ -500,17 +500,28 @@ impl Mission {
         {
             mission.mapping(game, evidence, restrictions, previous);
         }
-        if matches!(domain, Domain::Exobiology | Domain::Both)
-            && previous.is_none_or(|plan| plan.choice.activity != Activity::Mapping)
-        {
-            if previous.is_none() {
-                mission.sampling(game, evidence, restrictions);
-                mission.vista(game, evidence, restrictions);
-            }
+        let biology = matches!(domain, Domain::Exobiology | Domain::Both);
+        if biology && previous.is_none() {
+            mission.sampling(game, evidence, restrictions);
+            mission.vista(game, evidence, restrictions);
+        }
+        if (biology || income.is_some()) && previous.is_none_or(|plan| plan.choice.activity != Activity::Mapping) {
             if let Some(searches) = evidence.searches {
+                use crate::pages::exobio::evidence::Kind;
+                let can_map = matches!(domain, Domain::Exploration | Domain::Both)
+                    && evidence.mapping_ship().is_some_and(|ship| ship.modules.iter().any(|module| {
+                        module.on && module.item.eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
+                    }));
                 let scope = evidence.search_scope();
-                let mut searches = searches
-                    .searches(scope.as_ref(), game, std::time::Instant::now())
+                let mut searches = searches.searches(scope.as_ref(), game, std::time::Instant::now())
+                    .filter(|search| {
+                        let cartography = search.kind == Kind::Cartography;
+                        let matching = previous.is_none_or(|plan| matches!(
+                            &plan.choice.provenance, Provenance::Search { summary, .. }
+                                if summary.starts_with("Road to Riches (Spansh)") == cartography
+                        ));
+                        matching && if cartography { can_map && income.is_some() } else { biology }
+                    })
                     .peekable();
                 mission.survey_notice = if !restrictions.conditions {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
@@ -531,13 +542,13 @@ impl Mission {
                         }).collect();
                     let survey = Survey::compare(
                         searches.filter(|search| {
-                            search.radius == search.asked && previous.is_none_or(|plan| {
+                            (income.is_some() || search.radius == search.asked) && previous.is_none_or(|plan| {
                                 balance && matches!(&plan.choice.provenance, Provenance::Search { requested_radius, .. }
                                     if search.asked <= *requested_radius)
                             })
                         }),
                         loc.star_pos,
-                        |lead| region.contains(&lead.system, lead.position())
+                        |kind, lead| region.contains(&lead.system, lead.position())
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
                             && !game.exploration.current_system().filter(|system| {
                                 system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
@@ -545,7 +556,14 @@ impl Mission {
                                 body.name.eq_ignore_ascii_case(&lead.body)
                                     && body.has_scan && body.star_type.is_some()
                             }))
-                            && {
+                            && if kind == Kind::Cartography {
+                                !game.exploration.systems.values().any(|system| {
+                                    system.name.eq_ignore_ascii_case(&lead.system)
+                                        && system.bodies.values().any(|body| {
+                                            body.name.eq_ignore_ascii_case(&lead.body) && (body.mapped || body.map_sold)
+                                        })
+                                })
+                            } else {
                                 let system_name = lead.system.clone();
                                 let body_name = lead.body.clone();
                                 lead.exclude_collected(|name| analysed.iter().any(|(system, body, species)| {
@@ -559,7 +577,7 @@ impl Mission {
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some("No usable survey destinations within the requested range and filters. Review the completed searches in Exobiology ? Find planets.")
+                    empty.then_some("No usable survey destinations under the current evidence and restrictions.")
                 };
             }
         }
@@ -1048,7 +1066,7 @@ impl Mission {
                     .collect::<Vec<_>>()
                     .join(" / ");
                 return format!(
-                    "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimated base values depend on finding, sampling and selling the species."
+                    "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimates depend on completing the recorded activity and redeeming the resulting data."
                 );
             }
             if let Some(activity) = &self.activity {
