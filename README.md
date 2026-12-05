@@ -1,8 +1,8 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## Current development priority (2026-12-04)
+## Current development priority (2026-12-05)
 
-Frontier native OAuth/CAPI and journal/game-state readiness precede the remaining Cognitive Core correction. Registration is documented; live authentication, endpoint coverage and implementation are unverified. The existing agent and domain services will be reused for cross-profession mission intelligence after the data foundation is ready. Alpha.10 is not final Core acceptance; the 181 requirements and specialist order remain unchanged. See [ROADMAP.md](ROADMAP.md), [BACKLOG.md](BACKLOG.md) and [AGENTS.md](AGENTS.md).
+Frontier OAuth/CAPI is integrated in alpha.11 (PR #48), with owner-observed automatic startup synchronization and an authenticated audit of all eight advertised Live GET paths. The next work is the existing five-package Cognitive Core correction using shared research tools and relevant normalized Frontier evidence; specialist features remain in the original 181-requirement order. Historical retrieval/import, populated optional payloads and full Core acceptance remain open. See [ROADMAP.md](ROADMAP.md), [BACKLOG.md](BACKLOG.md), [AGENTS.md](AGENTS.md) and [Frontier capability audit](docs/FRONTIER.md#authenticated-capability-audit).
 
 **All systems. One command.**
 

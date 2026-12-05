@@ -8,7 +8,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 - **Accounts & Sync:** Connect Frontier from a normal Windows launch and retrieve commander, fleet, market, shipyard, outfitting and carrier snapshots.
 - Frontier credentials use Windows DPAPI and are scoped to the verified commander and journal source. Local journals continue to drive gameplay, missions and objectives.
-- Live Frontier acceptance remains pending. Historical journals and community goals are shown as advertised capabilities when listed by Frontier.
+- Correct Windows callback normalization; restore and renew authorization automatically, synchronize supported endpoints, persist scoped snapshots, and show compact service status with one optional Sync now action.
+- Owner verified live authentication, token refresh, startup restoration and automatic synchronization. PR #48 integrated; the authenticated audit reached all eight advertised Live GET paths. Historical journal retrieval, community goals, squadron and visited stars remain discovery-only in the playable application. See [capability audit](docs/FRONTIER.md#authenticated-capability-audit).
 
 ## [0.1.0-alpha.10] - 2026-12-04
 
