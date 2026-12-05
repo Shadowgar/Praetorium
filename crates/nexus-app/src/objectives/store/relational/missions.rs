@@ -160,7 +160,7 @@ pub(super) fn advance(
             // sampling chain. A cut that is still being written stays suspended.
             if let Ok(boundary) = context.boundary(scope) {
                 if boundary != plan.cursor {
-                    if plan.choice.activity == Activity::Trade {
+                    if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) {
                         block(plan);
                         continue;
                     }
@@ -225,7 +225,7 @@ text_tags!(Lifecycle {
 // and receipt retain the precise action, and readers verify both agree.
 fn step_category(task: Task) -> &'static str {
     match task {
-        Task::Arrive | Task::Deliver => "arrive",
+        Task::Arrive | Task::Pickup | Task::Deliver => "arrive",
         Task::Survey => "survey",
         Task::Map => "map",
         Task::Sample | Task::Acquire => "sample",
@@ -247,7 +247,7 @@ fn evidence_category(kind: Kind) -> &'static str {
 
 fn evidence_kind(category: &str, task: Task) -> Result<Kind, Error> {
     Ok(match (category, task) {
-        ("arrival", Task::Deliver) => Kind::Delivered,
+        ("arrival", Task::Pickup | Task::Deliver) => Kind::Delivered,
         ("sample", Task::Acquire) => Kind::Acquired,
         ("sale", Task::Sell) => Kind::Sold,
         ("arrival", _) => Kind::Arrival,

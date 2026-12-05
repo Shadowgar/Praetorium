@@ -118,7 +118,7 @@ struct BodyInput {
 
 impl Inputs {
     pub fn capture(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Self> {
-        if plan.choice.activity == Activity::Trade || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
+        if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
             return None;
         }
         let task = plan

@@ -164,9 +164,17 @@ impl SurveyLead {
         })
     }
 
+    pub(super) fn estimate_before_costs(&self) -> Option<u64> {
+        if self.kind == Kind::Recorded && self.lead.partly_collected {
+            self.lead.remaining
+        } else {
+            Some(self.lead.base)
+        }
+    }
+
     pub(super) fn opportunity(&self) -> crate::objectives::opportunities::Opportunity {
         let lead = &self.lead;
-        let amount = if self.kind == Kind::Recorded && lead.partly_collected { lead.remaining } else { Some(lead.base) };
+        let amount = self.estimate_before_costs();
         let estimate = amount.map_or_else(|| "Remaining base value unknown".into(), |v| format!("{} Cr estimated base", nexus_data::names::group_unsigned(v)));
         let bonus = lead.conditional.map_or_else(String::new, |v| format!("; {} Cr only if first logged", nexus_data::names::group_unsigned(v)));
         let basis = match self.kind {

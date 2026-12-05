@@ -394,6 +394,15 @@ impl Mission {
                 choices.extend(lead.choices());
             }
         }
+        if let Some(context) = &self.decision_context
+            && context.income.is_some()
+        {
+            choices.sort_by_key(|choice| {
+                let key = choice.opportunity_id();
+                let index = context.offers.iter().position(|offer| offer.id == key);
+                (index != self.ai.as_ref().map(|advice| advice.primary), index.unwrap_or(usize::MAX))
+            });
+        }
         choices
     }
 
@@ -502,6 +511,15 @@ impl Mission {
                     && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                 {
                     mission.trades.push((route, candidate.line()));
+                }
+            }
+            if let Some(report) = searches.fresh_income_report(&key) {
+                for candidate in &report.mining {
+                    if let Some(route) = candidate.route(game, intent, now)
+                        && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
+                    {
+                        mission.trades.push((route, candidate.line()));
+                    }
                 }
             }
         }
@@ -656,13 +674,17 @@ impl Mission {
         let bio = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exobiology));
         let carto = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exploration));
         let mut offers: Vec<_> = self.trades.iter().map(|(route, summary)| Opportunity {
-            activity: OpportunityActivity::Trade,
+            activity: if route.mining { OpportunityActivity::Mining } else { OpportunityActivity::Trade },
             id: route.key(),
             destination: format!("{} · {}", route.delivery.system, route.delivery.station),
             action: route.instructions(),
             evidence: format!("Local market quotes at or after {}", route.oldest_quote_at.to_iso()),
             outcome: summary.replacen("Trade lead · ", "", 1),
-            requires: "Buy only after checking the live station quote. Verify the route and sell the same cargo at the named market".into(),
+            requires: if route.mining {
+                "Verify the ring and the buyer. The quote applies if one tonne is refined and sold"
+            } else {
+                "Check the live pickup quote and hold, then sell the same cargo at the named market"
+            }.into(),
         }).collect();
         let stations = evidence.searches.map_or(&[][..], |s| {
             s.outlets
@@ -760,8 +782,14 @@ impl Mission {
                         else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
                 });
         }
+        if assessment.objective.draft.criterion == Criterion::OngoingIncome {
+            self.rank_income_offers(&mut offers);
+        }
         if !offers.is_empty() {
-            let context = DecisionContext::new(scope, assessment, game, opportunities::needed_services(evidence), sale, offers);
+            let mut context = DecisionContext::new(scope, assessment, game, opportunities::needed_services(evidence), sale, offers);
+            if let Some(research) = DecisionContext::income(assessment, evidence) {
+                context.match_income_scope(&research);
+            }
             self.ai = evidence
                 .searches
                 .and_then(|s| s.advice.as_ref())
@@ -777,6 +805,41 @@ impl Mission {
             }
             self.decision_context = Some(context);
         }
+    }
+
+    fn rank_income_offers(&self, offers: &mut [Opportunity]) {
+        use std::cmp::Reverse;
+        offers.sort_by_cached_key(|offer| {
+            let mut estimate = None;
+            let group = match offer.activity {
+                OpportunityActivity::Service | OpportunityActivity::Sample => 0,
+                OpportunityActivity::Redeem => 1,
+                OpportunityActivity::Trade | OpportunityActivity::Mining => {
+                    if let Some((route, _)) = self.trades.iter().find(|(route, _)| route.key() == offer.id) {
+                        estimate = route.quoted_gross.checked_sub(route.quoted_cost);
+                        if route.travel_to_pickup { 3 } else { 2 }
+                    } else { 4 }
+                }
+                OpportunityActivity::Map => {
+                    estimate = self.candidates.iter().find(|candidate| candidate.key() == offer.id)
+                        .and_then(|candidate| match candidate.metrics {
+                            Metrics::Mapping { added_credits, .. } => added_credits,
+                            _ => None,
+                        });
+                    2
+                }
+                OpportunityActivity::Travel => {
+                    if let Some(lead) = self.survey.as_ref().and_then(|survey| {
+                        survey.leads.iter().find(|lead| lead.opportunity().id == offer.id)
+                    }) {
+                        estimate = lead.estimate_before_costs();
+                        3
+                    } else { 4 }
+                }
+                _ => 4,
+            };
+            (group, Reverse(estimate))
+        });
     }
 
     fn mapping(
@@ -1064,7 +1127,13 @@ impl Mission {
 
     pub(crate) fn summary(&self) -> String {
         let summary = self.opportunity_summary();
-        self.income_report.as_ref().map_or_else(|| summary.clone(), |report| format!("{summary}\n{report}"))
+        self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
+            let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
+            let explanation = if ranked && self.ai.is_none() {
+                "\nContinued activities and redemption come first, followed by ready and conditional missions. Estimates compare one opportunity before operating costs where known."
+            } else { "" };
+            format!("{summary}{explanation}\n{report}")
+        })
     }
 
     fn opportunity_summary(&self) -> String {
@@ -1073,7 +1142,7 @@ impl Mission {
             if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
                 return format!("{} Review {} for its estimated added mapping value. {}", self.local_summary(), primary.destination, primary.outcome);
             }
-            if self.ai.is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
+            if self.ai.is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade | OpportunityActivity::Mining) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
                 let source = if self.ai.is_some() { "AI-assisted" } else { "Local" };
                 let cycle = if self.recent_sale.is_some() { "Redemption recorded. Check the confirmed balance before committing to the next expedition. " } else { "" };
                 let mut line = format!("{cycle}{source} · {}", primary.line());
@@ -1211,8 +1280,14 @@ impl Mission {
                 }
             }
         }
-        lines.extend(self.trades.iter().map(|(_, line)| {
-            line.replacen("Trade lead · ", "Feasible trade mission · ", 1)
+        lines.extend(self.trades.iter().map(|(route, line)| {
+            if route.mining {
+                format!("Conditional mining mission · {}\n{line}", route.instructions())
+            } else if route.travel_to_pickup {
+                line.replacen("Trade lead · ", "Conditional trade mission · ", 1)
+            } else {
+                line.replacen("Trade lead · ", "Feasible trade mission · ", 1)
+            }
         }));
         lines
     }

@@ -779,9 +779,9 @@ impl NexusTools {
             })
             .map_err(|e| e.to_string())?;
         Ok(json!({
-            "commodity": commodity, "near": near,
-            "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "hotspots": h.count, "distance_ly": r1(h.distance_ly), "ring_type": h.ring_type })).collect::<Vec<_>>(),
-            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly.map(r1), "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
+            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near,
+            "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
+            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
         }))
     }

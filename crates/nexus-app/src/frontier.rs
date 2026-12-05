@@ -283,6 +283,7 @@ impl Cache {
         Some(serde_json::json!({
             "source": "Frontier Companion API",
             "observed_at": at.to_iso(),
+            "market_id": market_id,
             "buy_price": quote.buy_price, "sell_price": quote.sell_price,
             "stock": quote.stock, "demand": quote.demand,
         }))

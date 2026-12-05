@@ -378,7 +378,7 @@ impl ObjectiveService {
             ));
         }
         if let Command::AcceptMission(_, choice) = &command
-            && choice.activity == super::mission::Activity::Trade
+            && matches!(choice.activity, super::mission::Activity::Trade | super::mission::Activity::Mining)
         {
             if self.more_journal {
                 return false;

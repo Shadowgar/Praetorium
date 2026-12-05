@@ -335,7 +335,7 @@ pub fn after(
                 event
             }
             "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
-            | "Docked" | "LoadGame" | "Loadout" => Event::parse(name, &line).unwrap_or(Event::Other),
+            | "Docked" | "LoadGame" | "Loadout" | "SupercruiseEntry" | "SupercruiseExit" | "CollectCargo" | "EjectCargo" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
         };
         let organic_sale = name == "SellOrganicData";
@@ -361,8 +361,9 @@ pub fn after(
             cartographic_sale: matches!(name, "SellExplorationData" | "MultiSellExplorationData"),
             cargo_uncertainty: matches!(name,
                 "Died" | "Resurrect" | "ShipyardSwap" | "ShipyardBuy" | "CargoTransfer"
-                | "EjectCargo" | "CollectCargo" | "CargoDepot" | "ColonisationContribution")
-                || matches!(name, "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout")
+                | "CargoDepot" | "ColonisationContribution")
+                || matches!(name, "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout" | "CollectCargo" | "EjectCargo"
+                   | "SupercruiseEntry" | "SupercruiseExit")
                    && matches!(event, Event::Other),
             credit_neutral: credit_neutral(name),
             at: Timestamp(entry.ts),

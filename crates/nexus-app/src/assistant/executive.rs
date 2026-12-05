@@ -34,9 +34,16 @@ pub(crate) struct Executive {
     pub last_usage: Option<QuestionUsage>,
     overlay: Option<(String, String)>,
     regional_allowed: bool,
+    ranked: Option<DecisionContext>,
 }
 
 impl Executive {
+    fn should_rank(&self, context: &DecisionContext, research_ready: bool, model_allowed: bool) -> bool {
+        research_ready && model_allowed && context.offers.len() > 1
+            && self.ranked.as_ref().is_none_or(|previous| !context.same_research(previous))
+    }
+
+
     pub(crate) fn overlay_for(&self, model: &Model, live: bool) -> Option<&(String, String)> {
         let key = self.input.as_ref()?;
         let evidence = AssessmentEvidence::capture(model, live);
@@ -59,6 +66,7 @@ impl Executive {
         self.schedule = Schedule::default();
         self.overlay = None;
         self.last_usage = None;
+        self.ranked = None;
     }
 }
 
@@ -201,11 +209,15 @@ impl AssistantService {
         }
         if let Some(flight) = &self.executive.flight
             && (flight.model_allowed && !model_allowed
-                || self.executive.schedule.current().is_none_or(|context| !context.same_strategy(&flight.context)))
+                || self.executive.schedule.current().is_none_or(|context| {
+                    !context.same_strategy(&flight.context)
+                        || flight.model_allowed && context.offers != flight.context.offers
+                }))
         {
             flight.stop.store(true, Ordering::Release);
         }
         let storage_ready = objectives.local_memory(model).is_some();
+        let mut published_research = false;
         if (!enabled || storage_ready)
             && let Some(flight) = &mut self.executive.flight
             && let Some(result) = flight.result.poll_outcome()
@@ -221,6 +233,7 @@ impl AssistantService {
                     {
                         searches.set_regional(Some((key.clone(), report.regional.clone())));
                         searches.set_income_report(key, report);
+                        published_research = true;
                     }
                 } else if flight.model_allowed && !model_allowed
                     && current.is_some_and(|context| context.same_research(&flight.context))
@@ -234,6 +247,11 @@ impl AssistantService {
             searches.clear_income_pending(&flight.context);
             self.executive.flight = None;
         }
+        if published_research {
+            // Rebuild the planner from the new evidence before asking for a decision.
+            ctx.request_repaint();
+            return;
+        }
         let current = self.executive.schedule.current();
         self.executive.overlay =
             current.and_then(|context| context.overlay(searches.advice.as_ref()));
@@ -245,20 +263,30 @@ impl AssistantService {
         {
             return;
         }
-        let Some(wait) = self.executive.schedule.wait(now) else {
-            return;
-        };
-        if !wait.is_zero() {
-            ctx.request_repaint_after(wait);
-            return;
-        }
         let Some((context, (memory, _))) = current.cloned().zip(snapshot) else {
             return;
         };
-        self.executive.schedule.started(now);
         let cfg = ai.provider();
         let model_allowed = model_allowed && cfg.is_ready() && cfg.tools_enabled()
             && model_service_allowed(crate::launch::isolated(), &cfg);
+        let research_ready = native_research && searches.fresh_income_report(&context).is_some();
+        let rank_completed = self.executive.should_rank(&context, research_ready, model_allowed);
+        if !rank_completed {
+            if research_ready {
+                return;
+            }
+            let Some(wait) = self.executive.schedule.wait(now) else { return };
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+            self.executive.schedule.started(now);
+        }
+        let research_now = native_research && !research_ready;
+        let call_model = model_allowed && !research_now;
+        if rank_completed {
+            self.executive.ranked = Some(context.clone());
+        }
         let notes: Vec<_> = memory
             .notes
             .iter()
@@ -277,13 +305,8 @@ impl AssistantService {
             .collect();
         let packet = context.prompt(&notes, &history);
         let mut policy = QuestionPolicy::new(TaskClass::Planning, false, ai.usage_limits);
-        if native_research {
-            policy.requests = policy.requests.min(3);
-            policy.tools = policy.tools.min(5);
-        } else {
-            policy.requests = policy.requests.min(1);
-            policy.tools = 0;
-        }
+        policy.requests = policy.requests.min(1);
+        policy.tools = 0;
         let model_budget = cfg.model_budget(policy);
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
@@ -319,7 +342,7 @@ impl AssistantService {
             if !owner.matches(&shared.read()) {
                 return (None, usage, None);
             }
-            let research = Research::new(&tools, &context, position).map(|research| {
+            let research = research_now.then(|| Research::new(&tools, &context, position)).flatten().map(|research| {
                 let research = research.with_readiness(&tools);
                 if let Some(request) = &regional {
                     research.with_regional(&tools, request, jump)
@@ -328,10 +351,9 @@ impl AssistantService {
                 }
             });
             let mut model_failed = false;
-            let host: &dyn ToolHost = research.as_ref().map_or(&NoTools as &dyn ToolHost, |research| research);
-            let advice = if model_allowed {
+            let advice = if call_model {
                 packet.and_then(|packet| run_decision(
-                    &remote, host, packet, context.clone(), &cancel, deadline, policy, &session, &mut usage, &mut model_failed,
+                    &remote, &NoTools, packet, context.clone(), &cancel, deadline, policy, &session, &mut usage, &mut model_failed,
                 ))
             } else {
                 None
@@ -344,10 +366,10 @@ impl AssistantService {
             usage.elapsed = now.elapsed();
             (advice, usage, report)
         });
-        if flight_context.income.is_some() {
+        if research_now {
             searches.set_income_pending(flight_context.clone());
         }
-        self.executive.flight = Some(Flight { stop, context: flight_context, model_allowed, result });
+        self.executive.flight = Some(Flight { stop, context: flight_context, model_allowed: call_model, result });
     }
 }
 
@@ -373,6 +395,34 @@ mod tests {
                 truncated: false,
             })
         }
+    }
+
+    #[test]
+    fn income_recommendation_waits_for_research_and_ranks_once() {
+        let (model, mut memory) = mapping_fixture();
+        memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income.").unwrap();
+        let game = AssessmentEvidence::capture(&model, true);
+        let AssessmentResult::Assessed(assessment) = crate::objectives::assessment::assess(
+            Some((&memory, 1)), crate::objectives::assessment::Selection::Active, game,
+        ) else { panic!("active fixture") };
+        let initial = DecisionContext::income(&assessment, game).unwrap();
+        let known = fixture_input(&memory, 1, &model, true).generate(1).unwrap()
+            .mission.unwrap().decision_context.unwrap().offers;
+        let mut reviewed = initial.clone();
+        reviewed.offers = known;
+        if reviewed.offers.len() == 1 {
+            let mut discovered = reviewed.offers[0].clone();
+            discovered.id = "confirmed-new-opportunity".into();
+            reviewed.offers.push(discovered);
+        }
+        assert!(reviewed.offers.len() > 1);
+        let mut executive = Executive::default();
+        assert!(!executive.should_rank(&reviewed, false, true));
+        assert!(!executive.should_rank(&initial, true, true));
+        assert!(!executive.should_rank(&reviewed, true, false));
+        assert!(executive.should_rank(&reviewed, true, true));
+        executive.ranked = Some(reviewed.clone());
+        assert!(!executive.should_rank(&reviewed, true, true));
     }
 
     #[test]
