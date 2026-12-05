@@ -1,17 +1,17 @@
 use nexus_journal::Timestamp;
 use nexus_model::GameState;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{Endpoint, Error, Scope};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Directory {
     links: Vec<Link>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Link {
     href: String,
     #[serde(rename = "type")]
@@ -26,7 +26,7 @@ impl Directory {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Profile {
     commander: Commander,
@@ -34,30 +34,30 @@ pub(super) struct Profile {
     ships: Option<Ships>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Commander {
     name: String,
     credits: Option<u64>,
     debt: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Ship {
     name: Option<String>,
     modules: Option<BTreeMap<String, Option<Slot>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Slot {
     module: Option<Named>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Named {
     name: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 enum Ships {
     Array(Vec<Option<Ship>>),
@@ -103,14 +103,14 @@ impl Ship {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Market {
     pub(super) id: u64,
     pub(super) name: Option<String>,
     pub(super) commodities: Option<Vec<Commodity>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Commodity {
     pub(super) name: Option<String>,
@@ -120,7 +120,7 @@ pub(super) struct Commodity {
     pub(super) demand: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Shipyard {
     pub(super) id: u64,
     pub(super) name: Option<String>,
@@ -128,19 +128,19 @@ pub(super) struct Shipyard {
     modules: Option<Outfitting>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct ShipyardList {
     shipyard_list: Option<BTreeMap<String, Listing>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 enum Outfitting {
     Indexed(BTreeMap<String, Listing>),
     Array(Vec<Listing>),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Listing {
     name: Option<String>,
 }
@@ -166,7 +166,7 @@ impl Shipyard {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Carrier {
     name: Option<CarrierName>,
@@ -175,7 +175,7 @@ pub(super) struct Carrier {
     pub(super) fuel: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct CarrierName {
     callsign: Option<String>,
 }
@@ -186,6 +186,7 @@ impl Carrier {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) enum Payload {
     Directory(Directory),
     Profile(Profile),
@@ -231,6 +232,7 @@ impl Payload {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Observation {
     pub(super) received: Timestamp,
     pub(super) source_time: Option<Timestamp>,

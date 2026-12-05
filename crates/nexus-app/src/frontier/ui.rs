@@ -1,9 +1,9 @@
 use super::{Endpoint, Error, Frontier, Observation, Payload, Stored};
-use crate::widgets::{group, section};
+use crate::widgets::card;
 use egui::Ui;
 use nexus_journal::Timestamp;
 use nexus_model::{GameState, Model};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl Frontier {
     pub(crate) fn show_gameplay_snapshot(
@@ -15,7 +15,8 @@ impl Frontier {
         use crate::pages::Page;
         let endpoints: &[Endpoint] = match page {
             Page::Fleet => &[Endpoint::Profile],
-            Page::Market => &[Endpoint::Market, Endpoint::Shipyard],
+            Page::Market => &[Endpoint::Market],
+            Page::Engineering => &[Endpoint::Shipyard],
             Page::Carrier => &[Endpoint::Carrier],
             _ => return,
         };
@@ -48,150 +49,165 @@ impl Frontier {
         }
     }
 
-    fn show_status(&self, ui: &mut Ui) {
-        section(ui, "Frontier Companion API");
-        group(ui, |g| {
-            g.row("Connection", self.status(), |_| {});
-            let cache = self.cache.read();
-            if let Some(at) = cache
-                .snapshots
-                .values()
-                .filter_map(|reading| reading.last_success)
-                .max()
-            {
-                g.row(
-                    "Last successful retrieval",
-                    &at.to_local_string("%Y-%m-%d %H:%M:%S"),
-                    |_| {},
-                );
-            }
-        });
-    }
-
     pub(crate) fn show_accounts(
         &mut self,
         ui: &mut Ui,
         model: &Model,
         rt: &tokio::runtime::Handle,
     ) {
-        self.show_status(ui);
-        if !self.enabled || self.api.is_none() {
-            return;
-        }
-        if self
-            .scope
-            .as_ref()
-            .is_none_or(|scope| !scope.matches(model))
-        {
-            return;
-        }
         let ctx = ui.ctx().clone();
-        let busy = self.busy();
-        let now = Instant::now();
-        let can_auth = !busy && self.limits.allows_auth(now);
-        if !can_auth
-            && !busy
-            && let Some(until) = self.limits.auth.max(self.limits.provider)
-        {
-            ctx.request_repaint_after(until.saturating_duration_since(now));
-        }
-        let stored = matches!(self.stored, Stored::Refresh(_));
-        let has_record =
-            stored || self.session.is_some() || self.auth_issue == Some(Error::Credential);
-        ui.label("Sign in on Frontier’s website to read snapshots for this journal commander.");
-        ui.horizontal_wrapped(|ui| {
-            let connect = if has_record {
-                "Reconnect Frontier"
-            } else {
-                "Connect Frontier"
-            };
-            if ui
-                .add_enabled(can_auth, egui::Button::new(connect))
-                .clicked()
-            {
-                self.connect(&ctx, rt);
-            }
-            let can_refresh = can_auth
-                && (stored || self.session.is_some())
-                && !matches!(
-                    self.auth_issue,
-                    Some(Error::AuthorizationExpired | Error::Identity | Error::Permissions)
-                );
-            if ui
-                .add_enabled(
-                    can_refresh,
-                    egui::Button::new(if self.pending.is_some() {
-                        "Retry verification"
-                    } else {
-                        "Refresh authorization"
-                    }),
-                )
-                .clicked()
-            {
-                self.refresh(None, &ctx, rt);
-            }
-            if self.job.is_some() && ui.button("Cancel").clicked() {
-                self.cancel();
-            }
-            if ui
-                .add_enabled(
-                    has_record || self.job.is_some(),
-                    egui::Button::new("Disconnect"),
-                )
-                .clicked()
-            {
-                self.clear(None, &ctx);
-            }
-        });
-        let Some(local) = model.active() else { return };
-        let Some(scope) = self.scope.as_ref() else {
-            return;
-        };
-        let galaxy = scope.galaxy;
-        let mut fetch = None;
-        let at = Timestamp::now();
-        let cache = self.cache.read();
-        let may_fetch = self.session.is_some()
-            || (stored
-                && !matches!(
-                    self.auth_issue,
-                    Some(Error::AuthorizationExpired | Error::Identity | Error::Permissions)
-                ));
-        for endpoint in Endpoint::ALL {
-            ui.push_id(endpoint.path(), |ui| {
-                let remaining = self.limits.remaining(galaxy, endpoint, now);
-                let reading = cache.snapshots.get(&endpoint);
-                ui.collapsing(endpoint.label(), |ui| {
-                    let enabled = may_fetch && !busy && remaining.is_zero();
-                    if ui
-                        .add_enabled(enabled, egui::Button::new("Retrieve"))
-                        .clicked()
-                    {
-                        fetch = Some(endpoint);
-                    }
-                    if !remaining.is_zero() {
-                        ui.label(format!(
-                            "Next request in {} seconds",
-                            remaining.as_secs().saturating_add(1)
-                        ));
-                        ctx.request_repaint_after(remaining.min(Duration::from_secs(1)));
-                    }
-                    if let Some(reading) = reading {
-                        if let Some(issue) = reading.issue {
-                            ui.label(issue.label());
-                        }
-                        if let Some(obs) = &reading.observation {
-                            show_snapshot(ui, obs, endpoint, local, at);
-                        }
-                    }
+        card(ui, "Frontier", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(if self.session.is_some() {
+                    "Connected"
+                } else {
+                    self.status()
                 });
+                if self.session.is_some()
+                    && let Some(scope) = &self.scope
+                {
+                    ui.label(&scope.commander);
+                }
+                if matches!(self.stored, Stored::Refresh(_)) {
+                    ui.label(if self.busy() {
+                        "Synchronizing"
+                    } else {
+                        "Automatic sync on"
+                    });
+                }
             });
-        }
-        drop(cache);
-        if let Some(endpoint) = fetch {
-            self.fetch(endpoint, &ctx, rt);
-        }
-        ui.label("Historical journals and community goals require Frontier capability verification for this registration.");
+            let cache = self.cache.read();
+            let connected = cache
+                .active_until
+                .is_some_and(|until| until > Instant::now());
+            let last = cache
+                .snapshots
+                .values()
+                .filter_map(|reading| reading.last_success)
+                .max();
+            if let Some(at) = last {
+                ui.label(format!(
+                    "Last sync {}",
+                    at.to_local_string("%Y-%m-%d %H:%M")
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (endpoint, label) in [
+                    (Endpoint::Profile, "Commander & fleet"),
+                    (Endpoint::Market, "Market"),
+                    (Endpoint::Shipyard, "Shipyard & outfitting"),
+                    (Endpoint::Carrier, "Fleet carrier"),
+                ] {
+                    let status = cache.snapshots.get(&endpoint).map_or("Waiting", |reading| {
+                        match reading.issue {
+                            Some(Error::NoData)
+                                if !connected
+                                    || reading.last_success.is_some_and(|at| {
+                                        Timestamp::now().0.saturating_sub(at.0)
+                                            >= endpoint.freshness().as_secs() as i64
+                                    }) =>
+                            {
+                                "Last known empty"
+                            }
+                            Some(Error::NoData) => "No data",
+                            Some(Error::Unavailable | Error::Permissions) => "Unavailable",
+                            Some(_) if reading.observation.is_some() => "Last known",
+                            Some(_) => "Unavailable",
+                            None if !connected => "Last known",
+                            None => match (reading.observation.as_ref(), model.active()) {
+                                (Some(observation), Some(local)) => {
+                                    match observation.assess(endpoint, local, Timestamp::now()) {
+                                        super::Evidence::Stale => "Stale",
+                                        super::Evidence::Conflict => "Journal differs",
+                                        super::Evidence::UnknownAge => "Age unknown",
+                                        _ => "Available",
+                                    }
+                                }
+                                _ => "Waiting",
+                            },
+                        }
+                    });
+                    ui.label(format!("{label}: {status}"));
+                }
+            });
+            ui.collapsing("Advanced diagnostics", |ui| {
+                if let Some(issue) = self.auth_issue {
+                    ui.label(issue.label());
+                }
+                if self.snapshot_issue.is_some() {
+                    ui.label("The saved snapshot cache could not be read or written.");
+                }
+                for endpoint in Endpoint::ALL {
+                    if let Some(reading) = cache.snapshots.get(&endpoint) {
+                        if let Some(issue) = reading.issue {
+                            ui.label(format!("{}: {}", endpoint.label(), issue.label()));
+                        }
+                        if let Some(super::Observation {
+                            payload: Payload::Directory(directory),
+                            ..
+                        }) = &reading.observation
+                        {
+                            for (path, label) in [
+                                ("/journal", "Historical journals"),
+                                ("/communitygoals", "Community goals"),
+                                ("/squadron", "Squadron"),
+                                ("/visitedstars", "Visited stars"),
+                            ] {
+                                let status = if directory.advertises(path) {
+                                    "Advertised, access unverified"
+                                } else {
+                                    "Not advertised"
+                                };
+                                ui.label(format!("{label}: {status}"));
+                            }
+                        }
+                    }
+                }
+            });
+            drop(cache);
+            if self.api.is_none()
+                || self
+                    .scope
+                    .as_ref()
+                    .is_none_or(|scope| !scope.matches(model))
+            {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                let has_credential = matches!(self.stored, Stored::Refresh(_));
+                if !has_credential
+                    && !self.busy()
+                    && ui
+                        .button(if self.auth_issue.is_some() {
+                            "Reconnect"
+                        } else {
+                            "Connect Frontier"
+                        })
+                        .clicked()
+                {
+                    self.connect(&ctx, rt);
+                }
+                if has_credential
+                    && ui
+                        .add_enabled(!self.busy(), egui::Button::new("Sync now"))
+                        .clicked()
+                {
+                    self.due.clear();
+                    self.synchronize(model, &ctx, rt);
+                }
+                if self.busy == "Authorization required in your browser"
+                    && self.job.is_some()
+                    && ui.button("Cancel").clicked()
+                {
+                    self.cancel();
+                }
+                if (has_credential || self.auth_issue == Some(Error::Credential))
+                    && ui.button("Disconnect").clicked()
+                {
+                    self.clear(None, &ctx);
+                }
+            });
+        });
     }
 }
 

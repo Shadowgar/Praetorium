@@ -504,6 +504,7 @@ fn disconnected_frontier_cannot_change_journal_mission_state() {
 
 #[cfg(windows)]
 async fn drive(frontier: &mut Frontier, model: &Model, path: &Path, ctx: &egui::Context) {
+    frontier.automatic = false;
     let rt = tokio::runtime::Handle::current();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -627,4 +628,86 @@ async fn queued_save_then_disconnect_survives_scope_switch_and_ignores_retired_r
     ));
     drive(&mut frontier, &model, Path::new("test-journals"), &ctx).await;
     assert_eq!(frontier.status(), "Disconnected");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn automatic_startup_restores_then_retrieves_and_persists_scoped_data() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "refresh_token=fixture-saved", 200,
+            r#"{"access_token":"fixture-a","refresh_token":"fixture-next","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-a", 200, r#"{"usr":{"customer_id":42}}"#),
+        reply("GET /profile ", "Bearer fixture-a", 200, r#"{"commander":{"name":"Test Pilot","credits":1200}}"#),
+        reply("GET /market ", "Bearer fixture-a", 200, r#"{"id":42,"commodities":[]}"#),
+        reply("GET /shipyard ", "Bearer fixture-a", 200, r#"{"id":42}"#),
+        reply("GET /fleetcarrier ", "Bearer fixture-a", 204, ""),
+        reply("GET / ", "Bearer fixture-a", 200, r#"{"links":[{"href":"/journal","type":"GET"}]}"#),
+        reply("POST /token ", "refresh_token=fixture-next", 200,
+            r#"{"access_token":"fixture-b","refresh_token":"fixture-final","expires_in":3600,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer fixture-b", 200, r#"{"usr":{"customer_id":42}}"#),
+    ]).await;
+    let path = Path::new("test-journals");
+    let dir = credential_fixture();
+    let model = commander_at(Timestamp::now());
+    let scope = scope(&model);
+    let store = Store::new(&dir, &scope);
+    store.save(&scope, "fixture-saved").unwrap();
+    let ctx = egui::Context::default();
+    let rt = tokio::runtime::Handle::current();
+    let mut frontier = Frontier::new(dir.clone(), true);
+    frontier.api = Some(api);
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            frontier.tick(&model, Some(path), &ctx, &rt);
+            if !frontier.busy() && frontier.cache.read().snapshots.len() == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            frontier.cache.read().snapshots[&Endpoint::Carrier].issue,
+            Some(Error::NoData)
+        );
+        frontier.session.as_mut().unwrap().expires = Instant::now();
+        frontier.limits.auth = None;
+        loop {
+            frontier.tick(&model, Some(path), &ctx, &rt);
+            if !frontier.busy()
+                && frontier
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.expires > Instant::now())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    let mut restored = Frontier::new(dir, true);
+    drive(&mut restored, &model, path, &ctx).await;
+    let cache = restored.cache.read();
+    assert_eq!(cache.snapshots.len(), 5);
+    assert!(cache.active_until.is_none());
+    assert_eq!(
+        cache.snapshots[&Endpoint::Carrier].issue,
+        Some(Error::NoData)
+    );
+}
+
+#[test]
+fn repeated_authentication_failures_back_off_and_cap_retry_delay() {
+    let mut frontier = Frontier::new(PathBuf::new(), false);
+    for _ in 0..20 {
+        frontier.defer_auth(Error::Network);
+    }
+    let delay = frontier
+        .limits
+        .auth
+        .unwrap()
+        .saturating_duration_since(Instant::now());
+    assert!(delay > Duration::from_secs(299) && delay <= Duration::from_secs(300));
+    assert!(matches!(frontier.auth_issue, Some(Error::Network)));
 }

@@ -38,7 +38,7 @@ pub(crate) fn callback_launch(args: &[OsString]) -> bool {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
 enum Error {
     AuthorizationDenied,
     AuthorizationExpired,
@@ -161,7 +161,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 enum Endpoint {
     Directory,
     Profile,
@@ -214,7 +214,7 @@ impl Endpoint {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 struct Reading {
     observation: Option<Observation>,
     issue: Option<Error>,
@@ -223,6 +223,9 @@ struct Reading {
 
 impl Reading {
     fn set(&mut self, result: Result<Observation, Error>) {
+        if matches!(result, Err(Error::NoData)) {
+            self.last_success = Some(Timestamp::now());
+        }
         self.issue = result.as_ref().err().copied();
         match result {
             Ok(next) => {
@@ -276,6 +279,33 @@ impl Cache {
         let Payload::Profile(data) = &profile.payload else {
             return None;
         };
+        // Station summaries require the currently docked journal station to match.
+        let dock = local
+            .location
+            .station
+            .as_ref()
+            .filter(|_| local.location.docked);
+        let market = snapshot(Endpoint::Market).and_then(|(obs, at)| match &obs.payload {
+            Payload::Market(market) if dock.is_some_and(|station| station.market_id == market.id) =>
+                Some(serde_json::json!({"source_timestamp": at.to_iso(), "commodity_count": market.commodities.as_ref().map(Vec::len)})),
+            _ => None,
+        });
+        let outfitting = snapshot(Endpoint::Shipyard).and_then(|(obs, at)| match &obs.payload {
+            Payload::Shipyard(yard) if dock.is_some_and(|station| station.market_id == yard.id) =>
+                Some(serde_json::json!({"source_timestamp": at.to_iso(), "ship_count": yard.ship_count(), "module_count": yard.module_count()})),
+            _ => None,
+        });
+        let carrier = snapshot(Endpoint::Carrier).and_then(|(obs, at)| match &obs.payload {
+            Payload::Carrier(carrier)
+                if obs.assess(Endpoint::Carrier, local, Timestamp::now())
+                    == Evidence::Confirmed =>
+            {
+                Some(
+                    serde_json::json!({"source_timestamp": at.to_iso(), "tritium_t": carrier.fuel}),
+                )
+            }
+            _ => None,
+        });
         Some(serde_json::json!({
             "source": "Frontier Companion API",
             "galaxy": if scope.galaxy == Galaxy::Live { "Live" } else { "Legacy" },
@@ -283,6 +313,9 @@ impl Cache {
             "retrieved_at": profile.received.to_iso(),
             "status": "supplemental",
             "owned_ship_count": data.fleet_size(),
+            "docked_market": market,
+            "docked_shipyard": outfitting,
+            "fleet_carrier": carrier,
             "active_ship_module_count": data.ship.as_ref().and_then(|ship| ship.module_count()),
         }))
     }
@@ -355,6 +388,11 @@ pub(crate) struct Frontier {
     job: Option<Job<ResultOf>>,
     busy: &'static str,
     limits: Limits,
+    due: HashMap<Endpoint, Instant>,
+    dock: Option<u64>,
+    auth_failures: u32,
+    automatic: bool,
+    snapshot_issue: Option<Error>,
     cache: Arc<RwLock<Cache>>,
 }
 
@@ -381,6 +419,11 @@ impl Frontier {
             job: None,
             busy: "",
             limits: Limits::default(),
+            due: HashMap::default(),
+            dock: None,
+            auth_failures: 0,
+            automatic: true,
+            snapshot_issue: None,
             cache: Arc::default(),
         }
     }
@@ -414,6 +457,9 @@ impl Frontier {
             self.apply_disk(generation, reply, ctx, rt);
         }
         let Some(result) = self.job.as_mut().and_then(Job::poll_outcome) else {
+            if self.automatic {
+                self.synchronize(model, ctx, rt);
+            }
             return;
         };
         self.job = None;
@@ -432,11 +478,12 @@ impl Frontier {
                 if Self::terminal(issue) {
                     self.clear(Some(issue), ctx);
                 } else {
-                    self.auth_issue = Some(issue);
+                    self.defer_auth(issue);
                 }
             }
             Ok(ResultOf::Verified(Ok(session))) => {
                 self.pending = None;
+                self.auth_failures = 0;
                 self.auth_issue = None;
                 self.cache.write().active_until = Some(session.expires);
                 self.session = Some(session);
@@ -449,8 +496,7 @@ impl Frontier {
                     self.clear(Some(issue), ctx);
                 } else {
                     self.limits.backoff(Some(issue), Instant::now());
-                    self.auth_issue = Some(Error::VerificationPending);
-                    self.limits.auth = Some(Instant::now() + Duration::from_secs(5));
+                    self.defer_auth(Error::VerificationPending);
                 }
             }
             Ok(ResultOf::Snapshot(endpoint, outcome)) => {
@@ -460,15 +506,113 @@ impl Frontier {
                     self.auth_issue = issue;
                     self.invalidate_access();
                 }
-                self.cache
-                    .write()
-                    .snapshots
-                    .entry(endpoint)
-                    .or_default()
-                    .set(outcome);
+                let now = Instant::now();
+                let delay = match issue {
+                    None | Some(Error::NoData) => endpoint.freshness(),
+                    Some(Error::Unavailable | Error::Permissions) => Duration::from_secs(3600),
+                    _ => endpoint.cooldown(),
+                };
+                self.due.insert(endpoint, now + delay);
+                let saved = {
+                    let mut cache = self.cache.write();
+                    cache.snapshots.entry(endpoint).or_default().set(outcome);
+                    if matches!(
+                        issue,
+                        None | Some(Error::NoData | Error::Unavailable | Error::Permissions)
+                    ) {
+                        Some(cache.snapshots.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(saved) = saved {
+                    self.disk(
+                        Operation::WriteSnapshots(saved),
+                        "Saving Frontier snapshots",
+                        ctx,
+                    );
+                }
             }
-            Err(_) => self.auth_issue = Some(Error::Network),
+            Err(_) => self.defer_auth(Error::Network),
         }
+        ctx.request_repaint();
+    }
+
+    fn defer_auth(&mut self, issue: Error) {
+        self.auth_issue = Some(issue);
+        let delay = (5 * 2u64.pow(self.auth_failures.min(6))).min(300);
+        self.auth_failures = self.auth_failures.saturating_add(1);
+        self.limits.auth = Some(Instant::now() + Duration::from_secs(delay));
+    }
+
+    fn synchronize(&mut self, model: &Model, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
+        if self.busy()
+            || !matches!(self.stored, Stored::Refresh(_))
+            || self.auth_issue.is_some_and(Self::terminal)
+            || self.api.is_none()
+        {
+            return;
+        }
+        let (Some(scope), Some(local)) = (&self.scope, model.active()) else {
+            return;
+        };
+        let now = Instant::now();
+        let auth_delay = self
+            .limits
+            .auth
+            .max(self.limits.provider)
+            .map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
+        let renewal = self.session.as_ref().map_or(Duration::ZERO, |session| {
+            session
+                .expires
+                .saturating_duration_since(now)
+                .saturating_sub(TOKEN_MARGIN)
+        });
+        if renewal.is_zero() {
+            if auth_delay.is_zero() {
+                self.refresh(None, ctx, rt);
+            } else {
+                ctx.request_repaint_after(auth_delay);
+            }
+            return;
+        }
+
+        let dock = local
+            .location
+            .station
+            .as_ref()
+            .filter(|station| local.location.docked && station.market_id != 0)
+            .map(|station| station.market_id);
+        if dock.is_some() && self.dock != dock {
+            self.due.remove(&Endpoint::Market);
+            self.due.remove(&Endpoint::Shipyard);
+        }
+        self.dock = dock;
+        let mut wake = renewal;
+        for endpoint in [
+            Endpoint::Profile,
+            Endpoint::Market,
+            Endpoint::Shipyard,
+            Endpoint::Carrier,
+            Endpoint::Directory,
+        ] {
+            let due = self.due.get(&endpoint).copied();
+            if dock.is_none()
+                && due.is_some()
+                && matches!(endpoint, Endpoint::Market | Endpoint::Shipyard)
+            {
+                continue;
+            }
+            let delay = due
+                .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+                .max(self.limits.remaining(scope.galaxy, endpoint, now));
+            if delay.is_zero() {
+                self.fetch(endpoint, ctx, rt);
+                return;
+            }
+            wake = wake.min(delay);
+        }
+        ctx.request_repaint_after(wake);
     }
 
     pub(crate) fn retire_source(&mut self) {
@@ -478,6 +622,10 @@ impl Frontier {
     fn change_scope(&mut self, scope: Option<Scope>) {
         self.retire_operations();
         self.pending = None;
+        self.due.clear();
+        self.dock = None;
+        self.auth_failures = 0;
+        self.snapshot_issue = None;
         self.needs_save = false;
         self.follow = None;
         self.session = None;
@@ -520,7 +668,7 @@ impl Frontier {
         self.disk_busy = result.is_ok();
         self.busy = status;
         if let Err(issue) = result {
-            self.auth_issue = Some(issue);
+            self.defer_auth(issue);
         }
     }
 
@@ -539,7 +687,15 @@ impl Frontier {
             Reply::Loaded(Ok(stored)) => {
                 self.disconnected = matches!(stored, Stored::Disconnected);
                 self.stored = stored;
+                if matches!(self.stored, Stored::Refresh(_)) {
+                    self.disk(Operation::ReadSnapshots, "Loading Frontier snapshots", ctx);
+                }
             }
+            Reply::Snapshots(Ok(snapshots)) => self.cache.write().snapshots = snapshots,
+            Reply::Snapshots(Err(issue)) | Reply::SnapshotsWritten(Err(issue)) => {
+                self.snapshot_issue = Some(issue)
+            }
+            Reply::SnapshotsWritten(Ok(())) => self.snapshot_issue = None,
             Reply::Saved(Ok(())) => {
                 self.needs_save = false;
                 self.verify_pending(ctx, rt);
@@ -548,7 +704,7 @@ impl Frontier {
             Reply::Loaded(Err(issue))
             | Reply::Saved(Err(issue))
             | Reply::Cleared(Err(issue), _) => {
-                self.auth_issue = Some(issue);
+                self.defer_auth(issue);
             }
         }
     }
@@ -584,7 +740,10 @@ impl Frontier {
     fn terminal(issue: Error) -> bool {
         matches!(
             issue,
-            Error::Identity | Error::Permissions | Error::AuthorizationExpired
+            Error::Identity
+                | Error::Permissions
+                | Error::AuthorizationExpired
+                | Error::AuthorizationRejected
         )
     }
 
@@ -603,6 +762,7 @@ impl Frontier {
         }
         self.invalidate_access();
         self.cache.write().snapshots.clear();
+        self.due.clear();
         self.auth_issue = None;
         self.limits.auth = Some(now + Duration::from_secs(5));
         self.busy = "Authorization required in your browser";
@@ -704,6 +864,7 @@ impl Frontier {
         self.stored = Stored::Disconnected;
         self.disconnected = true;
         self.cache.write().snapshots.clear();
+        self.due.clear();
         self.auth_issue = reason;
         self.disk(
             Operation::Clear(reason),
