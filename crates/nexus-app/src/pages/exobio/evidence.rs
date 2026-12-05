@@ -35,7 +35,7 @@ impl Scope {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Request {
+pub(crate) struct Request {
     scope: Scope,
     origin: String,
     position: Option<[f64; 3]>,
@@ -56,6 +56,7 @@ impl Request {
 pub(crate) enum Kind {
     Recorded,
     Predicted,
+    Cartography,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +119,7 @@ impl Search {
         let source = match self.kind {
             Kind::Recorded => "Sure Value (Spansh)",
             Kind::Predicted => "Bonus Hunt (Spansh and local footfall records)",
+            Kind::Cartography => "Road to Riches (Spansh)",
         };
         format!(
             "{source} · From {}, {} ly{} · {} · Requested {} local time",
@@ -138,10 +140,15 @@ impl Search {
 pub(crate) struct SearchEvidence {
     pub(crate) outlets: crate::objectives::opportunities::Outlets,
     pub(crate) advice: Option<crate::objectives::executive::Advice>,
+    income_pending: Option<crate::objectives::executive::DecisionContext>,
+    income_report: Option<(crate::objectives::executive::DecisionContext, crate::assistant::research::Report, Instant)>,
+    regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
     pub(super) known: Option<Search>,
     pub(super) bonus: Option<Search>,
     revision: u64,
 }
+
+pub(crate) const INCOME_TTL: Duration = Duration::from_secs(900);
 
 impl SearchEvidence {
     pub(crate) fn update_outlets(&mut self, ctx: &egui::Context, key: Option<(Scope, u64, Timestamp)>, origin: Option<[f64;3]>, db: Option<&nexus_galaxy::GalaxyDb>) -> bool {
@@ -154,10 +161,98 @@ impl SearchEvidence {
         self.revision
     }
 
+    pub(crate) fn set_income_pending(&mut self, context: crate::objectives::executive::DecisionContext) {
+        self.income_pending = Some(context);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_income_pending(&mut self, context: &crate::objectives::executive::DecisionContext) {
+        if self.income_pending.as_ref().is_some_and(|key| key.same_research(context)) {
+            self.income_pending = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn income_report(&self, context: &crate::objectives::executive::DecisionContext) -> Option<String> {
+        if self.income_pending.as_ref().is_some_and(|key| key.same_research(context)) {
+            return Some("Researching permitted income opportunities.".into());
+        }
+        let (key, report, created) = self.income_report.as_ref()?;
+        context.same_research(key).then(|| {
+            if created.elapsed() >= INCOME_TTL {
+                format!("Previous research. Recheck time-sensitive evidence before travelling.\n{}", report.summary())
+            } else {
+                report.summary()
+            }
+        })
+    }
+
+    pub(crate) fn income_expires(
+        &self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> Option<Instant> {
+        let (key, _, created) = self.income_report.as_ref()?;
+        context.same_research(key).then_some(*created + INCOME_TTL)
+    }
+
+    pub(crate) fn fresh_income_report(
+        &self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> Option<&crate::assistant::research::Report> {
+        let (key, report, created) = self.income_report.as_ref()?;
+        (context.same_research(key) && created.elapsed() < INCOME_TTL).then_some(report)
+    }
+
+    pub(crate) fn clear_income_report(&mut self) {
+        if self.income_report.take().is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn trades(
+        &self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> &[crate::assistant::research::TradeOpportunity] {
+        self.fresh_income_report(context).map_or(&[], |report| &report.trades)
+    }
+
+    pub(crate) fn set_income_report(
+        &mut self,
+        context: crate::objectives::executive::DecisionContext,
+        report: crate::assistant::research::Report,
+    ) {
+        self.income_report = Some((context, report, Instant::now()));
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn set_regional(
+        &mut self,
+        regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
+    ) {
+        if self.regional != regional {
+            self.regional = regional;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn regional<'a>(
+        &'a self,
+        context: Option<&'a crate::objectives::executive::DecisionContext>,
+        now: Instant,
+    ) -> impl Iterator<Item = &'a Search> {
+        self.regional.as_ref().into_iter()
+            .filter(move |(key, _)| context.is_some_and(|context| {
+                context.same_research(key) && self.income_expires(context).is_none_or(|expires| now < expires)
+            }))
+            .flat_map(|(_, searches)| searches)
+            .filter(move |search| search.request.fresh(now))
+    }
+
     pub(super) fn set(&mut self, kind: Kind, search: Option<Search>) {
         let slot = match kind {
             Kind::Recorded => &mut self.known,
             Kind::Predicted => &mut self.bonus,
+            Kind::Cartography => return,
         };
         if *slot != search {
             *slot = search;
@@ -190,6 +285,22 @@ fn opportunity_due(last: Option<(Instant, Timestamp)>, now: Instant, arrival: Ti
 }
 
 impl ExobioUi {
+    pub(crate) fn regional_request(&self) -> Option<Request> {
+        let request = self.search_context.as_ref()?;
+        (self.opportunity_consent.as_ref() == Some(request.scope()) && request.position.is_some())
+            .then(|| request.clone())
+    }
+
+    pub(crate) fn regional_consent_ui(&mut self, ui: &mut egui::Ui) {
+        let scope = self.search_context.as_ref().map(Request::scope);
+        let mut allowed = scope.is_some() && self.opportunity_consent.as_ref() == scope;
+        if ui.add_enabled(scope.is_some(), egui::Checkbox::new(
+            &mut allowed, "Allow regional Spansh research this session",
+        )).on_hover_text("Shares your current system and ship jump range with Spansh for nearby survey leads.").changed() {
+            self.opportunity_consent = scope.filter(|_| allowed).cloned();
+        }
+    }
+
     pub(crate) fn discover_opportunity(
         &mut self,
         ctx: &egui::Context,
@@ -199,6 +310,11 @@ impl ExobioUi {
         model: &Model,
         snapshot: (&crate::objectives::Memory, i64),
     ) {
+        if snapshot.0.active.and_then(|id| snapshot.0.objective(id))
+            .is_some_and(|goal| goal.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+        {
+            return; // The executive owns the ongoing income cycle.
+        }
         let now = Instant::now();
         let Some(request) = self.search_context.as_ref() else { return };
         if self.opportunity_consent.as_ref() != Some(request.scope())
@@ -428,6 +544,67 @@ fn recorded(
         parameters: format!(
             "{stops} requested stops · {minimum} Cr minimum per planet · {jump:.1} ly jump range"
         ),
+    }
+}
+
+/// The same bounded evidence contract is used for automatically researched mapping and biology.
+pub(crate) async fn regional_search(
+    request: &Request,
+    spansh: &nexus_spansh::Spansh,
+    jump: f64,
+    radii: [u32; 2],
+    cartography: bool,
+) -> Result<Search, String> {
+    const STOPS: u32 = 12;
+    let mut latest = None;
+    for (attempt, radius) in radii.into_iter().enumerate() {
+        if attempt == 1 && radius == radii[0] {
+            break;
+        }
+        let plotted = if cartography {
+            spansh.riches_route(&nexus_spansh::RichesRouteRequest::road_to_riches(&request.origin, jump)
+                .radius(radius).max_results(STOPS)).await
+        } else {
+            spansh.exobiology_route(&nexus_spansh::ExobiologyRouteRequest::new(&request.origin, jump)
+                .radius(radius).max_results(STOPS).min_value(0)).await
+        }.map_err(|error| error.to_string())?;
+        let tour = Tour { route: plotted.route, web_url: plotted.web_url, radius, widened_from: None };
+        let mut search = if cartography {
+            mapping(request, &tour)
+        } else {
+            recorded(request, &tour, radius, jump, STOPS, 0)
+        };
+        search.asked = radii[0];
+        if !search.leads.is_empty() {
+            return Ok(search);
+        }
+        latest = Some(search);
+    }
+    latest.ok_or_else(|| "No regional search was attempted.".into())
+}
+
+fn mapping(request: &Request, tour: &Tour) -> Search {
+    let mut leads = Vec::new();
+    let mut rows = tour.route.systems.iter().take(MAX_SYSTEMS)
+        .flat_map(|system| system.bodies.iter().map(move |body| (system, body)))
+        .take(MAX_LEADS + 1);
+    for (system, body) in rows.by_ref().take(MAX_LEADS) {
+        if !valid_name(&system.name) || !valid_name(&body.name) || body.estimated_mapping_value == 0 {
+            continue;
+        }
+        let target = system.x.zip(system.y).zip(system.z).map(|((x, y), z)| [x, y, z]);
+        let Some(ly) = distance(request.position, target, tour.radius) else { continue };
+        leads.push(Lead {
+            system: system.name.clone(), body: body.name.clone(), species: String::new(),
+            base: body.estimated_mapping_value, remaining: Some(body.estimated_mapping_value),
+            partly_collected: false, species_names: Vec::new(), complete_species_list: false,
+            conditional: None, distance: Some(ly), position: target.map(|axes| axes.map(f64::to_bits)),
+            observed_at: None, detail: "Provider mapping estimate. Verify equipment, scan and access on arrival.",
+        });
+    }
+    Search {
+        request: request.clone(), kind: Kind::Cartography, asked: tour.radius, radius: tour.radius,
+        leads, limited: rows.next().is_some(), parameters: "Bounded mapping search".into(),
     }
 }
 

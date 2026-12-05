@@ -94,6 +94,26 @@ impl AssistantService {
             self.native_memory = Some(anchor);
             return true;
         }
+        if verified && within_limit
+            && let Ok(draft) = crate::objectives::goal::interpret(question)
+            && draft.criterion == crate::objectives::Criterion::OngoingIncome
+        {
+            if snapshot.is_some_and(|(memory, _)| memory.active
+                .and_then(|id| memory.objective(id))
+                .is_some_and(|goal| goal.draft == draft))
+            {
+                let (answer, evidence, anchor) = memory::answer(
+                    memory::Intent::Active, self.native_memory.as_ref(), true, snapshot,
+                    AssessmentEvidence::capture(model, live).with_searches(searches),
+                );
+                self.record_native(question, answer, evidence, started);
+                self.native_memory = Some(anchor);
+            } else {
+                self.record_native(question, "Review the ongoing income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
+                self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+            }
+            return true;
+        }
         let Some(fact) = fact else { return false };
         let mut native_evidence = Vec::new();
         let answer = if verified {

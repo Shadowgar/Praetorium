@@ -154,6 +154,7 @@ struct Me {
     system: String,
     pad: Option<char>,
     cargo_capacity: i64,
+    free_cargo: Option<i64>,
     trade_capital: Option<i64>,
     jump_range: f64,
     /// The ship has the FSD Mk II: a neutron star boosts its jump ×6, not ×4.
@@ -213,6 +214,30 @@ fn docking_access(is_carrier: bool, raw: Option<&str>) -> Option<Value> {
     }))
 }
 
+/// A sample must be consecutive dockings in one recent logged play session.
+fn recent_delivery_times(game: &GameState, pickup: u64, delivery: u64) -> Option<[u64; 3]> {
+    if pickup == 0 || delivery == 0 || pickup == delivery {
+        return None;
+    }
+    let now = game.last_event;
+    let oldest = now.0.saturating_sub(7 * 86_400);
+    let mut samples = game.history.docks.windows(2).rev().take(128)
+        .filter_map(|pair| {
+            let [from, to] = pair else { return None };
+            let seconds = to.ts.0.checked_sub(from.ts.0)?;
+            (from.market_id == pickup && to.market_id == delivery
+                && from.ts.0 >= oldest && to.ts <= now && (60..=3_600).contains(&seconds)
+                && game.history.play.iter().rev().take(64).any(|span| span.start <= from.ts && span.end >= to.ts))
+                .then_some(seconds as u64)
+        })
+        .take(5).collect::<Vec<_>>();
+    if samples.len() < 2 {
+        return None;
+    }
+    samples.sort_unstable();
+    Some([*samples.first()?, samples[samples.len() / 2], *samples.last()?])
+}
+
 fn quote_age_hours(unix: i64) -> Option<f64> {
     (unix > 0).then(|| hours_ago(unix))
 }
@@ -234,6 +259,12 @@ fn schema(props: Value, required: &[&str]) -> Value {
 const NEAR: &str = "Default: the commander's system.";
 
 impl NexusTools {
+    pub(crate) fn income_readiness(&self) -> Option<Value> {
+        self.check_work().ok()?;
+        let model = self.model_in_scope().ok()?;
+        self.frontier.as_ref()?.read().research_readiness(&model)
+    }
+
     fn check_work(&self) -> Result<(), String> {
         if let Some(work) = &self.ask_work {
             nexus_ai::agent::check_active(&work.stop, work.deadline).map_err(|e| e.to_string())?;
@@ -244,7 +275,7 @@ impl NexusTools {
         Ok(())
     }
 
-    fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
+    pub(crate) fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
         self.check_work()?;
         let limit = self.ask_work.as_ref().map_or(limit, |work| {
             limit.min(work.deadline.saturating_duration_since(std::time::Instant::now()))
@@ -331,6 +362,14 @@ impl NexusTools {
             system: system.clone(),
             pad: finder::ship_pad(gs),
             cargo_capacity: ship.map(|s| i64::from(s.cargo_capacity)).filter(|c| *c > 0).unwrap_or(0),
+            free_cargo: ship.filter(|ship| {
+                ship.loadout_ts >= gs.cmdr.last_login
+                    && gs.inventory.cargo.updated >= gs.cmdr.last_login
+                    && !gs.inventory.cargo.updated.is_zero()
+                    && !ship.loadout_ts.is_zero()
+            }).map(|ship| {
+                i64::from(ship.cargo_capacity).saturating_sub(gs.inventory.cargo.total()).max(0)
+            }),
             trade_capital: gs.trade_capital(),
             jump_range: ship.map(|s| s.max_jump_range).unwrap_or(0.0),
             overcharge: overcharges(ship),
@@ -578,7 +617,10 @@ impl NexusTools {
         let me = self.me()?;
         let (origin, near) = self.origin(a, &me)?;
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
-        let cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
+        let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
+        if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
+            cargo = free.clamp(1, 5_000);
+        }
         let capital = match a.get("capital_cr") {
             Some(value) => Some(value.as_i64().filter(|credits| *credits >= 0).ok_or("capital_cr must be a nonnegative integer.")?),
             None => me.trade_capital,
@@ -597,14 +639,25 @@ impl NexusTools {
             ..Default::default()
         };
         let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        let model = (self.caller == Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
+        let local = model.as_ref().and_then(|model| model.active());
+        let docked = local.filter(|game| game.location.docked)
+            .and_then(|game| game.location.station.as_ref()).map(|station| station.market_id);
+        let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": me.free_cargo, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
             "routes": routes.iter().map(|r| json!({
-                "commodity": r.commodity_name, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
-                "buy_at": { "station": r.from.station, "system": r.from.system, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
-                "sell_at": { "station": r.to.station, "system": r.to.system, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
+                "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
+                "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
+                "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
+                "observed_delivery_times_s": docked.filter(|id| *id == r.from.market_id)
+                    .and_then(|_| recent_delivery_times(local?, r.from.market_id, r.to.market_id)),
+                "frontier_quote": (|| {
+                    let market = docked.filter(|id| *id == r.from.market_id || *id == r.to.market_id)?;
+                    frontier.as_ref()?.research_quote(model.as_deref()?, market, &r.commodity)
+                })(),
             })).collect::<Vec<_>>(),
         }))
     }
@@ -658,6 +711,12 @@ impl NexusTools {
         let (origin, near) = self.origin(a, &me)?;
         let service = arg_str(a, "service").ok_or("service is required")?;
         let mut q = StationQuery { origin, min_pad: me.pad, limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(5).clamp(1, 15), ..Default::default() };
+        if let Some(radius) = arg_f64(a, "max_distance_ly") {
+            q.max_distance_ly = Some(radius.clamp(0.0, 1_000.0));
+        }
+        if arg_bool(a, "exclude_carriers") == Some(true) {
+            q.include_carriers = false;
+        }
         match service.as_str() {
             "raw_material_trader" => q.material_trader = Some(MaterialTrader::Raw),
             "manufactured_material_trader" => q.material_trader = Some(MaterialTrader::Manufactured),
@@ -726,9 +785,9 @@ impl NexusTools {
             })
             .map_err(|e| e.to_string())?;
         Ok(json!({
-            "commodity": commodity, "near": near,
-            "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "hotspots": h.count, "distance_ly": r1(h.distance_ly), "ring_type": h.ring_type })).collect::<Vec<_>>(),
-            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly.map(r1), "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
+            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near,
+            "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
+            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
         }))
     }
@@ -2807,6 +2866,25 @@ pub fn context_line(gs: &GameState) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trade_income_evidence_uses_repeated_dockings_within_a_session() {
+        use nexus_model::history::{DockRecord, PlaySpan};
+        let time = nexus_journal::Timestamp;
+        let mut game = nexus_model::GameState::default();
+        game.last_event = time(3_600);
+        game.history.play.push(PlaySpan { start: time(100), end: time(2_000) });
+        for (at, market_id) in [(100, 1), (400, 2), (600, 1), (1_200, 2), (1_500, 1), (2_700, 2)] {
+            game.history.docks.push(DockRecord {
+                ts: time(at), market_id, station: String::new(),
+                station_type: String::new(), system: String::new(),
+            });
+        }
+        assert_eq!(super::recent_delivery_times(&game, 1, 2), Some([300, 600, 600]));
+        assert_eq!(super::recent_delivery_times(&game, 2, 1), Some([200, 300, 300]));
+        game.history.play.clear();
+        assert_eq!(super::recent_delivery_times(&game, 1, 2), None);
+    }
+
     use super::*;
     use crate::testutil::{TempDb, good, station};
     use nexus_journal::{Event, EventCtx, raw::scan_line};
@@ -3012,6 +3090,11 @@ mod tests {
         assert_eq!((&routes["cargo_capacity_t"], &routes["routes"][0]["tonnes"]), (&json!(50), &json!(50)), "{routes}");
         assert_eq!(routes["landing_pad"], "L", "the flown Anaconda's pad, whatever cargo_t says");
         assert_eq!((&routes["routes"][0]["buy_at"]["stock"], &routes["routes"][0]["sell_at"]["demand"]), (&json!(500), &json!(1_000)));
+
+        let route = &routes["routes"][0];
+        assert_eq!(route["commodity_symbol"], "cobalt");
+        assert_eq!((route["buy_at"]["market_id"].as_u64(), route["buy_at"]["system_address"].as_u64()), (Some(6001), Some(2001)));
+        assert_eq!((route["sell_at"]["market_id"].as_u64(), route["sell_at"]["system_address"].as_u64()), (Some(6004), Some(2004)));
 
         tools.model.write().active_mut().unwrap().cmdr.credits = 0;
         let routes = tools.call("trade_routes", &json!({ "cargo_t": 50 })).unwrap();

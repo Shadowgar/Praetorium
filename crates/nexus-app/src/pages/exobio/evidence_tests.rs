@@ -343,3 +343,80 @@ fn core09a_survey_ranks_remaining_value_and_keeps_unknown_incomparable() {
     assert!(options.contains("Fixture System 01 A 2"), "{options}");
     assert!(options.contains("Fixture System 01 A 3") && options.contains("remaining collectible value unknown"), "{options}");
 }
+
+#[test]
+fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions() {
+    use crate::objectives::{goal::interpret, plan::fixture_input};
+    let (mut model, mut memory, _) = colonia_fixture(false);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    memory.objectives[0].draft = interpret("Maximize income within 10 ly. Only exploration.").unwrap();
+    let mut ui = ExobioUi::default();
+    ui.update_search_evidence(&model, AssessmentEvidence::capture(&model, true));
+    let request = ui.search_context.unwrap();
+    let [x, y, z] = request.position.unwrap();
+    let make_system = |name: &str, ly, value| ScanSystem {
+        name: name.into(), x: Some(x + ly), y: Some(y), z: Some(z),
+        bodies: vec![ScanBody {
+            name: format!("{name} A 1"), estimated_mapping_value: value, ..Default::default()
+        }], ..Default::default()
+    };
+    let tour = Tour {
+        route: ScanRoute { systems: vec![make_system("Nearby", 7.0, 650_000), make_system("Distant", 11.0, 900_000)] },
+        web_url: String::new(), radius: 10, widened_from: None,
+    };
+    let cartography = mapping(&request, &tour);
+    assert_eq!(cartography.kind, Kind::Cartography);
+    assert_eq!(cartography.leads.len(), 1);
+    let mut evidence = SearchEvidence::default();
+    let gameplay = AssessmentEvidence::capture(&model, true);
+    use crate::objectives::assessment::{AssessmentResult, Selection, assess};
+    let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else {
+        panic!("active fixture objective");
+    };
+    let key = crate::objectives::executive::DecisionContext::income(&assessment, gameplay).unwrap();
+    evidence.set_regional(Some((key, vec![cartography])));
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&evidence);
+    let proposal = input.generate(1).unwrap();
+    let choices = input.mission_choices(&proposal);
+    assert!(choices.iter().any(|choice| {
+        let line = format!("{choice:?}");
+        line.contains("Nearby A 1") && line.contains("Survey") && line.contains("650,000 Cr")
+    }));
+    assert!(!choices.iter().any(|choice| format!("{choice:?}").contains("Distant")));
+
+    memory.objectives[0].draft = interpret("Maximize income within 5 ly. Only exploration.").unwrap();
+    let input = fixture_input(&memory, 2, &model, true).with_searches(&evidence);
+    let proposal = input.generate(1).unwrap();
+    assert!(!input.mission_choices(&proposal).iter().any(|choice| format!("{choice:?}").contains("Nearby")));
+}
+
+#[test]
+fn regional_income_redemption_schedules_a_fresh_attempt_and_retires_old_leads() {
+    use crate::objectives::assessment::{AssessmentResult, Selection, assess};
+    use crate::objectives::executive::{DecisionContext, Schedule};
+    let (mut model, mut memory, mut searches) = colonia_fixture(false);
+    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize my income.").unwrap();
+    let key = |model: &Model| {
+        let evidence = AssessmentEvidence::capture(model, true);
+        let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, evidence) else {
+            panic!("active fixture objective");
+        };
+        DecisionContext::income(&assessment, evidence).unwrap()
+    };
+    let before = key(&model);
+    let now = Instant::now();
+    let mut schedule = Schedule::default();
+    schedule.observe(Some(before.clone()), now);
+    schedule.started(now);
+    searches.set_regional(Some((before.clone(), vec![searches.known.clone().unwrap()])));
+    assert_eq!(searches.regional(Some(&before), now).count(), 1);
+
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"SellOrganicData","MarketID":1,"BioData":[{"Species":"fixture","Value":120,"Bonus":30}]}"#);
+    let after = key(&model);
+    assert_eq!(searches.regional(Some(&after), now).count(), 0);
+    schedule.observe(Some(after.clone()), now + Duration::from_secs(120));
+    assert_eq!(schedule.wait(now + Duration::from_secs(123)), Some(Duration::ZERO));
+    schedule.started(now + Duration::from_secs(123));
+    schedule.observe(Some(after), now + Duration::from_secs(124));
+    assert_eq!(schedule.wait(now + Duration::from_secs(300)), None);
+}

@@ -10,6 +10,7 @@ pub(crate) struct AssessmentEvidence<'a> {
     game: Option<&'a GameState>,
     live: bool,
     session_start: Timestamp,
+    pub(super) allow_frontier: bool,
     pub(super) searches: Option<&'a SearchEvidence>,
     model: &'a Model,
 }
@@ -21,6 +22,7 @@ impl<'a> AssessmentEvidence<'a> {
             live,
             session_start: model.journal_session_start(),
             searches: None,
+            allow_frontier: true,
             model,
         }
     }
@@ -31,6 +33,11 @@ impl<'a> AssessmentEvidence<'a> {
 
     pub(crate) fn with_searches(mut self, searches: Option<&'a SearchEvidence>) -> Self {
         self.searches = searches;
+        self
+    }
+
+    pub(crate) fn without_frontier(mut self) -> Self {
+        self.allow_frontier = false;
         self
     }
 
@@ -197,6 +204,7 @@ enum NextStep<'a> {
     VerifyEvidence,
     Checklist(&'a str),
     RecordProgress,
+    ResearchIncome,
 }
 
 pub(crate) fn assess<'a>(
@@ -283,6 +291,7 @@ pub(crate) fn assess<'a>(
     let next = match (objective.status, &progress) {
         (Status::Paused, _) => NextStep::Paused,
         (Status::Completed, _) => NextStep::Completed,
+        (_, _) if matches!(criterion, Criterion::OngoingIncome) => NextStep::ResearchIncome,
         (_, None) if matches!(criterion, Criterion::Manual(_)) => NextStep::RecordProgress,
         (_, None) => NextStep::VerifyEvidence,
         (_, Some(progress))
@@ -323,6 +332,9 @@ pub(crate) fn assess<'a>(
 impl Assessment<'_> {
     pub(crate) fn progress_text(&self) -> String {
         let criterion = &self.objective.draft.criterion;
+        if matches!(criterion, Criterion::OngoingIncome) {
+            return "Ongoing income goal. Accepted missions track their own proceeds.".into();
+        }
         let Some(progress) = &self.progress else {
             return if self.objective.tracks_current_arrival() {
                 Objective::ARRIVAL_UNAVAILABLE
@@ -442,11 +454,13 @@ impl Assessment<'_> {
             NextStep::Paused => "Resume the objective when you want to track progress again.".into(),
             NextStep::Completed => "This objective is marked completed.".into(),
             NextStep::TargetMet => "The recorded target is met. You can mark the objective complete after reviewing your conditions.".into(),
+            NextStep::ResearchIncome => "Review feasible income opportunities and select a mission.".into(),
             NextStep::VerifyEvidence => match criterion {
                 Criterion::Destination(_) => "Verify an arrival in the current game session. Check that Praetorium is receiving the selected journal.".into(),
                 Criterion::CreditBalance(_) => REFRESH_BALANCE.into(),
                 Criterion::ScannedSystems(_) | Criterion::ExobiologyEarnings(_) => "Check the selected journal folder in Settings and load your commander's journals.".into(),
                 Criterion::Manual(_) => "Record your total completed so far in Objectives.".into(),
+                Criterion::OngoingIncome => "Verify the current journal location for research.".into(),
             },
             NextStep::Checklist(step) => format!("First open step in your saved checklist · {step}"),
             NextStep::RecordProgress => match criterion {
@@ -455,6 +469,7 @@ impl Assessment<'_> {
                 Criterion::ExobiologyEarnings(_) => "Check the next recorded Vista Genomics sale. Unsold samples are still estimates.".into(),
                 Criterion::Destination(_) => "Review your route and saved conditions before travelling, then verify your arrival in the journal.".into(),
                 Criterion::Manual(_) => "Record your total completed so far in Objectives.".into(),
+                Criterion::OngoingIncome => "Review the proceeds recorded for your mission.".into(),
             },
         }
     }

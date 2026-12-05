@@ -809,6 +809,12 @@ impl NexusApp {
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
+                if self.objectives.local_snapshot(&model).is_some_and(|(memory, _)| {
+                    memory.active.and_then(|id| memory.objective(id))
+                        .is_some_and(|objective| objective.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+                }) {
+                    self.exo.regional_consent_ui(ui);
+                }
                 match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
@@ -851,15 +857,28 @@ impl NexusApp {
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
                 let memory_enabled = !text_only && !crate::launch::isolated()
                     && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
-                if memory_enabled && let Some(offer) = self.assistant.objective_offer(&model, now) {
+                if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
+                    && (from_commander || memory_enabled)
+                {
                     let ready = self.objectives.read_only_notice().is_none()
                         && self.objectives.local_snapshot(&model).is_some();
-                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
-                        && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
-                    {
-                        self.assistant.dismiss_objective_offer();
-                        self.objective_ui.proposal_submitted(accept);
-                        self.page = Page::Objectives;
+                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander) {
+                        use crate::objectives::Command;
+                        let draft = offer.draft.clone();
+                        let command = if from_commander {
+                            accept.then_some(Command::CreateActive(draft))
+                        } else {
+                            Some(Command::DecideProposal { draft, accept })
+                        };
+                        if command.is_none_or(|command| self.objectives.submit(command, &self.core.model, &model)) {
+                            self.assistant.dismiss_objective_offer();
+                            if !from_commander {
+                                self.objective_ui.proposal_submitted(accept);
+                            }
+                            if accept || !from_commander {
+                                self.page = Page::Objectives;
+                            }
+                        }
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
@@ -1533,8 +1552,13 @@ impl eframe::App for NexusApp {
                 self.ask_ui.input.clear();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
-            self.assistant.update_executive(ctx, self.rt.handle(), &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence);
+            let mut research_tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
+            research_tools.caller = crate::ai_tools::Caller::LocalAsk;
+            research_tools.budget = 5_000;
+            research_tools.frontier = Some(self.frontier.cache());
+            let regional = self.exo.regional_request();
+            self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
+                &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

@@ -344,6 +344,12 @@ impl Action {
             (Self::Advance | Self::GoalGuidance, Criterion::Manual(_)) => {
                 "Review your checklist or choose the next task for your goal."
             }
+            (Self::Advance | Self::GoalGuidance, Criterion::OngoingIncome) => {
+                "Compare income opportunities within your saved conditions."
+            }
+            (Self::VerifyProgress, Criterion::OngoingIncome) => {
+                "Check the journaled proceeds for the accepted mission."
+            }
             (Self::VerifyProgress, Criterion::CreditBalance(_)) => {
                 "After the activity, check the tracked estimate. Log back into the game when you need to confirm your balance."
             }

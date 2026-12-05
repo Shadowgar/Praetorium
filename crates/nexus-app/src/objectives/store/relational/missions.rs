@@ -160,6 +160,10 @@ pub(super) fn advance(
             // sampling chain. A cut that is still being written stays suspended.
             if let Ok(boundary) = context.boundary(scope) {
                 if boundary != plan.cursor {
+                    if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) {
+                        block(plan);
+                        continue;
+                    }
                     plan.sample_floor = Some(boundary.clone());
                     plan.cursor = boundary;
                     if let Some(track) = &mut plan.outcome {
@@ -217,11 +221,44 @@ text_tags!(Lifecycle {
     Running => "running", Suspended => "suspended", Blocked => "blocked",
     Completed => "completed", Abandoned => "abandoned", Retired => "retired",
 });
-text_tags!(Task { Arrive => "arrive", Survey => "survey", Map => "map", Sample => "sample" });
-text_tags!(Kind {
-    Arrival => "arrival", Scan => "scan", Mapping => "mapping",
-    Log => "log", Sample => "sample", Analyse => "analyse",
-});
+// V3 already admits these step and observation categories. The predicate
+// and receipt retain the precise action, and readers verify both agree.
+fn step_category(task: Task) -> &'static str {
+    match task {
+        Task::Arrive | Task::Pickup | Task::Deliver => "arrive",
+        Task::Survey => "survey",
+        Task::Map => "map",
+        Task::Sample | Task::Acquire => "sample",
+        Task::Sell => "sell",
+    }
+}
+
+fn evidence_category(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Arrival | Kind::Delivered => "arrival",
+        Kind::Scan => "scan",
+        Kind::Mapping => "mapping",
+        Kind::Log => "log",
+        Kind::Sample | Kind::Acquired => "sample",
+        Kind::Analyse => "analyse",
+        Kind::Sold => "sale",
+    }
+}
+
+fn evidence_kind(category: &str, task: Task) -> Result<Kind, Error> {
+    Ok(match (category, task) {
+        ("arrival", Task::Pickup | Task::Deliver) => Kind::Delivered,
+        ("sample", Task::Acquire) => Kind::Acquired,
+        ("sale", Task::Sell) => Kind::Sold,
+        ("arrival", _) => Kind::Arrival,
+        ("scan", _) => Kind::Scan,
+        ("mapping", _) => Kind::Mapping,
+        ("log", _) => Kind::Log,
+        ("sample", _) => Kind::Sample,
+        ("analyse", _) => Kind::Analyse,
+        _ => return Err(Error::DamagedScope),
+    })
+}
 
 fn load<T: DeserializeOwned>(row: &Row<'_>, key: &str) -> Result<T, Error> {
     let blob = row
@@ -284,7 +321,7 @@ pub(super) fn read(
             id,
             accepted_revision: row.get("accepted_revision")?,
             revision: row.get("revision")?,
-            definition: load(row, "definition")?,
+            definition: load::<crate::objectives::Draft>(row, "definition")?.from_storage(),
             choice: Choice {
                 target,
                 provenance,
@@ -335,17 +372,17 @@ fn read_steps(
     let mut steps = Vec::new();
     while let Some(row) = rows.next()? {
         let id: u8 = row.get("step_id")?;
-        let task = row.get::<_, Tagged<Task>>("action")?.0;
+        let task: Task = load(row, "predicate")?;
         let status: String = row.get("status")?;
         let step = MissionStep {
             task,
             after: load(row, "dependencies")?,
             completed_at: row.get::<_, Option<i64>>("completed_at")?.map(Timestamp),
-            evidence: read_evidence(tx, scope, objective, plan, id)?,
+            evidence: read_evidence(tx, scope, objective, plan, id, task)?,
         };
         if usize::from(row.get::<_, u8>("position")?) != steps.len()
             || usize::from(id) != steps.len() + 1
-            || load::<Task>(row, "predicate")? != task
+            || row.get_ref("action")?.as_str().map_err(|_| Error::DamagedScope)? != step_category(task)
             || !load::<Vec<()>>(row, "prerequisites")?.is_empty()
             || status != step_status(&step)
         {
@@ -362,6 +399,7 @@ fn read_evidence(
     objective: Id,
     plan: u8,
     step: u8,
+    task: Task,
 ) -> Result<Vec<Evidence>, Error> {
     let mut statement = tx.prepare(
         "SELECT * FROM mission_evidence WHERE scope_id = ?1 AND objective_id = ?2 AND plan_id = ?3 AND step_id = ?4 LIMIT ?5",
@@ -388,7 +426,7 @@ fn read_evidence(
                 coverage,
             },
             at: Timestamp(row.get("observed_at")?),
-            kind: row.get::<_, Tagged<Kind>>("kind")?.0,
+            kind: evidence_kind(row.get_ref("kind")?.as_str().map_err(|_| Error::DamagedScope)?, task)?,
             observation,
         });
     }
@@ -450,7 +488,7 @@ pub(super) fn write(
                 plan.id,
                 plan.accepted_revision,
                 plan.revision,
-                bytes(&plan.definition)?,
+                bytes(plan.definition.compatibility_form().as_ref())?,
                 bytes(&plan.choice.target)?,
                 bytes(&(&plan.choice.provenance, plan.choice.activity))?,
                 bytes(&plan.activation)?,
@@ -474,7 +512,7 @@ pub(super) fn write(
                     plan.id,
                     id,
                     position as i64,
-                    Tagged(step.task),
+                    step_category(step.task),
                     bytes(&step.task)?,
                     bytes(&step.after)?,
                     b"[]",
@@ -491,7 +529,7 @@ pub(super) fn write(
                 tx.execute(
                     "INSERT INTO mission_evidence VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![scope, objective, plan.id, id, locator.segment, locator.identity.as_slice(), locator.prefix.as_slice(),
-                        Unsigned(locator.offset), locator.len, locator.digest.as_slice(), Tagged(evidence.kind), evidence.at.0,
+                        Unsigned(locator.offset), locator.len, locator.digest.as_slice(), evidence_category(evidence.kind), evidence.at.0,
                         bytes(&(&evidence.observation, locator.end, locator.coverage))?],
                 )?;
             }

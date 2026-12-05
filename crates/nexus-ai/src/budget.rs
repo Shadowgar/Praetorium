@@ -12,6 +12,25 @@ pub enum TaskClass {
 }
 
 impl TaskClass {
+    pub fn is_income_objective(text: &str) -> bool {
+        let text = text.to_lowercase().replace('’', "'").replace("don't", "do not");
+        text.split([',', ';', '.', '\n', '!', '?']).flat_map(|clause| clause.split(" and ")).any(|clause| {
+            let words: Vec<_> = clause.split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty()).collect();
+            let quantity = words.iter().position(|word| {
+                matches!(*word, "most" | "maximize" | "maximise" | "maximum" | "best"
+                    | "fastest" | "highest" | "more" | "profitable")
+            }).or_else(|| words.windows(2).position(|pair| pair == ["as", "possible"]));
+            let Some(quantity) = quantity else { return false };
+            let income = words.iter().any(|word| {
+                matches!(*word, "money" | "credits" | "income" | "profit" | "earnings")
+            });
+            income && !matches!(words.first(), Some(&("define" | "explain" | "reach")))
+                && !words.windows(2).any(|pair| matches!(pair, ["how", "much"]))
+                && !words[..quantity].iter().any(|word| matches!(*word, "not" | "never"))
+        })
+    }
+
     pub fn classify(question: &str) -> Self {
         let lower = question.trim().to_ascii_lowercase();
         let words: Vec<_> = lower.split(|ch: char| !ch.is_ascii_alphanumeric()).collect();
@@ -25,7 +44,7 @@ impl TaskClass {
         ];
         let multiple_domains = domains.iter().filter(|domain| domain.iter().any(|word| words.contains(word))).nth(1).is_some();
         let planning = ["plan", "compare", "optimize", "strategy"].iter().any(|word| words.contains(word));
-        if lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
+        if Self::is_income_objective(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
             Self::Planning
         } else if lower.len() <= 180 && !multiple_domains && !planning
             && (lower.starts_with("define ") || lower.starts_with("explain the term ")

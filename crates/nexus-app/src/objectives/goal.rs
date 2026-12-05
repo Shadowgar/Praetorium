@@ -26,6 +26,18 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         *seen = true;
         *field = value.strip_prefix(' ').unwrap_or(value).into();
     }
+    if nexus_ai::budget::TaskClass::is_income_objective(first) {
+        draft.title = "Maximize ongoing income".into();
+        draft.criterion = Criterion::OngoingIncome;
+        draft.description = if seen_purpose {
+            format!("{first}\n{}", draft.description)
+        } else {
+            first.into()
+        };
+        draft.validate()?;
+        return Ok(draft);
+    }
+
     let mut target = lower.as_str();
     if let Some((amount, _)) = lower.split_once(" through ") {
         let activity = &first[amount.len() + " through ".len()..];
@@ -197,6 +209,180 @@ pub(super) fn named_area(place: &str) -> bool {
         })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IncomeDomain {
+    Trading,
+    Mining,
+    Exploration,
+    Exobiology,
+    Combat,
+}
+
+impl IncomeDomain {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Trading, Self::Mining, Self::Exploration, Self::Exobiology, Self::Combat,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Trading => "Trading",
+            Self::Mining => "Mining",
+            Self::Exploration => "Exploration",
+            Self::Exobiology => "Exobiology",
+            Self::Combat => "Combat",
+        }
+    }
+
+    fn mentioned(self, phrase: &str) -> bool {
+        phrase.split(|ch: char| !ch.is_alphabetic()).any(|word| match self {
+            Self::Trading => matches!(word, "trade" | "trading" | "hauling"),
+            Self::Mining => matches!(word, "mine" | "mining"),
+            Self::Exploration => matches!(word, "explore" | "exploration" | "mapping"),
+            Self::Exobiology => matches!(word, "exobiology" | "biology" | "sampling"),
+            Self::Combat => matches!(word, "combat" | "bounties" | "bounty" | "fight" | "fighting"),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IncomeIntent {
+    pub(crate) reported_system: Option<String>,
+    pub(crate) stay_in: Option<String>,
+    pub(crate) radius: Option<(u32, Option<String>)>,
+    pub(crate) minutes: Option<u32>,
+    pub(crate) preferences: Vec<String>,
+    pub(crate) unresolved: Vec<String>,
+    excluded: Vec<IncomeDomain>,
+    required: Vec<IncomeDomain>,
+}
+
+impl IncomeIntent {
+    pub(crate) fn from_draft(draft: &Draft) -> Option<Self> {
+        if draft.criterion != Criterion::OngoingIncome {
+            return None;
+        }
+        let mut intent = Self::default();
+        for (text, conditions) in [(&draft.description, false), (&draft.constraints, true)] {
+            let text = text.to_lowercase().replace('\u{2019}', "'");
+            let normalized = text
+                .replace(" and no ", "; no ")
+                .replace(" and i have ", "; i have ")
+                .replace(" and only ", "; only ")
+                .replace(" but ", "; ");
+            for clause in normalized.split([',', ';', '.', '\n']).map(str::trim) {
+                if !clause.is_empty() {
+                    intent.clause(clause, conditions);
+                }
+            }
+        }
+        Some(intent)
+    }
+
+    pub(crate) fn allows(&self, domain: IncomeDomain) -> bool {
+        !self.excluded.contains(&domain)
+            && (self.required.is_empty() || self.required.contains(&domain))
+    }
+
+    fn clause(&mut self, mut clause: &str, conditions: bool) {
+        if let Some(rest) = clause.strip_prefix("i am in ").or_else(|| clause.strip_prefix("i'm in ")) {
+            let (system, rest) = rest.split_once(" and ").unwrap_or((rest, ""));
+            if named_area(system) {
+                self.reported_system = Some(system.to_owned());
+                clause = rest;
+            }
+        }
+        if clause.is_empty() {
+            return;
+        }
+
+        // Split attached clauses from the goal and from one another.
+        let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
+            " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
+        if let Some(at) = markers.iter().filter_map(|marker| clause.find(marker)).min() {
+            let prefix = clause[..at].trim_end_matches(" and");
+            self.clause(prefix, conditions);
+            self.clause(clause[at..].trim(), true);
+            return;
+        }
+
+        if let Some(place) = clause.strip_prefix("stay in ").filter(|place| named_area(place)) {
+            if self.stay_in.as_deref().is_some_and(|saved| saved != place) {
+                self.unresolved.push(clause.into());
+            } else {
+                self.stay_in = Some(place.into());
+            }
+            return;
+        }
+        let limit = clause.strip_prefix("within ").or_else(|| clause.strip_prefix("i have "))
+            .or_else(|| clause.strip_prefix("for at most ")).or_else(|| clause.strip_prefix("at most "));
+        if let Some(limit) = limit {
+            if let Some(minutes) = duration_minutes(limit) {
+                self.minutes = Some(self.minutes.map_or(minutes, |saved| saved.min(minutes)));
+                return;
+            }
+            if clause.starts_with("within ") && let Some(radius) = distance_limit(limit) {
+                if self.radius.as_ref().is_some_and(|saved| saved != &radius) {
+                    self.unresolved.push(clause.into());
+                } else {
+                    self.radius = Some(radius);
+                }
+                return;
+            }
+        }
+        if ["prefer ", "prioritize ", "prioritise ", "ideally "].iter().any(|prefix| clause.starts_with(prefix)) {
+            self.preferences.push(clause.into());
+            return;
+        }
+        for (prefixes, domains) in [
+            (&["no ", "avoid ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
+            (&["only ", "use only "][..], &mut self.required),
+        ] {
+            if let Some(rest) = prefixes.iter().find_map(|prefix| clause.strip_prefix(prefix)) {
+                let recognized: Vec<_> = rest.split(" or ").flat_map(|part| part.split(" and "))
+                    .map(|part| IncomeDomain::ALL.into_iter().find(|domain| domain.mentioned(part)))
+                    .collect();
+                if recognized.iter().all(Option::is_some)
+                    && rest.split_whitespace().all(|word| {
+                        matches!(word, "and" | "or" | "do" | "doing" | "any" | "activities" | "activity")
+                            || IncomeDomain::ALL.iter().any(|domain| domain.mentioned(word))
+                    })
+                {
+                    domains.extend(recognized.into_iter().flatten());
+                    return;
+                }
+                break;
+            }
+        }
+        if conditions || clause.split_whitespace().any(|word| {
+            matches!(word, "only" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
+        }) {
+            self.unresolved.push(clause.into());
+        }
+    }
+}
+
+fn duration_minutes(text: &str) -> Option<u32> {
+    let (amount, unit) = text.split_once(' ')?;
+    let amount = amount.parse::<u32>().ok().filter(|amount| *amount > 0)?;
+    match unit.trim() {
+        "minute" | "minutes" | "min" => Some(amount),
+        "hour" | "hours" | "hr" => amount.checked_mul(60),
+        _ => None,
+    }
+}
+
+fn distance_limit(text: &str) -> Option<(u32, Option<String>)> {
+    let (amount, suffix) = text.split_once(' ')?;
+    let ly = amount.parse::<u32>().ok().filter(|amount| (1..=1_000).contains(amount))?;
+    let anchor = suffix.strip_prefix("ly of ").or_else(|| suffix.strip_prefix("light years of "));
+    match anchor {
+        Some("here" | "my current system") => Some((ly, None)),
+        None if matches!(suffix, "ly" | "light years") => Some((ly, None)),
+        Some(place) if named_area(place) => Some((ly, Some(place.into()))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn exploration_fortune_fixture() -> Draft {
     Draft {
@@ -215,6 +401,33 @@ pub(crate) fn exploration_fortune_fixture() -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn income_negation_distinguishes_a_goal_from_activity_restrictions() {
+        for text in [
+            "Maximize income, do not do combat",
+            "Maximize income and do not fight",
+            "Earn as many credits as possible but don't do combat",
+            "Do not do combat, maximize income",
+            "Maximize income without combat",
+            "Maximize income; never do combat",
+        ] {
+            let draft = interpret(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            let intent = IncomeIntent::from_draft(&draft).unwrap();
+            assert!(!intent.allows(IncomeDomain::Combat), "{text}");
+            assert!(intent.allows(IncomeDomain::Trading), "{text}");
+            assert!(intent.unresolved.is_empty(), "{text}: {:?}", intent.unresolved);
+        }
+        for text in [
+            "Do not maximize income",
+            "I don't want to make the most money possible",
+            "I do not need to earn as many credits as possible",
+            "Never maximize profit",
+        ] {
+            assert!(!nexus_ai::budget::TaskClass::is_income_objective(text), "{text}");
+            assert!(interpret(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn objective_goal_text_preserves_intent_and_recognizes_explicit_targets() {
@@ -250,6 +463,40 @@ mod tests {
             assert_eq!(draft.criterion, expected);
             assert_eq!(draft.description, "To practice and keep my notes.");
         }
+    }
+
+    #[test]
+    fn objective_goal_text_supports_ongoing_income_without_manual_parameters() {
+        for text in [
+            "I am in Colonia and need to make the most money possible.",
+            "Earn as many credits as possible.",
+            "What is the most profitable way to earn credits near my current system?",
+        ] {
+            let draft = interpret(text).unwrap();
+            assert_eq!(draft.criterion, Criterion::OngoingIncome);
+            let intent = IncomeIntent::from_draft(&draft).unwrap();
+            assert_eq!(intent.minutes, None);
+            assert_eq!(intent.radius, None);
+            assert!(intent.unresolved.is_empty());
+            assert!(IncomeDomain::ALL.into_iter().all(|domain| intent.allows(domain)));
+            assert_eq!(nexus_ai::budget::TaskClass::classify(text), nexus_ai::budget::TaskClass::Planning);
+        }
+        let draft = interpret("I’m in Sol and want to maximize income without mining or combat within 25 ly of Sol. Prefer exobiology. I have 2 hours.").unwrap();
+        let intent = IncomeIntent::from_draft(&draft).unwrap();
+        assert_eq!(intent.reported_system.as_deref(), Some("sol"));
+        assert_eq!(intent.radius, Some((25, Some("sol".into()))));
+        assert_eq!(intent.minutes, Some(120));
+        assert_eq!(intent.preferences, ["prefer exobiology"]);
+        assert!(intent.unresolved.is_empty());
+        assert!(!intent.allows(IncomeDomain::Combat));
+        assert!(!intent.allows(IncomeDomain::Mining));
+        assert!(intent.allows(IncomeDomain::Trading));
+        assert!(intent.allows(IncomeDomain::Exobiology));
+
+        let uncertain = interpret("Maximize profit without taking missions from my local faction\nConditions: stay in Sol; never pay fines").unwrap();
+        let intent = IncomeIntent::from_draft(&uncertain).unwrap();
+        assert_eq!(intent.stay_in.as_deref(), Some("sol"));
+        assert_eq!(intent.unresolved.len(), 2);
     }
 
     #[test]
