@@ -209,7 +209,8 @@ pub(super) fn named_area(place: &str) -> bool {
         })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum IncomeDomain {
     Trading,
     Mining,

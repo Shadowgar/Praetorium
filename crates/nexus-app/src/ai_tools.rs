@@ -624,10 +624,22 @@ impl NexusTools {
     fn trade_routes(&self, a: &Value) -> Result<Value, String> {
         let me = self.me()?;
         let (origin, near) = self.origin(a, &me)?;
+        // This internal scenario sizes a load using the recorded hull, not the flown ship.
+        let owned = if let Some(id) = a["scenario_owned_ship"].as_u64() {
+            let model = self.model_in_scope()?;
+            let game = model.active().ok_or("No commander loaded.")?;
+            let ship = game.fleet.ships.get(&id).filter(|ship| !ship.loadout_ts.is_zero() && ship.cargo_capacity > 0)
+                .ok_or("The owned ship has no verified cargo loadout.")?;
+            Some((i64::from(ship.cargo_capacity), nexus_data::ships::pad_size(&ship.ship_type), ship.max_jump_range))
+        } else { None };
+        let pad = owned.as_ref().map_or(me.pad, |(_, pad, _)| Some(*pad));
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
         let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
         if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
             cargo = free.clamp(1, 5_000);
+        }
+        if let Some((capacity, _, _)) = owned {
+            cargo = capacity.clamp(1, 5_000);
         }
         let capital = match a.get("capital_cr") {
             Some(value) => Some(value.as_i64().filter(|credits| *credits >= 0).ok_or("capital_cr must be a nonnegative integer.")?),
@@ -637,7 +649,7 @@ impl NexusTools {
             origin,
             radius_ly: arg_f64(a, "radius_ly").unwrap_or(40.0),
             max_hop_ly: arg_f64(a, "max_hop_ly").unwrap_or(25.0),
-            min_pad: me.pad,
+            min_pad: pad,
             cargo_capacity: cargo,
             capital,
             max_age_hours: Some(48.0),
@@ -654,13 +666,14 @@ impl NexusTools {
         let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": me.free_cargo, "capital_cr": q.capital, "landing_pad": me.pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { None } else { me.free_cargo }, "capital_cr": q.capital, "landing_pad": pad.map(String::from),
+            "scenario_jump_ly": owned.map(|(_, _, jump)| jump),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
                 "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
                 "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
-                "observed_delivery_times_s": docked.filter(|id| *id == r.from.market_id)
+                "observed_delivery_times_s": docked.filter(|id| owned.is_none() && *id == r.from.market_id)
                     .and_then(|_| recent_delivery_times(local?, r.from.market_id, r.to.market_id)),
                 "frontier_quote": (|| {
                     let market = docked.filter(|id| *id == r.from.market_id || *id == r.to.market_id)?;

@@ -757,6 +757,14 @@ fn show_objective(
                     command = Some(Command::AbandonMission(id));
                 }
             } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
+                if let Some(strategy) = mission.strategy() {
+                    widgets::footnote(ui, "AI-assisted strategy / Preparation or verification required");
+                    for step in &strategy.steps {
+                        ui.strong(&step.title);
+                        ui.label(&step.detail);
+                    }
+                    ui.separator();
+                }
                 widgets::footnote(ui, if mission.ai_source_local() { "Native recommendation" } else { "AI-assisted recommendation" });
                 let opportunities = mission.ranked_opportunities();
                 if let Some(opportunity) = opportunities.first() {

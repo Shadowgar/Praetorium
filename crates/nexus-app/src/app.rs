@@ -653,6 +653,17 @@ impl NexusApp {
                 }
                 self.alert_history.show(&bell);
                 ui.add_space(6.0);
+                let ai = &self.settings.ai;
+                let background = !crate::launch::isolated() && self.objectives.ask_scope(&self.core.model.read())
+                    .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
+                let activity = if self.assistant.busy() { "Ask request in progress" }
+                    else if self.assistant.draining() { "Stopping Ask request" }
+                    else { self.assistant.executive.activity() };
+                let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
+                egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
+                    pages::ask::session_usage(ui, &self.assistant, ai, background, activity);
+                });
+                ui.add_space(6.0);
                 let ov = &mut self.settings.overlay;
                 // Wayland doesn't let a window keep itself above the others; XWayland does.
                 let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());

@@ -140,6 +140,7 @@ impl Search {
 pub(crate) struct SearchEvidence {
     pub(crate) outlets: crate::objectives::opportunities::Outlets,
     pub(crate) advice: Option<crate::objectives::executive::Advice>,
+    pub(crate) strategy: Option<(crate::objectives::executive::Strategy, Instant)>,
     income_pending: Option<crate::objectives::executive::DecisionContext>,
     income_report: Option<(crate::objectives::executive::DecisionContext, crate::assistant::research::Report, Instant)>,
     regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
@@ -209,6 +210,18 @@ impl SearchEvidence {
         if let Some((_, report, _)) = &mut self.income_report {
             report.disable_regional();
             self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn strategy(&self, context: &crate::objectives::executive::DecisionContext) -> Option<&crate::objectives::executive::Strategy> {
+        self.fresh_income_report(context)?;
+        let (strategy, expires) = self.strategy.as_ref()?;
+        (Instant::now() < *expires && context.same_research(&strategy.context)).then_some(strategy)
+    }
+
+    pub(crate) fn set_strategy(&mut self, strategy: crate::objectives::executive::Strategy) {
+        if let Some(expires) = self.income_expires(&strategy.context) {
+            self.strategy = Some((strategy, expires));
         }
     }
 

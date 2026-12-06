@@ -19,7 +19,6 @@ pub struct AskUi {
     show_setup: bool,
     show_other: bool,
     show_budgets: bool,
-    show_usage: bool,
     /// What Ask can see and do, open.
     show_tools: bool,
 }
@@ -229,7 +228,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                     ui.small(format!("Last proactive decision · {} request(s) · input {} tokens · output {} tokens",
                         usage.rounds.len(), tokens(totals.input_tokens), tokens(totals.output_tokens)));
                 }
-                if ui.add_enabled_ui(!svc.busy() && !svc.draining(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
+                if ui.add_enabled_ui(!svc.busy() && !svc.draining() && !svc.executive.model_in_flight(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
                     action = AskAction::SettingsChanged;
                 }
             }
@@ -243,6 +242,36 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
         });
     });
     action
+}
+
+pub(crate) fn session_usage(ui: &mut Ui, svc: &AssistantService, ai: &AiSettings, background: bool, activity: &str) {
+    let usage = svc.usage_snapshot();
+    let money = |value: f64| format!("US${value:.6}");
+    let token = |i: usize| match usage.coverage[i] {
+        0 => "Unavailable".to_owned(),
+        n if n < usage.attempts => format!("{} reported ({n}/{})", nexus_data::names::group_digits(usage.tokens[i].min(i64::MAX as u64) as i64), usage.attempts),
+        _ => nexus_data::names::group_digits(usage.tokens[i].min(i64::MAX as u64) as i64),
+    };
+    egui::Grid::new("session-ai-usage").show(ui, |ui| {
+        widgets::kv(ui, "Activity", activity);
+        widgets::kv(ui, "Provider and model", format!("{} / {}", ai.provider.label(),
+            ai.provider().measurement_model(&ai.model).as_deref().unwrap_or("Unconfigured")));
+        widgets::kv(ui, "Background AI", if background { "Authorized" } else { "Off" });
+        widgets::kv(ui, "Model attempts", format!("{} / {}", usage.attempts, ai.usage_limits.session_requests));
+        widgets::kv(ui, "Tool calls", format!("{} / {}", usage.tools, ai.usage_limits.session_tools));
+        for (i, label) in ["Input tokens", "Cached input tokens", "Output tokens", "Reasoning tokens"].into_iter().enumerate() {
+            widgets::kv(ui, label, token(i));
+        }
+        widgets::kv(ui, "Estimated hosted spending", usage.estimated_usd.map_or_else(|| "Unavailable".into(), money));
+        widgets::kv(ui, "Outstanding or unreported reserve", money(usage.reserved_usd));
+        widgets::kv(ui, "Estimated spending limit", ai.usage_limits.session_spend_usd.map_or_else(|| "Off".into(), money));
+        widgets::kv(ui, "Incomplete attempts", format!("{} pending / {} failed / {} missing billed tokens",
+            usage.attempts.saturating_sub(usage.finished), usage.failed, usage.unavailable));
+        if usage.unpriced_hosted > 0 {
+            widgets::kv(ui, "Hosted attempts without price", usage.unpriced_hosted.to_string());
+        }
+    });
+    widgets::footnote(ui, "Estimates use configured flat rates and may differ from provider billing. Set rates and limits in Ask settings.");
 }
 
 fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, usize)) -> bool {
@@ -260,6 +289,18 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
                 ui.label(label);
                 changed |= ui.add(egui::DragValue::new(count).range(0..=max)).changed();
                 ui.end_row();
+            }
+        });
+        let mut capped = ai.usage_limits.session_spend_usd.is_some();
+        widgets::group(ui, |g| {
+            if g.switch(&mut capped, "Limit estimated hosted spending", "Applies to Ask and background planning for this app session.") {
+                ai.usage_limits.session_spend_usd = capped.then_some(0.0);
+                changed = true;
+            }
+            if let Some(limit) = &mut ai.usage_limits.session_spend_usd {
+                g.row("Session limit (USD)", "Zero blocks hosted model requests.", |ui| {
+                    changed |= ui.add(egui::DragValue::new(limit).range(0.0..=10_000.0).fixed_decimals(2).speed(0.01)).changed();
+                });
             }
         });
         if !ai.model.trim().is_empty() {
@@ -294,9 +335,6 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::CHART_BAR, "Cognitive Core activity and usage").clicked() {
-                st.show_usage = !st.show_usage;
-            }
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
                 st.show_setup = true;
             }
@@ -309,25 +347,6 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
     });
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
-    if st.show_usage {
-        widgets::card(ui, "Cognitive Core activity and usage", |ui| {
-            let (requests, tools) = svc.session_usage();
-            egui::Grid::new("core-activity").show(ui, |ui| {
-                widgets::kv(ui, "Activity", svc.executive.activity());
-                widgets::kv(ui, "Session totals", format!("{requests} model attempts / {tools} tool calls"));
-                if let Some(usage) = &svc.executive.last_usage {
-                    let tokens = |count: Option<u64>| count.map_or_else(|| "Unavailable".into(), |n| n.to_string());
-                    let total = usage.totals();
-                    widgets::kv(ui, "Last proactive model", usage.model.as_deref().unwrap_or("Unavailable"));
-                    widgets::kv(ui, "Model attempts", usage.rounds.len().to_string());
-                    widgets::kv(ui, "Input / cached tokens", format!("{} / {}", tokens(total.input_tokens), tokens(total.cached_tokens)));
-                    widgets::kv(ui, "Output / reasoning tokens", format!("{} / {}", tokens(total.output_tokens), tokens(total.reasoning_tokens)));
-                    widgets::kv(ui, "Estimated decision cost", usage.estimated_cost().map_or_else(|| "Unavailable".into(), |cost| format!("US${cost:.6}")));
-                }
-            });
-            widgets::footnote(ui, "Session counts include failed or cancelled attempts. Estimates use configured rates and reported tokens.");
-        });
-    }
     if st.show_tools {
         ui.add_space(6.0);
         ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {

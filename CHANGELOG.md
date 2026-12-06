@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Cognitive Core can investigate and present conditional income strategies even when there are no ready missions. Creation of a persistent mission still requires a commander selection and current native feasibility.
+- The AI toolbar shows session usage and estimated hosted spending. Ask settings can limit estimated spending for both Ask and background planning.
+
 - Accounts & Sync can remember automatic read-only Spansh research for active objectives. Local results stay available while regional lookups run, with provider outcomes in Objectives research evidence.
 - Logbook consolidates Frontier commander, fleet, station and carrier snapshots, with retrieval times and journal comparison. Accounts & Sync retains connection and synchronization controls.
 - Objectives separates recommendations from research evidence. Ask exposes Cognitive Core activity and proactive model usage from its toolbar.

@@ -227,6 +227,10 @@ impl AssistantService {
         !self.busy() && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
+    pub fn usage_snapshot(&self) -> nexus_ai::budget::SessionSnapshot {
+        self.session_usage.snapshot()
+    }
+
     pub fn session_usage(&self) -> (usize, usize) {
         self.session_usage.counts()
     }
@@ -371,12 +375,14 @@ impl AssistantService {
         let explicit_text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
         let text_only = !cfg.tools_enabled();
         let class = TaskClass::classify(&question);
-        let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits);
+        let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits)
+            .with_pricing(cfg.kind != ProviderKind::Local, ai.token_rates);
         if text_only {
             policy.requests = policy.requests.min(1);
             policy.tools = 0;
         }
         let model_budget = cfg.model_budget(policy);
+        policy.output_tokens = model_budget.output_tokens;
         let contextual = if !text_only && question.len() <= MAX_QUESTION_BYTES {
             self.contextual_selection(&question, model)
         } else { None };
@@ -670,6 +676,10 @@ struct ScopedBackend<'a> {
 }
 
 impl Backend for ScopedBackend<'_> {
+    fn pricing_model(&self) -> Option<String> {
+        self.remote.pricing_model()
+    }
+
     fn take_reported_model(&self) -> Option<String> {
         self.remote.take_reported_model()
     }

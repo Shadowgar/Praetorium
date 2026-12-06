@@ -360,6 +360,7 @@ pub(crate) struct Mission {
     ai: Option<Advice>,
     recent_sale: Option<Timestamp>,
     income_report: Option<String>,
+    strategy: Option<super::super::executive::Strategy>,
     trades: Vec<(super::super::mission::commerce::Trade, String)>,
     income_economics: Vec<(String, IncomeEconomics)>,
 }
@@ -483,6 +484,8 @@ impl Mission {
             recent_sale: None,
             trades: Vec::new(),
             income_economics: Vec::new(),
+            strategy: DecisionContext::income(assessment, evidence)
+                .and_then(|context| evidence.searches?.strategy(&context)).cloned(),
             income_report: DecisionContext::income(assessment, evidence)
                 .and_then(|context| evidence.searches?.income_report(&context)),
         };
@@ -523,11 +526,18 @@ impl Mission {
                 if let Some(route) = candidate.route(game, intent, now, evidence.allow_frontier)
                     && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                 {
+                    let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+                    let cycle = candidate.cycle_estimate(jump);
                     mission.income_economics.push((route.key(), IncomeEconomics {
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
-                        rate: (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten(),
+                        rate: cycle.as_ref().map(|(_, rate, _)| *rate)
+                            .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
                     }));
                     let mut summary = candidate.line();
+                    if let Some((_, _, explanation)) = cycle {
+                        summary.push(' ');
+                        summary.push_str(&explanation);
+                    }
                     if evidence.allow_frontier && let Some(quote) = candidate.frontier_line() {
                         summary.push(' ');
                         summary.push_str(&quote);
@@ -838,10 +848,9 @@ impl Mission {
                 OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
                 OpportunityActivity::Redeem => (1, IncomeEconomics::default()),
                 OpportunityActivity::Trade | OpportunityActivity::Mining => {
-                    let ready = self.trades.iter().any(|(route, _)| route.key() == offer.id && !route.travel_to_pickup);
                     let economics = self.income_economics.iter().find(|(key, _)| *key == offer.id)
                         .map_or(IncomeEconomics::default(), |(_, economics)| *economics);
-                    (if ready { 2 } else { 3 }, economics)
+                    (if offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, economics)
                 }
                 OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), rate: None }),
                 OpportunityActivity::Travel => {
@@ -1142,7 +1151,13 @@ impl Mission {
     pub(crate) fn ai_source_local(&self) -> bool { self.ai.is_none() }
 
     pub(crate) fn summary(&self) -> String {
-        let summary = self.opportunity_summary();
+        let summary = if let Some(strategy) = &self.strategy {
+            let mut lines = vec!["AI-assisted conditional strategy. Verify preparation and destinations before accepting a mission.".to_owned()];
+            lines.extend(strategy.steps.iter().map(|step| format!("{}: {}", step.title, step.detail)));
+            lines.join("\n")
+        } else {
+            self.opportunity_summary()
+        };
         self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
             let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
             let explanation = if ranked && self.ai.is_none() {
@@ -1217,6 +1232,10 @@ impl Mission {
             _ => "At least as good on both mapping measurements and better on one",
         };
         format!("{reason}. {} {}", choice.action(), choice.metrics.text())
+    }
+
+    pub(crate) fn strategy(&self) -> Option<&super::super::executive::Strategy> {
+        self.strategy.as_ref()
     }
 
     pub(crate) fn strategic_advice(&self) -> Option<&Advice> {

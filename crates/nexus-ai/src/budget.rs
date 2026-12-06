@@ -2,7 +2,7 @@
 
 use crate::{AiError, Usage};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskClass {
@@ -75,6 +75,7 @@ pub struct UsageLimits {
     pub question_tools: usize,
     pub session_requests: usize,
     pub session_tools: usize,
+    pub session_spend_usd: Option<f64>,
 }
 
 impl Default for UsageLimits {
@@ -84,6 +85,7 @@ impl Default for UsageLimits {
             question_tools: crate::agent::MAX_TOOL_CALLS,
             session_requests: 60,
             session_tools: 80,
+            session_spend_usd: None,
         }
     }
 }
@@ -98,6 +100,8 @@ pub struct QuestionPolicy {
     pub output_tokens: u32,
     pub history_questions: usize,
     pub limits: UsageLimits,
+    hosted: bool,
+    rates: Option<TokenRates>,
 }
 
 impl QuestionPolicy {
@@ -109,11 +113,17 @@ impl QuestionPolicy {
             _ => (4, 5, 56 * 1024, 1536, 3),
         };
         Self {
-            class, expanded, context_bytes, output_tokens, history_questions, limits,
+            class, expanded, context_bytes, output_tokens, history_questions, limits, hosted: false, rates: None,
             requests: requests.min(limits.question_requests),
             tools: tools.min(limits.question_tools),
         }
     }
+    pub fn with_pricing(mut self, hosted: bool, rates: Option<TokenRates>) -> Self {
+        self.hosted = hosted;
+        self.rates = rates;
+        self
+    }
+
 }
 
 /// Reservations persist across cleared conversations and provider changes until the app exits.
@@ -121,6 +131,7 @@ impl QuestionPolicy {
 pub struct SessionUsage {
     requests: AtomicUsize,
     tools: AtomicUsize,
+    spending: Mutex<Ledger>,
 }
 
 impl SessionUsage {
@@ -135,12 +146,126 @@ impl SessionUsage {
         Ok(())
     }
 
-    pub(crate) fn request(&self, limits: UsageLimits) -> Result<(), AiError> {
-        reserve(&self.requests, limits.session_requests, "session model requests")
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let (attempts, tools) = self.counts();
+        let ledger = self.spending.lock().unwrap_or_else(|err| err.into_inner());
+        SessionSnapshot {
+            attempts, tools, finished: ledger.finished, unavailable: ledger.unavailable, failed: ledger.failed,
+            tokens: ledger.tokens, coverage: ledger.coverage,
+            estimated_usd: (ledger.priced > 0).then_some(ledger.estimated),
+            reserved_usd: ledger.outstanding + ledger.unreconciled,
+            unpriced_hosted: ledger.unpriced + ledger.outstanding_unpriced,
+        }
+    }
+
+    pub(crate) fn request(&self, policy: QuestionPolicy, payload_bytes: usize) -> Result<Attempt<'_>, AiError> {
+        // Conservative estimate for the request envelope. Use flat input rates even for cached tokens.
+        let reserve_usd = policy.hosted.then(|| policy.rates?.estimate(Usage {
+            input_tokens: Some(payload_bytes.saturating_add(1024) as u64),
+            output_tokens: Some(u64::from(policy.output_tokens)),
+            ..Usage::default()
+        })).flatten();
+        let mut ledger = self.spending.lock().unwrap_or_else(|err| err.into_inner());
+        if policy.hosted && let Some(limit) = policy.limits.session_spend_usd {
+            if !limit.is_finite() || limit <= 0.0 {
+                return Err(AiError::Limit("session estimated spending"));
+            }
+            let amount = reserve_usd.ok_or(AiError::Limit("session spending requires configured model rates"))?;
+            if ledger.unpriced > 0 || ledger.outstanding_unpriced > 0 {
+                return Err(AiError::Limit("prior hosted spending cannot be estimated in this session"));
+            }
+            if ledger.estimated + ledger.unreconciled + ledger.outstanding + amount > limit {
+                return Err(AiError::Limit("session estimated spending"));
+            }
+        }
+        reserve(&self.requests, policy.limits.session_requests, "session model requests")?;
+        if let Some(amount) = reserve_usd {
+            ledger.outstanding += amount;
+        } else if policy.hosted {
+            ledger.outstanding_unpriced += 1;
+        }
+        Ok(Attempt { session: self, policy, reserved: reserve_usd, settled: false })
     }
 
     pub(crate) fn tool(&self, limits: UsageLimits) -> Result<(), AiError> {
         reserve(&self.tools, limits.session_tools, "session tool calls")
+    }
+}
+
+#[derive(Default)]
+struct Ledger {
+    tokens: [u64; 4],
+    coverage: [usize; 4],
+    finished: usize,
+    unavailable: usize,
+    failed: usize,
+    priced: usize,
+    estimated: f64,
+    unreconciled: f64,
+    outstanding: f64,
+    unpriced: usize,
+    outstanding_unpriced: usize,
+}
+
+pub struct SessionSnapshot {
+    pub attempts: usize,
+    pub tools: usize,
+    pub finished: usize,
+    /// Attempts without a reported input/output pair.
+    pub unavailable: usize,
+    pub failed: usize,
+    /// Input, cached input, output and reasoning, in order.
+    pub tokens: [u64; 4],
+    pub coverage: [usize; 4],
+    pub estimated_usd: Option<f64>,
+    pub reserved_usd: f64,
+    pub unpriced_hosted: usize,
+}
+
+pub(crate) struct Attempt<'a> {
+    session: &'a SessionUsage,
+    policy: QuestionPolicy,
+    reserved: Option<f64>,
+    settled: bool,
+}
+
+impl Attempt<'_> {
+    pub(crate) fn finish(&mut self, usage: Usage, price_matches: bool, failed: bool) {
+        let mut ledger = self.session.spending.lock().unwrap_or_else(|err| err.into_inner());
+        ledger.finished += 1;
+        ledger.failed += usize::from(failed);
+        ledger.unavailable += usize::from(usage.input_tokens.is_none() || usage.output_tokens.is_none());
+        for (index, value) in [usage.input_tokens, usage.cached_tokens, usage.output_tokens, usage.reasoning_tokens].into_iter().enumerate() {
+            if let Some(value) = value {
+                ledger.tokens[index] = ledger.tokens[index].saturating_add(value);
+                ledger.coverage[index] += 1;
+            }
+        }
+        if self.policy.hosted {
+            if let Some(amount) = self.reserved {
+                ledger.outstanding = (ledger.outstanding - amount).max(0.0);
+            } else {
+                ledger.outstanding_unpriced -= 1;
+            }
+            let estimate = price_matches.then(|| self.policy.rates?.estimate(usage)).flatten();
+            if let Some(cost) = estimate {
+                ledger.estimated += cost;
+                ledger.priced += 1;
+            } else if price_matches && let Some(amount) = self.reserved {
+                ledger.unreconciled += amount;
+            } else {
+                ledger.unpriced += 1;
+            }
+        }
+        self.settled = true;
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.finish(Usage::default(), true, true);
+        }
     }
 }
 
@@ -173,6 +298,32 @@ impl TokenRates {
 mod tests {
     use super::*;
     use crate::{ProviderConfig, ProviderKind};
+
+    #[test]
+    fn hosted_budget_reserves_outstanding_and_incomplete_requests() {
+        let session = SessionUsage::default();
+        let rates = TokenRates { input_usd_per_million: 5.0, output_usd_per_million: 10.0 };
+        let mut policy = QuestionPolicy::new(TaskClass::Explanation, false, UsageLimits {
+            session_spend_usd: Some(0.020), ..UsageLimits::default()
+        }).with_pricing(true, Some(rates));
+        let outstanding = session.request(policy, 1000).expect("one request fits");
+        assert!(session.request(policy, 1000).is_err());
+        assert!(session.snapshot().reserved_usd > 0.0);
+        drop(outstanding);
+        let failed = session.snapshot();
+        assert_eq!((failed.attempts, failed.failed, failed.unavailable), (1, 1, 1));
+        assert!(failed.estimated_usd.is_none());
+        assert!(session.request(policy, 1000).is_err(), "unreported spend retains its allowance");
+        policy.limits.session_spend_usd = Some(0.050);
+        let mut next = session.request(policy, 1000).unwrap();
+        next.finish(Usage {
+            input_tokens: Some(800), cached_tokens: Some(300), output_tokens: Some(100), reasoning_tokens: None,
+        }, true, false);
+        let final_usage = session.snapshot();
+        assert_eq!(final_usage.tokens, [800, 300, 100, 0]);
+        assert_eq!(final_usage.coverage, [1, 1, 1, 0]);
+        assert_eq!(final_usage.estimated_usd, Some(0.005));
+    }
 
     #[test]
     fn income_recognition_preserves_coordinated_activities() {

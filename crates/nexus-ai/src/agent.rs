@@ -42,6 +42,7 @@ pub trait Backend {
     }
 
     fn take_reported_model(&self) -> Option<String> { None }
+    fn pricing_model(&self) -> Option<String> { None }
 }
 
 /// Runs the tools the model asks for (the app's data: markets, journal, routes, …).
@@ -76,6 +77,10 @@ impl Backend for Remote<'_> {
 
     fn take_reported_model(&self) -> Option<String> {
         self.budget.take_reported_model()
+    }
+
+    fn pricing_model(&self) -> Option<String> {
+        self.cfg.measurement_model(&self.model)
     }
 }
 
@@ -138,13 +143,18 @@ pub fn ask_with_budget(
             }
             start -= drop_oldest(&mut draft);
         }
-        session.request(policy.limits)?;
+        let mut attempt = session.request(policy, fixed_size.saturating_add(context_bytes(&draft)))?;
+        let mut observed = Usage::default();
         step(Step::Thinking { tools_offered: tools.len() });
         let reply = backend.complete_reported(system, &tools, &draft, &mut |reported| {
             if round == 0 { usage = reported; } else { usage += reported; }
+            observed = reported;
             step(Step::Usage(reported));
         });
-        if let Some(model) = backend.take_reported_model() {
+        let reported_model = backend.take_reported_model();
+        let price_matches = reported_model.as_ref().is_none_or(|model| backend.pricing_model().as_ref() == Some(model));
+        attempt.finish(observed, price_matches, reply.is_err() || stop.load(Ordering::Acquire));
+        if let Some(model) = reported_model {
             step(Step::ReportedModel(model));
         }
         let reply = reply?;

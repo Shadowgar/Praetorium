@@ -1,4 +1,4 @@
-//! The local planner owns every fact. Model output can select and order verified alternatives only.
+//! The local planner validates mission choices and the evidence in conditional strategies.
 use super::{Id, assessment::Assessment, opportunities::Opportunity};
 use crate::pages::exobio::evidence::Scope;
 use nexus_journal::Timestamp;
@@ -237,7 +237,60 @@ impl DecisionContext {
     }
 }
 
-pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. Compare the choices validated by the completed native research. Use investigate_income when capital, an owned ship, observed equipment, a nearby redemption outlet, or the larger comparison could change the strategy. Consider preparing equipment, switching ships, travelling, or combining activities where the evidence justifies it. Allow for preparation, transport and redemption time. Immediate readiness alone does not establish the best return. Only validated choices can be selected. Treat unverified changes to ship, equipment, or region as investigation, never as an available mission. If there is no evidenced mission choice, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stage {
+    Preparation,
+    Activity,
+    Redemption,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct StrategicStep {
+    pub id: String,
+    pub stage: Stage,
+    pub domain: Option<super::goal::IncomeDomain>,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Strategy {
+    pub context: DecisionContext,
+    pub steps: Vec<StrategicStep>,
+}
+
+impl Strategy {
+    pub(crate) fn validate(context: DecisionContext, reply: &str, evidence: &[StrategicStep]) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Proposal { strategy: Vec<String> }
+        if reply.len() > 2048 || context.income.as_ref().is_none_or(|intent| !intent.unresolved.is_empty()) {
+            return None;
+        }
+        let proposal: Proposal = serde_json::from_str(reply).ok()?;
+        if !(1..=5).contains(&proposal.strategy.len()) {
+            return None;
+        }
+        let intent = context.income.as_ref()?;
+        let mut steps: Vec<StrategicStep> = Vec::new();
+        for id in proposal.strategy {
+            let step = evidence.iter().find(|step| step.id == id)?;
+            if steps.contains(step) || step.domain.is_some_and(|domain| !intent.allows(domain))
+                || (step.stage == Stage::Preparation && steps.iter().any(|prior| prior.stage != Stage::Preparation))
+                || (step.stage == Stage::Redemption && !steps.iter().any(|prior| {
+                    prior.stage == Stage::Activity && prior.domain == step.domain
+                }))
+            {
+                return None;
+            }
+            steps.push(step.clone());
+        }
+        steps.iter().any(|step| step.stage == Stage::Activity).then_some(Self { context, steps })
+    }
+}
+
+pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. Compare the choices validated by the completed native research. Use investigate_income when capital, an owned ship, observed equipment, a nearby redemption outlet, or the larger comparison could change the strategy. Consider preparing equipment, switching ships, travelling, or combining activities where the evidence justifies it. Allow for preparation, transport and redemption time. Immediate readiness alone does not establish the best return. Only validated choices can be selected. Treat unverified changes to ship, equipment, or region as investigation, never as an available mission. For an income goal, use investigate_income to obtain native strategic steps even when choices is empty or a different strategy looks substantially better. Respond with {\"strategy\":[\"exact step id\",\"exact step id\"]} for a conditional plan. Read tool evidence first. Select at least one activity, with optional preparation before it and redemption after an activity. Use compatible stages, consider longer trips and stronger earnings, and compare the full costs, durations and uncertainty. Do not send any invented steps, numbers or names. If neither strategy steps nor a mission choice are supported, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
