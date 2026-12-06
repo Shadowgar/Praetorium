@@ -412,6 +412,7 @@ pub fn show(
     model: &Model,
     live: bool,
     searches: &crate::pages::exobio::evidence::SearchEvidence,
+    planning_message: Option<(&str, &str)>,
 ) -> Option<Action> {
     let bound = service.is_bound(model);
     if let Some(message) = service.issue() {
@@ -470,6 +471,14 @@ pub fn show(
         }
         state.saving_editor = false;
         state.saving_note = false;
+    }
+    if let Some((status, detail)) = planning_message
+        && service.memory(model).is_some_and(|memory| memory.active.is_some())
+    {
+        widgets::card(ui, "Active objective planning", |ui| {
+            ui.label(egui::RichText::new(status).color(crate::theme::pal::WARN));
+            ui.label(detail);
+        });
     }
     ui.add_enabled_ui(!service.busy(), |ui| {
         if let Some(memory) = service.memory(model) {

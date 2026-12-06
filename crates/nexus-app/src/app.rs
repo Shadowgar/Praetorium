@@ -819,7 +819,8 @@ impl NexusApp {
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
+                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live,
+                    &self.exo.search_evidence, self.assistant.executive.planning_message()) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();

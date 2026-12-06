@@ -265,12 +265,27 @@ pub(crate) fn session_usage(ui: &mut Ui, svc: &AssistantService, ai: &AiSettings
         widgets::kv(ui, "Estimated hosted spending", usage.estimated_usd.map_or_else(|| "Unavailable".into(), money));
         widgets::kv(ui, "Outstanding or unreported reserve", money(usage.reserved_usd));
         widgets::kv(ui, "Estimated spending limit", ai.usage_limits.session_spend_usd.map_or_else(|| "Off".into(), money));
-        widgets::kv(ui, "Incomplete attempts", format!("{} pending / {} failed / {} missing billed tokens",
-            usage.attempts.saturating_sub(usage.finished), usage.failed, usage.unavailable));
+        widgets::kv(ui, "Request outcomes", format!("{} successful / {} failed / {} pending",
+            usage.finished.saturating_sub(usage.failed), usage.failed, usage.attempts.saturating_sub(usage.finished)));
+        if usage.unavailable > 0 {
+            widgets::kv(ui, "Attempts missing billed tokens", usage.unavailable.to_string());
+        }
         if usage.unpriced_hosted > 0 {
             widgets::kv(ui, "Hosted attempts without price", usage.unpriced_hosted.to_string());
         }
     });
+    if let Some((status, detail)) = svc.executive.planning_message() {
+        if activity != status {
+            ui.label(egui::RichText::new(status).color(crate::theme::pal::WARN));
+        }
+        ui.label(detail);
+    }
+    if let Some(usage) = &svc.executive.last_usage
+        && let Some(model) = &usage.reported_model
+    {
+        let model = if usage.multiple_models { "Multiple models reported" } else { model };
+        widgets::footnote(ui, &format!("Model reported during planning / {model}"));
+    }
     widgets::footnote(ui, "Estimates use configured flat rates and may differ from provider billing. Set rates and limits in Ask settings.");
 }
 

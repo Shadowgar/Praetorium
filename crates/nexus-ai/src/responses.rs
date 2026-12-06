@@ -205,24 +205,51 @@ pub(crate) fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Backend, MAX_OUTPUT_TOKENS, Step, ToolHost, ask};
-    use std::cell::Cell;
+    use crate::agent::{Backend, MAX_OUTPUT_TOKENS, ReportedModel, Step, ToolHost, ask_with_budget};
+    use crate::budget::{QuestionPolicy, SessionUsage, TaskClass, TokenRates, UsageLimits};
+    use crate::provider::{ProviderConfig, ProviderKind};
+    use std::cell::{Cell, RefCell};
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
-    struct Fixture(Cell<usize>);
+    struct Fixture {
+        round: Cell<usize>,
+        provider: ProviderConfig,
+        wire_model: Option<&'static str>,
+        reported: RefCell<ReportedModel>,
+    }
+
+    impl Fixture {
+        fn new(wire_model: Option<&'static str>) -> Self {
+            Self {
+                round: Cell::new(0),
+                provider: ProviderConfig::new(ProviderKind::OpenAi, String::new(), "gpt-5.4-mini".into()),
+                wire_model,
+                reported: RefCell::default(),
+            }
+        }
+    }
 
     impl Backend for Fixture {
+        fn take_reported_model(&self) -> ReportedModel {
+            self.reported.take()
+        }
+
+        fn pricing_matches(&self, reported: &str) -> bool {
+            self.provider.pricing_matches(&self.provider.model, reported)
+        }
+
         fn complete(
             &self,
             system: &str,
             tools: &[ToolSpec],
             turns: &[Turn],
         ) -> Result<Reply, AiError> {
-            let round = self.0.get();
-            self.0.set(round + 1);
+            let round = self.round.get();
+            self.round.set(round + 1);
             let budget = ModelBudget { output_tokens: MAX_OUTPUT_TOKENS, reasoning_effort: Some("low") };
-            let body = request_body("fixture-model", system, tools, turns, false, budget)?;
+            let body = request_body(&self.provider.model, system, tools, turns, false, budget)?;
+            assert_eq!(body["model"], "gpt-5.4-mini");
             assert_eq!(body["store"], false);
             assert_eq!(body["include"][0], "reasoning.encrypted_content");
             assert_eq!(body["instructions"], "system");
@@ -252,9 +279,19 @@ mod tests {
             } else {
                 json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Sol"}]}])
             };
-            parse_reply(
-                json!({"status":"completed","output":output,"usage":{"input_tokens":120,"output_tokens":20,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":4}}}),
-            )
+            let response = json!({
+                "model": self.wire_model,
+                "status": "completed",
+                "output": output,
+                "usage": {
+                    "input_tokens": if round == 0 { 1518 } else { 120 },
+                    "output_tokens": 20,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 4},
+                }
+            });
+            self.reported.replace(self.provider.reported_model(&response));
+            parse_reply(response)
         }
     }
 
@@ -272,10 +309,24 @@ mod tests {
         }
     }
 
+    fn priced_planning() -> QuestionPolicy {
+        QuestionPolicy::new(TaskClass::Planning, false, UsageLimits {
+            question_requests: 4,
+            session_spend_usd: Some(0.50),
+            ..UsageLimits::default()
+        }).with_pricing(true, Some(TokenRates {
+            input_usd_per_million: 0.75,
+            output_usd_per_million: 4.50,
+        }))
+    }
+
     #[test]
-    fn replays_reasoning_and_output_call_ids_across_rounds() {
-        let fixture = Fixture(Cell::new(0));
-        let answer = ask(
+    fn replays_reasoning_and_output_call_ids_across_rounds_with_snapshot_pricing() {
+        let snapshot_id = "gpt-5.4-mini-2026-03-17";
+        let fixture = Fixture::new(Some(snapshot_id));
+        let session = SessionUsage::default();
+        let mut reported = Vec::new();
+        let answer = ask_with_budget(
             &fixture,
             "system",
             &fixture,
@@ -283,14 +334,61 @@ mod tests {
             "question".into(),
             &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(5),
-            |_: Step| {},
+            priced_planning(),
+            &session,
+            |step| match step {
+                Step::ReportedModel(model) => reported.push(model),
+                Step::PriceUnverified => panic!("the documented snapshot must be priced"),
+                _ => {}
+            },
         )
         .unwrap();
         assert_eq!(answer.text, "Sol");
-        assert_eq!(answer.usage.input_tokens, Some(360));
+        assert_eq!(answer.usage.input_tokens, Some(1758));
         assert_eq!(answer.usage.output_tokens, Some(60));
         assert_eq!(answer.usage.cached_tokens, Some(0));
         assert_eq!(answer.usage.reasoning_tokens, Some(12));
+        assert_eq!(reported, [snapshot_id; 3]);
+        let usage = session.snapshot();
+        assert_eq!((usage.attempts, usage.tools, usage.failed, usage.unpriced_hosted), (3, 2, 0, 0));
+        assert!(usage.reserved_usd < 1e-12);
+        assert!((usage.estimated_usd.unwrap() - 0.001_588_5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unknown_model_reserves_spending_and_blocks_continuation() {
+        for model in ["gpt-5.4-nano-2026-03-17", "gpt-5.4-mini-2026-03-18", "invalid model"] {
+            let fixture = Fixture::new(Some(model));
+            let session = SessionUsage::default();
+            let result = ask_with_budget(
+                &fixture, "system", &fixture, &mut Vec::new(), "question".into(),
+                &AtomicBool::new(false), Instant::now() + Duration::from_secs(5),
+                priced_planning(), &session, |_| {},
+            );
+            assert_eq!(result, Err(AiError::UnpricedSession), "{model}");
+            let usage = session.snapshot();
+            assert_eq!((usage.attempts, usage.finished, usage.failed, usage.unpriced_hosted), (1, 1, 0, 1));
+            assert!(usage.reserved_usd > 0.0);
+            assert_eq!(usage.estimated_usd, None);
+        }
+    }
+
+    #[test]
+    fn missing_model_identity_retains_the_reservation() {
+        let fixture = Fixture::new(None);
+        let session = SessionUsage::default();
+        let mut policy = priced_planning();
+        policy.limits.session_spend_usd = Some(0.010);
+        let result = ask_with_budget(
+            &fixture, "system", &fixture, &mut Vec::new(), "question".into(),
+            &AtomicBool::new(false), Instant::now() + Duration::from_secs(5),
+            policy, &session, |_| {},
+        );
+        assert_eq!(result, Err(AiError::SpendLimit));
+        let usage = session.snapshot();
+        assert_eq!(usage.attempts, 1);
+        assert!(usage.reserved_usd > 0.0);
+        assert_eq!(usage.estimated_usd, None);
     }
 
     #[test]
@@ -357,7 +455,7 @@ mod tests {
         let body = request_body(
             "fixture",
             "system",
-            &Fixture(Cell::new(0)).tools(),
+            &Fixture::new(None).tools(),
             &[],
             true,
             ModelBudget { output_tokens: TEXT_ONLY_OUTPUT_TOKENS, reasoning_effort: None },

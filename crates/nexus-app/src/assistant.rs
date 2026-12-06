@@ -52,6 +52,7 @@ pub struct QuestionUsage {
     pub limit: Option<&'static str>,
     pub reported_model: Option<String>,
     pub multiple_models: bool,
+    price_unverified: bool,
     rates: Option<TokenRates>,
 }
 
@@ -77,6 +78,7 @@ impl QuestionUsage {
                     self.reported_model = Some(model.clone());
                 }
             }
+            Step::PriceUnverified => self.price_unverified = true,
             Step::Thinking { .. } => {}
         }
     }
@@ -89,7 +91,7 @@ impl QuestionUsage {
     }
 
     pub fn estimated_cost(&self) -> Option<f64> {
-        if self.multiple_models || self.reported_model.as_ref().is_some_and(|model| self.model.as_ref() != Some(model)) {
+        if self.price_unverified {
             return None;
         }
         self.rates?.estimate(self.totals())
@@ -498,7 +500,7 @@ impl AssistantService {
                     match &step {
                         Step::Thinking { .. } => self.status = Some("Thinking...".into()),
                         Step::Tool(name) => self.status = Some(crate::ai_tools::working(name).into()),
-                        Step::Usage(_) | Step::ReportedModel(_) => {}
+                        Step::Usage(_) | Step::ReportedModel(_) | Step::PriceUnverified => {}
                     }
                     if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
                         usage.record(&step);
@@ -676,11 +678,11 @@ struct ScopedBackend<'a> {
 }
 
 impl Backend for ScopedBackend<'_> {
-    fn pricing_model(&self) -> Option<String> {
-        self.remote.pricing_model()
+    fn pricing_matches(&self, reported: &str) -> bool {
+        self.remote.pricing_matches(reported)
     }
 
-    fn take_reported_model(&self) -> Option<String> {
+    fn take_reported_model(&self) -> nexus_ai::agent::ReportedModel {
         self.remote.take_reported_model()
     }
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {

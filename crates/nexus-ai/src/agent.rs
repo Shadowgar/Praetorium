@@ -41,8 +41,16 @@ pub trait Backend {
         Ok(reply)
     }
 
-    fn take_reported_model(&self) -> Option<String> { None }
-    fn pricing_model(&self) -> Option<String> { None }
+    fn take_reported_model(&self) -> ReportedModel { ReportedModel::Unavailable }
+    fn pricing_matches(&self, _: &str) -> bool { false }
+}
+
+#[derive(Default)]
+pub enum ReportedModel {
+    #[default]
+    Unavailable,
+    Invalid,
+    Identified(String),
 }
 
 /// Runs the tools the model asks for (the app's data: markets, journal, routes, …).
@@ -75,12 +83,12 @@ impl Backend for Remote<'_> {
         }
     }
 
-    fn take_reported_model(&self) -> Option<String> {
+    fn take_reported_model(&self) -> ReportedModel {
         self.budget.take_reported_model()
     }
 
-    fn pricing_model(&self) -> Option<String> {
-        self.cfg.measurement_model(&self.model)
+    fn pricing_matches(&self, reported: &str) -> bool {
+        self.cfg.pricing_matches(&self.model, reported)
     }
 }
 
@@ -91,6 +99,7 @@ pub enum Step {
     Tool(String),
     Usage(Usage),
     ReportedModel(String),
+    PriceUnverified,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,9 +161,16 @@ pub fn ask_with_budget(
             step(Step::Usage(reported));
         });
         let reported_model = backend.take_reported_model();
-        let price_matches = reported_model.as_ref().is_none_or(|model| backend.pricing_model().as_ref() == Some(model));
+        let price_matches = match &reported_model {
+            ReportedModel::Identified(model) => Some(backend.pricing_matches(model)),
+            ReportedModel::Invalid => Some(false),
+            ReportedModel::Unavailable => None,
+        };
         attempt.finish(observed, price_matches, reply.is_err() || stop.load(Ordering::Acquire));
-        if let Some(model) = reported_model {
+        if policy.is_hosted() && price_matches != Some(true) {
+            step(Step::PriceUnverified);
+        }
+        if let ReportedModel::Identified(model) = reported_model {
             step(Step::ReportedModel(model));
         }
         let reply = reply?;

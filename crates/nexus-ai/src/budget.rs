@@ -68,7 +68,7 @@ impl TaskClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageLimits {
     pub question_requests: usize,
@@ -124,6 +124,9 @@ impl QuestionPolicy {
         self
     }
 
+    pub(crate) fn is_hosted(self) -> bool {
+        self.hosted
+    }
 }
 
 /// Reservations persist across cleared conversations and provider changes until the app exits.
@@ -168,14 +171,14 @@ impl SessionUsage {
         let mut ledger = self.spending.lock().unwrap_or_else(|err| err.into_inner());
         if policy.hosted && let Some(limit) = policy.limits.session_spend_usd {
             if !limit.is_finite() || limit <= 0.0 {
-                return Err(AiError::Limit("session estimated spending"));
+                return Err(AiError::SpendLimit);
             }
-            let amount = reserve_usd.ok_or(AiError::Limit("session spending requires configured model rates"))?;
+            let amount = reserve_usd.ok_or(AiError::MissingRates)?;
             if ledger.unpriced > 0 || ledger.outstanding_unpriced > 0 {
-                return Err(AiError::Limit("prior hosted spending cannot be estimated in this session"));
+                return Err(AiError::UnpricedSession);
             }
             if ledger.estimated + ledger.unreconciled + ledger.outstanding + amount > limit {
-                return Err(AiError::Limit("session estimated spending"));
+                return Err(AiError::SpendLimit);
             }
         }
         reserve(&self.requests, policy.limits.session_requests, "session model requests")?;
@@ -230,7 +233,7 @@ pub(crate) struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
-    pub(crate) fn finish(&mut self, usage: Usage, price_matches: bool, failed: bool) {
+    pub(crate) fn finish(&mut self, usage: Usage, price_matches: Option<bool>, failed: bool) {
         let mut ledger = self.session.spending.lock().unwrap_or_else(|err| err.into_inner());
         ledger.finished += 1;
         ledger.failed += usize::from(failed);
@@ -247,14 +250,17 @@ impl Attempt<'_> {
             } else {
                 ledger.outstanding_unpriced -= 1;
             }
-            let estimate = price_matches.then(|| self.policy.rates?.estimate(usage)).flatten();
+            let estimate = (price_matches == Some(true)).then(|| self.policy.rates?.estimate(usage)).flatten();
             if let Some(cost) = estimate {
                 ledger.estimated += cost;
                 ledger.priced += 1;
-            } else if price_matches && let Some(amount) = self.reserved {
-                ledger.unreconciled += amount;
             } else {
-                ledger.unpriced += 1;
+                if let Some(amount) = self.reserved {
+                    ledger.unreconciled += amount;
+                }
+                if price_matches == Some(false) || self.reserved.is_none() {
+                    ledger.unpriced += 1;
+                }
             }
         }
         self.settled = true;
@@ -264,7 +270,7 @@ impl Attempt<'_> {
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if !self.settled {
-            self.finish(Usage::default(), true, true);
+            self.finish(Usage::default(), None, true);
         }
     }
 }
@@ -275,7 +281,7 @@ fn reserve(used: &AtomicUsize, limit: usize, label: &'static str) -> Result<(), 
     }).map(|_| ()).map_err(|_| AiError::Limit(label))
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenRates {
     pub input_usd_per_million: f64,
     pub output_usd_per_million: f64,
@@ -318,7 +324,7 @@ mod tests {
         let mut next = session.request(policy, 1000).unwrap();
         next.finish(Usage {
             input_tokens: Some(800), cached_tokens: Some(300), output_tokens: Some(100), reasoning_tokens: None,
-        }, true, false);
+        }, Some(true), false);
         let final_usage = session.snapshot();
         assert_eq!(final_usage.tokens, [800, 300, 100, 0]);
         assert_eq!(final_usage.coverage, [1, 1, 1, 0]);
