@@ -16,7 +16,6 @@ pub enum Tab {
     Jumps,
     Docks,
     Ledger,
-    Frontier,
 }
 
 #[derive(Default)]
@@ -33,20 +32,13 @@ pub struct LogbookUi {
     source_generation: Option<u64>,
 }
 
-impl LogbookUi {
-    pub fn with_tab(tab: Tab) -> Self {
-        Self { tab, ..Default::default() }
-    }
-}
-
-pub fn show(ui: &mut Ui, model: &nexus_model::Model, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>, frontier: &crate::frontier::Frontier) {
-    let Some(gs) = model.active() else { return };
+pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
-        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger"), (Tab::Frontier, "Frontier")]) {
+        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger")]) {
             st.tab = t;
         }
-        if !matches!(st.tab, Tab::Journal | Tab::Frontier) {
+        if st.tab != Tab::Journal {
             crate::widgets::search_field(ui, &mut st.filter, "Filter", 240.0);
         }
     });
@@ -66,7 +58,6 @@ pub fn show(ui: &mut Ui, model: &nexus_model::Model, st: &mut LogbookUi, index: 
             });
         }
         Tab::Journal => journal(ui, st, index),
-        Tab::Frontier => frontier.show_logbook(ui, model),
         Tab::Jumps => {
             let h = &gs.history;
             card(ui, "", |ui| {

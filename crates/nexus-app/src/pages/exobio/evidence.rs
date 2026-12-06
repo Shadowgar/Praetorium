@@ -205,14 +205,6 @@ impl SearchEvidence {
         (context.same_research(key) && created.elapsed() < INCOME_TTL).then_some(report)
     }
 
-    pub(crate) fn disable_regional(&mut self) {
-        self.set_regional(None);
-        if let Some((_, report, _)) = &mut self.income_report {
-            report.disable_regional();
-            self.revision = self.revision.wrapping_add(1);
-        }
-    }
-
     pub(crate) fn strategy(&self, context: &crate::objectives::executive::DecisionContext) -> Option<&crate::objectives::executive::Strategy> {
         self.fresh_income_report(context)?;
         let (strategy, expires) = self.strategy.as_ref()?;
@@ -303,16 +295,6 @@ fn opportunity_due(last: Option<(Instant, Timestamp)>, now: Instant, arrival: Ti
 impl ExobioUi {
     pub(crate) fn regional_request(&self) -> Option<Request> {
         self.search_context.as_ref().filter(|request| request.position.is_some()).cloned()
-    }
-
-    pub(crate) fn stop_automatic_research(&mut self) {
-        if self.automatic_known {
-            self.automatic_known = false;
-            self.known.request = None;
-            self.known.searched = None;
-            self.known.job = Default::default();
-            self.search_evidence.set(Kind::Recorded, None);
-        }
     }
 
     pub(crate) fn discover_opportunity(

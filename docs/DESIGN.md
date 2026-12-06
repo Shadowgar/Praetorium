@@ -197,7 +197,7 @@ match this document; "new" means it doesn't exist yet.
 
 Apply this standard to changes within existing pages and to every specialist package. Start with the surrounding gameplay screens and reuse their shared components. Keep common decisions visible and fold supporting sources and diagnostics into disclosure sections. Use the in-repository screenshot workflow where practical and provide representative captures at the next authorized playable checkpoint. Review populated, loading, stale and unavailable states as applicable and document deviations or uninspected states. The checklist applies without activating the deferred redesign.
 
-Keep Market's **Database & feed** tab in place. Use **Logbook > Frontier** for Frontier evidence and **Accounts & Sync** for its connection and synchronization controls.
+Keep Market's **Database & feed** tab in place. Use one dedicated **Accounts & Sync > Frontier** section for connection, synchronization and snapshot records. Follow the existing Accounts & Sync disclosure and grouped-row conventions.
 
 ## A new feature or page: checklist
 

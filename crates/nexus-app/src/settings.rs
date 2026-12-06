@@ -471,8 +471,6 @@ pub struct Accounts {
     pub eddn_test_mode: bool,
     /// Receive the live EDDN market feed into the local galaxy database.
     pub eddn_listen: bool,
-    /// Allow automatic read-only Spansh research for active objectives.
-    pub spansh_research: bool,
     pub edsm_enabled: bool,
     pub edsm_commander: String,
     pub edsm_journal_commander: String,

@@ -41,8 +41,6 @@ pub(crate) struct Executive {
     flight: Option<Flight>,
     pub last_usage: Option<QuestionUsage>,
     overlay: Option<(String, String)>,
-    regional_allowed: bool,
-    regional_refresh: bool,
     ranked: Option<DecisionContext>,
 }
 
@@ -180,22 +178,9 @@ impl AssistantService {
         shared: &Arc<parking_lot::RwLock<Model>>,
         live: bool,
         searches: &mut SearchEvidence,
-        regional_allowed: bool,
         regional: Option<crate::pages::exobio::evidence::Request>,
     ) {
         let now = Instant::now();
-        let regional_allowed = regional_allowed && !crate::launch::isolated();
-        if regional_allowed != self.executive.regional_allowed {
-            self.executive.cancel();
-            self.executive.schedule.retry_native(now);
-            self.executive.regional_allowed = regional_allowed;
-            self.executive.regional_refresh = true;
-            self.executive.ranked = None;
-            searches.strategy = None;
-            if !regional_allowed {
-                searches.disable_regional();
-            }
-        }
         let evidence = AssessmentEvidence::capture(model, live);
         let snapshot = objectives.local_snapshot(model);
         let key = snapshot.and_then(|(m, revision)| {
@@ -349,7 +334,7 @@ impl AssistantService {
         let model_allowed = model_allowed && cfg.is_ready() && cfg.tools_enabled()
             && model_service_allowed(crate::launch::isolated(), &cfg);
         let expires = native_research.then(|| searches.income_expires(&context)).flatten();
-        let research_ready = !self.executive.regional_refresh && expires.is_some_and(|at| at > now);
+        let research_ready = expires.is_some_and(|at| at > now);
         if let Some(expires) = expires.filter(|at| *at > now) {
             ctx.request_repaint_after(expires.saturating_duration_since(now));
         }
@@ -367,7 +352,7 @@ impl AssistantService {
                 return;
             }
             let wait = if native_research {
-                self.executive.schedule.wait_for_income(now, expires.filter(|_| !self.executive.regional_refresh))
+                self.executive.schedule.wait_for_income(now, expires)
             } else {
                 self.executive.schedule.wait(now)
             };
@@ -386,9 +371,6 @@ impl AssistantService {
         } else {
             None
         };
-        if research_now {
-            self.executive.regional_refresh = false;
-        }
         let notes: Vec<_> = memory
             .notes
             .iter()
@@ -461,18 +443,18 @@ impl AssistantService {
             let research = research_now.then(|| Research::new(&tools, &context, position)).flatten().map(|research| {
                 let research = research.with_readiness(&tools);
                 let mut report = research.finish(false);
-                if regional_allowed && regional.is_some() && !cancel.load(Ordering::Acquire) {
+                if regional.is_some() && !cancel.load(Ordering::Acquire) {
                     let _ = publish_native.try_send(report.clone());
                     repaint.request_repaint();
                 }
-                research.regional(&tools, regional.as_ref(), regional_allowed, jump, &mut report);
+                research.regional(&tools, regional.as_ref(), jump, &mut report);
                 report
             });
             let mut model_failed = false;
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
                 .map(|(report, context)| {
                     let host = DecisionEvidence::new(&tools, context, report, allow_frontier).with_jump(observed_jump);
-                    if let Some(request) = regional.as_ref().filter(|_| regional_allowed) {
+                    if let Some(request) = regional.as_ref() {
                         host.with_regional(&tools, request, jump)
                     } else {
                         host
@@ -580,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn regional_permission_and_pending_keep_matching_native_income_evidence() {
+    fn regional_refresh_keeps_matching_native_income_evidence() {
         let (model, mut memory) = mapping_fixture();
         memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income.").unwrap();
         let evidence = AssessmentEvidence::capture(&model, true);
@@ -599,11 +581,10 @@ mod tests {
         searches.set_income_pending(key.clone());
         assert!(searches.income_report(&key).unwrap().contains("Research in progress"));
         assert_eq!(searches.trades(&key).len(), 1);
-        searches.disable_regional();
         searches.clear_income_pending(&key);
         assert_eq!(searches.income_expires(&key), expires);
         assert_eq!(searches.trades(&key).len(), 1);
-        assert!(searches.income_report(&key).unwrap().contains("Accounts & Sync"));
+        assert!(!searches.income_report(&key).unwrap().contains("Research in progress"));
     }
 
     #[test]

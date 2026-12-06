@@ -148,7 +148,7 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 }
 
 /// Returns true if settings changed.
-pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView) -> bool {
+pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView, frontier: impl FnOnce(&mut Ui)) -> bool {
     let mut changed = false;
     if crate::launch::isolated() {
         footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
@@ -164,10 +164,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         acc.edsm_commander = cmdr_name.to_string();
         changed = true;
     }
-    group(ui, |g| {
-        changed |= g.switch(&mut acc.spansh_research, "Automatic Spansh research",
-            "Finds exploration and biology leads for active objectives. Sends the current game system and ship jump range to Spansh.");
-    });
+    frontier(ui);
     ui.add_space(widgets::GAP);
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {

@@ -7,23 +7,114 @@ use nexus_model::{GameState, Model};
 use std::time::Instant;
 
 impl Frontier {
-    pub(crate) fn show_logbook(&self, ui: &mut Ui, model: &Model) {
+    pub(crate) fn show_accounts(
+        &mut self,
+        ui: &mut Ui,
+        model: &Model,
+        rt: &tokio::runtime::Handle,
+    ) {
+        let ctx = ui.ctx().clone();
+        let header = egui::CollapsingHeader::new("Frontier").default_open(true);
+        header.show(ui, |ui| {
+            widgets::group(ui, |group| {
+                group.content(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(if self.session.is_some() {
+                            "Connected"
+                        } else {
+                            self.status()
+                        });
+                        if self.session.is_some()
+                            && let Some(scope) = &self.scope
+                        {
+                            ui.label(&scope.commander);
+                        }
+                        if matches!(self.stored, Stored::Refresh(_)) {
+                            ui.label(if self.busy() {
+                                "Synchronizing"
+                            } else {
+                                "Automatic sync on"
+                            });
+                        }
+                    });
+                    let cache = self.cache.read();
+                    if let Some(at) = cache.snapshots.values().filter_map(|reading| reading.last_success).max() {
+                        widgets::footnote(ui, &format!("Last sync {}", local_time(at)));
+                    }
+                    drop(cache);
+                    if self.auth_issue.is_some() || self.snapshot_issue.is_some() {
+                        ui.collapsing("Sync details", |ui| {
+                            if let Some(issue) = self.auth_issue {
+                                ui.label(issue.label());
+                            }
+                            if self.snapshot_issue.is_some() {
+                                ui.label("The saved snapshot cache could not be read or written.");
+                            }
+                        });
+                    }
+                    if self.api.is_none()
+                        || self
+                            .scope
+                            .as_ref()
+                            .is_none_or(|scope| !scope.matches(model))
+                    {
+                        return;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let has_credential = matches!(self.stored, Stored::Refresh(_));
+                        if !has_credential
+                            && !self.busy()
+                            && widgets::button(ui, if self.auth_issue.is_some() {
+                                    "Reconnect"
+                                } else {
+                                    "Connect Frontier"
+                                })
+                                .clicked()
+                        {
+                            self.connect(&ctx, rt);
+                        }
+                        if has_credential
+                            && ui.add_enabled_ui(!self.busy(), |ui| widgets::button(ui, "Sync now")).inner.clicked()
+                        {
+                            self.due.clear();
+                            self.synchronize(model, &ctx, rt);
+                        }
+                        if self.busy == "Authorization required in your browser"
+                            && self.job.is_some()
+                            && widgets::button(ui, "Cancel").clicked()
+                        {
+                            self.cancel();
+                        }
+                        if (has_credential || self.auth_issue == Some(Error::Credential))
+                            && widgets::button(ui, "Disconnect").clicked()
+                        {
+                            self.clear(None, &ctx);
+                        }
+                    });
+                });
+                self.show_records(group, model);
+            });
+        });
+    }
+
+    fn show_records(&self, group: &mut widgets::Group<'_>, model: &Model) {
         let cache = self.cache.read();
         if cache.scope.as_ref().is_none_or(|scope| !scope.matches(model)) {
-            widgets::empty(ui, icon::IDENTIFICATION_CARD, "No Frontier records",
-                "Connect Frontier in Accounts & Sync to see snapshots for this commander.");
+            group.content(|ui| widgets::footnote(ui, "Connect a verified commander to see Frontier snapshots."));
             return;
         }
         let Some(local) = model.active() else { return };
         let connected = cache.active_until.is_some_and(|until| until > Instant::now());
-        egui::ScrollArea::vertical().id_salt("frontier-logbook").show(ui, |ui| {
-            widgets::footnote(ui, "Frontier snapshots supplement the local journal. Manage your connection and sync in Accounts & Sync.");
+        group.content(|ui| {
+            widgets::footnote(ui, "Frontier snapshots supplement the local journal.");
             if !connected {
                 widgets::footnote(ui, "Showing last known records. Frontier is not currently connected.");
             }
-            for endpoint in Endpoint::ALL {
-                ui.add_space(widgets::GAP);
-                widgets::card(ui, endpoint.label(), |ui| {
+        });
+        let now = Timestamp::now();
+        for endpoint in Endpoint::ALL {
+            group.content(|ui| {
+                ui.collapsing(endpoint.label(), |ui| {
                     let Some(reading) = cache.snapshots.get(&endpoint) else {
                         widgets::footnote(ui, "Waiting for the first sync.");
                         return;
@@ -32,99 +123,15 @@ impl Frontier {
                         widgets::footnote(ui, issue.label());
                     }
                     if let Some(obs) = &reading.observation {
-                        show_snapshot(ui, obs, endpoint, local, Timestamp::now());
+                        show_snapshot(ui, obs, endpoint, local, now);
                     } else if let Some(at) = reading.last_success {
                         widgets::footnote(ui, &format!("Last checked {}", local_time(at)));
                     }
                 });
-            }
-        });
+            });
+        }
     }
 
-    pub(crate) fn show_accounts(
-        &mut self,
-        ui: &mut Ui,
-        model: &Model,
-        rt: &tokio::runtime::Handle,
-    ) {
-        let ctx = ui.ctx().clone();
-        widgets::card(ui, "Frontier", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(if self.session.is_some() {
-                    "Connected"
-                } else {
-                    self.status()
-                });
-                if self.session.is_some()
-                    && let Some(scope) = &self.scope
-                {
-                    ui.label(&scope.commander);
-                }
-                if matches!(self.stored, Stored::Refresh(_)) {
-                    ui.label(if self.busy() {
-                        "Synchronizing"
-                    } else {
-                        "Automatic sync on"
-                    });
-                }
-            });
-            let cache = self.cache.read();
-            if let Some(at) = cache.snapshots.values().filter_map(|reading| reading.last_success).max() {
-                widgets::footnote(ui, &format!("Last sync {}", local_time(at)));
-            }
-            drop(cache);
-            widgets::footnote(ui, "View commander, fleet and station snapshots in Logbook > Frontier.");
-            if self.auth_issue.is_some() || self.snapshot_issue.is_some() {
-                ui.collapsing("Sync details", |ui| {
-                    if let Some(issue) = self.auth_issue {
-                        ui.label(issue.label());
-                    }
-                    if self.snapshot_issue.is_some() {
-                        ui.label("The saved snapshot cache could not be read or written.");
-                    }
-                });
-            }
-            if self.api.is_none()
-                || self
-                    .scope
-                    .as_ref()
-                    .is_none_or(|scope| !scope.matches(model))
-            {
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                let has_credential = matches!(self.stored, Stored::Refresh(_));
-                if !has_credential
-                    && !self.busy()
-                    && widgets::button(ui, if self.auth_issue.is_some() {
-                            "Reconnect"
-                        } else {
-                            "Connect Frontier"
-                        })
-                        .clicked()
-                {
-                    self.connect(&ctx, rt);
-                }
-                if has_credential
-                    && ui.add_enabled_ui(!self.busy(), |ui| widgets::button(ui, "Sync now")).inner.clicked()
-                {
-                    self.due.clear();
-                    self.synchronize(model, &ctx, rt);
-                }
-                if self.busy == "Authorization required in your browser"
-                    && self.job.is_some()
-                    && widgets::button(ui, "Cancel").clicked()
-                {
-                    self.cancel();
-                }
-                if (has_credential || self.auth_issue == Some(Error::Credential))
-                    && widgets::button(ui, "Disconnect").clicked()
-                {
-                    self.clear(None, &ctx);
-                }
-            });
-        });
-    }
 }
 
 fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &GameState, now: Timestamp) {

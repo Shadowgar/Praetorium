@@ -273,11 +273,7 @@ impl NexusApp {
             eng: pages::engineering::EngineeringUi::new(ov.tab.as_deref()),
             missions: pages::missions::MissionsUi::default(),
             combat: pages::combat::CombatUi::new(ov.tab.as_deref()),
-            log: pages::logbook::LogbookUi::with_tab(if shot_tab.as_deref() == Some("frontier") {
-                pages::logbook::Tab::Frontier
-            } else {
-                Default::default()
-            }),
+            log: Default::default(),
             navigation_scope: None,
             map,
             binds: Default::default(),
@@ -960,7 +956,7 @@ impl NexusApp {
                 }
             }
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),
-            Page::Logbook => pages::logbook::show(ui, &model, &mut self.log, &self.core.index, &self.frontier),
+            Page::Logbook => pages::logbook::show(ui, gs, &mut self.log, &self.core.index),
             Page::Statistics => pages::stats::show(ui, gs),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
@@ -1061,9 +1057,9 @@ impl NexusApp {
         };
         self.page_header(ui, Page::Accounts.label(), "");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
-            ui.add_space(12.0);
-            pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status)
+            pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
+                self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
+            })
         }).inner;
         if changed {
             self.settings_dirty = Some(Instant::now());
@@ -1540,11 +1536,7 @@ impl eframe::App for NexusApp {
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
             self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
-            let spansh_research = self.settings.accounts.spansh_research && !crate::launch::isolated();
-            if !spansh_research {
-                self.exo.stop_automatic_research();
-            }
-            if live && spansh_research
+            if live && !crate::launch::isolated()
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
                 && let Some(game) = model.active()
@@ -1568,9 +1560,9 @@ impl eframe::App for NexusApp {
             research_tools.caller = crate::ai_tools::Caller::LocalAsk;
             research_tools.budget = 5_000;
             research_tools.frontier = Some(self.frontier.cache());
-            let regional = self.exo.regional_request();
+            let regional = (live && !crate::launch::isolated()).then(|| self.exo.regional_request()).flatten();
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence, spansh_research, regional);
+                &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

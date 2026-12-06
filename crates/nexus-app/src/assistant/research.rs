@@ -46,11 +46,6 @@ impl Report {
         summary
     }
 
-    pub(crate) fn disable_regional(&mut self) {
-        self.regional.clear();
-        self.regional_status = vec!["Automatic Spansh research is off in Accounts & Sync.".into()];
-    }
-
     pub(crate) fn public_summary(&self) -> String {
         self.lines.iter().chain(&self.regional_status).cloned().collect::<Vec<_>>().join("\n")
     }
@@ -127,7 +122,7 @@ impl<'a> DecisionEvidence<'a> {
                 _ => expansion_issue = Some("The wider Spansh search failed or timed out. Showing available evidence."),
             }
         } else if expand && self.regional.is_none() {
-            expansion_issue = Some("Wider Spansh research needs automatic provider permission and verified coordinates.");
+            expansion_issue = Some("Wider Spansh research needs verified coordinates in a live game session.");
         }
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
             .filter(|(_, lead)| lead.distance.is_some()).collect::<Vec<_>>();
@@ -407,7 +402,6 @@ impl<'a> Research<'a> {
         &self,
         tools: &NexusTools,
         request: Option<&Request>,
-        allowed: bool,
         jump: f64,
         report: &mut Report,
     ) {
@@ -423,12 +417,8 @@ impl<'a> Research<'a> {
             report.regional_status.push("Regional Spansh research skipped under the saved area restriction.".into());
             return;
         }
-        let Some(request) = request.filter(|_| allowed) else {
-            report.regional_status.push(if allowed {
-                "Spansh needs a verified journal location with coordinates. Local results are available.".into()
-            } else {
-                "Automatic Spansh research is off in Accounts & Sync.".into()
-            });
+        let Some(request) = request else {
+            report.regional_status.push("Spansh needs a verified journal location with coordinates. Local results are available.".into());
             return;
         };
         let radii = survey_radii(self.intent, jump);

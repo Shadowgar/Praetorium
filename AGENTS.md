@@ -71,7 +71,7 @@ Praetorium is a single-owner development alpha. Prioritize functional intelligen
 
 - Before editing a player-facing workflow, read [the design standards](docs/DESIGN.md), inspect `theme.rs` and `widgets.rs`, and compare the established screens the player will move between. Use the existing navigation, shared components and theme tokens. Keep supporting evidence behind progressive disclosure and preserve usable results and scroll position during updates.
 - Every specialist package and Core UI correction requires representative visual review alongside functional verification. Use the existing screenshot tooling where practical at narrow and standard widths, check gameplay and loading or failure states, and attach representative captures at the next authorized playable checkpoint. Record any uninspected states and justified deviations for overseer and owner review. Compilation alone cannot satisfy visual acceptance. The redesign branch stays dormant.
-- Keep **Market > Database & feed** in Market. Surface Frontier records in **Logbook > Frontier** and keep Frontier connection and synchronization controls in **Accounts & Sync**. Use native Frontier evidence within established gameplay workflows without repeating standalone disclosure panels.
+- Keep **Market > Database & feed** in Market. Keep all Frontier connection, synchronization and records together in its dedicated **Accounts & Sync** section. Use native Frontier evidence within established gameplay workflows without repeating standalone disclosure panels. Ordinary, read-only Spansh research runs automatically under the owner's approval. Retain source verification, bounds and cancellation, and keep other external sharing and paid-model permissions separate.
 
 ## Testing and build policy
 
