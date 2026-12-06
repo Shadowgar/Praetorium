@@ -25,6 +25,7 @@ struct Flight {
     context: DecisionContext,
     model_allowed: bool,
     cache_deadline: Option<Instant>,
+    native_preview: crossbeam_channel::Receiver<Report>,
     result: Job<(Option<Advice>, QuestionUsage, Option<(DecisionContext, Report)>)>,
 }
 
@@ -36,13 +37,19 @@ pub(crate) struct Executive {
     pub last_usage: Option<QuestionUsage>,
     overlay: Option<(String, String)>,
     regional_allowed: bool,
+    regional_refresh: bool,
     ranked: Option<DecisionContext>,
 }
 
 impl Executive {
     fn should_rank(&self, context: &DecisionContext, research_ready: bool, model_allowed: bool) -> bool {
-        research_ready && model_allowed && context.offers.len() > 1
-            && self.ranked.as_ref().is_none_or(|previous| !context.same_research(previous))
+        research_ready && model_allowed && !context.offers.is_empty()
+            && self.ranked.as_ref().is_none_or(|previous| {
+                !context.same_research(previous) || context.offers.len() != previous.offers.len()
+                    || context.offers.iter().zip(&previous.offers).any(|(a, b)| {
+                        a.id != b.id || a.outcome != b.outcome || a.requires != b.requires
+                    })
+            })
     }
 
 
@@ -56,6 +63,15 @@ impl Executive {
         .flatten()
     }
 
+    pub(crate) fn activity(&self) -> &'static str {
+        match &self.flight {
+            Some(flight) if flight.model_allowed => "AI-assisted planning",
+            Some(_) => "Native research in progress",
+            None if self.overlay.is_some() => "Recommendation available",
+            None => "Idle",
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some(flight) = &self.flight {
             flight.stop.store(true, Ordering::Release);
@@ -67,7 +83,6 @@ impl Executive {
         self.input = None;
         self.schedule = Schedule::default();
         self.overlay = None;
-        self.last_usage = None;
         self.ranked = None;
     }
 }
@@ -150,15 +165,19 @@ impl AssistantService {
         shared: &Arc<parking_lot::RwLock<Model>>,
         live: bool,
         searches: &mut SearchEvidence,
+        regional_allowed: bool,
         regional: Option<crate::pages::exobio::evidence::Request>,
     ) {
         let now = Instant::now();
-        let regional = regional.filter(|_| !crate::launch::isolated());
-        if regional.is_some() != self.executive.regional_allowed {
-            self.executive.reset();
-            self.executive.regional_allowed = regional.is_some();
-            searches.set_regional(None);
-            searches.clear_income_report();
+        let regional_allowed = regional_allowed && !crate::launch::isolated();
+        if regional_allowed != self.executive.regional_allowed {
+            self.executive.cancel();
+            self.executive.schedule.retry_native(now);
+            self.executive.regional_allowed = regional_allowed;
+            self.executive.regional_refresh = true;
+            if !regional_allowed {
+                searches.disable_regional();
+            }
         }
         let evidence = AssessmentEvidence::capture(model, live);
         let snapshot = objectives.local_snapshot(model);
@@ -235,6 +254,16 @@ impl AssistantService {
         }
         let storage_ready = objectives.local_memory(model).is_some();
         let mut published_research = false;
+        if storage_ready
+            && let Some(flight) = &self.executive.flight
+            && let Ok(report) = flight.native_preview.try_recv()
+            && !flight.stop.load(Ordering::Acquire)
+            && self.executive.schedule.current().is_some_and(|context| context.same_research(&flight.context))
+            && searches.fresh_income_report(&flight.context).is_none()
+        {
+            searches.set_income_report(flight.context.clone(), report);
+            published_research = true;
+        }
         if (!enabled || storage_ready)
             && let Some(flight) = &mut self.executive.flight
             && let Some(result) = flight.result.poll_outcome()
@@ -252,7 +281,6 @@ impl AssistantService {
                         searches.set_regional(Some((key.clone(), report.regional.clone())));
                         searches.set_income_report(key, report);
                         published_research = true;
-                        self.executive.ranked = None;
                     }
                 } else if flight.model_allowed && !model_allowed
                     && current.is_some_and(|context| context.same_research(&flight.context))
@@ -289,7 +317,7 @@ impl AssistantService {
         let model_allowed = model_allowed && cfg.is_ready() && cfg.tools_enabled()
             && model_service_allowed(crate::launch::isolated(), &cfg);
         let expires = native_research.then(|| searches.income_expires(&context)).flatten();
-        let research_ready = expires.is_some_and(|at| at > now);
+        let research_ready = !self.executive.regional_refresh && expires.is_some_and(|at| at > now);
         if let Some(expires) = expires.filter(|at| *at > now) {
             ctx.request_repaint_after(expires.saturating_duration_since(now));
         }
@@ -307,7 +335,7 @@ impl AssistantService {
                 return;
             }
             let wait = if native_research {
-                self.executive.schedule.wait_for_income(now, expires)
+                self.executive.schedule.wait_for_income(now, expires.filter(|_| !self.executive.regional_refresh))
             } else {
                 self.executive.schedule.wait(now)
             };
@@ -321,14 +349,13 @@ impl AssistantService {
         let research_now = native_research && !research_ready;
         let call_model = model_allowed && !research_now;
         let ranking_report = if rank_completed {
-            self.executive.ranked = Some(context.clone());
+            self.executive.ranked = model_context.clone();
             searches.fresh_income_report(&context).cloned()
         } else {
             None
         };
-        if research_now && expires.is_some() {
-            searches.advice = None;
-            searches.set_regional(None);
+        if research_now {
+            self.executive.regional_refresh = false;
         }
         let notes: Vec<_> = memory
             .notes
@@ -349,7 +376,7 @@ impl AssistantService {
         let packet = model_context.as_ref().and_then(|context| context.prompt(&notes, &history));
         let mut policy = QuestionPolicy::new(TaskClass::Planning, false, ai.usage_limits);
         if ranking_report.is_some() {
-            policy.requests = policy.requests.min(2);
+            policy.requests = policy.requests.min(3);
             policy.tools = if policy.requests > 1 { policy.tools.min(2) } else { 0 };
         } else {
             policy.requests = policy.requests.min(1);
@@ -378,6 +405,8 @@ impl AssistantService {
         let jump = model.active().map(crate::tours::jump_range).unwrap_or(20.0);
         let flight_context = context.clone();
         let rates = ai.token_rates;
+        let (publish_native, native_preview) = crossbeam_channel::bounded(1);
+        let repaint = ctx.clone();
         let result = Job::spawn(ctx, move || {
             let budget = RequestBudget::new(deadline).with_model_budget(model_budget);
             let remote = Remote {
@@ -397,11 +426,13 @@ impl AssistantService {
             }
             let research = research_now.then(|| Research::new(&tools, &context, position)).flatten().map(|research| {
                 let research = research.with_readiness(&tools);
-                if let Some(request) = &regional {
-                    research.with_regional(&tools, request, jump)
-                } else {
-                    research
+                let mut report = research.finish(false);
+                if regional_allowed && regional.is_some() && !cancel.load(Ordering::Acquire) {
+                    let _ = publish_native.try_send(report.clone());
+                    repaint.request_repaint();
                 }
+                research.regional(&tools, regional.as_ref(), regional_allowed, jump, &mut report);
+                report
             });
             let mut model_failed = false;
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
@@ -417,7 +448,7 @@ impl AssistantService {
             let report = if cancel.load(Ordering::Acquire) {
                 None
             } else {
-                research.map(|research| (context.clone(), research.finish(model_failed)))
+                research.map(|report| (context.clone(), report))
             };
             usage.elapsed = now.elapsed();
             (advice, usage, report)
@@ -425,7 +456,7 @@ impl AssistantService {
         if research_now {
             searches.set_income_pending(flight_context.clone());
         }
-        self.executive.flight = Some(Flight { stop, context: flight_context, model_allowed: call_model, cache_deadline, result });
+        self.executive.flight = Some(Flight { stop, context: flight_context, model_allowed: call_model, cache_deadline, native_preview, result });
     }
 }
 
@@ -508,6 +539,33 @@ mod tests {
     }
 
     #[test]
+    fn regional_permission_and_pending_keep_matching_native_income_evidence() {
+        let (model, mut memory) = mapping_fixture();
+        memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income.").unwrap();
+        let evidence = AssessmentEvidence::capture(&model, true);
+        let AssessmentResult::Assessed(assessment) = crate::objectives::assessment::assess(
+            Some((&memory, 1)), crate::objectives::assessment::Selection::Active, evidence,
+        ) else { panic!("active fixture") };
+        let key = DecisionContext::income(&assessment, evidence).unwrap();
+        let report = Report::trade_fixture(&serde_json::json!({
+            "commodity":"Gold", "tonnes":1, "hop_ly":1,
+            "buy_at":{"station":"A","price":100,"distance_ly":0,"stock":2,"age_hours":1},
+            "sell_at":{"station":"B","price":200,"demand":2,"age_hours":1}
+        }));
+        let mut searches = SearchEvidence::default();
+        searches.set_income_report(key.clone(), report);
+        let expires = searches.income_expires(&key);
+        searches.set_income_pending(key.clone());
+        assert!(searches.income_report(&key).unwrap().contains("Research in progress"));
+        assert_eq!(searches.trades(&key).len(), 1);
+        searches.disable_regional();
+        searches.clear_income_pending(&key);
+        assert_eq!(searches.income_expires(&key), expires);
+        assert_eq!(searches.trades(&key).len(), 1);
+        assert!(searches.income_report(&key).unwrap().contains("Accounts & Sync"));
+    }
+
+    #[test]
     fn income_recommendation_waits_for_research_and_ranks_once() {
         let (model, mut memory) = mapping_fixture();
         memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income.").unwrap();
@@ -533,6 +591,8 @@ mod tests {
         assert!(executive.should_rank(&reviewed, true, true));
         executive.ranked = Some(reviewed.clone());
         assert!(!executive.should_rank(&reviewed, true, true));
+        reviewed.offers[0].outcome = "Materially different estimate".into();
+        assert!(executive.should_rank(&reviewed, true, true));
     }
 
     #[test]
@@ -545,21 +605,28 @@ mod tests {
         impl ToolHost for LocalEvidence {
             fn tools(&self) -> Vec<ToolSpec> { Vec::new() }
             fn call(&self, tool: &str, args: &Value) -> Result<Value, String> {
-                assert_eq!(tool, "nearest_service");
-                assert_eq!((args["service"].as_str(), args["max_distance_ly"].as_u64()), (Some("universal_cartographics"), Some(20)));
                 self.0.set(self.0.get() + 1);
-                Ok(json!({"stations":[{"station":"Verified Catalog Port","system":"Nearby"}]}))
+                match tool {
+                    "fleet" => Ok(json!({"ships":[{"type":"Asp Explorer","max_jump_range_ly":43}],"commander":"Omit Commander Identity"})),
+                    "nearest_service" => {
+                        assert_eq!((args["service"].as_str(), args["max_distance_ly"].as_u64()), (Some("universal_cartographics"), Some(20)));
+                        Ok(json!({"stations":[{"station":"Verified Catalog Port","system":"Nearby"}]}))
+                    }
+                    _ => panic!("unexpected lookup"),
+                }
             }
         }
         struct ModelChoice<'a>(&'a str);
         impl Backend for ModelChoice<'_> {
             fn complete(&self, _: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
                 assert_eq!(tools[0].name, "investigate_income");
-                let new_evidence = turns.iter().find_map(|turn| match turn {
-                    Turn::ToolResult { content, .. } => Some(content), _ => None,
-                });
-                let (text, calls) = if let Some(content) = new_evidence {
-                    assert!(content.contains("Verified Catalog Port"));
+                let new_evidence = turns.iter().filter_map(|turn| match turn {
+                    Turn::ToolResult { content, .. } => Some(content.as_str()), _ => None,
+                }).collect::<Vec<_>>();
+                let (text, calls) = if !new_evidence.is_empty() {
+                    assert!(new_evidence[0].contains("Verified Catalog Port"));
+                    assert!(new_evidence[1].contains("Asp Explorer"));
+                    assert!(!new_evidence[1].contains("Omit Commander Identity"));
                     (json!({"primary":{"id":self.0,"evidence":1},"alternatives":[]}).to_string(), Vec::new())
                 } else {
                     let rendered = format!("{turns:?}");
@@ -567,6 +634,8 @@ mod tests {
                     (String::new(), vec![ToolCall {
                         id:"check".into(), name:"investigate_income".into(),
                         args:json!({"check":"cartographics"}),
+                    }, ToolCall {
+                        id:"fleet".into(), name:"investigate_income".into(), args:json!({"check":"fleet"}),
                     }])
                 };
                 Ok(Reply { text, calls, raw: Value::Null, usage: Usage::default(), truncated: false })
@@ -611,8 +680,8 @@ mod tests {
         ).unwrap();
         assert!(!failed);
         assert_eq!(ranked.primary, 1);
-        assert_eq!(local.0.get(), 1);
-        assert_eq!(session.counts(), (2, 1));
+        assert_eq!(local.0.get(), 2);
+        assert_eq!(session.counts(), (2, 2));
         executive.ranked = Some(context.clone());
         assert!(!executive.should_rank(&context, true, true));
     }

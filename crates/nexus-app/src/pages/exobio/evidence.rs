@@ -174,17 +174,18 @@ impl SearchEvidence {
     }
 
     pub(crate) fn income_report(&self, context: &crate::objectives::executive::DecisionContext) -> Option<String> {
-        if self.income_pending.as_ref().is_some_and(|key| key.same_research(context)) {
-            return Some("Researching permitted income opportunities.".into());
-        }
-        let (key, report, created) = self.income_report.as_ref()?;
-        context.same_research(key).then(|| {
-            if created.elapsed() >= INCOME_TTL {
-                format!("Previous research. Recheck time-sensitive evidence before travelling.\n{}", report.summary())
-            } else {
-                report.summary()
+        let refreshing = self.income_pending.as_ref().is_some_and(|key| key.same_research(context));
+        let report = self.income_report.as_ref().filter(|(key, _, _)| context.same_research(key));
+        match (report, refreshing) {
+            (Some((_, report, created)), _) if created.elapsed() >= INCOME_TTL => {
+                let status = if refreshing { "Refreshing previous research." } else { "Previous research." };
+                Some(format!("{status} Recheck time-sensitive evidence before travelling.\n{}", report.summary()))
             }
-        })
+            (Some((_, report, _)), true) => Some(format!("Research in progress. Showing available results.\n{}", report.summary())),
+            (Some((_, report, _)), false) => Some(report.summary()),
+            (None, true) => Some("Researching permitted income opportunities.".into()),
+            (None, false) => None,
+        }
     }
 
     pub(crate) fn income_expires(
@@ -203,8 +204,10 @@ impl SearchEvidence {
         (context.same_research(key) && created.elapsed() < INCOME_TTL).then_some(report)
     }
 
-    pub(crate) fn clear_income_report(&mut self) {
-        if self.income_report.take().is_some() {
+    pub(crate) fn disable_regional(&mut self) {
+        self.set_regional(None);
+        if let Some((_, report, _)) = &mut self.income_report {
+            report.disable_regional();
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -286,18 +289,16 @@ fn opportunity_due(last: Option<(Instant, Timestamp)>, now: Instant, arrival: Ti
 
 impl ExobioUi {
     pub(crate) fn regional_request(&self) -> Option<Request> {
-        let request = self.search_context.as_ref()?;
-        (self.opportunity_consent.as_ref() == Some(request.scope()) && request.position.is_some())
-            .then(|| request.clone())
+        self.search_context.as_ref().filter(|request| request.position.is_some()).cloned()
     }
 
-    pub(crate) fn regional_consent_ui(&mut self, ui: &mut egui::Ui) {
-        let scope = self.search_context.as_ref().map(Request::scope);
-        let mut allowed = scope.is_some() && self.opportunity_consent.as_ref() == scope;
-        if ui.add_enabled(scope.is_some(), egui::Checkbox::new(
-            &mut allowed, "Allow regional Spansh research this session",
-        )).on_hover_text("Shares your current system and ship jump range with Spansh for nearby survey leads.").changed() {
-            self.opportunity_consent = scope.filter(|_| allowed).cloned();
+    pub(crate) fn stop_automatic_research(&mut self) {
+        if self.automatic_known {
+            self.automatic_known = false;
+            self.known.request = None;
+            self.known.searched = None;
+            self.known.job = Default::default();
+            self.search_evidence.set(Kind::Recorded, None);
         }
     }
 
@@ -317,8 +318,7 @@ impl ExobioUi {
         }
         let now = Instant::now();
         let Some(request) = self.search_context.as_ref() else { return };
-        if self.opportunity_consent.as_ref() != Some(request.scope())
-            || request.position.is_none()
+        if request.position.is_none()
             || self.known.job.busy() || self.job.busy()
             || !opportunity_due(self.opportunity_attempt, now, game.location.last_arrival)
             || self.opportunity_checked.is_some_and(|checked| now.duration_since(checked) < Duration::from_secs(1))

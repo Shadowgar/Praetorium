@@ -273,7 +273,11 @@ impl NexusApp {
             eng: pages::engineering::EngineeringUi::new(ov.tab.as_deref()),
             missions: pages::missions::MissionsUi::default(),
             combat: pages::combat::CombatUi::new(ov.tab.as_deref()),
-            log: Default::default(),
+            log: pages::logbook::LogbookUi::with_tab(if shot_tab.as_deref() == Some("frontier") {
+                pages::logbook::Tab::Frontier
+            } else {
+                Default::default()
+            }),
             navigation_scope: None,
             map,
             binds: Default::default(),
@@ -805,16 +809,9 @@ impl NexusApp {
         // The Fleet carrier page asks Navigation for a route to the carrier, or its planner.
         let mut carrier_action = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
-        self.frontier.show_gameplay_snapshot(ui, &model, page);
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                if self.objectives.local_snapshot(&model).is_some_and(|(memory, _)| {
-                    memory.active.and_then(|id| memory.objective(id))
-                        .is_some_and(|objective| objective.draft.criterion == crate::objectives::Criterion::OngoingIncome)
-                }) {
-                    self.exo.regional_consent_ui(ui);
-                }
                 match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
@@ -952,7 +949,7 @@ impl NexusApp {
                 }
             }
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),
-            Page::Logbook => pages::logbook::show(ui, gs, &mut self.log, &self.core.index),
+            Page::Logbook => pages::logbook::show(ui, &model, &mut self.log, &self.core.index, &self.frontier),
             Page::Statistics => pages::stats::show(ui, gs),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
@@ -1532,7 +1529,11 @@ impl eframe::App for NexusApp {
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
             self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
-            if live
+            let spansh_research = self.settings.accounts.spansh_research && !crate::launch::isolated();
+            if !spansh_research {
+                self.exo.stop_automatic_research();
+            }
+            if live && spansh_research
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
                 && let Some(game) = model.active()
@@ -1558,7 +1559,7 @@ impl eframe::App for NexusApp {
             research_tools.frontier = Some(self.frontier.cache());
             let regional = self.exo.regional_request();
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
+                &model, &self.core.model, live, &mut self.exo.search_evidence, spansh_research, regional);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

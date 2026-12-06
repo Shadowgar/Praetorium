@@ -164,6 +164,11 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         acc.edsm_commander = cmdr_name.to_string();
         changed = true;
     }
+    group(ui, |g| {
+        changed |= g.switch(&mut acc.spansh_research, "Automatic Spansh research",
+            "Finds exploration and biology leads for active objectives. Sends the current game system and ship jump range to Spansh.");
+    });
+    ui.add_space(widgets::GAP);
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
             ui.collapsing("EDDN · Elite Dangerous Data Network", |ui| {

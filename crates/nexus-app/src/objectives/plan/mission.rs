@@ -1152,7 +1152,7 @@ impl Mission {
         })
     }
 
-    fn opportunity_summary(&self) -> String {
+    pub(crate) fn opportunity_summary(&self) -> String {
         if let Some(context) = &self.decision_context {
             let primary = self.ai.as_ref().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
             if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
@@ -1217,6 +1217,22 @@ impl Mission {
             _ => "At least as good on both mapping measurements and better on one",
         };
         format!("{reason}. {} {}", choice.action(), choice.metrics.text())
+    }
+
+    pub(crate) fn strategic_advice(&self) -> Option<&Advice> {
+        self.ai.as_ref()
+    }
+
+    pub(crate) fn research_details(&self) -> Option<&str> {
+        self.income_report.as_deref()
+    }
+
+    pub(crate) fn ranked_opportunities(&self) -> Vec<&Opportunity> {
+        let Some(context) = &self.decision_context else { return Vec::new() };
+        let Some(advice) = &self.ai else { return context.offers.iter().collect() };
+        let reviewed: Vec<_> = std::iter::once(advice.primary).chain(advice.alternatives.iter().copied()).collect();
+        reviewed.iter().copied().chain((0..context.offers.len()).filter(|i| !reviewed.contains(i)))
+            .map(|i| &context.offers[i]).collect()
     }
 
     pub(crate) fn options(&self) -> Vec<String> {

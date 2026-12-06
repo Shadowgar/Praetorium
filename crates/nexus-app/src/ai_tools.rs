@@ -277,6 +277,14 @@ impl NexusTools {
 
     pub(crate) fn run_online<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
         self.check_work()?;
+        self.run_provider_lookup(limit, task)
+    }
+
+    // Independent provider work shares cancellation and the deadline, even if the local SQL allowance is spent.
+    pub(crate) fn run_provider_lookup<T>(&self, limit: Duration, task: impl std::future::Future<Output = T>) -> Result<T, String> {
+        if let Some(work) = &self.ask_work {
+            nexus_ai::agent::check_active(&work.stop, work.deadline).map_err(|e| e.to_string())?;
+        }
         let limit = self.ask_work.as_ref().map_or(limit, |work| {
             limit.min(work.deadline.saturating_duration_since(std::time::Instant::now()))
         });

@@ -14,6 +14,7 @@ use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 pub(crate) struct Report {
     lines: Vec<String>,
     frontier_readiness_at: Option<String>,
+    regional_status: Vec<String>,
     pub(crate) regional: Vec<Search>,
     pub(crate) trades: Vec<TradeOpportunity>,
     pub(crate) mining: Vec<MiningLead>,
@@ -22,13 +23,13 @@ pub(crate) struct Report {
 impl Report {
     #[cfg(test)]
     pub(crate) fn trade_fixture(value: &Value) -> Self {
-        Self { lines: Vec::new(), frontier_readiness_at: None, regional: Vec::new(),
+        Self { lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(),
             trades: vec![TradeOpportunity::read(value, 20, Some(20_000)).unwrap()], mining: Vec::new() }
     }
 
     #[cfg(test)]
     pub(crate) fn mining_fixture(data: &Value) -> Self {
-        Self { lines: Vec::new(), frontier_readiness_at: None, regional: Vec::new(), trades: Vec::new(),
+        Self { lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(), trades: Vec::new(),
             mining: vec![MiningLead::read(data, data["hotspots"].as_array().unwrap().iter(),
                 data["best_sell_prices"].as_array().unwrap().iter()).unwrap()] }
     }
@@ -45,8 +46,13 @@ impl Report {
         summary
     }
 
+    pub(crate) fn disable_regional(&mut self) {
+        self.regional.clear();
+        self.regional_status = vec!["Automatic Spansh research is off in Accounts & Sync.".into()];
+    }
+
     pub(crate) fn public_summary(&self) -> String {
-        self.lines.join("\n")
+        self.lines.iter().chain(&self.regional_status).cloned().collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -69,7 +75,7 @@ impl<'a> DecisionEvidence<'a> {
         if !intent.unresolved.is_empty() {
             return Vec::new();
         }
-        let mut queries = vec!["comparison"];
+        let mut queries = vec!["comparison", "fleet", "capital"];
         let survey = self.context.offers.iter().any(|offer| matches!(
             offer.activity, Activity::Map | Activity::Sample | Activity::Survey | Activity::Travel
         ));
@@ -80,6 +86,24 @@ impl<'a> DecisionEvidence<'a> {
             queries.push("vista");
         }
         queries
+    }
+
+    fn fleet(&self) -> Result<Value, String> {
+        let summary = self.tools.call("fleet", &json!({}))?;
+        Ok(json!({
+            "ships": summary["ships"], "ships_known": summary["ships_known"],
+            "ships_omitted": summary["ships_omitted"], "source": "Local journal",
+            "caveat": "Ship capabilities depend on observed loadouts. Check ship location, transfer time and fitted equipment before committing."
+        }))
+    }
+
+    fn capital(&self) -> Result<Value, String> {
+        let status = self.tools.call("commander", &json!({}))?;
+        Ok(json!({
+            "credits": status["credits"], "ship": status["ship"],
+            "cargo_snapshot_at": status["cargo_snapshot_at"], "source": "Local journal",
+            "caveat": "Verify up-to-date balance and cargo before committing capital."
+        }))
     }
 
     fn outlet(&self, service: &str) -> Result<Value, String> {
@@ -111,7 +135,7 @@ impl ToolHost for DecisionEvidence<'_> {
         if queries.is_empty() { return Vec::new(); }
         vec![ToolSpec {
             name: "investigate_income".into(),
-            description: "Read the completed native comparison, or check nearby redemption services missing from an offered survey. The tool enforces the saved geography. A reported outlet does not create a mission choice.".into(),
+            description: "Read the completed native comparison, journal fleet (owned alternatives, location and observed loadout), available capital, or nearby scoped redemption services. Use the evidence to evaluate preparation and longer-term alternatives. Tool results do not authorize a mission or a purchase.".into(),
             parameters: json!({"type":"object","properties":{"check":{"type":"string","enum":queries}},
                 "required":["check"],"additionalProperties":false}),
         }]
@@ -124,6 +148,8 @@ impl ToolHost for DecisionEvidence<'_> {
         }
         match check {
             Some("comparison") => Ok(json!({"scope": self.context.system_name(), "findings": if self.allow_frontier { self.report.summary() } else { self.report.public_summary() }})),
+            Some("fleet") => self.fleet(),
+            Some("capital") => self.capital(),
             Some("vista") => self.outlet("vista_genomics"),
             Some("cartographics") => self.outlet("universal_cartographics"),
             _ => Err("That check is outside the authorized scope.".into()),
@@ -138,8 +164,6 @@ pub(super) struct Research<'a> {
     system: &'a str,
     journal_position: bool,
     results: RefCell<Vec<(IncomeDomain, String)>>,
-    regional: Option<(&'a NexusTools, &'a Request, f64)>,
-    surveys: RefCell<Vec<Search>>,
     trades: RefCell<Vec<TradeOpportunity>>,
     mining: RefCell<Vec<MiningLead>>,
     readiness: Option<Value>,
@@ -149,7 +173,7 @@ impl<'a> Research<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, journal_position: bool) -> Option<Self> {
         Some(Self {
             tools, context, intent: context.income.as_ref()?, system: context.system_name(),
-            journal_position, results: RefCell::new(Vec::new()), regional: None, surveys: RefCell::new(Vec::new()), trades: RefCell::new(Vec::new()), mining: RefCell::new(Vec::new()), readiness: None,
+            journal_position, results: RefCell::new(Vec::new()), trades: RefCell::new(Vec::new()), mining: RefCell::new(Vec::new()), readiness: None,
         })
     }
 
@@ -160,26 +184,70 @@ impl<'a> Research<'a> {
         self
     }
 
-    pub(super) fn with_regional(mut self, tools: &'a NexusTools, request: &'a Request, jump: f64) -> Self {
-        self.regional = Some((tools, request, jump));
-        self
-    }
-
-    fn survey(&self, cartography: bool) -> String {
-        let Some((tools, request, jump)) = self.regional else {
-            return "Regional survey requires scoped Spansh permission and verified coordinates.".into();
+    pub(super) fn regional(
+        &self,
+        tools: &NexusTools,
+        request: Option<&Request>,
+        allowed: bool,
+        jump: f64,
+        report: &mut Report,
+    ) {
+        let domains: Vec<_> = [IncomeDomain::Exploration, IncomeDomain::Exobiology]
+            .into_iter().filter(|domain| self.permitted(*domain)).collect();
+        if domains.is_empty() {
+            return;
+        }
+        let scope_matches = self.intent.stay_in.is_none()
+            && self.intent.radius.as_ref().and_then(|(_, anchor)| anchor.as_ref())
+                .is_none_or(|name| self.system.eq_ignore_ascii_case(name));
+        if !scope_matches {
+            report.regional_status.push("Regional Spansh research skipped under the saved area restriction.".into());
+            return;
+        }
+        let Some(request) = request.filter(|_| allowed) else {
+            report.regional_status.push(if allowed {
+                "Spansh needs a verified journal location with coordinates. Local results are available.".into()
+            } else {
+                "Automatic Spansh research is off in Accounts & Sync.".into()
+            });
+            return;
         };
         let radii = survey_radii(self.intent, jump);
-        if self.intent.stay_in.is_some() {
-            return "Regional Spansh search skipped under the single-system restriction.".into();
-        }
-        match tools.run_online(Duration::from_secs(16), regional_search(request, &tools.spansh, jump, radii, cartography)) {
-            Ok(Ok(search)) => {
-                let summary = format!("{} validated leads within {} ly. {}", search.leads.len(), search.radius, search.provenance());
-                self.surveys.borrow_mut().push(search);
-                summary
+        let lookup = |domain| async move {
+            let result = tokio::time::timeout(Duration::from_secs(45),
+                regional_search(request, &tools.spansh, jump, radii, domain == IncomeDomain::Exploration)).await;
+            (domain, result)
+        };
+        let result = tools.run_provider_lookup(Duration::from_secs(50), async {
+            match domains.as_slice() {
+                [first, second] => {
+                    let (first, second) = tokio::join!(lookup(*first), lookup(*second));
+                    vec![first, second]
+                }
+                [only] => vec![lookup(*only).await],
+                _ => Vec::new(),
             }
-            _ => "Regional source unavailable or timed out. Local evidence is still available.".into(),
+        });
+        match result {
+            Ok(results) => for (domain, result) in results {
+                let status = match result {
+                    Ok(Ok(search)) => {
+                        let status = format!("{} validated leads within {} ly. {}", search.leads.len(), search.radius, search.provenance());
+                        report.regional.push(search);
+                        status
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(activity = domain.label(), reason = %error, "Income research: Spansh provider error");
+                        "Provider lookup failed. Local results are available.".into()
+                    }
+                    Err(_) => {
+                        tracing::warn!(activity = domain.label(), "Income research: Spansh lookup timed out");
+                        "Spansh did not complete the lookup within 45 seconds. Local results are available.".into()
+                    }
+                };
+                report.regional_status.push(format!("{} / Spansh: {status}", domain.label()));
+            },
+            Err(reason) => report.regional_status.push(format!("Regional Spansh research: {reason}")),
         }
     }
 
@@ -224,7 +292,7 @@ impl<'a> Research<'a> {
                         || "No feasible local mapping candidate.".into(),
                         |offer| format!("{} · {}. {}", offer.destination, offer.outcome, offer.requires),
                     );
-                return format!("{local} {}", self.survey(true));
+                return local;
             }
             IncomeDomain::Exobiology => ("exobiology_here", json!({})),
             IncomeDomain::Combat => ("conflicts_near", json!({"max_distance_ly": near, "limit": 4})),
@@ -265,7 +333,7 @@ impl<'a> Research<'a> {
             IncomeDomain::Mining => unreachable!(),
             IncomeDomain::Exobiology => {
                 let count = rows("bio_bodies").count();
-                format!("{count} current-system bodies with recorded biological signals. {}", self.survey(false))
+                format!("{count} current-system bodies with recorded biological signals.")
             }
             IncomeDomain::Combat => {
                 let count = rows("conflicts").filter(|row| !same_system || in_system(row)).count();
@@ -332,7 +400,7 @@ impl<'a> Research<'a> {
         }
         let frontier_readiness_at = self.readiness.as_ref()
             .and_then(|evidence| evidence["frontier_observed_at"].as_str()).map(str::to_owned);
-        Report { lines, frontier_readiness_at, regional: self.surveys.borrow().clone(),
+        Report { lines, frontier_readiness_at, regional_status: Vec::new(), regional: Vec::new(),
             trades: self.trades.borrow().clone(), mining: self.mining.borrow().clone() }
     }
 }

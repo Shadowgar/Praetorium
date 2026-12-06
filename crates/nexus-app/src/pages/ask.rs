@@ -19,6 +19,7 @@ pub struct AskUi {
     show_setup: bool,
     show_other: bool,
     show_budgets: bool,
+    show_usage: bool,
     /// What Ask can see and do, open.
     show_tools: bool,
 }
@@ -293,6 +294,9 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::icon_button(ui, icon::CHART_BAR, "Cognitive Core activity and usage").clicked() {
+                st.show_usage = !st.show_usage;
+            }
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
                 st.show_setup = true;
             }
@@ -305,6 +309,25 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
     });
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
+    if st.show_usage {
+        widgets::card(ui, "Cognitive Core activity and usage", |ui| {
+            let (requests, tools) = svc.session_usage();
+            egui::Grid::new("core-activity").show(ui, |ui| {
+                widgets::kv(ui, "Activity", svc.executive.activity());
+                widgets::kv(ui, "Session totals", format!("{requests} model attempts / {tools} tool calls"));
+                if let Some(usage) = &svc.executive.last_usage {
+                    let tokens = |count: Option<u64>| count.map_or_else(|| "Unavailable".into(), |n| n.to_string());
+                    let total = usage.totals();
+                    widgets::kv(ui, "Last proactive model", usage.model.as_deref().unwrap_or("Unavailable"));
+                    widgets::kv(ui, "Model attempts", usage.rounds.len().to_string());
+                    widgets::kv(ui, "Input / cached tokens", format!("{} / {}", tokens(total.input_tokens), tokens(total.cached_tokens)));
+                    widgets::kv(ui, "Output / reasoning tokens", format!("{} / {}", tokens(total.output_tokens), tokens(total.reasoning_tokens)));
+                    widgets::kv(ui, "Estimated decision cost", usage.estimated_cost().map_or_else(|| "Unavailable".into(), |cost| format!("US${cost:.6}")));
+                }
+            });
+            widgets::footnote(ui, "Session counts include failed or cancelled attempts. Estimates use configured rates and reported tokens.");
+        });
+    }
     if st.show_tools {
         ui.add_space(6.0);
         ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {

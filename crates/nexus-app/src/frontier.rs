@@ -172,11 +172,11 @@ enum Endpoint {
 
 impl Endpoint {
     const ALL: [Self; 5] = [
-        Self::Directory,
         Self::Profile,
         Self::Market,
         Self::Shipyard,
         Self::Carrier,
+        Self::Directory,
     ];
 
     fn path(self) -> &'static str {

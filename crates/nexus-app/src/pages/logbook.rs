@@ -5,7 +5,6 @@ use egui::{RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use nexus_journal::{JournalIndex, Timestamp};
-use nexus_model::GameState;
 use parking_lot::RwLock;
 use std::sync::Arc;
 
@@ -17,6 +16,7 @@ pub enum Tab {
     Jumps,
     Docks,
     Ledger,
+    Frontier,
 }
 
 #[derive(Default)]
@@ -33,13 +33,20 @@ pub struct LogbookUi {
     source_generation: Option<u64>,
 }
 
-pub fn show(ui: &mut Ui, gs: &GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
+impl LogbookUi {
+    pub fn with_tab(tab: Tab) -> Self {
+        Self { tab, ..Default::default() }
+    }
+}
+
+pub fn show(ui: &mut Ui, model: &nexus_model::Model, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>, frontier: &crate::frontier::Frontier) {
+    let Some(gs) = model.active() else { return };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
-        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger")]) {
+        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger"), (Tab::Frontier, "Frontier")]) {
             st.tab = t;
         }
-        if st.tab != Tab::Journal {
+        if !matches!(st.tab, Tab::Journal | Tab::Frontier) {
             crate::widgets::search_field(ui, &mut st.filter, "Filter", 240.0);
         }
     });
@@ -59,6 +66,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut LogbookUi, index: &Arc<RwLock<
             });
         }
         Tab::Journal => journal(ui, st, index),
+        Tab::Frontier => frontier.show_logbook(ui, model),
         Tab::Jumps => {
             let h = &gs.history;
             card(ui, "", |ui| {

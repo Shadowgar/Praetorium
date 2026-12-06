@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Accounts & Sync can remember automatic read-only Spansh research for active objectives. Local results stay available while regional lookups run, with provider outcomes in Objectives research evidence.
+- Logbook consolidates Frontier commander, fleet, station and carrier snapshots, with retrieval times and journal comparison. Accounts & Sync retains connection and synchronization controls.
+- Objectives separates recommendations from research evidence. Ask exposes Cognitive Core activity and proactive model usage from its toolbar.
+
 ## [0.1.0-alpha.12] - 2026-12-06
 
 - **Cognitive Core:** Ask and Objectives recognize ongoing income goals and explicit restrictions. Bounded research compares journal and market evidence, with hourly margin ranges where supported and uncertainty shown when rates are unavailable.

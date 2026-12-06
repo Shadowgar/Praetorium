@@ -757,11 +757,35 @@ fn show_objective(
                     command = Some(Command::AbandonMission(id));
                 }
             } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
-                if mission.ai_source_local() { ui.small("Local recommendation"); }
-                ui.label(mission.summary());
-                for action in mission.action_lines() {
-                    ui.label(action);
+                widgets::footnote(ui, if mission.ai_source_local() { "Native recommendation" } else { "AI-assisted recommendation" });
+                let opportunities = mission.ranked_opportunities();
+                if let Some(opportunity) = opportunities.first() {
+                    show_opportunity(ui, opportunity);
+                    if let Some(advice) = mission.strategic_advice() {
+                        widgets::footnote(ui, advice.rationale());
+                        if let Some(phase) = advice.next_phase() {
+                            widgets::footnote(ui, &phase);
+                        }
+                    }
+                } else {
+                    ui.label(mission.opportunity_summary());
                 }
+                if let Some(details) = mission.research_details() {
+                    let (status, evidence) = details.split_once('\n').unwrap_or((details, ""));
+                    widgets::footnote(ui, status);
+                    if !evidence.is_empty() {
+                        ui.collapsing("Research evidence", |ui| {
+                            for line in evidence.lines() {
+                                widgets::footnote(ui, line);
+                            }
+                        });
+                    }
+                }
+                ui.collapsing("Mission steps", |ui| {
+                    for action in mission.action_lines() {
+                        ui.label(action);
+                    }
+                });
             } else if let AssessmentResult::Assessed(assessment) = &assessment {
                 if assessment.guidance.is_some() || assessment.evidence_notice().is_none() {
                     ui.label(assessment.next_text());
@@ -815,10 +839,18 @@ fn show_objective(
     if let Some(proposal) = generated.as_ref()
         && let Some(mission) = proposal.mission.as_ref()
     {
+        let opportunities = mission.ranked_opportunities();
+        if opportunities.len() > 1 {
+            widgets::card(ui, "Alternatives", |ui| {
+                for opportunity in opportunities.iter().skip(1) {
+                    ui.separator();
+                    show_opportunity(ui, opportunity);
+                }
+            });
+        }
         let options = mission.options();
         if !options.is_empty() {
-            egui::CollapsingHeader::new("Mission alternatives and evidence")
-                .default_open(true)
+            egui::CollapsingHeader::new("Opportunity evidence and unverified leads")
                 .show(ui, |ui| {
                     for option in options {
                         ui.label(option);
@@ -835,7 +867,11 @@ fn show_objective(
                     ui.small("Review your saved conditions and the destination before accepting.");
                     for (position, choice) in choices.into_iter().enumerate() {
                         let chosen = ui.push_id((id, position), |ui| {
-                            widgets::button(ui, &format!("{} · {}", choice.label(), choice.destination())).clicked()
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(choice.destination());
+                                copy_destination(ui, choice.system_name());
+                                widgets::button(ui, &format!("Accept {}", choice.label().to_lowercase())).clicked()
+                            }).inner
                         }).inner;
                         if chosen && input.is_current(proposal) {
                             return Some(Command::AcceptMission(id, choice));
@@ -918,6 +954,28 @@ fn show_objective(
             "Delete objective and history",
         ))
     .then_some(Command::Delete(id))
+}
+
+fn show_opportunity(ui: &mut Ui, opportunity: &crate::objectives::opportunities::Opportunity) {
+    ui.strong(format!("{} / {}", opportunity.short_action(), opportunity.destination));
+    let value_width = (ui.available_width() - 112.0).max(100.0);
+    egui::Grid::new(("objective-opportunity", &opportunity.id)).max_col_width(value_width).show(ui, |ui| {
+        widgets::kv(ui, "Activity", &opportunity.action);
+        if !opportunity.outcome.is_empty() {
+            widgets::kv(ui, "Expected return", &opportunity.outcome);
+        }
+        if !opportunity.requires.is_empty() {
+            widgets::kv(ui, "Requirements", &opportunity.requires);
+        }
+    });
+}
+
+fn copy_destination(ui: &mut Ui, system: &str) {
+    if ui.add_enabled_ui(!crate::launch::isolated(), |ui| {
+        widgets::icon_button(ui, egui_phosphor::regular::COPY, "Copy destination system")
+    }).inner.clicked() {
+        ui.ctx().copy_text(system.to_owned());
+    }
 }
 
 fn show_checklist(ui: &mut Ui, objective: &Objective, editable: bool) -> Option<Command> {

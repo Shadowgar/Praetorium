@@ -1015,15 +1015,22 @@ fn main_card(i: &Inputs) -> Option<Card> {
     if matches!(c.activity, Activity::Space | Activity::Supercruise | Activity::Docked) && c.focus == GuiFocus::None
         && card.as_ref().is_none_or(|c| matches!(c.moment, Moment::Arrival | Moment::Docked))
         && let Some((action, destination)) = &i.objective {
-        let compact = Compact { lead: vec![text(action, Style::Label, Tint::Dim)], trail: vec![text(destination, Style::Value, Tint::White)] };
+        let compact = Compact {
+            lead: vec![text(action, Style::Label, Tint::Dim)],
+            trail: vec![text(destination, Style::Caption, Tint::White)],
+        };
+        let recommendation = Row::Header {
+            lead: None,
+            top: span(destination, Style::Title, Tint::White),
+            bottom: span(action, Style::Caption, Tint::Dim),
+            right: Vec::new(),
+        };
         if let Some(mut existing) = card {
             existing.compact = compact;
-            if let Some(detail) = &mut existing.expanded {
-                detail.rows.push(Row::Spread(vec![vec![text(action, Style::Label, Tint::Dim)], vec![text(destination, Style::Value, Tint::White)]]));
-            }
+            existing.expanded.get_or_insert_with(|| Expanded { rows: Vec::new() }).rows.push(recommendation);
             return Some(existing);
         }
-        return Some(Card { moment: Moment::Objective, compact, expanded: None });
+        return Some(Card { moment: Moment::Objective, compact, expanded: Some(Expanded { rows: vec![recommendation] }) });
     }
     card.or_else(|| i.carrier.as_ref().map(|cj| carrier_card(cj, i.now)))
 }
