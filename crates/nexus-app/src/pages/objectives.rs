@@ -1661,7 +1661,22 @@ mod tests {
             let mut state = ObjectiveUi {selected:Some(1), ..Default::default()};
             assert!(show_memory(ui,&mut state,&memory,Some(input),true).is_none());
         });
-        assert!(desktop.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()) == Some(text.as_str())));
+        let primary = &context.offers[1];
+        let after = &context.offers[0];
+        let heading = format!("{} / {}", primary.short_action(), primary.destination);
+        let next_phase = format!("After journal confirmation, reassess {} · {}", after.destination, after.action);
+        let nodes = desktop.platform_output.accesskit_update.unwrap().nodes;
+        for expected in [
+            "AI-assisted recommendation",
+            heading.as_str(),
+            primary.outcome.as_str(),
+            next_phase.as_str(),
+        ] {
+            assert!(
+                nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(expected)),
+                "Objectives is missing {expected:?}",
+            );
+        }
         let mut ask = AssistantService::default();
         ask.sync_scope(&crate::settings::AiSettings::default(), &model);
         ask.submit_question_with_searches("What's the next step for my active objective?".into(), &model,true,
