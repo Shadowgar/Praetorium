@@ -4,7 +4,7 @@
 
 Frontier foundation is accepted in scope and integrated through PR #48, merge `c33805c`. The ordinary alpha.11 executable at `56ea19e` passed owner startup restoration and automatic synchronization; the subsequent `dfc7218` changes only the Frontier capability documentation. Windows CI and exact-head Codex review passed, with no unresolved review threads. The Windows callback normalization, protected credentials and scoped snapshot cache remain in place. See [Frontier guide](docs/FRONTIER.md). Long-running/docking refresh and live disconnect/cancel are not separately accepted.
 
-**Next authorized work: one coherent five-package Cognitive Core correction**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
+**Cognitive Core checkpoint: the five-package correction received technical acceptance in PR #49 at `7d2bcd9`**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
 
 1. Interpret broad natural objectives, hard constraints versus preferences, and adaptive bounded search geography rather than requiring manually selected professions or radii.
 2. Reuse the Ask agent loop and read-only validated research tools to investigate relevant income domains, compare feasible net returns/time/uncertainty, and generate a concrete mission after selection. The bounded cross-domain proof with existing trading, mining, exploration and exobiology services is authorized as part of this correction, not full P04/P05 implementation.
@@ -20,7 +20,7 @@ Use rapid-alpha policy: one branch/PR, focused verification, one coherent playab
 
 All systems. One command.
 
-The 0.1.0-alpha.11 checkpoint integrates accepted Frontier authentication, automatic startup synchronization, protected snapshots and compact Accounts & Sync. Full Core acceptance remains open. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
+The authorized 0.1.0-alpha.12 local playable checkpoint brings the technically accepted Cognitive Core work into ordinary gameplay. It remains an unmerged PR #49 candidate pending owner gameplay acceptance and final versioned-head checks. The alpha.11 checkpoint integrated accepted Frontier authentication, automatic startup synchronization, protected snapshots and compact Accounts & Sync. Full Core acceptance remains open. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
 
 Owner-approved rapid-alpha policy (2026-12-03): integrate technically verified scoped work, batch playable builds, accept naturally during gameplay, defer exhaustive qualification to beta/pre-release. All functional requirements and integrated acceptance gates remain. See [AGENTS.md](AGENTS.md#rapid-alpha-development--owner-decision-2026-12-03).
 
