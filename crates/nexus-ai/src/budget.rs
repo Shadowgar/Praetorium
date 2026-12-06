@@ -14,7 +14,10 @@ pub enum TaskClass {
 impl TaskClass {
     pub fn is_income_objective(text: &str) -> bool {
         let text = text.to_lowercase().replace('’', "'").replace("don't", "do not");
-        text.split([',', ';', '.', '\n', '!', '?']).flat_map(|clause| clause.split(" and ")).any(|clause| {
+        // A conjunction can join activity names. Only an explicit negation
+        // starts a separate restriction clause here.
+        let text = text.replace(" and do not ", "; do not ").replace(" and never ", "; never ");
+        text.split([',', ';', '.', '\n', '!', '?']).any(|clause| {
             let words: Vec<_> = clause.split(|ch: char| !ch.is_ascii_alphanumeric())
                 .filter(|word| !word.is_empty()).collect();
             let quantity = words.iter().position(|word| {
@@ -170,6 +173,20 @@ impl TokenRates {
 mod tests {
     use super::*;
     use crate::{ProviderConfig, ProviderKind};
+
+    #[test]
+    fn income_recognition_preserves_coordinated_activities() {
+        for (text, expected) in [
+            ("Maximize exploration and exobiology income.", true),
+            ("Maximize income, do not do combat.", true),
+            ("Maximize income through trading and mining.", true),
+            ("I am in Colonia and need to make the most money possible.", true),
+            ("Do not maximize income.", false),
+            ("Do not maximize exploration and exobiology income.", false),
+        ] {
+            assert_eq!(TaskClass::is_income_objective(text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn core08_policy_requires_explicit_expansion_and_known_reasoning_support() {
