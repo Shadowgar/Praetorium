@@ -70,6 +70,21 @@ fn mission_conversation_keeps_inactive_objective_and_hosted_evidence_scoped() {
     assert!(!payload.contains(PRIVATE) && !payload.contains("Fixture destination"));
     assert!(tools.call(crate::objectives::RETRIEVE, &serde_json::json!({"active": true})).is_err());
     assert!(tools.call(crate::objectives::PROPOSE, &serde_json::json!({})).is_err());
+
+    service.submit_conversation("Compare the likely travel and preparation costs".into(),
+        Target::Objectives(Some(other_id)), context, |service, _, id| {
+            assert_eq!(id, Some(other_id));
+            let (events, _) = super::super::tests::pending(service);
+            events.send(super::super::tests::done("Fixture provider answer")).unwrap();
+            service.poll();
+        });
+    let mut continued = false;
+    service.submit_conversation("Can you elaborate?".into(), Target::Ask, context, |service, _, id| {
+        assert_eq!(id, Some(other_id));
+        assert!(matches!(service.conv.as_slice(), [nexus_ai::Turn::User(text)] if text == "Fixture provider answer"));
+        continued = true;
+    });
+    assert!(continued);
     service.replace_source();
     assert!(service.exchanges.is_empty());
 }

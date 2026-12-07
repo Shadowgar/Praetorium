@@ -105,23 +105,6 @@ pub(super) fn explicit(question: &str) -> bool {
         .any(|word| word == "mission")
 }
 
-pub(super) fn references_thread(question: &str) -> bool {
-    let question = question.to_ascii_lowercase();
-    [
-        "this mission",
-        "that mission",
-        "our mission",
-        "that plan",
-        "those credits",
-        "those species",
-    ]
-    .iter()
-    .any(|reference| question.contains(reference))
-        || ["what if ", "what about "]
-            .iter()
-            .any(|prefix| question.starts_with(prefix))
-}
-
 impl<'a> Context<'a> {
     pub(super) fn anchor(self, id: Id) -> Option<Anchor> {
         let (memory, _) = self.snapshot?;

@@ -381,25 +381,22 @@ impl AssistantService {
         }
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(context.model))
             && context.model.verified_fid().is_some();
-        let intent = (trimmed.len() <= MAX_QUESTION_BYTES).then(|| mission::intent(trimmed)).flatten();
+        let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
+        let intent = within_limit.then(|| mission::intent(trimmed)).flatten();
+        let continues_mission = within_limit
+            && self.exchanges.last().is_some_and(|exchange| exchange.mission.is_some());
+        let mut stale_followup = false;
         let id = if !verified {
             None
         } else {
             match target {
                 mission::Target::Objectives(id) => id,
-                mission::Target::Ask if intent.is_some() || trimmed.len() <= MAX_QUESTION_BYTES
-                    && self.exchanges.last().is_some_and(|exchange| exchange.mission.is_some())
-                    && mission::references_thread(trimmed) => {
+                mission::Target::Ask if intent.is_some() || continues_mission => {
                     if trimmed.to_ascii_lowercase().contains("my active mission") {
                         context.snapshot.and_then(|(memory, _)| memory.active)
                     } else if let Some(anchor) = &self.mission_anchor {
-                        if context.anchor(anchor.id).as_ref() != Some(anchor) {
-                            self.record_native(&question,
-                                "That mission context changed. Open Objectives to continue with the current mission.".into(),
-                                Vec::new(), Instant::now());
-                            return;
-                        }
-                        Some(anchor.id)
+                        stale_followup = context.anchor(anchor.id).as_ref() != Some(anchor);
+                        (!stale_followup).then_some(anchor.id)
                     } else if mission::explicit(trimmed) {
                         context.snapshot.and_then(|(memory, _)| memory.active)
                     } else {
@@ -409,7 +406,11 @@ impl AssistantService {
                 mission::Target::Ask => None,
             }
         };
-        let label = id.and_then(|id| context.label(id));
+        let label = if stale_followup {
+            self.exchanges.last().and_then(|exchange| exchange.mission.clone())
+        } else {
+            id.and_then(|id| context.label(id))
+        };
         if let (Some(id), Some(intent)) = (id, intent)
             && let Some(answer) = context.answer(id, intent)
         {
@@ -420,6 +421,12 @@ impl AssistantService {
             context.searches)
         {
             return;
+        } else if stale_followup {
+            self.hosted_mission = None;
+            self.clear_model_followups();
+            self.record_native(&question,
+                "That mission context changed. Open Objectives to continue with the current mission.".into(),
+                Vec::new(), Instant::now());
         } else {
             let revision = id.and_then(|id| context.revision(id));
             if self.hosted_mission != revision
