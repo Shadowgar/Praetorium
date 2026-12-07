@@ -93,6 +93,7 @@ fn choice() -> Choice {
             summary: "Fixture search".into(),
             requested_at: Timestamp(42),
             observed_at: None,
+            collection: None,
         },
         activity: Activity::SurveyAndSample,
         estimate: None,
@@ -490,4 +491,558 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         let mut store = ProfileStore::open(&db).unwrap();
         assert_eq!(update(&mut store, &journal, 3, None), settled, "{case}");
     }
+}
+
+#[test]
+fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
+    use crate::objectives::{plan::fixture_input, tests::event};
+    let (mut model, mut memory, _) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let mut searches = crate::pages::exobio::evidence::SearchEvidence::default();
+    let goal = crate::objectives::goal::interpret("I am in Colonia and need to make the most money possible.").unwrap();
+    memory.objectives[0].draft = goal.clone();
+    let arrival = model.active().unwrap().location.last_arrival.0;
+    event(&mut model, arrival + 1, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,
+        "Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0},
+        {"Slot":"Slot02_Size1","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    event(&mut model, arrival + 2, "Docked",
+        r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Pickup","MarketID":50}"#);
+    model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrival + 2);
+    let selected = crate::assistant::colonia_decide(&model, &memory, 1, &mut searches, None);
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let plan = input.generate(1).unwrap();
+    assert!(input.is_current(&plan));
+    let mut choices = input.mission_choices(&plan).into_iter();
+    let choice = choices.next().expect("selected mission is first in preview");
+    assert_eq!(choice.opportunity_id(), selected);
+    assert_eq!(choice.activity, Activity::SurveyAndSample);
+    assert!(choice.preview_steps().any(|step| step.contains("Vista Genomics")));
+    assert!(choices.any(|choice| choice.activity == Activity::Trade));
+    let system = choice.target.system.clone();
+    let body = choice.target.body.clone();
+
+    let fixture = Fixture::new("researched-income");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut journal = Journal::new(profile);
+    journal.write("F100", 1, json!({"event":"Died"}));
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let update = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(
+            &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            || Ok(()), |_| Ok(false),
+        ).unwrap()
+    };
+    let mut store = ProfileStore::open(&db).unwrap();
+    let saved = update(&mut store, &journal, Some((0, Command::CreateActive(goal.clone()))));
+    let id = saved.memory.active.unwrap();
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    assert_eq!(accepted.memory.missions[0].choice, choice);
+    drop(store);
+
+    let raw: Vec<u8> = rusqlite::Connection::open(&db).unwrap().query_row(
+        "SELECT definition FROM mission_plan", [], |row| row.get(0),
+    ).unwrap();
+    let rollback_definition: Draft = serde_json::from_slice(&raw).unwrap();
+    assert!(matches!(rollback_definition.criterion, Criterion::Manual(target) if target > 0));
+    assert_eq!(rollback_definition.from_storage(), goal);
+
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
+    journal.write("F100", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
+    journal.write("F100", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
+    journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
+    let scope = choice.collection().unwrap();
+    assert_eq!(scope.species.len(), 8);
+    let species: Vec<_> = scope.species.iter().map(|name| nexus_data::exobio::species(name).unwrap()).collect();
+    let trip_start = Timestamp::parse(TIME).unwrap().0;
+    let timestamp = |offset| nexus_journal::Timestamp(trip_start + offset).to_iso();
+    let analysis_times = [1_016, 1_263, 1_543, 2_154, 2_985, 3_282, 3_588, 3_969];
+    for (index, (species, end)) in species.iter().zip(analysis_times).enumerate() {
+        if index == 4 {
+            journal.write("F100", 2, json!({"event":"Liftoff","timestamp":timestamp(2_250)}));
+            journal.write("F100", 2, json!({"event":"StartJump","JumpType":"Supercruise","timestamp":timestamp(2_448)}));
+            journal.write("F100", 2, json!({"event":"SupercruiseEntry","StarSystem":system,"SystemAddress":2,"timestamp":timestamp(2_453)}));
+            journal.write("F100", 2, json!({"event":"SupercruiseExit","StarSystem":system,"SystemAddress":2,"Body":body,"BodyID":7,"timestamp":timestamp(2_540)}));
+            journal.write("F100", 2, json!({"event":"Touchdown","Body":body,"BodyID":7,"timestamp":timestamp(2_640)}));
+        }
+        for (kind, offset) in [("Log", end - 150), ("Sample", end - 65), ("Sample", end - 5), ("Analyse", end)] {
+            let mut line = sample(kind, 7);
+            line["Species"] = species.codex.into();
+            line["timestamp"] = timestamp(offset).into();
+            journal.write("F100", 2, line);
+        }
+        let progress = update(&mut store, &journal, None);
+        let plan = &progress.memory.missions[0];
+        assert_eq!(plan.analyses().count(), index + 1);
+        assert_eq!(progress.memory.has_current_mission(id), index < 7);
+        if index == 0 {
+            assert_eq!(progress.memory.mission_view(id).unwrap().collection.as_deref(),
+                Some("1 of 8 species analysed · 7 outstanding"));
+        }
+    }
+    let held = update(&mut store, &journal, None);
+    assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    assert!(held.memory.awaiting_collection_redemption(id));
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
+    journal.write("F100", 2, json!({"event":"RefuelAll","Cost":416,"timestamp":timestamp(4_894)}));
+    let items: Vec<_> = species.iter().map(|species|
+        json!({"Species":species.codex,"Value":species.value,"Bonus":0,"Variant":"$test_variant;"})
+    ).collect();
+    let sale = json!({"event":"SellOrganicData","MarketID":1,
+        "BioData":items,"timestamp":timestamp(5_017)});
+    journal.write("F200", 2, sale.clone());
+    assert!(update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    journal.write("F100", 2, sale.clone());
+    journal.write("F100", 2, json!({"event":"MultiSellExplorationData","TotalEarnings":1_198_918,
+        "Discovered":[{"SystemName":system,"NumBodies":1},{"SystemName":"Other fixture system","NumBodies":1}],
+        "timestamp":timestamp(5_170)}));
+    let settled = update(&mut store, &journal, None);
+    let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+    assert!(lines.contains("redeemed 67,709,100 Cr across 8 species"), "{lines}");
+    assert!(lines.contains("holding mission samples · 416 Cr"), "{lines}");
+    assert!(lines.contains("1 h 23 min 37 s"), "{lines}");
+    assert!(lines.contains("Mapping reward · unknown attribution") && !lines.contains("1,198,918 Cr"), "{lines}");
+    assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
+    assert!(!settled.memory.has_current_mission(id));
+    assert!(!settled.memory.awaiting_collection_redemption(id));
+    assert_eq!(settled.memory.observed_collection_minutes(8), Some(67));
+    assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
+    event(&mut model, arrival + 3, "SellOrganicData", &sale.to_string());
+    let following = crate::assistant::colonia_decide(
+        &model, &settled.memory, settled.revision, &mut searches, Some(&system),
+    );
+    assert_ne!(following, selected);
+    let next = fixture_input(&settled.memory, settled.revision, &model, true).with_searches(&searches);
+    assert_eq!(next.mission_choices(&next.generate(id).unwrap())[0].opportunity_id(), following);
+}
+
+#[test]
+fn live_format_vista_sale_preserves_inventory_attribution_boundary() {
+    use crate::objectives::tests::event;
+    use nexus_model::Model;
+
+    // Localized labels and variant symbols are sufficient to preserve the sale
+    // shape. Commander, location, market and timestamp are fixture values.
+    let specimens = [
+        ("Concha Renibus", "Conchas_01_Niobium", 4_572_400, 1_042),
+        ("Cactoida Vermis", "Cactoid_03_F", 16_202_800, 1_307),
+        ("Fungoida Gelata", "Fungoids_04_Niobium", 3_330_300, 1_569),
+        ("Frutexa Sponsae", "Shrubs_06_F", 5_988_000, 1_736),
+        ("Stratum Paleas", "Stratum_02_F", 1_362_000, 2_469),
+        ("Tussock Virgam", "Tussocks_14_F", 14_313_700, 2_622),
+        ("Clypeus Lacrimam", "Clypeus_01_F", 8_418_000, 2_769),
+        ("Bacterium Tela", "Bacterial_07_Mercury", 1_949_000, 3_081),
+    ];
+    let symbols = |index: usize| {
+        let (name, variant, _, _) = specimens[index];
+        let species = nexus_data::exobio::species(name).unwrap().codex;
+        let genus = variant.split('_').next().unwrap();
+        (species, format!("$Codex_Ent_{variant}_Name;"), format!("$Codex_Ent_{genus}_Genus_Name;"))
+    };
+    let arrival = Timestamp::parse(TIME).unwrap().0 + 100;
+    let timestamp = |elapsed| Timestamp(arrival + elapsed).to_iso();
+    let sample_at = |index, kind, body, elapsed| {
+        let (species, variant, genus) = symbols(index);
+        let mut line = sample(kind, body);
+        line["Species"] = species.into();
+        line["Variant"] = variant.into();
+        line["Genus"] = genus.into();
+        line["timestamp"] = timestamp(elapsed).into();
+        line
+    };
+    let items: Vec<_> = [7, 4, 5, 0, 2, 3, 1, 6].into_iter().map(|index| {
+        let (name, _, value, _) = specimens[index];
+        let (species, variant, genus) = symbols(index);
+        json!({"Genus":genus,"Genus_Localised":name.split(' ').next().unwrap(),
+            "Species":species,"Species_Localised":name,"Variant":variant,
+            "Variant_Localised":format!("{name} - Fixture colour"),"Value":value,"Bonus":0})
+    }).collect();
+    let sale = json!({"event":"SellOrganicData","MarketID":1,"BioData":items,"timestamp":timestamp(5_338)});
+
+    for (case, clearance, competing) in [
+        ("verified", true, false), ("unknown", false, false), ("mixed", true, true),
+    ] {
+        let fixture = Fixture::new(case);
+        let db = fixture.db();
+        let profile = db.parent().unwrap();
+        let _lock = crate::lock_instance(profile).unwrap();
+        offline(profile, StorageAction::InitializeV3).unwrap();
+        let mut journal = Journal::new(profile);
+        if clearance {
+            journal.write("F100", 1, json!({"event":"Died"}));
+        }
+        let mut model = Model::default();
+        event(&mut model, arrival - 100, "Commander", r#"{"Name":"Fixture","FID":"F100"}"#);
+        if competing {
+            let line = sample_at(0, "Analyse", 6, -90);
+            journal.write("F100", 2, line.clone());
+            event(&mut model, arrival - 90, "ScanOrganic", &line.to_string());
+        }
+        let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+        let apply = |store: &mut ProfileStore, journal: &Journal, edit| {
+            store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+                Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+                || Ok(()), |_| Ok(false)).unwrap()
+        };
+        let mut choice = choice();
+        if let Provenance::Search { collection, .. } = &mut choice.provenance {
+            *collection = Some(Collection {
+                species: specimens.iter().map(|(name, ..)| (*name).into()).collect(), predicted: true,
+            });
+        }
+        let mut store = ProfileStore::open(&db).unwrap();
+        let goal = crate::objectives::goal::interpret("Maximize income.").unwrap();
+        let created = apply(&mut store, &journal, Some((0, Command::CreateActive(goal))));
+        let id = created.memory.active.unwrap();
+        apply(&mut store, &journal, Some((created.revision, Command::AcceptMission(id, choice))));
+        for (mut line, elapsed) in [(jump(), 0), (scan(), 204), (map(), 624)] {
+            line["timestamp"] = timestamp(elapsed).into();
+            journal.write("F100", 2, line);
+        }
+        for (index, &(_, _, _, end)) in specimens.iter().enumerate() {
+            for (kind, elapsed) in [("Log", end - 100), ("Sample", end - 50), ("Sample", end - 5), ("Analyse", end)] {
+                let line = sample_at(index, kind, 7, elapsed);
+                journal.write("F100", 2, line.clone());
+                event(&mut model, arrival + elapsed, "ScanOrganic", &line.to_string());
+            }
+        }
+        let held = apply(&mut store, &journal, None);
+        assert_eq!(held.memory.missions[0].state, Lifecycle::Completed, "{case}");
+        assert_eq!(held.memory.missions[0].analyses().count(), 8, "{case}");
+        assert!(held.memory.awaiting_collection_redemption(id), "{case}");
+        assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held 8 · 56,136,200 Cr"));
+        assert_eq!(model.active().unwrap().exobio.unsold.len(), if competing { 9 } else { 8 });
+        journal.write("F100", 2, json!({"event":"MultiSellExplorationData","BaseValue":647_560,
+            "Bonus":0,"TotalEarnings":647_560,"Discovered":[{"SystemName":"Target","NumBodies":1},
+            {"SystemName":"Other fixture system","NumBodies":1}],"timestamp":timestamp(5_268)}));
+        assert!(apply(&mut store, &journal, None).memory.awaiting_collection_redemption(id));
+        journal.write("F100", 2, sale.clone());
+        let settled = apply(&mut store, &journal, None);
+        let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+        let expected = if clearance && !competing { "redeemed 56,136,200 Cr across 8 species" } else { "8 unknown · 0 lost" };
+        assert!(lines.contains(expected), "{case}: {lines}");
+        assert!(lines.contains("51 min 21 s") && lines.contains("Mapping reward · unknown attribution"), "{lines}");
+        assert!(!lines.contains("647,560 Cr"), "{lines}");
+        assert!(!settled.memory.awaiting_collection_redemption(id), "{case}");
+        drop(store);
+        let mut store = ProfileStore::open(&db).unwrap();
+        journal.write("F100", 2, sale.clone());
+        assert_eq!(apply(&mut store, &journal, None).memory.missions, settled.memory.missions, "{case}");
+        for _ in 0..2 {
+            event(&mut model, arrival + 5_338, "SellOrganicData", &sale.to_string());
+        }
+        let inventory = &model.active().unwrap().exobio;
+        assert_eq!(inventory.sold_total, 56_136_200, "{case}");
+        assert_eq!(inventory.unsold.len(), usize::from(competing), "{case}");
+    }
+}
+
+#[test]
+fn collection_inventory_requires_a_verified_clearance_and_complete_itemized_history() {
+    let fixture = Fixture::new("collection-inventory-proof");
+    let mut journal = Journal::new(fixture.db().parent().unwrap());
+    let proof = |journal: &Journal| {
+        let source = journal.path.parent().unwrap();
+        let index = journal.index(1);
+        let boundary = journal::boundary(&index, source, 1, "F100").unwrap();
+        journal::empty_biology(&index, source, 1, "F100", &boundary)
+    };
+    journal.write("F100", 1, json!({"event":"Location","StarSystem":"Origin","SystemAddress":1}));
+    assert!(!proof(&journal), "a login and empty local history do not clear existing samples");
+    journal.write("F100", 2, json!({"event":"Died"}));
+    journal.write("F100", 2, sample("Analyse", 7));
+    for _ in 0..150 {
+        journal.write("F100", 2, json!({"event":"Music"}));
+    }
+    assert!(!proof(&journal), "a prior unsold sample could duplicate a mission specimen");
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"BioData":[
+        {"Species":"$test_species;","Variant":"$test_variant;","Value":100,"Bonus":20}
+    ]}));
+    assert!(proof(&journal), "verified itemized sales cleared the known inventory");
+    journal.write("F100", 2, sample("Analyse", 8));
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"timestamp":"2026-12-03T17:00:01Z","BioData":[
+        {"Species":"$test_species;","Variant":"$different_variant;","Value":100,"Bonus":20}
+    ]}));
+    assert!(!proof(&journal), "a mismatched sale cannot clear the sample");
+}
+
+#[test]
+fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
+    let fixture = Fixture::new("partial-collection");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut journal = Journal::new(profile);
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let apply = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext {
+                index: &journal.index(1), generation: 1, more: &mut false,
+            }),
+            || Ok(()), |_| Ok(false)).unwrap()
+    };
+    let mut choice = choice();
+    if let Provenance::Search { collection, .. } = &mut choice.provenance {
+        *collection = Some(Collection { species: vec!["Species A".into(), "Species B".into()], predicted: true });
+    }
+    let mut store = ProfileStore::open(&db).unwrap();
+    let goal = crate::objectives::goal::interpret("Maximize income.").unwrap();
+    let created = apply(&mut store, &journal, Some((0, Command::CreateActive(goal))));
+    let id = created.memory.active.unwrap();
+    journal.write("F100", 1, json!({"event":"Died"}));
+    apply(&mut store, &journal, Some((created.revision, Command::AcceptMission(id, choice))));
+    for line in [jump(), scan(), map()] {
+        journal.write("F100", 2, line);
+    }
+    let organic = |kind, species: &str| {
+        let mut line = sample(kind, 7);
+        line["Species"] = species.into();
+        line
+    };
+    journal.write("F100", 2, organic("Log", "Species B"));
+    let provisional = apply(&mut store, &journal, None);
+    assert_eq!(provisional.memory.missions[0].steps[3].evidence.len(), 1);
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    for kind in ["Log", "Sample", "Analyse"] {
+        journal.write("F100", 2, organic(kind, "Species A"));
+    }
+    let collected = apply(&mut store, &journal, None);
+    assert_eq!(collected.memory.missions[0].steps[3].evidence.len(), 3);
+    let view = collected.memory.mission_view(id).unwrap();
+    assert!(view.finish_early);
+    assert_eq!(view.action.as_deref(), Some("Collect the next outstanding species on this body."));
+    assert_eq!(view.collection.as_deref(), Some("1 of 2 species analysed · 1 outstanding"));
+    assert!(view.rewards.iter().any(|line| line.contains("held")));
+    let closed = apply(&mut store, &journal, Some((collected.revision, Command::AbandonMission(id))));
+    assert!(!closed.memory.has_current_mission(id));
+    assert!(closed.memory.mission_lines(id).unwrap()[0].contains("Finished early"));
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"BioData":[
+        {"Species":"Species A","Value":100,"Bonus":20},{"Species":"Species B","Value":999,"Bonus":0}
+    ]}));
+    let sold = apply(&mut store, &journal, None);
+    let lines = sold.memory.mission_lines(id).unwrap().join("\n");
+    assert!(lines.contains("redeemed 120 Cr across 1 species") && !lines.contains("999 Cr"), "{lines}");
+    assert!(lines.contains("Predicted species outstanding · Species B"), "{lines}");
+    assert_eq!(sold.memory.missions, apply(&mut store, &journal, None).memory.missions);
+}
+
+#[test]
+fn researched_trade_mission_verifies_markets_reopens_and_attributes_margin() {
+    trade_mission_fixture(false, false);
+}
+
+#[test]
+fn researched_trade_mission_tracks_travel_to_the_pickup() {
+    trade_mission_fixture(true, false);
+}
+
+#[test]
+fn researched_trade_mission_shows_interrupted_attribution() {
+    trade_mission_fixture(false, true);
+}
+
+fn trade_mission_fixture(travelling: bool, interrupt: bool) {
+    use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
+    use crate::objectives::executive::DecisionContext;
+    use crate::objectives::{plan::fixture_input, tests::event};
+
+    let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let arrived = model.active().unwrap().location.last_arrival.0;
+    event(&mut model, arrived + 1, "Loadout",
+        r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0}]}"#);
+    event(&mut model, arrived + 2, "Docked",
+        r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Port","MarketID":50}"#);
+    if travelling {
+        event(&mut model, arrived + 3, "FSDJump",
+            r#"{"StarSystem":"Origin","SystemAddress":12346,"StarPos":[-2,0,0]}"#);
+    }
+    model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrived + 2);
+    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income. Only trading.").unwrap();
+    let gameplay = AssessmentEvidence::capture(&model, true);
+    let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else {
+        panic!("active fixture");
+    };
+    let key = DecisionContext::income(&assessment, gameplay).unwrap();
+    let now = Timestamp::now().0;
+    searches.set_income_report(key, crate::assistant::research::Report::trade_fixture(&json!({
+        "commodity":"Gold", "commodity_symbol":"gold", "tonnes":10, "hop_ly":4.0,
+        "buy_at":{"station":"Fixture Port","system":"Colonia","system_address":12345,"market_id":50,
+            "observed_unix":now-600,"stock":10,"price":100,"distance_ly":0.0,"age_hours":0.2},
+        "sell_at":{"station":"Buyer Port","system":"Fixture Buyer","system_address":2,"market_id":70,
+            "observed_unix":now-600,"demand":10,"price":250,"age_hours":0.2}
+    })));
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let offer = input.generate(1).unwrap();
+    let generated = input.mission_choices(&offer);
+    assert_eq!(generated.len(), 1, "{offer:?}");
+    assert_eq!(offer.mission.as_ref().unwrap().decision_context.as_ref().unwrap().offers[0].id, "trade/50/70/gold/10");
+    let choice = generated[0].clone();
+    let steps = choice.preview_steps().collect::<Vec<_>>();
+    assert_eq!(choice.preview_system_name(), if travelling { "Colonia" } else { "Fixture Buyer" });
+    assert_eq!(steps[0].contains("Fixture Port in Colonia"), travelling);
+    assert!(steps.iter().any(|step| step.contains("Buyer Port in Fixture Buyer")));
+
+    let name = match (travelling, interrupt) {
+        (_, true) => "researched-trade-interrupted",
+        (true, false) => "researched-trade-travel",
+        (false, false) => "researched-trade",
+    };
+    let fixture = Fixture::new(name);
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut journal = Journal::new(profile);
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let update = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            || Ok(()), |_| Ok(false)).unwrap()
+    };
+    let mut store = ProfileStore::open(&db).unwrap();
+    let saved = update(&mut store, &journal, Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))));
+    let id = saved.memory.active.unwrap();
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let view = accepted.memory.mission_view(id).unwrap();
+    let action = view.action.as_deref().unwrap();
+    assert!(action.contains("Buy 10 t Gold at Fixture Port in Colonia"), "{action}");
+    assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
+    assert!(view.rewards.is_empty(), "{:?}", view.rewards);
+    let purchase_step = usize::from(travelling);
+    if travelling {
+        journal.write("F100", 12345, json!({"event":"Docked","MarketID":51,"SystemAddress":12345,"StationName":"Wrong dock"}));
+        assert!(update(&mut store, &journal, None).memory.missions[0].steps[0].completed_at.is_none());
+        journal.write("F100", 12345, json!({"event":"Docked","MarketID":50,"SystemAddress":12345,"StationName":"Fixture Port"}));
+        assert!(update(&mut store, &journal, None).memory.missions[0].steps[0].completed_at.is_some());
+    }
+    let buy = json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":10,"BuyPrice":105,"TotalCost":1050});
+    journal.write("F200", 12345, buy.clone());
+    assert!(update(&mut store, &journal, None).memory.missions[0].steps[purchase_step].completed_at.is_none());
+    journal.write("F100", 12345, buy);
+    let bought = update(&mut store, &journal, None);
+    assert!(bought.memory.missions[0].steps[purchase_step].completed_at.is_some());
+    if interrupt {
+        journal.write("F100", 12345, json!({"event":"MarketSell","MarketID":50,"Type":"Gold","Count":10,"SellPrice":120,"TotalSale":1200}));
+        let interrupted = update(&mut store, &journal, None);
+        assert_eq!(interrupted.memory.missions[0].state, Lifecycle::Blocked);
+        let view = interrupted.memory.mission_view(id).unwrap();
+        let action = view.action.as_deref().unwrap();
+        assert!(action.contains("Cargo attribution is interrupted") && action.contains("hold and journal"), "{action}");
+        assert_eq!(view.rewards, ["Journal purchase · 1,050 Cr"]);
+        return;
+    }
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
+    journal.write("F100", 2, json!({"event":"Docked","MarketID":71,"SystemAddress":2,"StationName":"Other Port"}));
+    assert!(update(&mut store, &journal, None).memory.missions[0].steps[purchase_step + 1].completed_at.is_none());
+    journal.write("F100", 2, json!({"event":"Docked","MarketID":70,"SystemAddress":2,"StationName":"Buyer Port"}));
+    journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":10,"SellPrice":240,"TotalSale":2400}));
+    let settled = update(&mut store, &journal, None);
+    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("1350 Cr commodity margin"));
+    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
+        "Journal purchase · 1,050 Cr",
+        "Journal sale · 2,400 Cr gross · 1350 Cr commodity margin before operating costs",
+    ]);
+    assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
+    assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
+    assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
+}
+
+#[test]
+fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
+    use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
+    use crate::objectives::executive::DecisionContext;
+    use crate::objectives::{plan::fixture_input, tests::event};
+
+    let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let arrived = model.active().unwrap().location.last_arrival.0;
+    event(&mut model, arrived + 1, "Loadout",
+        r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0}]}"#);
+    model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrived + 1);
+    let goal = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
+    memory.objectives[0].draft = goal.clone();
+    let gameplay = AssessmentEvidence::capture(&model, true);
+    let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else { panic!("active fixture") };
+    let at = Timestamp::now().0 - 60;
+    searches.set_income_report(DecisionContext::income(&assessment, gameplay).unwrap(),
+        crate::assistant::research::Report::mining_fixture(&json!({
+            "commodity":"Platinum","commodity_symbol":"platinum",
+            "hotspots":[{"ring":"Fixture A Ring","system":"Fixture Ring","system_address":10,"ring_type":"Metallic","distance_ly":4.0}],
+            "best_sell_prices":[{"station":"Buyer Port","system":"Fixture Buyer","system_address":2,"market_id":70,
+                "observed_unix":at,"demand":20,"price":200000,"distance_ly":5.0,"fleet_carrier":false}]
+        })));
+    let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let plan = input.generate(1).unwrap();
+    let choices = input.mission_choices(&plan);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].activity, Activity::Mining);
+    let choice = choices[0].clone();
+    let steps = choice.preview_steps().collect::<Vec<_>>();
+    let Provenance::Trade { route } = &choice.provenance else { panic!("mining route expected") };
+    assert_eq!(choice.preview_system_name(), route.pickup.system);
+    assert!(steps[0].contains("Fixture A Ring"));
+    assert!(steps.iter().any(|step| step.contains("Buyer Port")));
+
+    let fixture = Fixture::new("mining-mission-recovery");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    let mut journal = Journal::new(profile);
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let mut legacy = crate::objectives::store::Store::open(&db).unwrap();
+    legacy.update(&scope, Some((0, Command::CreateActive(draft("Legacy fixture", Criterion::Manual(1))))),
+        Timestamp::parse(TIME).unwrap(), |_| Ok(false)).unwrap();
+    drop(legacy);
+    offline(profile, StorageAction::Migrate).unwrap();
+    offline(profile, StorageAction::MigrateV3).unwrap();
+    let update = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            || Ok(()), |_| Ok(false)).unwrap()
+    };
+    let mut store = ProfileStore::open(&db).unwrap();
+    let prior = update(&mut store, &journal, None);
+    let saved = update(&mut store, &journal, Some((prior.revision, Command::CreateActive(goal.clone()))));
+    let id = saved.memory.active.unwrap();
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let view = accepted.memory.mission_view(id).unwrap();
+    let action = view.action.as_deref().unwrap();
+    assert!(action.starts_with("Enter the mining ring."), "{action}");
+    assert!(action.contains("Enter Fixture A Ring in Fixture Ring, refine 1 t Platinum"), "{action}");
+    assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
+    assert!(view.rewards.is_empty(), "{:?}", view.rewards);
+    journal.write("F100", 10, json!({"event":"SupercruiseExit","SystemAddress":10,"Body":"Fixture A Ring","BodyType":"PlanetaryRing"}));
+    journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum"}));
+    let refined = update(&mut store, &journal, None);
+    assert!(refined.memory.missions[0].steps[1].completed_at.is_some());
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
+    journal.write("F100", 2, json!({"event":"Docked","SystemAddress":2,"MarketID":70,"StationName":"Buyer Port"}));
+    journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"platinum","Count":1,"SellPrice":170000,"TotalSale":170000}));
+    let settled = update(&mut store, &journal, None);
+    assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
+    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("170,000 Cr gross"));
+    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
+        "Journal mining sale · 170,000 Cr gross. Operating costs are unverified.",
+    ]);
+    drop(store);
+
+    offline(profile, StorageAction::RollbackV3).unwrap();
+    let mut fallback = ProfileStore::open(&db).unwrap();
+    let projected = fallback.update(&db, &scope, None, Timestamp::ZERO, None, || Ok(()), |_| Ok(false)).unwrap();
+    assert!(projected.memory.missions.is_empty());
+    assert_eq!(projected.memory.objective(id).unwrap().draft, goal);
+    drop(fallback);
+    offline(profile, StorageAction::RestoreV3).unwrap();
+    let mut restored = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut restored, &journal, None).memory.missions, settled.memory.missions);
 }

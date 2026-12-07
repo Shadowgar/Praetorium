@@ -95,7 +95,6 @@ pub struct ExobioUi {
     search_context: Option<Request>,
     pub(crate) search_evidence: SearchEvidence,
     evidence_filters: Filters,
-    opportunity_consent: Option<evidence::Scope>,
     opportunity_attempt: Option<(std::time::Instant, Timestamp)>,
     automatic_known: bool,
     opportunity_checked: Option<std::time::Instant>,
@@ -141,7 +140,6 @@ impl Default for ExobioUi {
             search_context: None,
             search_evidence: SearchEvidence::default(),
             evidence_filters: Filters::default(),
-            opportunity_consent: None,
             opportunity_attempt: None,
             automatic_known: false,
             opportunity_checked: None,
@@ -158,7 +156,6 @@ const TOUR_PLANETS: usize = 15;
 
 impl ExobioUi {
     pub fn retire_commander_results(&mut self) {
-        self.opportunity_consent = None;
         self.automatic_known = false;
         self.bonus_request = None;
         self.known.request = None;
@@ -510,13 +507,6 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                     k.min_value = (m * 1e6).round() as u64;
                 }
             });
-        }
-        let scope = st.search_context.as_ref().map(Request::scope);
-        let mut automatic = scope.is_some() && st.opportunity_consent.as_ref() == scope;
-        if ui.add_enabled(scope.is_some(), egui::Checkbox::new(
-            &mut automatic, "Auto-search active objectives with Spansh this session",
-        )).on_hover_text("Sends your current system to Spansh when an active objective needs leads.").changed() {
-            st.opportunity_consent = scope.filter(|_| automatic).cloned();
         }
         let key = (gs.location.system.clone(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
         let (radius, stops) = if st.automatic_known { (key.2.min(50), key.3.min(25)) } else { (key.2, key.3) };

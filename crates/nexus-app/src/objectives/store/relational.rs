@@ -160,13 +160,19 @@ impl RelationalStore {
                     missions::replace(&mut memory, id, previous_id, revision, choice, scope, context, at)?;
                 }
                 Command::AbandonMission(id) if mission_storage => {
-                    let plan = memory.missions.iter_mut().find(|plan| plan.objective == id && !plan.state.terminal())
+                    let current = memory.missions.iter().find(|plan| plan.objective == id && !plan.state.terminal())
                         .ok_or_else(|| Error::Rejected("No current mission to abandon.".into()))?;
-                    plan.state = crate::objectives::mission::Lifecycle::Abandoned;
-                    if let Some(track) = &mut plan.outcome {
-                        track.close(at, false);
-                        if plan.paused_at.is_some() {
-                            track.interrupt();
+                    let plan_id = current.id;
+                    missions::advance(&mut memory, scope, at, mission_context.as_mut())?;
+                    if let Some(plan) = memory.missions.iter_mut().find(|plan| {
+                        plan.objective == id && plan.id == plan_id && !plan.state.terminal()
+                    }) {
+                        plan.state = crate::objectives::mission::Lifecycle::Abandoned;
+                        if let Some(track) = &mut plan.outcome {
+                            track.close(at, false);
+                            if plan.paused_at.is_some() {
+                                track.interrupt();
+                            }
                         }
                     }
                 }
@@ -362,7 +368,7 @@ fn read_draft(
         constraints: row.get("constraints")?,
         criterion,
         steps,
-    })
+    }.from_storage())
 }
 
 fn read_history(
@@ -500,6 +506,8 @@ fn write_draft(
     draft: &Draft,
     owner: DraftOwner<'_>,
 ) -> Result<(), rusqlite::Error> {
+    let compatible = draft.compatibility_form();
+    let draft = compatible.as_ref();
     let (criterion, target_number, target_system) = match &draft.criterion {
         Criterion::CreditBalance(value) => ("credit_balance", Some(Unsigned(*value)), None),
         Criterion::ScannedSystems(value) => ("scanned_systems", Some(Unsigned(*value)), None),
@@ -507,6 +515,7 @@ fn write_draft(
             ("exobiology_earnings", Some(Unsigned(*value)), None)
         }
         Criterion::Manual(value) => ("manual", Some(Unsigned(*value)), None),
+        Criterion::OngoingIncome => unreachable!("ongoing income uses the compatible manual representation"),
         Criterion::Destination(system) => ("destination", None, Some(system.as_str())),
     };
     let (kind, author, status, progress, at, accepted) = match owner {

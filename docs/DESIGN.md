@@ -193,6 +193,12 @@ match this document; "new" means it doesn't exist yet.
   look doesn't: grid, lines, bars and tooltips all need the styling above, or a chart of our own drawn with the
   painter, as the sampling radar already is. A gradient wash is a `Mesh` with per-vertex colours.
 
+## Visual acceptance for changed gameplay screens
+
+Apply this standard to changes within existing pages and to every specialist package. Start with the surrounding gameplay screens and reuse their shared components. Keep common decisions visible and fold supporting sources and diagnostics into disclosure sections. Use the in-repository screenshot workflow where practical and provide representative captures at the next authorized playable checkpoint. Review populated, loading, stale and unavailable states as applicable and document deviations or uninspected states. The checklist applies without activating the deferred redesign.
+
+Keep Market's **Database & feed** tab in place. Use one dedicated **Accounts & Sync > Frontier** section for connection, synchronization and snapshot records. Follow the existing Accounts & Sync disclosure and grouped-row conventions.
+
 ## A new feature or page: checklist
 
 - [ ] Built from `widgets.rs` and `charts.rs`; no raw `Color32` and no literal font sizes in page code.

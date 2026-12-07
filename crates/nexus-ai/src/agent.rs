@@ -41,7 +41,16 @@ pub trait Backend {
         Ok(reply)
     }
 
-    fn take_reported_model(&self) -> Option<String> { None }
+    fn take_reported_model(&self) -> ReportedModel { ReportedModel::Unavailable }
+    fn pricing_matches(&self, _: &str) -> bool { false }
+}
+
+#[derive(Default)]
+pub enum ReportedModel {
+    #[default]
+    Unavailable,
+    Invalid,
+    Identified(String),
 }
 
 /// Runs the tools the model asks for (the app's data: markets, journal, routes, …).
@@ -74,8 +83,12 @@ impl Backend for Remote<'_> {
         }
     }
 
-    fn take_reported_model(&self) -> Option<String> {
+    fn take_reported_model(&self) -> ReportedModel {
         self.budget.take_reported_model()
+    }
+
+    fn pricing_matches(&self, reported: &str) -> bool {
+        self.cfg.pricing_matches(&self.model, reported)
     }
 }
 
@@ -86,6 +99,7 @@ pub enum Step {
     Tool(String),
     Usage(Usage),
     ReportedModel(String),
+    PriceUnverified,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,13 +152,25 @@ pub fn ask_with_budget(
             }
             start -= drop_oldest(&mut draft);
         }
-        session.request(policy.limits)?;
+        let mut attempt = session.request(policy, fixed_size.saturating_add(context_bytes(&draft)))?;
+        let mut observed = Usage::default();
         step(Step::Thinking { tools_offered: tools.len() });
         let reply = backend.complete_reported(system, &tools, &draft, &mut |reported| {
             if round == 0 { usage = reported; } else { usage += reported; }
+            observed = reported;
             step(Step::Usage(reported));
         });
-        if let Some(model) = backend.take_reported_model() {
+        let reported_model = backend.take_reported_model();
+        let price_matches = match &reported_model {
+            ReportedModel::Identified(model) => Some(backend.pricing_matches(model)),
+            ReportedModel::Invalid => Some(false),
+            ReportedModel::Unavailable => None,
+        };
+        attempt.finish(observed, price_matches, reply.is_err() || stop.load(Ordering::Acquire));
+        if policy.is_hosted() && price_matches != Some(true) {
+            step(Step::PriceUnverified);
+        }
+        if let ReportedModel::Identified(model) = reported_model {
             step(Step::ReportedModel(model));
         }
         let reply = reply?;

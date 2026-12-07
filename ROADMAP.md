@@ -1,10 +1,30 @@
 # Praetorium roadmap
 
+## Alpha.12 stabilization and acceptance — 2026-12-07
+
+Continue the existing Cognitive Core in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49), starting at `1806b0a`. The December 7 expedition exercised automatic research across four income domains, a validated recommendation, mission acceptance, journal-driven progress, all eight predicted biological species and their exact 67,709,100 Cr payout, a valid outlet, eventual credit reconciliation and native fallback. It also exposed repeated hosted planning, premature single-species completion, conflicting recommendations, loss of verified location during relocation and incomplete mission accounting. See the [stabilization backlog](BACKLOG.md#alpha12-gameplay-stabilization--pr-49) for evidence and remaining verification.
+
+The second ordinary expedition confirmed journal-driven arrival, scanning, mapping, completion of the eight-species collection, accurate held valuation, and automatic follow-on research. The Vista receipt matched the eight recorded species and variants and totalled 56,136,200 Cr. Retained evidence cannot establish the starting inventory, so mission-level receipts and realized earnings remain unverified. Redemption-station recommendations still need owner acceptance. See the [scoped findings](BACKLOG.md#alpha12-gameplay-stabilization--pr-49).
+
+The commercial presentation correction restores accepted trade and mining instructions, verified journal receipts, and cargo interruption guidance in Objectives. Focused Windows mission tests passed. Exact-head Windows CI and Codex review are tracked in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49).
+
+1. Stabilize alpha.12.
+2. Obtain scoped ordinary gameplay acceptance.
+3. Integrate PR #49.
+4. Reconcile Elite Nexus upstream.
+5. Reassess all 181 requirements.
+6. Establish the permanent design system.
+7. Rehabilitate existing interfaces.
+8. Implement P01–P12.
+9. Complete integrated testing and release preparation.
+
+All 181 requirements remain open to individual verification and disposition under the existing acceptance policy. The usual version and public distribution gates remain in force.
+
 ## Owner-approved development priority — 2026-12-05
 
 Frontier foundation is accepted in scope and integrated through PR #48, merge `c33805c`. The ordinary alpha.11 executable at `56ea19e` passed owner startup restoration and automatic synchronization; the subsequent `dfc7218` changes only the Frontier capability documentation. Windows CI and exact-head Codex review passed, with no unresolved review threads. The Windows callback normalization, protected credentials and scoped snapshot cache remain in place. See [Frontier guide](docs/FRONTIER.md). Long-running/docking refresh and live disconnect/cancel are not separately accepted.
 
-**Next authorized work: one coherent five-package Cognitive Core correction**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
+**Cognitive Core checkpoint: the five-package correction received technical acceptance in PR #49 at `7d2bcd9`**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
 
 1. Interpret broad natural objectives, hard constraints versus preferences, and adaptive bounded search geography rather than requiring manually selected professions or radii.
 2. Reuse the Ask agent loop and read-only validated research tools to investigate relevant income domains, compare feasible net returns/time/uncertainty, and generate a concrete mission after selection. The bounded cross-domain proof with existing trading, mining, exploration and exobiology services is authorized as part of this correction, not full P04/P05 implementation.
@@ -20,7 +40,7 @@ Use rapid-alpha policy: one branch/PR, focused verification, one coherent playab
 
 All systems. One command.
 
-The 0.1.0-alpha.11 checkpoint integrates accepted Frontier authentication, automatic startup synchronization, protected snapshots and compact Accounts & Sync. Full Core acceptance remains open. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
+The authorized 0.1.0-alpha.12 local playable checkpoint brings the technically accepted Cognitive Core work into ordinary gameplay. It remains an unmerged PR #49 candidate pending owner gameplay acceptance and final versioned-head checks. The alpha.11 checkpoint integrated accepted Frontier authentication, automatic startup synchronization, protected snapshots and compact Accounts & Sync. Full Core acceptance remains open. Phase 03 is integrated and focused live native OpenAI acceptance is recorded on the preceding alpha.3 executable. G2-013/DIFF-02 is integrated in PR #27 and the alpha.4 executable has scoped live acceptance; remaining tests are tracked in BACKLOG.md. Full consolidated runtime and release acceptance remain open.
 
 Owner-approved rapid-alpha policy (2026-12-03): integrate technically verified scoped work, batch playable builds, accept naturally during gameplay, defer exhaustive qualification to beta/pre-release. All functional requirements and integrated acceptance gates remain. See [AGENTS.md](AGENTS.md#rapid-alpha-development--owner-decision-2026-12-03).
 

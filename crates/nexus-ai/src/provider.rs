@@ -170,6 +170,29 @@ impl ProviderConfig {
         Some(model.to_owned())
     }
 
+    pub(crate) fn reported_model(&self, response: &Value) -> crate::agent::ReportedModel {
+        use crate::agent::ReportedModel;
+        match response.get("model") {
+            None | Some(Value::Null) => ReportedModel::Unavailable,
+            Some(value) => value.as_str().and_then(|model| self.measurement_model(model))
+                .map_or(ReportedModel::Invalid, ReportedModel::Identified),
+        }
+    }
+
+    pub(crate) fn pricing_matches(&self, requested: &str, reported: &str) -> bool {
+        let Some(configured) = self.measurement_model(&self.model) else { return false };
+        if requested.trim() != configured {
+            return false;
+        }
+        configured == reported
+            // OpenAI documents this snapshot under the alias's pricing. The alias
+            // may resolve to this snapshot, but a pinned request must match exactly.
+            || (configured == "gpt-5.4-mini" && reported == "gpt-5.4-mini-2026-03-17"
+                && self.destination().is_ok_and(|destination| {
+                    destination.base_url() == ProviderKind::OpenAi.default_base_url()
+                }))
+    }
+
     pub fn has_credential(&self) -> bool {
         self.destination().is_ok_and(|destination| self.key_for(&destination).is_some())
     }
@@ -194,7 +217,7 @@ impl ProviderConfig {
     /// Known capability pairs are explicit. An unlisted model can use tools if the user confirms support.
     pub fn known_tool_support(&self) -> bool {
         matches!((self.kind, self.model.trim()),
-            (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "gpt-4.1" | "gpt-4.1-mini" | "gpt-4.1-nano")
+            (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17" | "gpt-4.1" | "gpt-4.1-mini" | "gpt-4.1-nano")
             | (ProviderKind::Gemini, "gemini-2.5-flash" | "gemini-2.5-flash-lite" | "gemini-3.1-flash-lite" | "gemini-3.5-flash")
             | (ProviderKind::Claude, "claude-haiku-4-5" | "claude-sonnet-4-6" | "claude-opus-4-6"
                 | "claude-haiku-5-5" | "claude-sonnet-5-5" | "claude-opus-5-5"))
@@ -208,6 +231,8 @@ impl ProviderConfig {
     pub fn model_budget(&self, policy: QuestionPolicy) -> ModelBudget {
         let short = policy.class == TaskClass::Explanation;
         let reasoning_effort = match (self.kind, self.model.trim()) {
+            // GPT-5.4 mini defaults to none and does not accept the older minimal setting.
+            (ProviderKind::OpenAi, "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17") if !short => Some("low"),
             (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano")
             | (ProviderKind::Gemini, "gemini-3.1-flash-lite") => {
                 Some(if policy.expanded { "medium" } else if short { "minimal" } else { "low" })
@@ -246,12 +271,12 @@ pub struct RequestBudget {
     pub deadline: Instant,
     retries: Cell<u8>,
     model_budget: Option<ModelBudget>,
-    reported_model: RefCell<Option<String>>,
+    reported_model: RefCell<crate::agent::ReportedModel>,
 }
 
 impl RequestBudget {
     pub fn new(deadline: Instant) -> Self {
-        Self { deadline, retries: Cell::new(MAX_RETRIES), model_budget: None, reported_model: RefCell::new(None) }
+        Self { deadline, retries: Cell::new(MAX_RETRIES), model_budget: None, reported_model: RefCell::default() }
     }
 
     pub fn with_model_budget(mut self, model_budget: ModelBudget) -> Self {
@@ -270,7 +295,7 @@ impl RequestBudget {
         })
     }
 
-    pub(crate) fn take_reported_model(&self) -> Option<String> {
+    pub(crate) fn take_reported_model(&self) -> crate::agent::ReportedModel {
         self.reported_model.take()
     }
 
@@ -310,8 +335,7 @@ impl ProviderHttp {
         let url = format!("{}{path}", destination.base_url());
         let value = send_json(client, rt, &url, &headers, body, stop, budget, body.is_none())?;
         if body.is_some() {
-            budget.reported_model.replace(value.get("model").and_then(Value::as_str)
-                .and_then(|model| cfg.measurement_model(model)));
+            budget.reported_model.replace(cfg.reported_model(&value));
         }
         Ok(value)
     }
@@ -341,6 +365,12 @@ pub enum AiError {
     Deadline,
     #[error("the assistant reached its {0} limit; try a more specific question")]
     Limit(&'static str),
+    #[error("This request would exceed the estimated session spending limit. Review the limit and reserved spending in AI usage.")]
+    SpendLimit,
+    #[error("Set input and output rates for the configured model in Ask settings to use the session spending limit.")]
+    MissingRates,
+    #[error("Earlier hosted spending could not be priced, so the spending limit blocks more requests in this app session.")]
+    UnpricedSession,
     #[error("no model available")]
     NoModel,
     #[error("the tools offered for this question did not provide enough information")]

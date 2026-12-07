@@ -1,3 +1,4 @@
+use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 mod survey;
 
 use super::{Action, Fact, PlanStep, PrerequisiteState};
@@ -10,7 +11,7 @@ use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target,
 use nexus_journal::Timestamp;
 use survey::Survey;
 use crate::objectives::opportunities::{self, Activity as OpportunityActivity, Opportunity};
-use crate::objectives::executive::{Advice, DecisionContext};
+use crate::objectives::executive::{Decision as ExecutiveDecision, DecisionContext, Ranking};
 
 pub(in crate::objectives) const MAX_MAPPING_BODIES: usize = 16;
 const MAX_HELD_SAMPLES: usize = 32;
@@ -356,13 +357,28 @@ pub(crate) struct Mission {
     activity: Option<String>,
     can_discover: bool,
     pub(crate) decision_context: Option<DecisionContext>,
-    ai: Option<Advice>,
+    executive: Option<ExecutiveDecision>,
     recent_sale: Option<Timestamp>,
+    income_report: Option<String>,
+    trades: Vec<(super::super::mission::commerce::Trade, String)>,
+    income_economics: Vec<(String, IncomeEconomics)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IncomeEconomics {
+    // Float bits preserve positive straight-line distances in numerical order.
+    travel: Option<u64>,
+    rate: Option<[u64; 2]>,
+    immediate: bool,
+}
+
+fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
+    (group, std::cmp::Reverse(economics.rate.map(|[lower, _]| lower)), economics.travel.unwrap_or(u64::MAX))
 }
 
 impl Mission {
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
-        let mut choices = Vec::new();
+        let mut choices: Vec<_> = self.trades.iter().map(|(route, _)| route.choice()).collect();
         let mut frontier = self.frontier.clone();
         if let Some(context) = &self.decision_context {
             frontier.sort_by_key(|&i| context.offers.iter().position(|o| o.id == self.candidates[i].key()).unwrap_or(usize::MAX));
@@ -391,6 +407,16 @@ impl Mission {
                 choices.extend(lead.choices());
             }
         }
+        if let Some(context) = &self.decision_context
+            && context.income.is_some()
+        {
+            let primary = self.strategic_advice().map(|advice| advice.primary);
+            choices.sort_by_key(|choice| {
+                let key = choice.opportunity_id();
+                let index = context.offers.iter().position(|offer| offer.id == key);
+                (primary.is_some() && index != primary, index.unwrap_or(usize::MAX))
+            });
+        }
         choices
     }
 
@@ -407,23 +433,33 @@ impl Mission {
         previous: Option<&Accepted>,
     ) -> Option<Self> {
         let goal = &assessment.objective.draft;
+        let income = IncomeIntent::from_draft(goal);
         let follow_balance = matches!(goal.criterion, Criterion::CreditBalance(_));
         let target = match goal.criterion {
-            Criterion::CreditBalance(target) | Criterion::ExobiologyEarnings(target) => target,
+            Criterion::CreditBalance(target) | Criterion::ExobiologyEarnings(target) => Some(target),
+            Criterion::OngoingIncome => None,
             _ => return None,
         };
-        let domain = match (&goal.criterion, domain(&goal.description)) {
-            (Criterion::ExobiologyEarnings(_), Some(Domain::Exobiology | Domain::Both)) => {
-                Domain::Exobiology
+        let domain = match (&goal.criterion, domain(&goal.description), &income) {
+            (Criterion::ExobiologyEarnings(_), Some(Domain::Exobiology | Domain::Both), _) => {
+                Some(Domain::Exobiology)
             }
-            (Criterion::CreditBalance(_), Some(domain)) => domain,
+            (Criterion::CreditBalance(_), Some(domain), _) => Some(domain),
+            (Criterion::OngoingIncome, _, Some(intent)) => {
+                match (intent.allows(IncomeDomain::Exploration), intent.allows(IncomeDomain::Exobiology)) {
+                    (true, true) => Some(Domain::Both),
+                    (true, false) => Some(Domain::Exploration),
+                    (false, true) => Some(Domain::Exobiology),
+                    (false, false) => None,
+                }
+            }
             _ => return None,
         };
         if assessment.objective.status != Status::Running
-            || assessment.progress.as_ref().is_some_and(|progress| {
+            || target.is_some_and(|target| assessment.progress.as_ref().is_some_and(|progress| {
                 (!follow_balance || progress.state == EvidenceState::CurrentJournal)
                     && progress.recorded.confirmed >= target
-            })
+            }))
         {
             return None;
         }
@@ -445,8 +481,13 @@ impl Mission {
             activity: None,
             can_discover: false,
             decision_context: None,
-            ai: None,
+            executive: DecisionContext::income(assessment, evidence)
+                .and_then(|context| evidence.searches?.decision_for(&context)),
             recent_sale: None,
+            trades: Vec::new(),
+            income_economics: Vec::new(),
+            income_report: DecisionContext::income(assessment, evidence)
+                .and_then(|context| evidence.searches?.income_report(&context)),
         };
         let Some(game) = evidence.game() else {
             return Some(mission);
@@ -456,10 +497,73 @@ impl Mission {
             return Some(mission);
         }
 
-        let region = Region::capture(&goal.description, &goal.constraints, game);
-        let restrictions = Restrictions::capture(&goal.constraints, region.contains(&loc.system, loc.star_pos), balance);
+        let region = income.as_ref().map_or_else(
+            || Region::capture(&goal.description, &goal.constraints, game),
+            |intent| Region::for_income(intent, game),
+        );
+        let area = region.contains(&loc.system, loc.star_pos);
+        let restrictions = income.as_ref().map_or_else(
+            || Restrictions::capture(&goal.constraints, area, balance),
+            |intent| Restrictions {
+                area,
+                conditions: intent.unresolved.is_empty() && intent.minutes.is_none(),
+                biology_priority: intent.preferences.iter().any(|text| {
+                    text.contains("biology") || text.contains("sampling")
+                }),
+                balance,
+            },
+        );
         mission.can_discover = previous.is_none() && restrictions.area && restrictions.conditions
-            && matches!(domain, Domain::Both | Domain::Exobiology);
+            && matches!(domain, Some(Domain::Both | Domain::Exobiology));
+        if previous.is_none()
+            && restrictions.area
+            && let Some(intent) = income.as_ref()
+            && let Some(key) = DecisionContext::income(assessment, evidence)
+            && let Some(searches) = evidence.searches
+        {
+            let now = nexus_journal::Timestamp::now();
+            for candidate in searches.trades(&key) {
+                if let Some(route) = candidate.route(game, intent, now, evidence.allow_frontier)
+                    && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
+                {
+                    let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+                    let cycle = candidate.cycle_estimate(jump);
+                    mission.income_economics.push((route.key(), IncomeEconomics {
+                        travel: Some(candidate.pickup_distance_ly().to_bits()),
+                        rate: cycle.as_ref().map(|(_, rate, _)| *rate)
+                            .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
+                        immediate: false,
+                    }));
+                    let mut summary = candidate.line();
+                    if let Some((_, _, explanation)) = cycle {
+                        summary.push(' ');
+                        summary.push_str(&explanation);
+                    }
+                    if evidence.allow_frontier && let Some(quote) = candidate.frontier_line() {
+                        summary.push(' ');
+                        summary.push_str(&quote);
+                    }
+                    mission.trades.push((route, summary));
+                }
+            }
+            if let Some(report) = searches.fresh_income_report(&key) {
+                for candidate in &report.mining {
+                    if let Some(route) = candidate.route(game, intent, now)
+                        && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
+                    {
+                        mission.income_economics.push((route.key(), IncomeEconomics {
+                            travel: Some(candidate.ring_distance_ly().to_bits()), ..Default::default()
+                        }));
+                        mission.trades.push((route, candidate.line_for(game)));
+                    }
+                }
+            }
+        }
+        let Some(domain) = domain else {
+            mission.refresh = "No actionable mission is available under the saved conditions and current evidence.";
+            mission.build_decision(assessment, evidence, game, None, restrictions, &region);
+            return Some(mission);
+        };
         if previous.is_none() {
             mission.activity = activity_line(game, domain, restrictions.area && restrictions.conditions);
         }
@@ -468,22 +572,38 @@ impl Mission {
         {
             mission.mapping(game, evidence, restrictions, previous);
         }
-        if matches!(domain, Domain::Exobiology | Domain::Both)
-            && previous.is_none_or(|plan| plan.choice.activity != Activity::Mapping)
-        {
-            if previous.is_none() {
-                mission.sampling(game, evidence, restrictions);
-                mission.vista(game, evidence, restrictions);
-            }
+        let biology = matches!(domain, Domain::Exobiology | Domain::Both);
+        if biology && previous.is_none() {
+            mission.sampling(game, evidence, restrictions);
+            mission.vista(game, evidence, restrictions);
+        }
+        if (biology || income.is_some()) && previous.is_none_or(|plan| plan.choice.activity != Activity::Mapping) {
             if let Some(searches) = evidence.searches {
+                use crate::pages::exobio::evidence::Kind;
+                let can_map = matches!(domain, Domain::Exploration | Domain::Both)
+                    && evidence.mapping_ship().is_some_and(|ship| ship.modules.iter().any(|module| {
+                        module.on && module.item.eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
+                    }));
                 let scope = evidence.search_scope();
-                let mut searches = searches
-                    .searches(scope.as_ref(), game, std::time::Instant::now())
+                let now = std::time::Instant::now();
+                let research_key = DecisionContext::income(assessment, evidence);
+                let mut searches = searches.searches(scope.as_ref(), game, now)
+                    .chain(searches.regional(research_key.as_ref(), now))
+                    .filter(|search| {
+                        let cartography = search.kind == Kind::Cartography;
+                        let matching = previous.is_none_or(|plan| matches!(
+                            &plan.choice.provenance, Provenance::Search { summary, .. }
+                                if summary.starts_with("Road to Riches (Spansh)") == cartography
+                        ));
+                        matching && if cartography { can_map && income.is_some() } else { biology }
+                    })
                     .peekable();
                 mission.survey_notice = if !restrictions.conditions {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
                 } else if matches!(region, Region::Unverified) {
                     Some("Confirm the area in your objective conditions using “within 50 ly of Colonia” with your chosen distance and system. The named system needs verified coordinates.")
+                } else if searches.peek().is_none() && income.is_some() {
+                    Some("No scoped regional survey evidence is available yet.")
                 } else if searches.peek().is_none() {
                     Some(
                         "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
@@ -495,15 +615,21 @@ impl Mission {
                             let body = system.bodies.get(body)?;
                             Some((&system.name, &body.name, species))
                         }).collect();
+                    let completed = assessment.completed_survey_ids();
+                    let mut widened = false;
                     let survey = Survey::compare(
                         searches.filter(|search| {
-                            search.radius == search.asked && previous.is_none_or(|plan| {
+                            let outside = income.is_none() && search.radius != search.asked;
+                            widened |= outside;
+                            !outside && previous.is_none_or(|plan| {
                                 balance && matches!(&plan.choice.provenance, Provenance::Search { requested_radius, .. }
                                     if search.asked <= *requested_radius)
                             })
                         }),
                         loc.star_pos,
-                        |lead| region.contains(&lead.system, lead.position())
+                        |kind, lead| region.contains(&lead.system, lead.position())
+                            && !completed.iter().any(|id| id.eq_ignore_ascii_case(
+                                &opportunities::survey_id(&lead.system, &lead.body, kind != Kind::Cartography)))
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
                             && !game.exploration.current_system().filter(|system| {
                                 system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
@@ -511,7 +637,14 @@ impl Mission {
                                 body.name.eq_ignore_ascii_case(&lead.body)
                                     && body.has_scan && body.star_type.is_some()
                             }))
-                            && {
+                            && if kind == Kind::Cartography {
+                                !game.exploration.systems.values().any(|system| {
+                                    system.name.eq_ignore_ascii_case(&lead.system)
+                                        && system.bodies.values().any(|body| {
+                                            body.name.eq_ignore_ascii_case(&lead.body) && (body.mapped || body.map_sold)
+                                        })
+                                })
+                            } else {
                                 let system_name = lead.system.clone();
                                 let body_name = lead.body.clone();
                                 lead.exclude_collected(|name| analysed.iter().any(|(system, body, species)| {
@@ -525,7 +658,11 @@ impl Mission {
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some("No usable survey destinations within the requested range and filters. Review the completed searches in Exobiology ? Find planets.")
+                    empty.then_some(if widened {
+                        "The provider widened the search beyond the requested range. Run a search within the saved area."
+                    } else {
+                        "No usable survey destinations under the current evidence and restrictions."
+                    })
                 };
             }
         }
@@ -542,7 +679,7 @@ impl Mission {
         };
         mission.compare();
         if previous.is_none() {
-            mission.build_decision(assessment, evidence, game, domain, restrictions, &region);
+            mission.build_decision(assessment, evidence, game, Some(domain), restrictions, &region);
         }
         Some(mission)
     }
@@ -552,7 +689,7 @@ impl Mission {
         assessment: &Assessment<'_>,
         evidence: AssessmentEvidence<'_>,
         game: &nexus_model::GameState,
-        domain: Domain,
+        domain: Option<Domain>,
         restrictions: Restrictions,
         region: &Region,
     ) {
@@ -574,15 +711,34 @@ impl Mission {
             .max();
         // A sale changes the tracked balance before a fresh absolute balance arrives.
         // Permit conditional expedition planning while retaining the verified-balance gate on mission steps.
-        if !restrictions.conditions || (!restrictions.balance && sale.is_none()) {
+        if (!restrictions.conditions || (!restrictions.balance && sale.is_none())) && self.trades.is_empty() {
             return;
         }
         let Some(scope) = evidence.search_scope() else {
             return;
         };
-        let bio = matches!(domain, Domain::Both | Domain::Exobiology);
-        let carto = matches!(domain, Domain::Both | Domain::Exploration);
-        let mut offers = Vec::new();
+        let bio = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exobiology));
+        let carto = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exploration));
+        let mut offers: Vec<_> = self.trades.iter().map(|(route, summary)| Opportunity {
+            activity: if route.mining { OpportunityActivity::Mining } else { OpportunityActivity::Trade },
+            id: route.key(),
+            destination: format!("{} · {}", route.delivery.system, route.delivery.station),
+            action: route.instructions(),
+            evidence: summary.replacen("Trade lead · ", "", 1),
+            outcome: if route.mining {
+                format!("{} Cr quoted for one tonne. Yield, time and costs are unknown.",
+                    nexus_data::names::group_unsigned(route.quoted_gross))
+            } else {
+                format!("{} Cr estimated commodity margin. {} Cr needed for {} t.",
+                    nexus_data::names::group_unsigned(route.quoted_gross - route.quoted_cost),
+                    nexus_data::names::group_unsigned(route.quoted_cost), route.tonnes)
+            },
+            requires: if route.mining {
+                "Verify the ring and the buyer. The quote applies if one tonne is refined and sold"
+            } else {
+                "Check the live pickup quote and hold, then sell the same cargo at the named market"
+            }.into(),
+        }).collect();
         let stations = evidence.searches.map_or(&[][..], |s| {
             s.outlets
                 .for_scope(Some(&scope), loc.system_address, loc.last_arrival)
@@ -630,9 +786,20 @@ impl Mission {
             }
         }
         // Preserve a live sampling chain and verified docking. Give each activity room in the packet.
+        let jump = game.fleet.current().map(|ship| ship.max_jump_range);
         for outlet in outlets.into_iter().take(2) {
-            if !offers.iter().any(|o| o.id == outlet.id) {
-                offers.push(outlet);
+            let immediate = outlet.docked || outlet.refuel;
+            let rate = jump.and_then(|jump| {
+                let [fast, slow] = opportunities::survey_time_range(outlet.distance, jump, true)?;
+                let proceeds = u128::try_from(outlet.estimated?).ok()?;
+                let per_hour = |minutes| u64::try_from(proceeds * 60 / u128::from(minutes)).ok();
+                Some([per_hour(slow - 12)?, per_hour(fast - 5)?])
+            });
+            self.income_economics.push((outlet.offer.id.clone(), IncomeEconomics {
+                travel: Some(outlet.distance.to_bits()), rate, immediate,
+            }));
+            if !offers.iter().any(|o| o.id == outlet.offer.id) {
+                offers.push(outlet.offer);
             }
         }
         let mut local_bio = local_bio;
@@ -645,10 +812,36 @@ impl Mission {
             offers.extend(local_bio);
         }
         if let Some(survey) = &self.survey {
-            offers.extend(survey.leads.iter().take(2).map(|lead| lead.opportunity()));
+            let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+            let sampler_observed = game.exobio.latest_analysis.values().any(|at| evidence.current(*at));
+            for lead in &survey.leads {
+                let mut offer = lead.opportunity();
+                if sampler_observed && lead.species_count() > 0 {
+                    offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
+                }
+                let observed = assessment.observed_collection_minutes(lead.species_count());
+                let rate = lead.duration(jump, observed).and_then(|[fast, slow]| {
+                    offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
+                    if let Some(minutes) = observed {
+                        offer.evidence.push_str(&format!(" One prior journal trip with the same species count took {minutes} min from arrival through analysis."));
+                    }
+                    let credits = u128::from(lead.estimate_before_costs()?);
+                    let per_hour = |minutes| u64::try_from(credits * 60 / u128::from(minutes)).ok();
+                    Some([per_hour(slow)?, per_hour(fast)?])
+                });
+                self.income_economics.push((offer.id.clone(), IncomeEconomics {
+                    travel: lead.travel_distance_bits(), rate,
+                    immediate: false,
+                }));
+                offers.push(offer);
+            }
         }
         self.recent_sale = sale;
+        if bio && game.exobio.current.is_some() && offers.iter().any(|offer| offer.activity == OpportunityActivity::Sample) {
+            offers.retain(|offer| offer.activity == OpportunityActivity::Sample);
+        }
         if offers.is_empty()
+            && domain.is_some() && restrictions.conditions
             && sale.is_some()
             && let Some(hop) = game.route_remaining().first().filter(|hop| {
                 hop.system_address != 0
@@ -668,7 +861,7 @@ impl Mission {
                     requires: "Verify fuel, jump range and route in Navigation".into(),
                 });
         }
-        if offers.is_empty() && sale.is_some() && restrictions.area {
+        if offers.is_empty() && domain.is_some() && restrictions.conditions && sale.is_some() && restrictions.area {
             offers.push(Opportunity {
                     activity: OpportunityActivity::Prepare,
                     id: format!("expedition/{}", loc.system_address), destination: loc.system.clone(),
@@ -678,15 +871,20 @@ impl Mission {
                         else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
                 });
         }
+        if assessment.objective.draft.criterion == Criterion::OngoingIncome {
+            self.rank_income_offers(&mut offers);
+        }
         if !offers.is_empty() {
-            let context = DecisionContext::new(scope, assessment, game, opportunities::needed_services(evidence), sale, offers);
-            self.ai = evidence
-                .searches
-                .and_then(|s| s.advice.as_ref())
-                .filter(|a| a.context == context)
-                .cloned();
-            let primary = &context.offers[self.ai.as_ref().map_or(0, |advice| advice.primary)];
-            if self.ai.is_some() || primary.activity != OpportunityActivity::Map {
+            let mut context = DecisionContext::new(scope, assessment, game, opportunities::needed_services(evidence), sale, offers);
+            if let Some(research) = DecisionContext::income(assessment, evidence) {
+                context.match_income_scope(&research);
+            }
+            let mut choices = self.choices(&loc.system);
+            choices.retain(Choice::valid);
+            context.mission_ids = choices.iter().map(Choice::opportunity_id).collect();
+            self.executive = evidence.searches.and_then(|searches| searches.decision_for(&context));
+            let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
+            if self.strategic_advice().is_some() || primary.activity != OpportunityActivity::Map {
                 self.selected = self
                     .frontier
                     .iter()
@@ -695,6 +893,28 @@ impl Mission {
             }
             self.decision_context = Some(context);
         }
+    }
+
+    fn rank_income_offers(&self, offers: &mut [Opportunity]) {
+        offers.sort_by_cached_key(|offer| {
+            let (group, economics) = match offer.activity {
+                OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
+                OpportunityActivity::Survey => (1, IncomeEconomics::default()),
+                OpportunityActivity::Redeem => self.income_economics.iter().find(|(key, _)| *key == offer.id)
+                    .map_or((0, IncomeEconomics::default()), |(_, economics)| {
+                        (if economics.immediate { 0 } else if economics.rate.is_some() { 2 } else { 4 }, *economics)
+                    }),
+                OpportunityActivity::Trade | OpportunityActivity::Mining | OpportunityActivity::Travel => {
+                    self.income_economics.iter().find(|(key, _)| *key == offer.id)
+                        .map_or((4, IncomeEconomics::default()), |(_, economics)| {
+                            (if economics.rate.is_some() || offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, *economics)
+                        })
+                }
+                OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), ..Default::default() }),
+                _ => (4, IncomeEconomics::default()),
+            };
+            income_order(group, economics)
+        });
     }
 
     fn mapping(
@@ -978,19 +1198,37 @@ impl Mission {
         self.can_discover && self.frontier.is_empty() && self.survey.is_none() && self.decision_context.as_ref().is_none_or(|c| c.offers.iter().all(|o| o.activity == OpportunityActivity::Prepare))
     }
 
-    pub(crate) fn ai_source_local(&self) -> bool { self.ai.is_none() }
+    pub(crate) fn ai_source_local(&self) -> bool { self.strategic_advice().is_none() }
 
     pub(crate) fn summary(&self) -> String {
+        let summary = match self.executive.as_ref() {
+            Some(ExecutiveDecision::Conditional { candidate, preparation }) => {
+                let preparation = preparation.as_ref().map_or("", |step| step.action.as_str());
+                format!("Preparation or verification required. {} {} {preparation}", candidate.destination, candidate.action)
+            }
+            Some(ExecutiveDecision::Insufficient(gap)) => format!("{}\n{}", gap.message(), self.opportunity_summary()),
+            _ => self.opportunity_summary(),
+        };
+        self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
+            let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
+            let explanation = if ranked && self.strategic_advice().is_none() {
+                "\nContinued activities and redemption come first. Among ready or conditional choices, compare the low end of supported credits per hour before operating costs, then distance to the first stop. Gross rewards and commodity margins without comparable durations are not ranked by raw payout."
+            } else { "" };
+            format!("{summary}{explanation}\n{report}")
+        })
+    }
+
+    pub(crate) fn opportunity_summary(&self) -> String {
         if let Some(context) = &self.decision_context {
-            let primary = self.ai.as_ref().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
-            if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
+            let primary = self.strategic_advice().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
+            if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.strategic_advice().is_none() {
                 return format!("{} Review {} for its estimated added mapping value. {}", self.local_summary(), primary.destination, primary.outcome);
             }
-            if self.ai.is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
-                let source = if self.ai.is_some() { "AI-assisted" } else { "Local" };
+            if self.strategic_advice().is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade | OpportunityActivity::Mining) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
+                let source = if self.strategic_advice().is_some() { "AI-assisted" } else { "Local" };
                 let cycle = if self.recent_sale.is_some() { "Redemption recorded. Check the confirmed balance before committing to the next expedition. " } else { "" };
                 let mut line = format!("{cycle}{source} · {}", primary.line());
-                if let Some(advice) = &self.ai {
+                if let Some(advice) = self.strategic_advice() {
                     if !line.contains(advice.rationale()) { line.push_str(&format!(". Decision basis · {}", advice.rationale())); }
                     if let Some(phase) = advice.next_phase() { line.push_str(&format!(". {phase}")); }
                 }
@@ -1009,7 +1247,7 @@ impl Mission {
                     .collect::<Vec<_>>()
                     .join(" / ");
                 return format!(
-                    "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimated base values depend on finding, sampling and selling the species."
+                    "Review {destinations} for your next survey. Check travel and landing access, equipment and your saved conditions. Estimates depend on completing the recorded activity and redeeming the resulting data."
                 );
             }
             if let Some(activity) = &self.activity {
@@ -1045,6 +1283,26 @@ impl Mission {
             _ => "At least as good on both mapping measurements and better on one",
         };
         format!("{reason}. {} {}", choice.action(), choice.metrics.text())
+    }
+
+    pub(crate) fn executive_decision(&self) -> Option<&ExecutiveDecision> {
+        self.executive.as_ref()
+    }
+
+    pub(crate) fn strategic_advice(&self) -> Option<&Ranking> {
+        self.executive.as_ref()?.ranking()
+    }
+
+    pub(crate) fn research_details(&self) -> Option<&str> {
+        self.income_report.as_deref()
+    }
+
+    pub(crate) fn ranked_opportunities(&self) -> Vec<&Opportunity> {
+        let Some(context) = &self.decision_context else { return Vec::new() };
+        let Some(advice) = self.strategic_advice() else { return context.offers.iter().collect() };
+        let reviewed: Vec<_> = std::iter::once(advice.primary).chain(advice.alternatives.iter().copied()).collect();
+        reviewed.iter().copied().chain((0..context.offers.len()).filter(|i| !reviewed.contains(i)))
+            .map(|i| &context.offers[i]).collect()
     }
 
     pub(crate) fn options(&self) -> Vec<String> {
@@ -1111,7 +1369,7 @@ impl Mission {
         if let Some(survey) = &self.survey {
             lines.extend(survey.lines());
         }
-        if let Some(advice) = &self.ai {
+        if let Some(advice) = self.strategic_advice() {
             for &index in advice.alternatives.iter().rev() {
                 let offer = &advice.context.offers[index];
                 lines.insert(0, format!("AI-assisted alternative · {} · {}", offer.line(), offer.evidence));
@@ -1124,6 +1382,15 @@ impl Mission {
                 }
             }
         }
+        lines.extend(self.trades.iter().map(|(route, line)| {
+            if route.mining {
+                format!("Conditional mining mission · {}\n{line}", route.instructions())
+            } else if route.travel_to_pickup {
+                line.replacen("Trade lead · ", "Conditional trade mission · ", 1)
+            } else {
+                line.replacen("Trade lead · ", "Feasible trade mission · ", 1)
+            }
+        }));
         lines
     }
 
@@ -1133,9 +1400,9 @@ impl Mission {
 
     fn single_survey(&self) -> Option<&survey::SurveyLead> {
         if let Some(context) = &self.decision_context {
-            let primary = &context.offers[self.ai.as_ref().map_or(0, |advice| advice.primary)];
+            let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
             if primary.activity != OpportunityActivity::Travel { return None; }
-            if self.ai.is_some() {
+            if self.strategic_advice().is_some() {
                 return self.survey.as_ref()?.leads.iter().find(|lead| lead.opportunity().id == primary.id);
             }
         }
@@ -1227,7 +1494,7 @@ impl Mission {
     }
 
     pub(super) fn blocked(&self) -> bool {
-        self.selected.is_none()
+        self.selected.is_none() && self.trades.is_empty()
     }
 }
 
@@ -1357,6 +1624,22 @@ impl Region {
         }
     }
 
+    fn for_income(intent: &IncomeIntent, game: &nexus_model::GameState) -> Self {
+        if let Some(system) = &intent.stay_in {
+            if intent.radius.as_ref().and_then(|(_, anchor)| anchor.as_ref())
+                .is_some_and(|anchor| !anchor.eq_ignore_ascii_case(system))
+            {
+                return Self::Unverified;
+            }
+            return Self::Exact(system.clone());
+        }
+        if let Some((ly, anchor)) = &intent.radius {
+            let anchor = anchor.as_deref().unwrap_or(&game.location.system);
+            return Self::capture("", &format!("within {ly} ly of {anchor}"), game);
+        }
+        Self::Any
+    }
+
     fn contains(&self, name: &str, position: Option<[f64; 3]>) -> bool {
         match self {
             Self::Any => true,
@@ -1415,4 +1698,17 @@ impl Restrictions {
             (Requirement::Balance, known(self.balance)),
         ]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown() {
+    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), immediate: false };
+    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), immediate: false };
+    let unknown_near = IncomeEconomics { travel: nearer.travel, ..Default::default() };
+    let unknown_far = IncomeEconomics { travel: farther.travel, ..Default::default() };
+    assert!(income_order(2, farther) < income_order(2, nearer));
+    assert!(income_order(2, nearer) < income_order(2, unknown_near));
+    assert!(income_order(3, unknown_near) < income_order(3, unknown_far));
+    assert!(income_order(2, unknown_far) < income_order(3, farther));
 }

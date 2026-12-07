@@ -4,6 +4,22 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Cognitive Core can investigate and present conditional income strategies even when there are no ready missions. Creation of a persistent mission still requires a commander selection and current native feasibility.
+- The AI toolbar shows session usage and estimated hosted spending. Ask settings can limit estimated spending for both Ask and background planning.
+
+- Active objectives can automatically use ordinary read-only Spansh research, including on existing profiles. Local results stay available while regional lookups run, with provider outcomes in Objectives research evidence.
+- Accounts & Sync consolidates Frontier connection controls and commander, fleet, station and carrier snapshots, with retrieval times and journal comparison.
+- Objectives separates recommendations from research evidence. Ask exposes Cognitive Core activity and proactive model usage from its toolbar.
+
+## [0.1.0-alpha.12] - 2026-12-06
+
+- Stabilize the Cognitive Core during ordinary gameplay. The executive reuses compatible recommendations and limits hosted recovery. Journal-confirmed system context survives local relocation. Objectives show accepted species, collection and redemption separately, with itemized Vista receipts and recorded expenses where the journal supports attribution.
+
+- **Cognitive Core:** Ask and Objectives recognize ongoing income goals and explicit restrictions. Bounded research compares journal and market evidence, with hourly margin ranges where supported and uncertainty shown when rates are unavailable.
+- Track selected exploration, exobiology, trade and bounded laser-mining missions in V3 storage. Journal events advance and reconcile missions, and an active income objective can research follow-on opportunities after a sale.
+- Native feasibility checks use matched Frontier evidence. Hosted ranking excludes Frontier evidence and uses authorized read-only tools after native research. Active research refreshes when the scoped cache expires.
+- PR #49 received technical acceptance at source commit `7d2bcd9`. This local playable checkpoint remains an unmerged candidate. Ordinary gameplay acceptance, including the Colonia income objective, remains pending.
+
 ## [0.1.0-alpha.11] - 2026-12-05
 
 - **Accounts & Sync:** Connect Frontier from a normal Windows launch and retrieve commander, fleet, market, shipyard, outfitting and carrier snapshots.

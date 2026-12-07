@@ -5,7 +5,6 @@ use egui::{RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use nexus_journal::{JournalIndex, Timestamp};
-use nexus_model::GameState;
 use parking_lot::RwLock;
 use std::sync::Arc;
 
@@ -33,7 +32,7 @@ pub struct LogbookUi {
     source_generation: Option<u64>,
 }
 
-pub fn show(ui: &mut Ui, gs: &GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
+pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
         if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger")]) {

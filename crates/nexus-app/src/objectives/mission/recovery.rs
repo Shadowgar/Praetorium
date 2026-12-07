@@ -74,6 +74,7 @@ impl Recovery {
                         "Journal body scan {}",
                         observed_at.to_local_string("%d %b %Y, %H:%M:%S")
                     ),
+                    Provenance::Trade { route } => route.instructions(),
                     Provenance::Search { summary, .. } => format!(
                         "{summary}. Check the route, body access and species in game before committing to travel."
                     ),
@@ -117,7 +118,7 @@ struct BodyInput {
 
 impl Inputs {
     pub fn capture(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Self> {
-        if !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
+        if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
             return None;
         }
         let task = plan
@@ -188,7 +189,7 @@ impl Inputs {
                 Some(Reason::BodyUnavailable)
             } else if task != Task::Sample && scanner == Some(false) {
                 Some(Reason::ScannerUnavailable)
-            } else if task == Task::Sample && plan.sampling_interrupted() {
+            } else if task == Task::Sample && plan.choice.collection().is_none() && plan.sampling_interrupted() {
                 Some(Reason::SamplingInterrupted)
             } else if system.is_some_and(|system| system.lost)
                 && plan

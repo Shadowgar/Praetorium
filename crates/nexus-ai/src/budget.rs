@@ -2,7 +2,7 @@
 
 use crate::{AiError, Usage};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskClass {
@@ -12,6 +12,28 @@ pub enum TaskClass {
 }
 
 impl TaskClass {
+    pub fn is_income_objective(text: &str) -> bool {
+        let text = text.to_lowercase().replace('’', "'").replace("don't", "do not");
+        // A conjunction can join activity names. Only an explicit negation
+        // starts a separate restriction clause here.
+        let text = text.replace(" and do not ", "; do not ").replace(" and never ", "; never ");
+        text.split([',', ';', '.', '\n', '!', '?']).any(|clause| {
+            let words: Vec<_> = clause.split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty()).collect();
+            let quantity = words.iter().position(|word| {
+                matches!(*word, "most" | "maximize" | "maximise" | "maximum" | "best"
+                    | "fastest" | "highest" | "more" | "profitable")
+            }).or_else(|| words.windows(2).position(|pair| pair == ["as", "possible"]));
+            let Some(quantity) = quantity else { return false };
+            let income = words.iter().any(|word| {
+                matches!(*word, "money" | "credits" | "income" | "profit" | "earnings")
+            });
+            income && !matches!(words.first(), Some(&("define" | "explain" | "reach")))
+                && !words.windows(2).any(|pair| matches!(pair, ["how", "much"]))
+                && !words[..quantity].iter().any(|word| matches!(*word, "not" | "never"))
+        })
+    }
+
     pub fn classify(question: &str) -> Self {
         let lower = question.trim().to_ascii_lowercase();
         let words: Vec<_> = lower.split(|ch: char| !ch.is_ascii_alphanumeric()).collect();
@@ -25,7 +47,7 @@ impl TaskClass {
         ];
         let multiple_domains = domains.iter().filter(|domain| domain.iter().any(|word| words.contains(word))).nth(1).is_some();
         let planning = ["plan", "compare", "optimize", "strategy"].iter().any(|word| words.contains(word));
-        if lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
+        if Self::is_income_objective(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
             Self::Planning
         } else if lower.len() <= 180 && !multiple_domains && !planning
             && (lower.starts_with("define ") || lower.starts_with("explain the term ")
@@ -46,13 +68,14 @@ impl TaskClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageLimits {
     pub question_requests: usize,
     pub question_tools: usize,
     pub session_requests: usize,
     pub session_tools: usize,
+    pub session_spend_usd: Option<f64>,
 }
 
 impl Default for UsageLimits {
@@ -62,6 +85,7 @@ impl Default for UsageLimits {
             question_tools: crate::agent::MAX_TOOL_CALLS,
             session_requests: 60,
             session_tools: 80,
+            session_spend_usd: None,
         }
     }
 }
@@ -76,6 +100,8 @@ pub struct QuestionPolicy {
     pub output_tokens: u32,
     pub history_questions: usize,
     pub limits: UsageLimits,
+    hosted: bool,
+    rates: Option<TokenRates>,
 }
 
 impl QuestionPolicy {
@@ -87,10 +113,19 @@ impl QuestionPolicy {
             _ => (4, 5, 56 * 1024, 1536, 3),
         };
         Self {
-            class, expanded, context_bytes, output_tokens, history_questions, limits,
+            class, expanded, context_bytes, output_tokens, history_questions, limits, hosted: false, rates: None,
             requests: requests.min(limits.question_requests),
             tools: tools.min(limits.question_tools),
         }
+    }
+    pub fn with_pricing(mut self, hosted: bool, rates: Option<TokenRates>) -> Self {
+        self.hosted = hosted;
+        self.rates = rates;
+        self
+    }
+
+    pub(crate) fn is_hosted(self) -> bool {
+        self.hosted
     }
 }
 
@@ -99,6 +134,7 @@ impl QuestionPolicy {
 pub struct SessionUsage {
     requests: AtomicUsize,
     tools: AtomicUsize,
+    spending: Mutex<Ledger>,
 }
 
 impl SessionUsage {
@@ -113,12 +149,129 @@ impl SessionUsage {
         Ok(())
     }
 
-    pub(crate) fn request(&self, limits: UsageLimits) -> Result<(), AiError> {
-        reserve(&self.requests, limits.session_requests, "session model requests")
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let (attempts, tools) = self.counts();
+        let ledger = self.spending.lock().unwrap_or_else(|err| err.into_inner());
+        SessionSnapshot {
+            attempts, tools, finished: ledger.finished, unavailable: ledger.unavailable, failed: ledger.failed,
+            tokens: ledger.tokens, coverage: ledger.coverage,
+            estimated_usd: (ledger.priced > 0).then_some(ledger.estimated),
+            reserved_usd: ledger.outstanding + ledger.unreconciled,
+            unpriced_hosted: ledger.unpriced + ledger.outstanding_unpriced,
+        }
+    }
+
+    pub(crate) fn request(&self, policy: QuestionPolicy, payload_bytes: usize) -> Result<Attempt<'_>, AiError> {
+        // Conservative estimate for the request envelope. Use flat input rates even for cached tokens.
+        let reserve_usd = policy.hosted.then(|| policy.rates?.estimate(Usage {
+            input_tokens: Some(payload_bytes.saturating_add(1024) as u64),
+            output_tokens: Some(u64::from(policy.output_tokens)),
+            ..Usage::default()
+        })).flatten();
+        let mut ledger = self.spending.lock().unwrap_or_else(|err| err.into_inner());
+        if policy.hosted && let Some(limit) = policy.limits.session_spend_usd {
+            if !limit.is_finite() || limit <= 0.0 {
+                return Err(AiError::SpendLimit);
+            }
+            let amount = reserve_usd.ok_or(AiError::MissingRates)?;
+            if ledger.unpriced > 0 || ledger.outstanding_unpriced > 0 {
+                return Err(AiError::UnpricedSession);
+            }
+            if ledger.estimated + ledger.unreconciled + ledger.outstanding + amount > limit {
+                return Err(AiError::SpendLimit);
+            }
+        }
+        reserve(&self.requests, policy.limits.session_requests, "session model requests")?;
+        if let Some(amount) = reserve_usd {
+            ledger.outstanding += amount;
+        } else if policy.hosted {
+            ledger.outstanding_unpriced += 1;
+        }
+        Ok(Attempt { session: self, policy, reserved: reserve_usd, settled: false })
     }
 
     pub(crate) fn tool(&self, limits: UsageLimits) -> Result<(), AiError> {
         reserve(&self.tools, limits.session_tools, "session tool calls")
+    }
+}
+
+#[derive(Default)]
+struct Ledger {
+    tokens: [u64; 4],
+    coverage: [usize; 4],
+    finished: usize,
+    unavailable: usize,
+    failed: usize,
+    priced: usize,
+    estimated: f64,
+    unreconciled: f64,
+    outstanding: f64,
+    unpriced: usize,
+    outstanding_unpriced: usize,
+}
+
+pub struct SessionSnapshot {
+    pub attempts: usize,
+    pub tools: usize,
+    pub finished: usize,
+    /// Attempts without a reported input/output pair.
+    pub unavailable: usize,
+    pub failed: usize,
+    /// Input, cached input, output and reasoning, in order.
+    pub tokens: [u64; 4],
+    pub coverage: [usize; 4],
+    pub estimated_usd: Option<f64>,
+    pub reserved_usd: f64,
+    pub unpriced_hosted: usize,
+}
+
+pub(crate) struct Attempt<'a> {
+    session: &'a SessionUsage,
+    policy: QuestionPolicy,
+    reserved: Option<f64>,
+    settled: bool,
+}
+
+impl Attempt<'_> {
+    pub(crate) fn finish(&mut self, usage: Usage, price_matches: Option<bool>, failed: bool) {
+        let mut ledger = self.session.spending.lock().unwrap_or_else(|err| err.into_inner());
+        ledger.finished += 1;
+        ledger.failed += usize::from(failed);
+        ledger.unavailable += usize::from(usage.input_tokens.is_none() || usage.output_tokens.is_none());
+        for (index, value) in [usage.input_tokens, usage.cached_tokens, usage.output_tokens, usage.reasoning_tokens].into_iter().enumerate() {
+            if let Some(value) = value {
+                ledger.tokens[index] = ledger.tokens[index].saturating_add(value);
+                ledger.coverage[index] += 1;
+            }
+        }
+        if self.policy.hosted {
+            if let Some(amount) = self.reserved {
+                ledger.outstanding = (ledger.outstanding - amount).max(0.0);
+            } else {
+                ledger.outstanding_unpriced -= 1;
+            }
+            let estimate = (price_matches == Some(true)).then(|| self.policy.rates?.estimate(usage)).flatten();
+            if let Some(cost) = estimate {
+                ledger.estimated += cost;
+                ledger.priced += 1;
+            } else {
+                if let Some(amount) = self.reserved {
+                    ledger.unreconciled += amount;
+                }
+                if price_matches == Some(false) || self.reserved.is_none() {
+                    ledger.unpriced += 1;
+                }
+            }
+        }
+        self.settled = true;
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.finish(Usage::default(), None, true);
+        }
     }
 }
 
@@ -128,7 +281,7 @@ fn reserve(used: &AtomicUsize, limit: usize, label: &'static str) -> Result<(), 
     }).map(|_| ()).map_err(|_| AiError::Limit(label))
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenRates {
     pub input_usd_per_million: f64,
     pub output_usd_per_million: f64,
@@ -153,6 +306,46 @@ mod tests {
     use crate::{ProviderConfig, ProviderKind};
 
     #[test]
+    fn hosted_budget_reserves_outstanding_and_incomplete_requests() {
+        let session = SessionUsage::default();
+        let rates = TokenRates { input_usd_per_million: 5.0, output_usd_per_million: 10.0 };
+        let mut policy = QuestionPolicy::new(TaskClass::Explanation, false, UsageLimits {
+            session_spend_usd: Some(0.020), ..UsageLimits::default()
+        }).with_pricing(true, Some(rates));
+        let outstanding = session.request(policy, 1000).expect("one request fits");
+        assert!(session.request(policy, 1000).is_err());
+        assert!(session.snapshot().reserved_usd > 0.0);
+        drop(outstanding);
+        let failed = session.snapshot();
+        assert_eq!((failed.attempts, failed.failed, failed.unavailable), (1, 1, 1));
+        assert!(failed.estimated_usd.is_none());
+        assert!(session.request(policy, 1000).is_err(), "unreported spend retains its allowance");
+        policy.limits.session_spend_usd = Some(0.050);
+        let mut next = session.request(policy, 1000).unwrap();
+        next.finish(Usage {
+            input_tokens: Some(800), cached_tokens: Some(300), output_tokens: Some(100), reasoning_tokens: None,
+        }, Some(true), false);
+        let final_usage = session.snapshot();
+        assert_eq!(final_usage.tokens, [800, 300, 100, 0]);
+        assert_eq!(final_usage.coverage, [1, 1, 1, 0]);
+        assert_eq!(final_usage.estimated_usd, Some(0.005));
+    }
+
+    #[test]
+    fn income_recognition_preserves_coordinated_activities() {
+        for (text, expected) in [
+            ("Maximize exploration and exobiology income.", true),
+            ("Maximize income, do not do combat.", true),
+            ("Maximize income through trading and mining.", true),
+            ("I am in Colonia and need to make the most money possible.", true),
+            ("Do not maximize income.", false),
+            ("Do not maximize exploration and exobiology income.", false),
+        ] {
+            assert_eq!(TaskClass::is_income_objective(text), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn core08_policy_requires_explicit_expansion_and_known_reasoning_support() {
         let class = |question| TaskClass::classify(question);
         assert_eq!(class("What does mass lock mean?"), TaskClass::Explanation);
@@ -169,6 +362,12 @@ mod tests {
         assert_eq!(openai.model_budget(short).reasoning_effort, Some("minimal"));
         assert_eq!(openai.model_budget(standard).reasoning_effort, Some("low"));
         assert_eq!(openai.model_budget(expanded).reasoning_effort, Some("medium"));
+        for model in ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"] {
+            let provider = ProviderConfig::new(ProviderKind::OpenAi, String::new(), model.into());
+            assert!(provider.tools_enabled());
+            assert_eq!(provider.model_budget(standard).reasoning_effort, Some("low"));
+            assert_eq!(provider.model_budget(standard).output_tokens, standard.output_tokens);
+        }
         let gemini = ProviderConfig::new(ProviderKind::Gemini, String::new(), "gemini-2.5-flash".into());
         assert_eq!(gemini.model_budget(short).reasoning_effort, Some("none"));
         let claude = ProviderConfig::new(ProviderKind::Claude, String::new(), "claude-haiku-5-5".into());

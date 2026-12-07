@@ -15,6 +15,8 @@ pub(crate) enum Activity {
     Sample,
     Redeem,
     Travel,
+    Trade,
+    Mining,
     Prepare,
     Replace,
     Service,
@@ -39,6 +41,8 @@ impl Opportunity {
             Activity::Sample => "Sample",
             Activity::Redeem => "Redeem",
             Activity::Travel => "Travel",
+            Activity::Trade => "Trade cargo",
+            Activity::Mining => "Mine cargo",
             Activity::Replace => "Review replacement",
             Activity::Service => "Ship services",
             Activity::Prepare => "Prepare expedition",
@@ -57,6 +61,23 @@ impl Opportunity {
         .collect::<Vec<_>>()
         .join(". ")
     }
+}
+
+pub(crate) fn survey_time_range(distance: f64, jump: f64, cartography: bool) -> Option<[u64; 2]> {
+    if !distance.is_finite() || !(0.0..=160.0).contains(&distance) || !jump.is_finite() || jump <= 0.0 {
+        return None;
+    }
+    // Straight-line jump count is a best-case proxy. Use a shorter effective jump for the slower scenario.
+    let fast = (distance / jump).ceil() as u64;
+    let slow = (distance / (jump * 0.65)).ceil().min(200.0) as u64;
+    if fast > slow { return None; }
+    let on_site = if cartography { [5, 12] } else { [15, 35] };
+    Some([fast * 4 + on_site[0] + 5, slow * 6 + on_site[1] + 15])
+}
+
+pub(crate) fn survey_id(system: &str, body: &str, biological: bool) -> String {
+    let activity = if biological { "sample-travel" } else { "travel" };
+    format!("{activity}/{system}/{body}")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -213,7 +234,11 @@ pub(super) fn biology(game: &GameState) -> Option<Opportunity> {
         outcome: prediction.map_or_else(|| "Species, base payout and first-logged bonus remain unverified".into(), |p| {
             format!("Predicted {} · {} Cr base if found, analysed and sold. First-logged bonus unverified", p.species, nexus_data::names::group_digits(p.value))
         }),
-        requires: "Check landing access and Genetic Sampler equipment".into(),
+        requires: if game.exobio.latest_analysis.is_empty() {
+            "Check landing access and Genetic Sampler equipment"
+        } else {
+            "The Genetic Sampler was used successfully. Check the equipped suit and landing access"
+        }.into(),
     })
 }
 
@@ -318,6 +343,14 @@ pub(crate) fn needed_services(evidence: super::assessment::AssessmentEvidence<'_
     needed
 }
 
+pub(super) struct Outlet {
+    pub offer: Opportunity,
+    pub estimated: Option<i64>,
+    pub distance: f64,
+    pub docked: bool,
+    pub refuel: bool,
+}
+
 /// Rank service coverage for the same held inventory. The outlet confirms eligibility and net proceeds.
 pub(super) fn redemption(
     game: &GameState,
@@ -326,7 +359,7 @@ pub(super) fn redemption(
     cartography: bool,
     in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
     needed: Services,
-) -> Vec<Opportunity> {
+) -> Vec<Outlet> {
     let loc = &game.location;
     let held = biological_records(game);
     let bio = biology && held.is_some_and(|r| !r.is_empty());
@@ -512,7 +545,12 @@ pub(super) fn redemption(
             at,
             (
                 rank,
-                Opportunity {
+                Outlet {
+                    estimated,
+                    distance: ly,
+                    docked,
+                    refuel,
+                    offer: Opportunity {
                     activity: if count == 0 {
                         Activity::Service
                     } else {
@@ -554,6 +592,7 @@ pub(super) fn redemption(
                     requires: format!(
                         "{travel}. {access}. Confirm fees and final payout at the outlet"
                     ),
+                    },
                 },
             ),
         );
@@ -655,8 +694,8 @@ mod tests {
             |_, _| true,
             Services::NONE,
         );
-        assert!(candidates[0].line().contains("Nearby") && candidates[0].line().contains("8.0 ly"));
-        assert_eq!(candidates[0].id, "redeem/6789/44");
+        assert!(candidates[0].offer.line().contains("Nearby") && candidates[0].offer.line().contains("8.0 ly"));
+        assert_eq!(candidates[0].offer.id, "redeem/6789/44");
         assert!(
             redemption(
                 model.active().unwrap(),
@@ -677,8 +716,8 @@ mod tests {
             Services::REFUEL,
         );
         assert!(
-            servicing.iter().all(|s| s.activity == Activity::Service)
-                && servicing.iter().any(|s| s.destination == "Only fuel")
+            servicing.iter().all(|s| s.offer.activity == Activity::Service)
+                && servicing.iter().any(|s| s.offer.destination == "Only fuel")
         );
         event(
             &mut model,

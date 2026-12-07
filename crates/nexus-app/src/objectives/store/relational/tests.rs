@@ -73,6 +73,45 @@ fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
 }
 
 #[test]
+fn ongoing_income_survives_reopen_in_the_existing_schema() {
+    let (fixture, mut store) = database("ongoing-income");
+    let owner = primary();
+    let draft = crate::objectives::goal::interpret("Earn as many credits as possible without trading.").unwrap();
+    let saved = edit(&mut store, &owner, 0, Command::CreateActive(draft.clone()));
+    drop(store);
+
+    let mut reopened = RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    let loaded = read(&mut reopened, &owner);
+    assert_eq!(loaded.memory.active, saved.memory.active);
+    let goal = loaded.memory.objective(loaded.memory.active.unwrap()).unwrap();
+    assert_eq!(goal.draft, draft);
+    assert_eq!(goal.status, Status::Running);
+    assert!(goal.progress.is_none());
+    assert!(read(&mut reopened, &scope("F200", "/other")).memory.active.is_none());
+}
+
+#[test]
+fn regional_income_writes_an_alpha11_readable_numbered_objective() {
+    let (fixture, mut store) = database("compatible-income");
+    let owner = primary();
+    let draft = crate::objectives::goal::interpret("Earn as many credits as possible without trading.").unwrap();
+    edit(&mut store, &owner, 0, Command::CreateActive(draft.clone()));
+    let db = Connection::open(fixture.db()).unwrap();
+    let (criterion, number, constraints): (String, Unsigned, String) = db.query_row(
+        "SELECT criterion, target_number, constraints FROM memory_record WHERE kind = 'objective'",
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    ).unwrap();
+    assert_eq!(criterion, "manual");
+    assert_eq!(number.0, i64::MAX as u64);
+    assert!(constraints.len() <= crate::objectives::MAX_TEXT);
+    let compatible = draft.compatibility_form();
+    let encoded = serde_json::to_string(compatible.as_ref()).unwrap();
+    assert!(encoded.contains("manual"));
+    let decoded: Draft = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.from_storage(), draft);
+}
+
+#[test]
 fn retrieval_reflects_edits_deletion_and_scope_across_reopen() {
     let (fixture, mut store) = database("v2-retrieval");
     let owner = primary();

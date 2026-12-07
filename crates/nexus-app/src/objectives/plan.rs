@@ -40,7 +40,6 @@ pub(crate) struct DisplayRevision {
     aboard: bool,
     searches: u64,
     needed_services: nexus_galaxy::Services,
-    advice: Option<(usize, Option<usize>, Vec<usize>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +90,7 @@ impl<'a> PlanInput<'a> {
         DisplayRevision { objective, epoch: self.epoch, commander: self.model.active_generation(),
             source: self.model.source_generation(), snapshot: self.snapshot.1, events: self.model.events_applied,
             route: self.model.active().map_or(0, |g| g.nav_route_revision), live: self.live,
-            aboard: evidence.aboard_mapping_ship(), needed_services: super::opportunities::needed_services(evidence), searches: self.searches.map_or(0, |s| s.revision()),
-            advice: self.searches.and_then(|s| s.advice.as_ref()).map(|a| (a.primary, a.after, a.alternatives.clone())) }
+            aboard: evidence.aboard_mapping_ship(), needed_services: super::opportunities::needed_services(evidence), searches: self.searches.map_or(0, |s| s.revision()) }
     }
 
     pub(crate) fn recovery_line(self, id: Id) -> Option<String> {
@@ -171,7 +169,7 @@ impl<'a> PlanInput<'a> {
             } else {
                 PlanState::ReadyForReview
             };
-            if mission.blocked() && mission.has_survey() {
+            if mission.has_survey() {
                 prerequisites.push(Prerequisite {
                     fact: Fact::SurveyAccess,
                     state: PrerequisiteState::Unknown,
@@ -344,6 +342,12 @@ impl Action {
             (Self::Advance | Self::GoalGuidance, Criterion::Manual(_)) => {
                 "Review your checklist or choose the next task for your goal."
             }
+            (Self::Advance | Self::GoalGuidance, Criterion::OngoingIncome) => {
+                "Compare income opportunities within your saved conditions."
+            }
+            (Self::VerifyProgress, Criterion::OngoingIncome) => {
+                "Check the journaled proceeds for the accepted mission."
+            }
             (Self::VerifyProgress, Criterion::CreditBalance(_)) => {
                 "After the activity, check the tracked estimate. Log back into the game when you need to confirm your balance."
             }
@@ -384,6 +388,19 @@ pub(crate) enum PlanError {
     MissingReference,
     DuplicateReference,
     Cycle,
+}
+
+impl PlanError {
+    pub(crate) fn preview_message(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "Plan preview needs current objective evidence. Check the active commander and live journal.",
+            Self::InvalidObjective => "Review the saved objective before previewing its plan.",
+            Self::ExcessiveInput => "The preview exceeds the supported plan size. Narrow the objective or try again with refreshed evidence.",
+            Self::MissingReference => "A preview step is missing required evidence. Refresh objective evidence and try again.",
+            Self::InvalidId | Self::DuplicateId | Self::DuplicateReference | Self::Cycle =>
+                "The preview steps did not pass validation. Try again when objective evidence changes.",
+        }
+    }
 }
 
 fn workflow(revision: &ProposalRevision) -> (PlanState, Vec<Prerequisite>, Vec<PlanStep>) {

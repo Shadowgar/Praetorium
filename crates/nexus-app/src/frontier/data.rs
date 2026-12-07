@@ -73,6 +73,17 @@ impl Profile {
         })
     }
 
+    pub(super) fn commander_name(&self) -> &str {
+        &self.commander.name
+    }
+
+    pub(super) fn owned_ships(&self) -> Option<Box<dyn Iterator<Item = &Ship> + '_>> {
+        Some(match self.ships.as_ref()? {
+            Ships::Array(ships) => Box::new(ships.iter().flatten()),
+            Ships::Indexed(ships) => Box::new(ships.values().flatten()),
+        })
+    }
+
     pub(super) fn credits(&self) -> Option<u64> {
         self.commander.credits
     }
@@ -85,6 +96,27 @@ impl Profile {
 impl Ship {
     pub(super) fn name(&self) -> Option<&str> {
         self.name.as_deref().filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn fitted_modules(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.modules.iter().flatten().filter_map(|(name, slot)| {
+            let module = slot.as_ref()?.module.as_ref()?.name.as_deref()?;
+            (!module.is_empty()).then_some((name.as_str(), module))
+        })
+    }
+
+    pub(super) fn fitted_research_equipment(&self) -> Option<serde_json::Value> {
+        let modules = self.modules.as_ref()?;
+        let fitted = |prefix: &str| modules.values().flatten().any(|slot| {
+            slot.module.as_ref().and_then(|module| module.name.as_deref()).is_some_and(|name| {
+                name.trim_start_matches('$').to_ascii_lowercase().starts_with(prefix)
+            })
+        });
+        Some(serde_json::json!({
+            "surface_scanner_listed": fitted("int_detailedsurfacescanner_"),
+            "mining_laser_listed": fitted("hpt_mininglaser_"),
+            "refinery_listed": fitted("int_refinery_"),
+        }))
     }
 
     pub(super) fn module_count(&self) -> Option<usize> {
@@ -147,6 +179,21 @@ struct Listing {
 }
 
 impl Shipyard {
+    pub(super) fn ships_for_sale(&self) -> impl Iterator<Item = &str> {
+        self.ships.iter().filter_map(|ships| ships.shipyard_list.as_ref())
+            .flat_map(|ships| ships.values()).filter_map(|item| item.name.as_deref())
+    }
+
+    pub(super) fn modules_for_sale(&self) -> impl Iterator<Item = &str> {
+        let (indexed, array) = match &self.modules {
+            Some(Outfitting::Indexed(items)) => (Some(items.values()), None),
+            Some(Outfitting::Array(items)) => (None, Some(items.iter())),
+            None => (None, None),
+        };
+        indexed.into_iter().flatten().chain(array.into_iter().flatten())
+            .filter_map(|item| item.name.as_deref())
+    }
+
     pub(super) fn ship_count(&self) -> Option<usize> {
         Some(
             self.ships

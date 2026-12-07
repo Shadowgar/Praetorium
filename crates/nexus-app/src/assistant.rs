@@ -14,6 +14,9 @@ use nexus_model::Model;
 
 mod native;
 mod executive;
+#[cfg(test)]
+pub(crate) use executive::colonia_decide;
+pub(crate) mod research;
 mod selective;
 
 use selective::Selection;
@@ -51,6 +54,7 @@ pub struct QuestionUsage {
     pub limit: Option<&'static str>,
     pub reported_model: Option<String>,
     pub multiple_models: bool,
+    price_unverified: bool,
     rates: Option<TokenRates>,
 }
 
@@ -76,6 +80,7 @@ impl QuestionUsage {
                     self.reported_model = Some(model.clone());
                 }
             }
+            Step::PriceUnverified => self.price_unverified = true,
             Step::Thinking { .. } => {}
         }
     }
@@ -88,7 +93,7 @@ impl QuestionUsage {
     }
 
     pub fn estimated_cost(&self) -> Option<f64> {
-        if self.multiple_models || self.reported_model.as_ref().is_some_and(|model| self.model.as_ref() != Some(model)) {
+        if self.price_unverified {
             return None;
         }
         self.rates?.estimate(self.totals())
@@ -180,7 +185,7 @@ pub struct AssistantService {
     model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
-    objective_offer: Option<(ObjectiveOffer, Instant)>,
+    objective_offer: Option<(ObjectiveOffer, Instant, bool)>,
     http: ProviderHttp,
     worker: Option<std::thread::JoinHandle<()>>,
     stopped_events: Option<(usize, Receiver<Event>)>,
@@ -224,6 +229,10 @@ impl AssistantService {
 
     pub fn draining(&self) -> bool {
         !self.busy() && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+    }
+
+    pub fn usage_snapshot(&self) -> nexus_ai::budget::SessionSnapshot {
+        self.session_usage.snapshot()
     }
 
     pub fn session_usage(&self) -> (usize, usize) {
@@ -370,12 +379,14 @@ impl AssistantService {
         let explicit_text_only = cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only;
         let text_only = !cfg.tools_enabled();
         let class = TaskClass::classify(&question);
-        let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits);
+        let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits)
+            .with_pricing(cfg.kind != ProviderKind::Local, ai.token_rates);
         if text_only {
             policy.requests = policy.requests.min(1);
             policy.tools = 0;
         }
         let model_budget = cfg.model_budget(policy);
+        policy.output_tokens = model_budget.output_tokens;
         let contextual = if !text_only && question.len() <= MAX_QUESTION_BYTES {
             self.contextual_selection(&question, model)
         } else { None };
@@ -491,7 +502,7 @@ impl AssistantService {
                     match &step {
                         Step::Thinking { .. } => self.status = Some("Thinking...".into()),
                         Step::Tool(name) => self.status = Some(crate::ai_tools::working(name).into()),
-                        Step::Usage(_) | Step::ReportedModel(_) => {}
+                        Step::Usage(_) | Step::ReportedModel(_) | Step::PriceUnverified => {}
                     }
                     if let Some(usage) = self.exchanges.last_mut().and_then(|last| last.usage.as_mut()) {
                         usage.record(&step);
@@ -509,7 +520,7 @@ impl AssistantService {
                     if answer.as_ref().is_ok_and(|answer| !answer.truncated)
                         && let Some(offer) = pending.objective.as_ref().and_then(|staged| staged.lock().take())
                     {
-                        self.objective_offer = Some((offer, pending.started + ROUTE_CONFIRMATION_WINDOW));
+                        self.objective_offer = Some((offer, pending.started + ROUTE_CONFIRMATION_WINDOW, false));
                     }
                     if answer.is_ok() { self.model = model; }
                     if let Some(last) = self.exchanges.last_mut() {
@@ -577,13 +588,13 @@ impl AssistantService {
         (accept && proposal.valid(current, now)).then_some(proposal.route)
     }
 
-    pub fn objective_offer(&mut self, model: &Model, now: Instant) -> Option<&ObjectiveOffer> {
-        if self.objective_offer.as_ref().is_some_and(|(_, expires)| now >= *expires)
+    pub fn objective_offer(&mut self, model: &Model, now: Instant) -> Option<(&ObjectiveOffer, bool)> {
+        if self.objective_offer.as_ref().is_some_and(|(_, expires, _)| now >= *expires)
             || self.scope.as_ref().is_none_or(|scope| !scope.commander.matches(model))
         {
             self.objective_offer = None;
         }
-        self.objective_offer.as_ref().map(|(offer, _)| offer)
+        self.objective_offer.as_ref().map(|(offer, _, from_commander)| (offer, *from_commander))
     }
 
     pub fn dismiss_objective_offer(&mut self) {
@@ -669,7 +680,11 @@ struct ScopedBackend<'a> {
 }
 
 impl Backend for ScopedBackend<'_> {
-    fn take_reported_model(&self) -> Option<String> {
+    fn pricing_matches(&self, reported: &str) -> bool {
+        self.remote.pricing_matches(reported)
+    }
+
+    fn take_reported_model(&self) -> nexus_ai::agent::ReportedModel {
         self.remote.take_reported_model()
     }
     fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {

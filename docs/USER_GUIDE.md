@@ -121,7 +121,7 @@ If several watches match the same commodity and trade direction in one report, y
 
 ## Frontier Companion API
 
-On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Accounts shows the service status. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and normal Windows acceptance.
+On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Expand **Frontier** in **Accounts & Sync** for connection and synchronization controls, records, timestamps and comparison with the local journal. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and normal Windows acceptance.
 
 ## Ask with OpenAI
 
@@ -169,7 +169,7 @@ For an active credit goal with an exploration or exobiology purpose, **Next acti
 
 For a goal around or near a system, enter your chosen boundary under the objective’s conditions, for example “within 50 ly of Colonia”. Use “stay in Colonia” for an exact-system condition. A regional boundary needs verified coordinates for its center and each candidate. When the boundary is unclear, Objectives and Ask can still describe ongoing sampling or held discoveries with conditional next actions.
 
-In **Sure Value**, **Auto-search active objectives with Spansh this session** lets Praetorium send the current system to Spansh when an eligible objective needs leads. Existing activities or usable search results take priority. Automatic searches wait for a new journal arrival and a five-minute cooldown. The permission is scoped to the current commander and journal session. Review the result before travelling or approving a mission.
+Active objectives automatically look for relevant regional exploration and exobiology leads through Spansh during ordinary gameplay. Searches use the verified journal location and send the current system and ship jump range to Spansh. Review provider outcomes in **Objectives > Research evidence**. Review the result before travelling or approving a mission.
 
 With V3 objective storage enabled, use **Accept a mission** on the active running objective to choose one destination and activity. Review the route, access and saved conditions before accepting. The accepted mission follows its destination after travel or search expiry. The journal can verify a matching arrival, body scan and map in order. If you choose sampling, record a new Log, Sample and Analyse for the same species and variant on that body after mapping. An analysis confirms held data at that time. Current inventory and mission-specific sale proceeds can remain unknown. Existing objective balances and totals retain their usual meaning.
 

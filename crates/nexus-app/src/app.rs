@@ -649,6 +649,17 @@ impl NexusApp {
                 }
                 self.alert_history.show(&bell);
                 ui.add_space(6.0);
+                let ai = &self.settings.ai;
+                let background = !crate::launch::isolated() && self.objectives.ask_scope(&self.core.model.read())
+                    .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
+                let activity = if self.assistant.busy() { "Ask request in progress" }
+                    else if self.assistant.draining() { "Stopping Ask request" }
+                    else { self.assistant.executive.activity() };
+                let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
+                egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
+                    pages::ask::session_usage(ui, &self.assistant, ai, background, activity);
+                });
+                ui.add_space(6.0);
                 let ov = &mut self.settings.overlay;
                 // Wayland doesn't let a window keep itself above the others; XWayland does.
                 let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
@@ -805,11 +816,11 @@ impl NexusApp {
         // The Fleet carrier page asks Navigation for a route to the carrier, or its planner.
         let mut carrier_action = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
-        self.frontier.show_gameplay_snapshot(ui, &model, page);
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live, &self.exo.search_evidence) {
+                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live,
+                    &self.exo.search_evidence, self.assistant.executive.planning_message()) {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();
@@ -851,15 +862,28 @@ impl NexusApp {
                 let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
                 let memory_enabled = !text_only && !crate::launch::isolated()
                     && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
-                if memory_enabled && let Some(offer) = self.assistant.objective_offer(&model, now) {
+                if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
+                    && (from_commander || memory_enabled)
+                {
                     let ready = self.objectives.read_only_notice().is_none()
                         && self.objectives.local_snapshot(&model).is_some();
-                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready)
-                        && self.objectives.submit(crate::objectives::Command::DecideProposal { draft: offer.draft.clone(), accept }, &self.core.model, &model)
-                    {
-                        self.assistant.dismiss_objective_offer();
-                        self.objective_ui.proposal_submitted(accept);
-                        self.page = Page::Objectives;
+                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander) {
+                        use crate::objectives::Command;
+                        let draft = offer.draft.clone();
+                        let command = if from_commander {
+                            accept.then_some(Command::CreateActive(draft))
+                        } else {
+                            Some(Command::DecideProposal { draft, accept })
+                        };
+                        if command.is_none_or(|command| self.objectives.submit(command, &self.core.model, &model)) {
+                            self.assistant.dismiss_objective_offer();
+                            if !from_commander {
+                                self.objective_ui.proposal_submitted(accept);
+                            }
+                            if accept || !from_commander {
+                                self.page = Page::Objectives;
+                            }
+                        }
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
@@ -1034,9 +1058,9 @@ impl NexusApp {
         };
         self.page_header(ui, Page::Accounts.label(), "");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
-            ui.add_space(12.0);
-            pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status)
+            pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
+                self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
+            })
         }).inner;
         if changed {
             self.settings_dirty = Some(Instant::now());
@@ -1513,7 +1537,7 @@ impl eframe::App for NexusApp {
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
             self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
-            if live
+            if live && !crate::launch::isolated()
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
                 && let Some(game) = model.active()
@@ -1533,8 +1557,13 @@ impl eframe::App for NexusApp {
                 self.ask_ui.input.clear();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
-            self.assistant.update_executive(ctx, self.rt.handle(), &self.settings.ai, &self.objectives,
-                &model, &self.core.model, live, &mut self.exo.search_evidence);
+            let mut research_tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
+            research_tools.caller = crate::ai_tools::Caller::LocalAsk;
+            research_tools.budget = 5_000;
+            research_tools.frontier = Some(self.frontier.cache());
+            let regional = (live && !crate::launch::isolated()).then(|| self.exo.regional_request()).flatten();
+            self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
+                &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

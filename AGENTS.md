@@ -67,6 +67,12 @@ Praetorium is a single-owner development alpha. Prioritize functional intelligen
 - Core exit requires a representative existing-service exploration/exobiology mission with automatic observed progression, replanning/recovery, outcome reconciliation, native zero-request operation, shared Ask/UI evidence and resource verification. Keep all other Core safety, evaluation and provider gates; preserve all 181 IDs, P01–P12 order, specialist full-loop acceptance and dormant redesign/distribution gates.
 - Roadmap approval alone is not permission to implement, build, merge, migrate, create branches, or distribute; apply the standing overseer delegation only to already authorized routine checkpoints. Use the separately authorized bounded assignment and current backlog. PR #38 is integrated within owner-approved technical foundation scope, not a completed intelligent planning system.
 
+## Mandatory design and visual acceptance
+
+- Before editing a player-facing workflow, read [the design standards](docs/DESIGN.md), inspect `theme.rs` and `widgets.rs`, and compare the established screens the player will move between. Use the existing navigation, shared components and theme tokens. Keep supporting evidence behind progressive disclosure and preserve usable results and scroll position during updates.
+- Every specialist package and Core UI correction requires representative visual review alongside functional verification. Use the existing screenshot tooling where practical at narrow and standard widths, check gameplay and loading or failure states, and attach representative captures at the next authorized playable checkpoint. Record any uninspected states and justified deviations for overseer and owner review. Compilation alone cannot satisfy visual acceptance. The redesign branch stays dormant.
+- Keep **Market > Database & feed** in Market. Keep all Frontier connection, synchronization and records together in its dedicated **Accounts & Sync** section. Use native Frontier evidence within established gameplay workflows without repeating standalone disclosure panels. Ordinary, read-only Spansh research runs automatically under the owner's approval. Retain source verification, bounds and cancellation, and keep other external sharing and paid-model permissions separate.
+
 ## Testing and build policy
 
 Development toolchain: exact Rust **1.100.0**. Retained compatibility target: **1.95.0**. Record the actual toolchain and revision; use the checked-in lockfile.
