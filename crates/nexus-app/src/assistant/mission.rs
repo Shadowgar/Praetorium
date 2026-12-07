@@ -158,13 +158,20 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn shared_memory(self, id: Id) -> Option<AskMemory> {
-        let (memory, _) = self.snapshot?;
+        let snapshot @ (memory, _) = self.snapshot?;
         let objective = memory.objective(id)?;
         let active = memory.active == Some(id);
         let mut facts = vec![format!(
             "Objective lifecycle · {}",
             objective.status.label()
         )];
+        if active && !memory.has_current_mission(id) {
+            let recommendations = self.shareable_recommendations(id, snapshot);
+            if recommendations.is_empty() {
+                facts.push("Current recommendation evidence is unavailable for sharing.".into());
+            }
+            facts.extend(recommendations);
+        }
         if let Some(view) = memory.mission_view(id) {
             facts.push(view.status);
             if active {
@@ -175,9 +182,50 @@ impl<'a> Context<'a> {
         } else {
             facts.push("No accepted mission for the conversation objective.".into());
         }
-        // These presentation fields come from accepted journal and mission records. Free-form saved
-        // text, account/record identifiers, raw events and cached Frontier research stay local.
+        // The summary contains scoped planner and mission facts. Free-form saved text,
+        // account identifiers, raw events and cached Frontier research stay local.
         Some(AskMemory::for_mission(active, facts))
+    }
+
+    fn shareable_recommendations(self, id: Id, snapshot: (&Memory, i64)) -> Vec<String> {
+        let Some(plan) = self
+            .plan
+            .and_then(|input| input.generate(id).ok())
+            .and_then(|plan| plan.mission)
+        else {
+            return Vec::new();
+        };
+        let evidence =
+            AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches);
+        let Some(hosted) = super::executive::hosted_income_context(snapshot, evidence) else {
+            return Vec::new();
+        };
+        // A private observation can veto a candidate locally. Share only matching offers that the
+        // commander can see, with evidence rebuilt by the existing hosted projection.
+        plan.ranked_opportunities()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, displayed)| {
+                let offer = hosted.offers.iter().find(|offer| {
+                    offer.id == displayed.id
+                        && offer.destination == displayed.destination
+                        && offer.action == displayed.action
+                        && offer.outcome == displayed.outcome
+                        && offer.requires == displayed.requires
+                })?;
+                let label = if position == 0 {
+                    "Leading candidate"
+                } else {
+                    "Reviewed alternative"
+                };
+                Some(format!(
+                    "{label} · {}\nEvidence · {}",
+                    offer.line(),
+                    offer.evidence
+                ))
+            })
+            .take(3)
+            .collect()
     }
 
     pub(super) fn answer(self, id: Id, intent: Intent) -> Option<String> {

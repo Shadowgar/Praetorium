@@ -271,7 +271,7 @@ fn run_decision(
     decision.map_err(PlanningIssue::Rejected)
 }
 
-fn hosted_income_context(
+pub(super) fn hosted_income_context(
     snapshot: (&crate::objectives::Memory, i64),
     evidence: AssessmentEvidence<'_>,
 ) -> Option<DecisionContext> {
@@ -829,6 +829,16 @@ mod tests {
             .packet(serde_json::from_str(&packet).unwrap()).to_string();
         assert!(hosted_packet.contains("Gold") && hosted_packet.contains("trade/50/70/gold/10"));
         assert!(!hosted_packet.contains("Frontier") && !hosted_packet.contains("987,654"));
+        let conversation_packet = |searches: &SearchEvidence| {
+            super::super::mission::Context {
+                snapshot: Some((&memory, 1)), model: &model, live: true, searches: Some(searches),
+                plan: Some(crate::objectives::plan::fixture_input(&memory, 1, &model, true).with_searches(searches)),
+            }.shared_memory(memory.active.unwrap()).unwrap()
+                .call(crate::objectives::RETRIEVE, &json!({})).unwrap().to_string()
+        };
+        let discussion = conversation_packet(&searches);
+        assert!(discussion.contains("Gold") && discussion.contains("Fixture Buyer"), "{discussion}");
+        assert!(!discussion.contains("Frontier") && !discussion.contains("987,654"), "{discussion}");
         let comparison = |allow_frontier| DecisionEvidence::new(&NoTools, &hosted, &report, allow_frontier)
             .call("investigate_income", &json!({"check":"comparison"})).unwrap().to_string();
         assert!(comparison(true).contains("987,654"));
@@ -840,6 +850,7 @@ mod tests {
         assert!(PlanInput::mission_for(&assessment, gameplay).unwrap().decision_context.is_none());
         let projected = hosted_income_context((&memory, 1), gameplay).unwrap();
         assert_eq!(hosted.offers, projected.offers);
+        assert!(!conversation_packet(&searches).contains("Fixture Buyer"));
     }
 
     #[test]
