@@ -220,9 +220,12 @@ pub(super) struct Accepted {
     pub outcome: Option<outcome::Track>,
 }
 
+const CARGO_ATTRIBUTION_INTERRUPTED: &str =
+    "Cargo attribution is interrupted. Review the hold and journal before abandoning this mission and planning another.";
+
 pub(crate) struct MissionView {
     pub status: String,
-    pub action: Option<&'static str>,
+    pub action: Option<String>,
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
     pub finish_early: bool,
@@ -386,6 +389,10 @@ impl Memory {
     pub(crate) fn mission_view(&self, id: Id) -> Option<MissionView> {
         let plan = self.missions.iter().rev().find(|plan| plan.objective == id)?;
         let next = plan.steps.iter().find(|step| step.completed_at.is_none());
+        let route = match &plan.choice.provenance {
+            Provenance::Trade { route } => Some(route),
+            _ => None,
+        };
         let action = match plan.state {
             Lifecycle::Running => next.map(|step| match step.task {
                 Task::Sample if plan.choice.collection().is_some() => {
@@ -393,19 +400,29 @@ impl Memory {
                         matches!(event.kind, Kind::Log | Kind::Sample)
                             && plan.sample_floor.as_ref().is_none_or(|floor| floor.order() < event.locator.order())
                     });
-                    if in_chain { "Continue the active sampling chain." }
-                    else { "Collect the next outstanding species on this body." }
+                    if in_chain { "Continue the active sampling chain.".into() }
+                    else { "Collect the next outstanding species on this body.".into() }
                 }
-                task => task.label(),
+                task => {
+                    let label = plan.step_label(task);
+                    match route {
+                        Some(route) => format!("{label}.\n{}", route.instructions()),
+                        None => label.into(),
+                    }
+                }
             }),
-            Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices."),
+            Lifecycle::Blocked if route.is_some() => Some(CARGO_ATTRIBUTION_INTERRUPTED.into()),
+            Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices.".into()),
             _ => None,
         };
         Some(MissionView {
             status: plan.headline(),
             action,
             progress: plan.progress_lines(),
-            rewards: outcome::lines(plan),
+            rewards: match route {
+                Some(route) => plan.commercial_receipts(route),
+                None => outcome::lines(plan),
+            },
             finish_early: plan.state == Lifecycle::Running && plan.partial_collection(),
             collection: plan.choice.collection().map(|scope| {
                 let analysed = plan.analyses().count();
@@ -703,24 +720,12 @@ impl Accepted {
         let mut lines = vec![self.headline()];
         if let Provenance::Trade { route } = &self.choice.provenance {
             lines.push(route.instructions());
-            let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
-            let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
-            if route.mining {
-                if let Some(sold) = cash.next() {
-                    lines.push(format!("Journal mining sale · {} Cr gross. Operating costs are unverified.",
-                        nexus_data::names::group_unsigned(sold)));
-                }
-            } else if let Some(bought) = cash.next() {
-                lines.push(format!("Journal purchase · {} Cr", nexus_data::names::group_unsigned(bought)));
-                if let Some(sold) = cash.next() {
-                    let margin = i128::from(sold) - i128::from(bought);
-                    lines.push(format!("Journal sale · {} Cr gross · {margin} Cr commodity margin before operating costs",
-                        nexus_data::names::group_unsigned(sold)));
-                }
-            }
+            lines.extend(self.commercial_receipts(route));
             if self.state == Lifecycle::Blocked {
-                lines.push("Cargo attribution is interrupted. Review the hold and journal before abandoning this mission and planning another.".into());
+                lines.push(CARGO_ATTRIBUTION_INTERRUPTED.into());
             }
+            lines.extend(self.progress_lines());
+            return lines;
         }
         lines.extend(self.progress_lines());
         if let Provenance::Search { summary, .. } = &self.choice.provenance {
@@ -728,6 +733,34 @@ impl Accepted {
         }
         lines.extend(outcome::lines(self));
         lines
+    }
+
+    fn commercial_receipts(&self, route: &commerce::Trade) -> Vec<String> {
+        let mut lines = Vec::new();
+        let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
+        let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
+        if route.mining {
+            if let Some(sold) = cash.next() {
+                lines.push(format!("Journal mining sale · {} Cr gross. Operating costs are unverified.",
+                    nexus_data::names::group_unsigned(sold)));
+            }
+        } else if let Some(bought) = cash.next() {
+            lines.push(format!("Journal purchase · {} Cr", nexus_data::names::group_unsigned(bought)));
+            if let Some(sold) = cash.next() {
+                let margin = i128::from(sold) - i128::from(bought);
+                lines.push(format!("Journal sale · {} Cr gross · {margin} Cr commodity margin before operating costs",
+                    nexus_data::names::group_unsigned(sold)));
+            }
+        }
+        lines
+    }
+
+    fn step_label(&self, task: Task) -> &'static str {
+        match (self.choice.activity, task) {
+            (Activity::Mining, Task::Pickup) => "Enter the mining ring",
+            (Activity::Mining, Task::Acquire) => "Extract and refine the planned cargo",
+            _ => task.label(),
+        }
     }
 
     fn progress_lines(&self) -> Vec<String> {
@@ -768,7 +801,7 @@ impl Accepted {
                     lines.push(format!("{basis} species outstanding · {}", pending.join(", ")));
                 }
             } else {
-                lines.push(format!("{} · {state}", step.task.label()));
+                lines.push(format!("{} · {state}", self.step_label(step.task)));
             }
         }
         lines

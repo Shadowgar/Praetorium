@@ -815,7 +815,11 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     }
     let collected = apply(&mut store, &journal, None);
     assert_eq!(collected.memory.missions[0].steps[3].evidence.len(), 3);
-    assert!(collected.memory.mission_view(id).unwrap().finish_early);
+    let view = collected.memory.mission_view(id).unwrap();
+    assert!(view.finish_early);
+    assert_eq!(view.action.as_deref(), Some("Collect the next outstanding species on this body."));
+    assert_eq!(view.collection.as_deref(), Some("1 of 2 species analysed · 1 outstanding"));
+    assert!(view.rewards.iter().any(|line| line.contains("held")));
     let closed = apply(&mut store, &journal, Some((collected.revision, Command::AbandonMission(id))));
     assert!(!closed.memory.has_current_mission(id));
     assert!(closed.memory.mission_lines(id).unwrap()[0].contains("Finished early"));
@@ -831,15 +835,20 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
 
 #[test]
 fn researched_trade_mission_verifies_markets_reopens_and_attributes_margin() {
-    trade_mission_fixture(false);
+    trade_mission_fixture(false, false);
 }
 
 #[test]
 fn researched_trade_mission_tracks_travel_to_the_pickup() {
-    trade_mission_fixture(true);
+    trade_mission_fixture(true, false);
 }
 
-fn trade_mission_fixture(travelling: bool) {
+#[test]
+fn researched_trade_mission_shows_interrupted_attribution() {
+    trade_mission_fixture(false, true);
+}
+
+fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
     use crate::objectives::executive::DecisionContext;
     use crate::objectives::{plan::fixture_input, tests::event};
@@ -880,7 +889,12 @@ fn trade_mission_fixture(travelling: bool) {
     assert_eq!(steps[0].contains("Fixture Port in Colonia"), travelling);
     assert!(steps.iter().any(|step| step.contains("Buyer Port in Fixture Buyer")));
 
-    let fixture = Fixture::new(if travelling { "researched-trade-travel" } else { "researched-trade" });
+    let name = match (travelling, interrupt) {
+        (_, true) => "researched-trade-interrupted",
+        (true, false) => "researched-trade-travel",
+        (false, false) => "researched-trade",
+    };
+    let fixture = Fixture::new(name);
     let db = fixture.db();
     let profile = db.parent().unwrap();
     let _lock = crate::lock_instance(profile).unwrap();
@@ -895,7 +909,12 @@ fn trade_mission_fixture(travelling: bool) {
     let mut store = ProfileStore::open(&db).unwrap();
     let saved = update(&mut store, &journal, Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))));
     let id = saved.memory.active.unwrap();
-    update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let view = accepted.memory.mission_view(id).unwrap();
+    let action = view.action.as_deref().unwrap();
+    assert!(action.contains("Buy 10 t Gold at Fixture Port in Colonia"), "{action}");
+    assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
+    assert!(view.rewards.is_empty(), "{:?}", view.rewards);
     let purchase_step = usize::from(travelling);
     if travelling {
         journal.write("F100", 12345, json!({"event":"Docked","MarketID":51,"SystemAddress":12345,"StationName":"Wrong dock"}));
@@ -909,6 +928,16 @@ fn trade_mission_fixture(travelling: bool) {
     journal.write("F100", 12345, buy);
     let bought = update(&mut store, &journal, None);
     assert!(bought.memory.missions[0].steps[purchase_step].completed_at.is_some());
+    if interrupt {
+        journal.write("F100", 12345, json!({"event":"MarketSell","MarketID":50,"Type":"Gold","Count":10,"SellPrice":120,"TotalSale":1200}));
+        let interrupted = update(&mut store, &journal, None);
+        assert_eq!(interrupted.memory.missions[0].state, Lifecycle::Blocked);
+        let view = interrupted.memory.mission_view(id).unwrap();
+        let action = view.action.as_deref().unwrap();
+        assert!(action.contains("Cargo attribution is interrupted") && action.contains("hold and journal"), "{action}");
+        assert_eq!(view.rewards, ["Journal purchase · 1,050 Cr"]);
+        return;
+    }
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
@@ -918,6 +947,10 @@ fn trade_mission_fixture(travelling: bool) {
     journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":10,"SellPrice":240,"TotalSale":2400}));
     let settled = update(&mut store, &journal, None);
     assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("1350 Cr commodity margin"));
+    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
+        "Journal purchase · 1,050 Cr",
+        "Journal sale · 2,400 Cr gross · 1350 Cr commodity margin before operating costs",
+    ]);
     assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
@@ -979,7 +1012,13 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     let prior = update(&mut store, &journal, None);
     let saved = update(&mut store, &journal, Some((prior.revision, Command::CreateActive(goal.clone()))));
     let id = saved.memory.active.unwrap();
-    update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let view = accepted.memory.mission_view(id).unwrap();
+    let action = view.action.as_deref().unwrap();
+    assert!(action.starts_with("Enter the mining ring."), "{action}");
+    assert!(action.contains("Enter Fixture A Ring in Fixture Ring, refine 1 t Platinum"), "{action}");
+    assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
+    assert!(view.rewards.is_empty(), "{:?}", view.rewards);
     journal.write("F100", 10, json!({"event":"SupercruiseExit","SystemAddress":10,"Body":"Fixture A Ring","BodyType":"PlanetaryRing"}));
     journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum"}));
     let refined = update(&mut store, &journal, None);
@@ -992,6 +1031,9 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     let settled = update(&mut store, &journal, None);
     assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
     assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("170,000 Cr gross"));
+    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
+        "Journal mining sale · 170,000 Cr gross. Operating costs are unverified.",
+    ]);
     drop(store);
 
     offline(profile, StorageAction::RollbackV3).unwrap();

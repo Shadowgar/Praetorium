@@ -685,7 +685,7 @@ fn show_objective(
     widgets::card(ui, "Next action", |ui| {
             if let Some(view) = mission_view.as_ref().filter(|_| has_current_mission) {
                 ui.strong(&view.status);
-                if let Some(action) = view.action {
+                if let Some(action) = &view.action {
                     ui.label(action);
                 }
                 if let Some(line) = plan_input.and_then(|input| input.recovery_line(id)) { ui.label(line); }

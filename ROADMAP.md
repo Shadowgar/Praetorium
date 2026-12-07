@@ -6,6 +6,8 @@ Continue the existing Cognitive Core in [PR #49](https://github.com/Shadowgar/Pr
 
 The second ordinary expedition confirmed journal-driven arrival, scanning, mapping, completion of the eight-species collection, accurate held valuation, and automatic follow-on research. The Vista receipt matched the eight recorded species and variants and totalled 56,136,200 Cr. Retained evidence cannot establish the starting inventory, so mission-level receipts and realized earnings remain unverified. Redemption-station recommendations still need owner acceptance. See the [scoped findings](BACKLOG.md#alpha12-gameplay-stabilization--pr-49).
 
+The commercial presentation correction restores accepted trade and mining instructions, verified journal receipts, and cargo interruption guidance in Objectives. Focused Windows mission tests passed. Exact-head Windows CI and Codex review are tracked in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49).
+
 1. Stabilize alpha.12.
 2. Obtain scoped ordinary gameplay acceptance.
 3. Integrate PR #49.
