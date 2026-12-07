@@ -1,12 +1,16 @@
 # Praetorium design direction — ChatGPT-inspired command environment
 
-**Owner-approved visual direction, 2026-12-07.** This is the target for the entire future Praetorium interface, not a claim that the current alpha implements it. Detailed mockups, token values and implementation require subsequent approval. Current alpha.12 gameplay acceptance and upstream reconciliation remain unchanged.
+**General visual direction approved; design exploration paused, 2026-12-07.** No mockup, exact tokens or permanent implementation approved. Alpha.13 is accepted for current functionality only. Upstream reconciliation and the requirement audit precede permanent design work.
 
 ## The reference
 
 Use the contemporary ChatGPT desktop/web experience as the primary visual and interaction benchmark across the whole application: typography, text hierarchy, colors, neutral surfaces, spacing, geometry, navigation, controls, icons, conversation, tables, feedback, animation and overall polish. The goal is a familiar, calm, coherent experience adapted to Elite Dangerous, not a reproduction of ChatGPT branding or a generic game-themed dashboard. Praetorium retains its own name, identity, functionality and independent status.
 
 This target supersedes the inherited Elite Nexus styling as the future visual objective; [DESIGN.md](DESIGN.md) remains the current implementation reference until the permanent design system is approved and migrated. No piecemeal restyling of the acceptance build.
+
+## Deferred chat-window requirement
+
+The owner explicitly wants the chat window itself to look and behave as closely as practicable to ChatGPT, while Praetorium retains an independent overall identity. Current response formatting is not acceptable as a final design. Study readable structured Markdown, paragraphs, headings, tables, lists, conversational phrasing, streaming where supported, composer, message actions, history, keyboard and scroll behavior, and interactive gameplay results. These are design candidates, not implemented capabilities or a commitment to every ChatGPT feature. Verify rights and use original components; retain evidence, native dispatch, privacy, budgets and commander approvals. Selectable accent colors are a requested application preference, with separate semantic status colors. No permanent design work until the owner resumes it.
 
 ## System-wide visual contract
 
@@ -32,6 +36,6 @@ This target supersedes the inherited Elite Nexus styling as the future visual ob
 
 ## Acceptance boundary
 
-All existing functionality, original 181 requirements and P01–P12 ordering remain intact. The visual direction is approved; exact tokens, assets, mockups and code are not yet approved or measured. Permanent design work follows current gameplay acceptance, integration, upstream reconciliation and requirement audit as recorded in the project roadmap. Basic embedded conversation may be scoped separately before the full visual migration. See [planned AI conversation and providers](PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
+All existing functionality, original 181 requirements and P01–P12 ordering remain intact. The general visual direction is approved; exact tokens, assets, mockups and code are not yet approved or measured. Permanent design work follows current gameplay acceptance, integration, upstream reconciliation and requirement audit as recorded in the project roadmap. Basic embedded conversation may be scoped separately before the full visual migration. See [planned AI conversation and providers](PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
 
 Praetorium is independent; reference to ChatGPT describes design inspiration, not a partnership, endorsement, shared branding or access to ChatGPT's private implementation.
