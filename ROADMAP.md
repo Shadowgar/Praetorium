@@ -2,15 +2,17 @@
 
 ## Alpha.12 stabilization and acceptance — 2026-12-07
 
+**Owner-approved scoped integration completed.** [PR #49](https://github.com/Shadowgar/Praetorium/pull/49) merged into main at `01f068df83df033720bd3b5875060c1859c267be` from reviewed head `0d08373ef56f130be666049993b9aa6c97048126`. [Windows compile CI](https://github.com/Shadowgar/Praetorium/actions/runs/47857406358/job/146761992234) passed, [exact-head Codex review](https://github.com/Shadowgar/Praetorium/pull/49#issuecomment-7487417340) found no major issues, and all nine review threads were resolved. The owner accepts the observed multi-species lifecycle and conservative attribution limitation for integration, not full live acceptance of every income domain. The existing alpha.12 executable remains at `c16d98b`; no new build or public release. Preserve the remaining acceptance checks in BACKLOG.md. Further work uses separately authorized checkpoints, not PR #49. Mission-aware conversation remains planned under [the documented architecture](docs/PLANNED_AI_CONVERSATION_AND_PROVIDERS.md); the next assignment requires separate authorization.
+
 Continue the existing Cognitive Core in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49), starting at `1806b0a`. The December 7 expedition exercised automatic research across four income domains, a validated recommendation, mission acceptance, journal-driven progress, all eight predicted biological species and their exact 67,709,100 Cr payout, a valid outlet, eventual credit reconciliation and native fallback. It also exposed repeated hosted planning, premature single-species completion, conflicting recommendations, loss of verified location during relocation and incomplete mission accounting. See the [stabilization backlog](BACKLOG.md#alpha12-gameplay-stabilization--pr-49) for evidence and remaining verification.
 
 The second ordinary expedition confirmed journal-driven arrival, scanning, mapping, completion of the eight-species collection, accurate held valuation, and automatic follow-on research. The Vista receipt matched the eight recorded species and variants and totalled 56,136,200 Cr. Retained evidence cannot establish the starting inventory, so mission-level receipts and realized earnings remain unverified. Redemption-station recommendations still need owner acceptance. See the [scoped findings](BACKLOG.md#alpha12-gameplay-stabilization--pr-49).
 
 The commercial presentation correction restores accepted trade and mining instructions, verified journal receipts, and cargo interruption guidance in Objectives. Focused Windows mission tests passed. Exact-head Windows CI and Codex review are tracked in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49).
 
-1. Stabilize alpha.12.
-2. Obtain scoped ordinary gameplay acceptance.
-3. Integrate PR #49.
+1. Stabilize alpha.12 — integrated scope completed; remaining limitations tracked.
+2. Obtain scoped ordinary gameplay acceptance — owner disposition accepted for integration; further live verification remains open.
+3. Integrate PR #49 — completed.
 4. Reconcile Elite Nexus upstream.
 5. Reassess all 181 requirements.
 6. Establish the permanent design system.
