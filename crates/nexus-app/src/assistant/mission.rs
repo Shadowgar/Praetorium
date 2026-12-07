@@ -235,7 +235,10 @@ impl<'a> Context<'a> {
         let mission = memory.mission_view(id);
         let running = memory.has_current_mission(id);
         let mut lines = Vec::new();
-        if let Some(view) = &mission {
+        if let Some(view) = &mission
+            && !matches!(intent, Intent::Rewards)
+            && (!matches!(intent, Intent::Next) || running)
+        {
             lines.push(view.status.clone());
         }
         let generate = || {
@@ -304,8 +307,39 @@ impl<'a> Context<'a> {
                     lines.extend(view.action.clone());
                     lines.extend(self.plan.and_then(|input| input.recovery_line(id)));
                 } else if let Some(plan) = generate() {
-                    lines.push(plan.opportunity_summary());
-                    lines.extend(plan.action_lines());
+                    use crate::objectives::executive::Decision;
+                    match plan.executive_decision() {
+                        Some(Decision::Conditional {
+                            candidate,
+                            preparation,
+                        }) => {
+                            lines.push("Preparation or verification required.".into());
+                            lines.push(candidate.line());
+                            lines.extend(preparation.as_ref().map(|step| step.action.clone()));
+                        }
+                        Some(Decision::Insufficient(gap)) => {
+                            lines.push(gap.message().into());
+                            if let Some(candidate) = plan.ranked_opportunities().first() {
+                                lines.push(format!(
+                                    "Available native opportunity · {}",
+                                    candidate.line()
+                                ));
+                            }
+                        }
+                        _ => {
+                            if let Some(candidate) = plan.ranked_opportunities().first() {
+                                lines.push(candidate.line());
+                                if let Some(advice) = plan.strategic_advice() {
+                                    if advice.rationale() != candidate.outcome {
+                                        lines.push(advice.rationale().into());
+                                    }
+                                    lines.extend(advice.next_phase());
+                                }
+                            } else {
+                                lines.push(plan.opportunity_summary());
+                            }
+                        }
+                    }
                 } else if let Some(AssessmentResult::Assessed(assessment)) =
                     self.plan.map(|p| p.assess(Selection::Selected(id)))
                 {
@@ -331,10 +365,36 @@ impl<'a> Context<'a> {
                 }
             }
             Intent::Rewards => {
-                if let Some(view) = mission.filter(|view| !view.rewards.is_empty()) {
-                    lines.extend(view.rewards);
+                let mission = if !running && mission.as_ref().is_some_and(|view| !view.completed) {
+                    memory.completed_mission_view(id).or(mission)
                 } else {
-                    lines.push("The mission has no recorded rewards. Any recommendation value is an estimate.".into());
+                    mission
+                };
+                if let Some(view) = mission {
+                    let scope = if view.completed {
+                        "Latest completed mission"
+                    } else if running {
+                        "Current accepted mission"
+                    } else {
+                        "Latest recorded mission"
+                    };
+                    lines.push(format!("{scope} · {}", view.status));
+                    if view.rewards.is_empty() {
+                        lines.push("There are no recorded rewards for this mission.".into());
+                    } else {
+                        lines.extend(view.rewards);
+                    }
+                } else {
+                    lines.push(
+                        "There is no accepted mission with recorded rewards for this objective."
+                            .into(),
+                    );
+                }
+                if active
+                    && !running
+                    && let Some(plan) = generate()
+                {
+                    lines.push(format!("Current opportunity · {}\nOpportunity values are estimates. Realized rewards require journal receipts.", plan.opportunity_summary()));
                 }
             }
             Intent::Redeem => {

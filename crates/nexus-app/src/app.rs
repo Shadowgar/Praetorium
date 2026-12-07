@@ -832,16 +832,21 @@ impl NexusApp {
                     self.objective_ui.conversation_open = !self.objective_ui.conversation_open;
                 }
                 if self.objective_ui.conversation_open {
-                    egui::Panel::bottom("objectives-conversation").resizable(true)
-                        .default_size(235.0).min_size(165.0)
-                        .max_size((ui.available_height() * 0.65).max(165.0))
+                    // Balance the two reading columns at the minimum window size.
+                    let available = ui.available_width();
+                    let max_width = (available * 0.55).min(640.0);
+                    let min_width = 280.0_f32.min(max_width);
+                    egui::Panel::right("objectives-conversation-right").resizable(true)
+                        .default_size((available * 0.42).clamp(min_width, max_width))
+                        .min_size(min_width).max_size(max_width)
                         .show(ui, |ui| {
+                            ui.set_height(ui.available_height());
                             if let (Some(objective), Some(memory)) = (objective, memory) {
                                 let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected inactive objective" };
                                 widgets::footnote(ui, &format!("Conversation · {scope} · {}", objective.draft.title));
-                                    if let Some(mission) = memory.mission_heading(objective.id) {
-                                        widgets::footnote(ui, &mission);
-                                    }
+                                if let Some(mission) = memory.mission_heading(objective.id) {
+                                    widgets::footnote(ui, &mission);
+                                }
                             } else {
                                 widgets::footnote(ui, "Conversation · No objective selected");
                             }

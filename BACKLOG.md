@@ -3,6 +3,7 @@
 ## Alpha.13 mission conversation
 
 - [x] Record owner approval of the scoped technical checkpoint in PR #50. The accepted implementation head passed 66 focused tests, Windows compile CI and Codex review, with both review threads resolved.
+- [x] Owner exercised alpha.13 in ordinary gameplay and requested a right-hand conversation panel before final acceptance. Native next-action and earnings wording were also flagged for clarification.
 - [ ] Verify the alpha.13 candidate during ordinary gameplay. Check Objectives and Ask continuity, native next actions and earnings, panel resize and scrolling, explicit plan approval, saved mission restart and session transcript reset. Check commercial instructions and receipts as relevant evidence becomes available. No additional full biological expedition is required.
 - Original rationale can be incomplete for accepted missions. Hosted replay is partial and subject to contextual sharing and evidence freshness.
 - [ ] Evaluate restart continuity for conversation in a future assignment. The current transcript is session-only. Objectives and accepted missions continue to use existing persistence.

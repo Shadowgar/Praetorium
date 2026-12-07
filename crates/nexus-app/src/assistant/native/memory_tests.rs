@@ -32,12 +32,41 @@ fn mission_conversation_uses_the_same_native_thread_and_keeps_approval_local() {
     assert_eq!(assistant.exchanges.len(), 3);
     let answer = |index: usize| assistant.exchanges[index].answer.as_ref().unwrap().as_ref().unwrap();
     assert!(answer(0).contains("Fixture destination"));
+    assert!(answer(1).contains("Current accepted mission · Fixture destination"));
+    assert!(!answer(1).contains("Current opportunity"));
     for line in memory.mission_view(id).unwrap().rewards {
         assert!(answer(1).contains(&line));
     }
     assert!(answer(2).contains("approve"));
     assert!(assistant.objective_offer(&model, std::time::Instant::now()).is_none());
     assert_eq!(assistant.session_usage(), (0, 0));
+}
+
+#[test]
+fn mission_conversation_shows_the_objectives_recommendation_as_an_unearned_opportunity() {
+    use crate::assistant::mission::{Context, Target};
+    use crate::objectives::plan::fixture_input;
+    let (model, memory, searches) = crate::pages::exobio::evidence::colonia_fixture(true);
+    let id = memory.active.unwrap();
+    let plan = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    let mission = plan.generate(id).unwrap().mission.unwrap();
+    let opportunities = mission.ranked_opportunities();
+    let first = opportunities.first().expect("fixture has a recommendation");
+    let context = Context {
+        snapshot: Some((&memory, 1)), model: &model, live: true, plan: Some(plan),
+        searches: Some(&searches),
+    };
+    let mut assistant = AssistantService::default();
+    assistant.sync_scope(&AiSettings::default(), &model);
+    for question in ["What should I do next?", "Have I actually earned those credits yet?"] {
+        assistant.submit_conversation(question.into(), Target::Objectives(Some(id)), context,
+            |_, _, _| panic!("the existing evidence supports a native answer"));
+    }
+    let answer = |index: usize| assistant.exchanges[index].answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer(0).contains(&first.destination));
+    assert!(answer(1).contains("no accepted mission with recorded rewards"));
+    assert!(answer(1).contains("Current opportunity"));
+    assert!(answer(1).contains("Opportunity values are estimates"));
 }
 
 #[test]
