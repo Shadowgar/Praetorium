@@ -93,6 +93,7 @@ fn choice() -> Choice {
             summary: "Fixture search".into(),
             requested_at: Timestamp(42),
             observed_at: None,
+            collection: None,
         },
         activity: Activity::SurveyAndSample,
         estimate: None,
@@ -142,6 +143,7 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
                     index,
                     generation,
                     more: &mut false,
+                    empty_known_samples: false,
                 }),
                 || Ok(()),
                 |_| Ok(false),
@@ -298,7 +300,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(
             &db, &scope, edit, Timestamp(42),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
             || Ok(()), |_| Ok(false),
         )
     };
@@ -378,7 +380,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         let update = |store: &mut ProfileStore, journal: &Journal, generation, edit| {
             store.update(
                 &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-                Some(MissionContext { index: &journal.index(generation), generation, more: &mut false }),
+                Some(MissionContext { index: &journal.index(generation), generation, more: &mut false, empty_known_samples: false }),
                 || Ok(()), |_| Ok(false),
             ).unwrap()
         };
@@ -416,7 +418,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         if case == "coverage gap" {
             let blocked = store.update(
                 &db, &scope, None, Timestamp::parse(TIME).unwrap(),
-                Some(MissionContext { index: &journal.index(1), generation: 2, more: &mut false }),
+                Some(MissionContext { index: &journal.index(1), generation: 2, more: &mut false, empty_known_samples: false }),
                 || Ok(()), |_| Ok(false),
             ).unwrap();
             assert_eq!(blocked.memory.missions[0].steps, held.memory.missions[0].steps);
@@ -495,7 +497,8 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
 #[test]
 fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     use crate::objectives::{plan::fixture_input, tests::event};
-    let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let (mut model, mut memory, _) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let mut searches = crate::pages::exobio::evidence::SearchEvidence::default();
     let goal = crate::objectives::goal::interpret("I am in Colonia and need to make the most money possible.").unwrap();
     memory.objectives[0].draft = goal.clone();
     let arrival = model.active().unwrap().location.last_arrival.0;
@@ -529,7 +532,7 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(
             &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
             || Ok(()), |_| Ok(false),
         ).unwrap()
     };
@@ -552,27 +555,63 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     journal.write("F100", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
     journal.write("F100", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
     journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
-    let species = &nexus_data::exobio::all_species()[0];
-    for kind in ["Log", "Sample", "Analyse"] {
-        let mut line = sample(kind, 7);
-        line["Species"] = species.codex.into();
-        journal.write("F100", 2, line);
+    let scope = choice.collection().unwrap();
+    assert_eq!(scope.species.len(), 8);
+    let species: Vec<_> = scope.species.iter().map(|name| nexus_data::exobio::species(name).unwrap()).collect();
+    let trip_start = Timestamp::parse(TIME).unwrap().0;
+    let timestamp = |offset| nexus_journal::Timestamp(trip_start + offset).to_iso();
+    let analysis_times = [1_016, 1_263, 1_543, 2_154, 2_985, 3_282, 3_588, 3_969];
+    for (index, (species, end)) in species.iter().zip(analysis_times).enumerate() {
+        if index == 4 {
+            journal.write("F100", 2, json!({"event":"Liftoff","timestamp":timestamp(2_250)}));
+            journal.write("F100", 2, json!({"event":"StartJump","JumpType":"Supercruise","timestamp":timestamp(2_448)}));
+            journal.write("F100", 2, json!({"event":"SupercruiseEntry","StarSystem":system,"SystemAddress":2,"timestamp":timestamp(2_453)}));
+            journal.write("F100", 2, json!({"event":"SupercruiseExit","StarSystem":system,"SystemAddress":2,"Body":body,"BodyID":7,"timestamp":timestamp(2_540)}));
+            journal.write("F100", 2, json!({"event":"Touchdown","Body":body,"BodyID":7,"timestamp":timestamp(2_640)}));
+        }
+        for (kind, offset) in [("Log", end - 150), ("Sample", end - 65), ("Sample", end - 5), ("Analyse", end)] {
+            let mut line = sample(kind, 7);
+            line["Species"] = species.codex.into();
+            line["timestamp"] = timestamp(offset).into();
+            journal.write("F100", 2, line);
+        }
+        let progress = update(&mut store, &journal, None);
+        let plan = &progress.memory.missions[0];
+        assert_eq!(plan.analyses().count(), index + 1);
+        assert_eq!(progress.memory.has_current_mission(id), index < 7);
+        if index == 0 {
+            assert_eq!(progress.memory.mission_view(id).unwrap().collection.as_deref(),
+                Some("1 of 8 species analysed · 7 outstanding"));
+        }
     }
     let held = update(&mut store, &journal, None);
     assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    assert!(held.memory.awaiting_collection_redemption(id));
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
+    journal.write("F100", 2, json!({"event":"RefuelAll","Cost":416,"timestamp":timestamp(4_894)}));
+    let items: Vec<_> = species.iter().map(|species|
+        json!({"Species":species.codex,"Value":species.value,"Bonus":0,"Variant":"$test_variant;"})
+    ).collect();
     let sale = json!({"event":"SellOrganicData","MarketID":1,
-        "BioData":[{"Species":species.codex,"Value":120,"Bonus":30}],
-        "timestamp":"2026-12-03T17:30:00Z"});
+        "BioData":items,"timestamp":timestamp(5_017)});
     journal.write("F200", 2, sale.clone());
     assert!(update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join("\n").contains("held"));
     journal.write("F100", 2, sale.clone());
+    journal.write("F100", 2, json!({"event":"MultiSellExplorationData","TotalEarnings":1_198_918,
+        "Discovered":[{"SystemName":system,"NumBodies":1},{"SystemName":"Other fixture system","NumBodies":1}],
+        "timestamp":timestamp(5_170)}));
     let settled = update(&mut store, &journal, None);
-    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("redeemed 150"));
+    let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+    assert!(lines.contains("redeemed 67,709,100 Cr across 8 species"), "{lines}");
+    assert!(lines.contains("holding mission samples · 416 Cr"), "{lines}");
+    assert!(lines.contains("1 h 23 min 37 s"), "{lines}");
+    assert!(lines.contains("Mapping reward · unknown attribution") && !lines.contains("1,198,918 Cr"), "{lines}");
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert!(!settled.memory.has_current_mission(id));
+    assert!(!settled.memory.awaiting_collection_redemption(id));
+    assert_eq!(settled.memory.observed_collection_minutes(8), Some(67));
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
     event(&mut model, arrival + 3, "SellOrganicData", &sale.to_string());
     let following = crate::assistant::colonia_decide(
@@ -581,6 +620,64 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert_ne!(following, selected);
     let next = fixture_input(&settled.memory, settled.revision, &model, true).with_searches(&searches);
     assert_eq!(next.mission_choices(&next.generate(id).unwrap())[0].opportunity_id(), following);
+}
+
+#[test]
+fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
+    let fixture = Fixture::new("partial-collection");
+    let db = fixture.db();
+    let profile = db.parent().unwrap();
+    let _lock = crate::lock_instance(profile).unwrap();
+    offline(profile, StorageAction::InitializeV3).unwrap();
+    let mut journal = Journal::new(profile);
+    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let apply = |store: &mut ProfileStore, journal: &Journal, edit| {
+        store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+            Some(MissionContext {
+                index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: true,
+            }),
+            || Ok(()), |_| Ok(false)).unwrap()
+    };
+    let mut choice = choice();
+    if let Provenance::Search { collection, .. } = &mut choice.provenance {
+        *collection = Some(Collection { species: vec!["Species A".into(), "Species B".into()], predicted: true });
+    }
+    let mut store = ProfileStore::open(&db).unwrap();
+    let goal = crate::objectives::goal::interpret("Maximize income.").unwrap();
+    let created = apply(&mut store, &journal, Some((0, Command::CreateActive(goal))));
+    let id = created.memory.active.unwrap();
+    journal.write("F100", 1, json!({"event":"Location","StarSystem":"Origin","SystemAddress":1}));
+    apply(&mut store, &journal, Some((created.revision, Command::AcceptMission(id, choice))));
+    for line in [jump(), scan(), map()] {
+        journal.write("F100", 2, line);
+    }
+    let organic = |kind, species: &str| {
+        let mut line = sample(kind, 7);
+        line["Species"] = species.into();
+        line
+    };
+    journal.write("F100", 2, organic("Log", "Species B"));
+    let provisional = apply(&mut store, &journal, None);
+    assert_eq!(provisional.memory.missions[0].steps[3].evidence.len(), 1);
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    for kind in ["Log", "Sample", "Analyse"] {
+        journal.write("F100", 2, organic(kind, "Species A"));
+    }
+    let collected = apply(&mut store, &journal, None);
+    assert_eq!(collected.memory.missions[0].steps[3].evidence.len(), 3);
+    assert!(collected.memory.mission_view(id).unwrap().finish_early);
+    let closed = apply(&mut store, &journal, Some((collected.revision, Command::AbandonMission(id))));
+    assert!(!closed.memory.has_current_mission(id));
+    assert!(closed.memory.mission_lines(id).unwrap()[0].contains("Finished early"));
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"BioData":[
+        {"Species":"Species A","Value":100,"Bonus":20},{"Species":"Species B","Value":999,"Bonus":0}
+    ]}));
+    let sold = apply(&mut store, &journal, None);
+    let lines = sold.memory.mission_lines(id).unwrap().join("\n");
+    assert!(lines.contains("redeemed 120 Cr across 1 species") && !lines.contains("999 Cr"), "{lines}");
+    assert!(lines.contains("Predicted species outstanding · Species B"), "{lines}");
+    assert_eq!(sold.memory.missions, apply(&mut store, &journal, None).memory.missions);
 }
 
 #[test]
@@ -643,7 +740,7 @@ fn trade_mission_fixture(travelling: bool) {
     let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
             || Ok(()), |_| Ok(false)).unwrap()
     };
     let mut store = ProfileStore::open(&db).unwrap();
@@ -726,7 +823,7 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     offline(profile, StorageAction::MigrateV3).unwrap();
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
             || Ok(()), |_| Ok(false)).unwrap()
     };
     let mut store = ProfileStore::open(&db).unwrap();

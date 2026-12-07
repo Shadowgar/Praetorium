@@ -1,5 +1,21 @@
 # Praetorium roadmap
 
+## Alpha.12 stabilization and acceptance — 2026-12-07
+
+Continue the existing Cognitive Core in [PR #49](https://github.com/Shadowgar/Praetorium/pull/49), starting at `1806b0a`. The December 7 expedition exercised automatic research across four income domains, a validated recommendation, mission acceptance, journal-driven progress, all eight predicted biological species and their exact 67,709,100 Cr payout, a valid outlet, eventual credit reconciliation and native fallback. It also exposed repeated hosted planning, premature single-species completion, conflicting recommendations, loss of verified location during relocation and incomplete mission accounting. See the [stabilization backlog](BACKLOG.md#alpha12-gameplay-stabilization--pr-49) for evidence and remaining verification.
+
+1. Stabilize alpha.12.
+2. Obtain scoped ordinary gameplay acceptance.
+3. Integrate PR #49.
+4. Reconcile Elite Nexus upstream.
+5. Reassess all 181 requirements.
+6. Establish the permanent design system.
+7. Rehabilitate existing interfaces.
+8. Implement P01–P12.
+9. Complete integrated testing and release preparation.
+
+All 181 requirements remain open to individual verification and disposition under the existing acceptance policy. The usual version and public distribution gates remain in force.
+
 ## Owner-approved development priority — 2026-12-05
 
 Frontier foundation is accepted in scope and integrated through PR #48, merge `c33805c`. The ordinary alpha.11 executable at `56ea19e` passed owner startup restoration and automatic synchronization; the subsequent `dfc7218` changes only the Frontier capability documentation. Windows CI and exact-head Codex review passed, with no unresolved review threads. The Windows callback normalization, protected credentials and scoped snapshot cache remain in place. See [Frontier guide](docs/FRONTIER.md). Long-running/docking refresh and live disconnect/cancel are not separately accepted.

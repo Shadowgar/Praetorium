@@ -6,6 +6,39 @@ use crate::objectives::assessment::{
 const LOGIN: &str = r#"{"Commander":"Test","FID":"F1"}"#;
 const SOL: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
 
+#[test]
+fn objective_location_stays_verified_during_planetary_relocation() {
+    use nexus_journal::companion::{Companion, Status, flags};
+    let mut model = Model::default();
+    event(&mut model, 1, "LoadGame", LOGIN);
+    event(&mut model, 2, "Location", SOL);
+    event(&mut model, 3, "Liftoff", r#"{"Body":"Sol 1","BodyID":1}"#);
+    event(&mut model, 4, "StartJump", r#"{"JumpType":"Supercruise"}"#);
+    model.apply_companion(
+        &Companion::Status(std::sync::Arc::new(Status {
+            timestamp: Timestamp(4),
+            flags: flags::FSD_JUMP | flags::IN_MAIN_SHIP,
+            ..Default::default()
+        })),
+        true,
+        &mut Alerts::disabled(),
+    );
+    for (at, name, line) in [
+        (5, "SupercruiseEntry", SOL),
+        (6, "SupercruiseExit", SOL),
+        (7, "Touchdown", r#"{"Body":"Sol 1","BodyID":1}"#),
+    ] {
+        event(&mut model, at, name, line);
+        assert!(AssessmentEvidence::capture(&model, true).verified_arrival());
+    }
+    event(&mut model, 8, "StartJump", r#"{"JumpType":"Hyperspace"}"#);
+    assert!(!AssessmentEvidence::capture(&model, true).verified_arrival());
+    event(&mut model, 9, "FSDJump", r#"{"StarSystem":"Fixture","SystemAddress":2}"#);
+    assert!(AssessmentEvidence::capture(&model, true).verified_arrival());
+    event(&mut model, 10, "SupercruiseExit", SOL);
+    assert!(!AssessmentEvidence::capture(&model, true).verified_arrival());
+}
+
 fn selected<'a>(
     snapshot: &'a store::Snapshot,
     id: Id,

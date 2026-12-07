@@ -57,18 +57,34 @@ struct Settlement {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SampleSettlement {
+    analysis: u8,
+    // The verified journal cursor is already tracked by the mission checkpoint.
+    // Keep the relative journal position for each receipt within the V3 blob limit.
+    event: (Timestamp, u32, u64),
+    at: Timestamp,
+    result: ResultKind,
+    no_spend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::objectives) struct Track {
     pub estimate: Option<Estimate>,
     accepted_at: Timestamp,
     closed_at: Option<Timestamp>,
     pub replaced: bool,
-    // A verified death establishes an empty organic inventory. Before the
-    // mission acquires its sample, any other analysis invalidates that proof.
+    // A verified empty inventory excludes specimens from before acceptance.
+    // Later competing analyses or incomplete coverage can defeat that proof.
     clean_biology: bool,
     no_spend: bool,
     gap: bool,
     mapping: Option<Settlement>,
     organic: Option<Settlement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    samples: Vec<SampleSettlement>,
+    #[serde(default)]
+    fuel: u64,
 }
 
 impl Track {
@@ -83,6 +99,8 @@ impl Track {
             gap: false,
             mapping: None,
             organic: None,
+            samples: Vec::new(),
+            fuel: 0,
         }
     }
 
@@ -103,6 +121,18 @@ impl Track {
             && (self.closed_at.is_none()
                 || matches!(plan.state, Lifecycle::Abandoned | Lifecycle::Retired))
             && (!self.gap || !self.no_spend)
+            && (self.samples.is_empty() || plan.choice.collection().is_some() && self.organic.is_none())
+            && self.samples.iter().enumerate().all(|(index, record)| {
+                !self.samples[..index].iter().any(|prior| prior.analysis == record.analysis)
+                    && plan.analyses().nth(usize::from(record.analysis))
+                        .is_some_and(|event| event.locator.order() < Some(record.event))
+                    && Some(record.event) <= plan.cursor.order()
+                    && match record.result {
+                        ResultKind::Redeemed { base, bonus } => base.checked_add(bonus).is_some(),
+                        ResultKind::UnattributedSale | ResultKind::Lost => true,
+                        ResultKind::UnverifiedMappingLoss => false,
+                    }
+            })
             && [
                 (Kind::Mapping, self.mapping.as_ref()),
                 (Kind::Analyse, self.organic.as_ref()),
@@ -129,6 +159,8 @@ impl Track {
     pub fn observe(plan: &mut Accepted, event: &Observation) {
         let mapped = acquired(&plan.steps, Kind::Mapping).is_some();
         let sample = acquired(&plan.steps, Kind::Analyse);
+        let scoped_collection = plan.choice.collection().is_some();
+        let analyses: Vec<_> = plan.steps.iter().flat_map(Step::analyses).collect();
         let Some(track) = plan.outcome.as_mut() else {
             return;
         };
@@ -144,7 +176,17 @@ impl Track {
             }
             return;
         }
-        track.no_spend &= event.credit_neutral;
+        if scoped_collection && !track.gap && analyses.len() > track.samples.len()
+            && let Some(cost) = event.fuel_cost()
+        {
+            if let Some(fuel) = track.fuel.checked_add(cost) {
+                track.fuel = fuel;
+            } else {
+                track.no_spend = false;
+            }
+        } else {
+            track.no_spend &= event.credit_neutral;
+        }
         let settlement = |result| Settlement {
             at: event.at,
             event: event.cursor.clone(),
@@ -154,6 +196,47 @@ impl Track {
         if mapped && track.mapping.is_none() && !track.gap && event.cartographic_sale {
             // The sale amount covers a batch. Even a named system does not identify a body.
             track.mapping = Some(settlement(ResultKind::UnattributedSale));
+        }
+        if scoped_collection {
+            if track.gap {
+                return;
+            }
+            for (index, analysis) in analyses.iter().enumerate() {
+                if track.sample_settlement(index).is_some() {
+                    continue;
+                }
+                let result = if event.organic_sale {
+                    organic_sale(event, &analysis.observation, track.clean_biology)
+                } else if matches!(event.event, Event::Died(_)) {
+                    Some(ResultKind::Lost)
+                } else {
+                    None
+                };
+                if let Some(result) = result && let Some(position) = event.cursor.order() {
+                    track.samples.push(SampleSettlement {
+                        analysis: index as u8,
+                        event: position,
+                        at: event.at,
+                        result,
+                        no_spend: track.no_spend,
+                    });
+                }
+            }
+            if matches!(event.event, Event::Died(_)) {
+                if mapped && track.mapping.is_none() {
+                    track.mapping = Some(settlement(ResultKind::UnverifiedMappingLoss));
+                }
+                track.clean_biology = true;
+            } else if let Event::ScanOrganic(scan) = &event.event
+                && scan.scan_type == "Analyse"
+                && !analyses.iter().any(|analysis| analysis.locator == event.cursor)
+                && plan.choice.collection().is_some_and(|scope| {
+                    scope.species.iter().any(|species| super::Collection::matches(species, &scan.species))
+                })
+            {
+                track.clean_biology = false;
+            }
+            return;
         }
         if let Some(sample) = sample
             && track.organic.is_none()
@@ -193,16 +276,27 @@ impl Track {
         plan.outcome.as_ref().is_some_and(|track| {
             !track.gap
                 && (track.mapping.is_none() && acquired(&plan.steps, Kind::Mapping).is_some()
-                    || track.organic.is_none() && acquired(&plan.steps, Kind::Analyse).is_some())
+                    || if plan.choice.collection().is_some() {
+                        Self::has_held_samples(plan)
+                    } else {
+                        track.organic.is_none() && acquired(&plan.steps, Kind::Analyse).is_some()
+                    })
         })
+    }
+
+    pub(super) fn has_held_samples(plan: &Accepted) -> bool {
+        plan.outcome.as_ref().is_some_and(|track| {
+            !track.gap && plan.analyses().count() > track.samples.len()
+        })
+    }
+
+    fn sample_settlement(&self, analysis: usize) -> Option<&SampleSettlement> {
+        self.samples.iter().find(|record| usize::from(record.analysis) == analysis)
     }
 }
 
 fn acquired(steps: &[Step], kind: Kind) -> Option<&Evidence> {
-    steps
-        .iter()
-        .filter_map(|step| step.evidence.last())
-        .find(|event| event.kind == kind)
+    steps.iter().flat_map(|step| &step.evidence).find(|event| event.kind == kind)
 }
 
 fn organic_sale(event: &Observation, sample: &super::Observed, unique: bool) -> Option<ResultKind> {
@@ -275,13 +369,19 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         .and_then(nexus_data::exobio::species);
     let mut lines = Vec::new();
     lines.push(estimate_line(plan.choice.estimate.as_ref(), true));
+    if plan.choice.collection().is_some() {
+        lines.extend(collection_lines(plan));
+    }
     lines.push(if map.is_some() && mapping.is_none() {
         "Mapping reward · unknown · map verified, sellable value unverified".into()
     } else {
         reward_line("Mapping", map, mapping, current)
     });
-    if plan.choice.activity == Activity::SurveyAndSample {
+    if plan.choice.activity == Activity::SurveyAndSample && plan.choice.collection().is_none() {
         lines.push(reward_line("Biology", bio, organic, current));
+    }
+    if plan.choice.collection().is_some() {
+        return lines;
     }
     if let Some(Estimate::Species { name, base, .. }) = &plan.choice.estimate
         && let Some(ResultKind::Redeemed { base: actual, .. }) = analysed
@@ -374,6 +474,71 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         "Compare missions using confirmed receipts and covered costs. Check return distance before committing to a destination."
     };
     lines.push(guidance.into());
+    lines
+}
+
+fn collection_lines(plan: &Accepted) -> Vec<String> {
+    let Some(track) = &plan.outcome else { return Vec::new() };
+    let mut lines = Vec::new();
+    let mut held = 0;
+    let mut held_base = Some(0_u64);
+    let mut unknown = 0;
+    let mut lost = 0;
+    let mut redeemed = 0;
+    let mut gross = Some(0_u64);
+    let mut latest = None::<&SampleSettlement>;
+    for (index, analysis) in plan.analyses().enumerate() {
+        let species = analysis.observation.species.as_deref().unwrap_or_default();
+        match track.sample_settlement(index) {
+            Some(record @ SampleSettlement { result: ResultKind::Redeemed { base, bonus }, .. }) => {
+                redeemed += 1;
+                gross = gross.and_then(|total| total.checked_add(*base)?.checked_add(*bonus));
+                if latest.is_none_or(|prior| prior.event < record.event) {
+                    latest = Some(record);
+                }
+            }
+            Some(SampleSettlement { result: ResultKind::Lost, .. }) => lost += 1,
+            Some(_) => unknown += 1,
+            None if !track.gap && plan.state != Lifecycle::Suspended => {
+                held += 1;
+                held_base = held_base.and_then(|amount| {
+                    amount.checked_add(u64::try_from(nexus_data::exobio::species(species)?.value).ok()?)
+                });
+            }
+            None => unknown += 1,
+        }
+    }
+    if held > 0 {
+        lines.push(format!("Biology reward · held {held} · {} estimated base",
+            held_base.map_or_else(|| "unknown".into(), credits)));
+    }
+    if redeemed > 0 {
+        lines.push(format!("Biology reward · redeemed {} across {redeemed} species",
+            gross.map_or_else(|| "unknown".into(), credits)));
+    }
+    if unknown > 0 || lost > 0 {
+        lines.push(format!("Biology reward · {unknown} unknown · {lost} lost"));
+    }
+    let start = acquired(&plan.steps, Kind::Arrival).map(|event| event.at);
+    let activity_end = plan.steps.last().and_then(|step| step.completed_at).or(track.closed_at);
+    if let Some(start) = start {
+        if let Some(end) = activity_end {
+            lines.push(format!("Elapsed activity from arrival · {}", duration_text(elapsed(start, end))));
+        }
+        if let Some(sale) = latest {
+            lines.push(format!("Arrival through latest confirmed Vista redemption · {}",
+                duration_text(elapsed(start, sale.at))));
+        }
+    }
+    if latest.is_some() || track.fuel > 0 {
+        lines.push(format!("Fuel recorded while holding mission samples · {}", credits(track.fuel)));
+        let verified_net = latest.filter(|record| record.no_spend && !track.gap && held == 0 && unknown == 0)
+            .zip(gross).map(|(_, gross)| i128::from(gross) - i128::from(track.fuel));
+        lines.push(verified_net.map_or_else(
+            || "Additional expenses and net proceeds · unknown".into(),
+            |net| format!("Vista proceeds less recorded expenses · {net} Cr"),
+        ));
+    }
     lines
 }
 

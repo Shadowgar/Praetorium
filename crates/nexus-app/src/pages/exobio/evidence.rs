@@ -88,6 +88,14 @@ pub(crate) struct Search {
 }
 
 impl Lead {
+    pub(crate) fn species_names(&self) -> &[String] {
+        &self.species_names
+    }
+
+    pub(crate) fn complete_species_list(&self) -> bool {
+        self.complete_species_list
+    }
+
     pub(crate) fn exclude_collected(&mut self, collected: impl Fn(&str) -> bool) -> bool {
         let original = self.species_names.len();
         self.species_names.retain(|name| !collected(name));
@@ -207,12 +215,15 @@ impl SearchEvidence {
     pub(crate) fn decision_for(
         &self,
         context: &crate::objectives::executive::DecisionContext,
-    ) -> Option<&crate::objectives::executive::Decision> {
+    ) -> Option<crate::objectives::executive::Decision> {
         let (key, decision) = self.decision.as_ref()?;
-        if decision.ranking().is_some() {
-            return (key == context).then_some(decision);
+        if context.income.is_some() && self.fresh_income_report(context).is_none() {
+            return None;
         }
-        (key.same_research(context) && self.fresh_income_report(context).is_some()).then_some(decision)
+        if let Some(ranking) = decision.ranking() {
+            return ranking.still_applicable(context).then(|| decision.clone())?.for_native(context);
+        }
+        key.same_planning_inputs(context).then(|| decision.clone())
     }
 
     pub(crate) fn set_decision(

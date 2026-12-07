@@ -486,11 +486,15 @@ impl GameState {
                     remaining_jumps: t.remaining_jumps_in_route,
                 });
             }
-            Event::SupercruiseEntry(_) => {
+            Event::SupercruiseEntry(s) => {
+                self.observe_local_cruise(s);
                 self.location.on_supercruise_entry();
                 self.mining.leave_body();
             }
-            Event::SupercruiseExit(s) => self.location.on_supercruise_exit(s),
+            Event::SupercruiseExit(s) => {
+                self.observe_local_cruise(s);
+                self.location.on_supercruise_exit(s);
+            }
             Event::Docked(d) => {
                 self.depot_docking_in_scope = true;
                 self.location.on_docked(d);
@@ -1531,6 +1535,18 @@ impl GameState {
                         .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)))
                 });
             }
+        }
+    }
+
+    fn observe_local_cruise(&mut self, event: &ev::Supercruise) {
+        let loc = &mut self.location;
+        if event.system_address != 0 && event.system_address != loc.system_address
+            || !event.star_system.is_empty() && !loc.system.eq_ignore_ascii_case(&event.star_system)
+        {
+            self.journal_arrival_in_session = false;
+        } else if event.system_address != 0 && self.journal_arrival_in_session {
+            loc.hyperspace = false;
+            self.pending_star_class = None;
         }
     }
 

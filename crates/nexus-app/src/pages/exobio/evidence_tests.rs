@@ -138,6 +138,13 @@ pub(crate) fn colonia_income_searches(model: &Model, exclude: Option<&str>) -> V
     let request = ui.search_context.unwrap();
     let [x, y, z] = request.position.unwrap();
     let mut biology = recorded(&request, &example_tour(), 50, 20.0, 25, 5_000_000);
+    let expedition = &mut biology.leads[0];
+    expedition.species_names = [
+        "Tussock Virgam", "Fungoida Gelata", "Osseus Discus", "Frutexa Sponsae",
+        "Bacterium Tela", "Cactoida Vermis", "Clypeus Lacrimam", "Concha Renibus",
+    ].into_iter().map(str::to_owned).collect();
+    expedition.species = expedition.species_names.join(", ");
+    expedition.base = 67_709_100;
     biology.leads.retain(|lead| Some(lead.system.as_str()) != exclude);
     let tour = Tour {
         route: ScanRoute { systems: vec![ScanSystem {

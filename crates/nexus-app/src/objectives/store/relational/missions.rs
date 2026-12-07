@@ -14,6 +14,7 @@ pub(in crate::objectives) struct Context<'a> {
     pub index: &'a RwLock<JournalIndex>,
     pub generation: u64,
     pub more: &'a mut bool,
+    pub empty_known_samples: bool,
 }
 
 pub(super) fn no_boundary() -> Error {
@@ -36,9 +37,10 @@ impl Context<'_> {
 
     pub fn outcome(&self, scope: &Scope, plan: &Accepted, at: Timestamp) -> Track {
         let empty_biology = plan.choice.activity == Activity::SurveyAndSample
-            && journal::empty_biology(
+            && (plan.choice.collection().is_some() && self.empty_known_samples
+                || journal::empty_biology(
                 self.index, Path::new(&scope.source), self.generation, &scope.fid, &plan.activation,
-            );
+            ));
         Track::new(&plan.choice, at, empty_biology)
     }
 }
@@ -520,11 +522,20 @@ pub(super) fn write(
                     step.completed_at.map(|at| at.0)
                 ],
             )?;
-            for evidence in step
-                .evidence
-                .iter()
-                .skip(old_step.map_or(0, |old| old.evidence.len()))
-            {
+            let retained = old_step.map_or(0, |old| {
+                old.evidence.iter().zip(&step.evidence).take_while(|(old, next)| old == next).count()
+            });
+            // Only superseded provisional samples can leave an accepted step.
+            for evidence in old_step.into_iter().flat_map(|old| &old.evidence).skip(retained) {
+                let locator = &evidence.locator;
+                tx.execute(
+                    "DELETE FROM mission_evidence
+                     WHERE scope_id=?1 AND objective_id=?2 AND plan_id=?3 AND step_id=?4
+                       AND segment=?5 AND byte_offset=?6",
+                    params![scope, objective, plan.id, id, locator.segment, Unsigned(locator.offset)],
+                )?;
+            }
+            for evidence in step.evidence.iter().skip(retained) {
                 let locator = &evidence.locator;
                 tx.execute(
                     "INSERT INTO mission_evidence VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",

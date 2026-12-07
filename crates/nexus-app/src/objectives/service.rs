@@ -476,8 +476,18 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
             let mut observed = None;
             let mut more = false;
             let at = Timestamp::now();
+            let empty_sample_snapshot = {
+                let snapshot = model.read();
+                (matches!(&edit, Some((_, Command::AcceptMission(..) | Command::ReplaceMission(..))))
+                    && binding.matches(&snapshot) && snapshot.active().is_some_and(|game| {
+                    game.journal_login_in_session && game.game_running()
+                        && game.exobio.unsold.is_empty() && game.exobio.cleared_unsold.is_empty()
+                        && game.exobio.unlisted_sales.is_empty()
+                })).then_some(snapshot.events_applied)
+            };
             let context = index.as_deref().map(|index| MissionContext {
                 index, generation: binding.source_generation, more: &mut more,
+                empty_known_samples: empty_sample_snapshot.is_some(),
             });
             let guard_commit = || {
                 let current = model.read();
@@ -486,7 +496,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 }
                 if recovery_observation.is_some_and(|expected| {
                     expected != (current.events_applied, AssessmentEvidence::capture(&current, true).aboard_mapping_ship())
-                }) {
+                }) || empty_sample_snapshot.is_some_and(|expected| expected != current.events_applied) {
                     return Err(Error::Rejected("New journal evidence arrived. Review the refreshed mission before accepting.".into()));
                 }
                 Ok(current)

@@ -13,6 +13,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## [0.1.0-alpha.12] - 2026-12-06
 
+- Stabilize the Cognitive Core during ordinary gameplay. The executive reuses compatible recommendations and limits hosted recovery. Journal-confirmed system context survives local relocation. Objectives show accepted species, collection and redemption separately, with itemized Vista receipts and recorded expenses where the journal supports attribution.
+
 - **Cognitive Core:** Ask and Objectives recognize ongoing income goals and explicit restrictions. Bounded research compares journal and market evidence, with hourly margin ranges where supported and uncertainty shown when rates are unavailable.
 - Track selected exploration, exobiology, trade and bounded laser-mining missions in V3 storage. Journal events advance and reconcile missions, and an active income objective can research follow-on opportunities after a sale.
 - Native feasibility checks use matched Frontier evidence. Hosted ranking excludes Frontier evidence and uses authorized read-only tools after native research. Active research refreshes when the scoped cache expires.

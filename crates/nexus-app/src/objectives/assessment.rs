@@ -198,6 +198,10 @@ pub(crate) struct Assessment<'a> {
 }
 
 impl Assessment<'_> {
+    pub(super) fn observed_collection_minutes(&self, species_count: usize) -> Option<u64> {
+        self.memory.observed_collection_minutes(species_count)
+    }
+
     pub(super) fn completed_survey_ids(&self) -> Vec<String> {
         use super::{mission::{Activity, Lifecycle}, opportunities::survey_id};
         self.memory.missions.iter().filter(|plan| {
@@ -207,7 +211,7 @@ impl Assessment<'_> {
             let target = &plan.choice.target;
             [
                 Some(survey_id(&target.system, &target.body, false)),
-                (plan.choice.activity == Activity::SurveyAndSample)
+                (plan.choice.activity == Activity::SurveyAndSample && plan.choice.collection().is_some())
                     .then(|| survey_id(&target.system, &target.body, true)),
             ].into_iter().flatten()
         }).collect()

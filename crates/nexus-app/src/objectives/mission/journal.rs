@@ -38,6 +38,13 @@ impl Observation {
         self.organic_sale || matches!(self.event, Event::Died(_))
     }
 
+    pub fn fuel_cost(&self) -> Option<u64> {
+        match &self.event {
+            Event::RefuelAll(fuel) | Event::RefuelPartial(fuel) => u64::try_from(fuel.cost).ok(),
+            _ => None,
+        }
+    }
+
     pub fn organic(&self) -> bool {
         matches!(self.event, Event::ScanOrganic(_))
     }
@@ -334,6 +341,8 @@ pub fn after(
                 }
                 event
             }
+            "RefuelAll" | "RefuelPartial" if has_nonnegative_cost(&line) =>
+                Event::parse(name, &line).unwrap_or(Event::Other),
             "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
             | "Docked" | "LoadGame" | "Loadout" | "SupercruiseEntry" | "SupercruiseExit" | "CollectCargo" | "EjectCargo" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
@@ -382,6 +391,12 @@ fn has_body_id(line: &str, key: &str) -> bool {
         .ok()
         .and_then(|value| value.get(key)?.as_u64())
         .is_some_and(|id| u32::try_from(id).is_ok())
+}
+
+fn has_nonnegative_cost(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).ok()
+        .and_then(|value| value["Cost"].as_u64())
+        .is_some()
 }
 
 // A debit without a link to this mission makes cost coverage unknown. Use only

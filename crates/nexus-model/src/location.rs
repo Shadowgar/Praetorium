@@ -311,9 +311,6 @@ impl Location {
         self.multicrew = st.has2(flags2::IN_MULTICREW);
         self.lat_lon = st.lat_lon();
         self.destination = st.destination.clone();
-        if st.has(flags::FSD_JUMP) {
-            self.hyperspace = true;
-        }
     }
 
     pub fn vehicle_label(&self) -> &'static str {

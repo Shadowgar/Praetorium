@@ -160,13 +160,19 @@ impl RelationalStore {
                     missions::replace(&mut memory, id, previous_id, revision, choice, scope, context, at)?;
                 }
                 Command::AbandonMission(id) if mission_storage => {
-                    let plan = memory.missions.iter_mut().find(|plan| plan.objective == id && !plan.state.terminal())
+                    let current = memory.missions.iter().find(|plan| plan.objective == id && !plan.state.terminal())
                         .ok_or_else(|| Error::Rejected("No current mission to abandon.".into()))?;
-                    plan.state = crate::objectives::mission::Lifecycle::Abandoned;
-                    if let Some(track) = &mut plan.outcome {
-                        track.close(at, false);
-                        if plan.paused_at.is_some() {
-                            track.interrupt();
+                    let plan_id = current.id;
+                    missions::advance(&mut memory, scope, at, mission_context.as_mut())?;
+                    if let Some(plan) = memory.missions.iter_mut().find(|plan| {
+                        plan.objective == id && plan.id == plan_id && !plan.state.terminal()
+                    }) {
+                        plan.state = crate::objectives::mission::Lifecycle::Abandoned;
+                        if let Some(track) = &mut plan.outcome {
+                            track.close(at, false);
+                            if plan.paused_at.is_some() {
+                                track.interrupt();
+                            }
                         }
                     }
                 }

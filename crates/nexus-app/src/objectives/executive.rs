@@ -96,10 +96,25 @@ impl DecisionContext {
             && self.income == other.income
             && self.system == other.system
             && self.arrival == other.arrival
-            && self.sale == other.sale
+            && self.sale.is_some() == other.sale.is_some()
             && self.completed_surveys == other.completed_surveys
             && self.ship == other.ship
             && self.dock == other.dock
+    }
+
+    pub(crate) fn same_planning_inputs(&self, other: &Self) -> bool {
+        self.same_strategy(other)
+            && self.offers.len() == other.offers.len()
+            && self.offers.iter().all(|offer| {
+                other.offers.iter().any(|previous| {
+                    offer.id == previous.id
+                        && offer.activity == previous.activity
+                        && offer.destination == previous.destination
+                        && offer.outcome == previous.outcome
+                        && offer.requires == previous.requires
+                        && self.can_accept(&offer.id) == other.can_accept(&offer.id)
+                })
+            })
     }
 
     pub(crate) fn match_income_scope(&mut self, research: &Self) {
@@ -167,9 +182,9 @@ impl DecisionContext {
         let context = Self::recovery(memory, revision, evidence)?;
         let advice = evidence
             .searches
-            .and_then(|s| s.decision_for(&context)?.ranking())
+            .and_then(|s| s.decision_for(&context)?.ranking().cloned())
             .filter(|a| a.context == context);
-        let offer = &context.offers[advice.map_or(0, |a| a.primary)];
+        let offer = &context.offers[advice.as_ref().map_or(0, |a| a.primary)];
         Some(format!(
             "{} · {}",
             if advice.is_some() {
@@ -351,12 +366,25 @@ pub(crate) struct Ranking {
 }
 
 impl Ranking {
+    pub(crate) fn still_applicable(&self, native: &DecisionContext) -> bool {
+        let primary = &self.context.offers[self.primary];
+        self.context.same_strategy(native) && native.can_accept(&primary.id)
+            && native.offers.iter().any(|current| {
+                current.id == primary.id && current.activity == primary.activity
+                    && current.destination == primary.destination
+                    && current.outcome == primary.outcome && current.requires == primary.requires
+            })
+    }
+
     fn for_native(mut self, native: &DecisionContext) -> Option<Self> {
         let remap = |index: usize| {
             let id = &self.context.offers.get(index)?.id;
             native.offers.iter().position(|offer| &offer.id == id)
         };
         let primary = remap(self.primary)?;
+        if !native.can_accept(&native.offers[primary].id) {
+            return None;
+        }
         self.after = self.after.and_then(remap);
         self.alternatives = self.alternatives.into_iter().filter_map(remap).collect();
         self.primary = primary;
@@ -502,6 +530,12 @@ impl Schedule {
 
     pub fn current(&self) -> Option<&DecisionContext> {
         self.current.as_ref()
+    }
+
+    pub fn coalescing(&self, now: Instant) -> Duration {
+        self.changed.map_or(Duration::ZERO, |changed| {
+            (changed + Duration::from_secs(3)).saturating_duration_since(now)
+        })
     }
 
     pub fn wait(&self, now: Instant) -> Option<Duration> {

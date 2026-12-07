@@ -369,6 +369,7 @@ struct IncomeEconomics {
     // Float bits preserve positive straight-line distances in numerical order.
     travel: Option<u64>,
     rate: Option<[u64; 2]>,
+    immediate: bool,
 }
 
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
@@ -481,7 +482,7 @@ impl Mission {
             can_discover: false,
             decision_context: None,
             executive: DecisionContext::income(assessment, evidence)
-                .and_then(|context| evidence.searches?.decision_for(&context).cloned()),
+                .and_then(|context| evidence.searches?.decision_for(&context)),
             recent_sale: None,
             trades: Vec::new(),
             income_economics: Vec::new(),
@@ -531,6 +532,7 @@ impl Mission {
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
                         rate: cycle.as_ref().map(|(_, rate, _)| *rate)
                             .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
+                        immediate: false,
                     }));
                     let mut summary = candidate.line();
                     if let Some((_, _, explanation)) = cycle {
@@ -550,7 +552,7 @@ impl Mission {
                         && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                     {
                         mission.income_economics.push((route.key(), IncomeEconomics {
-                            travel: Some(candidate.ring_distance_ly().to_bits()), rate: None,
+                            travel: Some(candidate.ring_distance_ly().to_bits()), ..Default::default()
                         }));
                         mission.trades.push((route, candidate.line_for(game)));
                     }
@@ -784,9 +786,20 @@ impl Mission {
             }
         }
         // Preserve a live sampling chain and verified docking. Give each activity room in the packet.
+        let jump = game.fleet.current().map(|ship| ship.max_jump_range);
         for outlet in outlets.into_iter().take(2) {
-            if !offers.iter().any(|o| o.id == outlet.id) {
-                offers.push(outlet);
+            let immediate = outlet.docked || outlet.refuel;
+            let rate = jump.and_then(|jump| {
+                let [fast, slow] = opportunities::survey_time_range(outlet.distance, jump, true)?;
+                let proceeds = u128::try_from(outlet.estimated?).ok()?;
+                let per_hour = |minutes| u64::try_from(proceeds * 60 / u128::from(minutes)).ok();
+                Some([per_hour(slow - 12)?, per_hour(fast - 5)?])
+            });
+            self.income_economics.push((outlet.offer.id.clone(), IncomeEconomics {
+                travel: Some(outlet.distance.to_bits()), rate, immediate,
+            }));
+            if !offers.iter().any(|o| o.id == outlet.offer.id) {
+                offers.push(outlet.offer);
             }
         }
         let mut local_bio = local_bio;
@@ -800,21 +813,33 @@ impl Mission {
         }
         if let Some(survey) = &self.survey {
             let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+            let sampler_observed = game.exobio.latest_analysis.values().any(|at| evidence.current(*at));
             for lead in &survey.leads {
                 let mut offer = lead.opportunity();
-                let rate = lead.duration(jump).and_then(|[fast, slow]| {
+                if sampler_observed && lead.species_count() > 0 {
+                    offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
+                }
+                let observed = assessment.observed_collection_minutes(lead.species_count());
+                let rate = lead.duration(jump, observed).and_then(|[fast, slow]| {
                     offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
+                    if let Some(minutes) = observed {
+                        offer.evidence.push_str(&format!(" One prior journal trip with the same species count took {minutes} min from arrival through analysis."));
+                    }
                     let credits = u128::from(lead.estimate_before_costs()?);
                     let per_hour = |minutes| u64::try_from(credits * 60 / u128::from(minutes)).ok();
                     Some([per_hour(slow)?, per_hour(fast)?])
                 });
                 self.income_economics.push((offer.id.clone(), IncomeEconomics {
                     travel: lead.travel_distance_bits(), rate,
+                    immediate: false,
                 }));
                 offers.push(offer);
             }
         }
         self.recent_sale = sale;
+        if bio && game.exobio.current.is_some() && offers.iter().any(|offer| offer.activity == OpportunityActivity::Sample) {
+            offers.retain(|offer| offer.activity == OpportunityActivity::Sample);
+        }
         if offers.is_empty()
             && domain.is_some() && restrictions.conditions
             && sale.is_some()
@@ -857,7 +882,7 @@ impl Mission {
             let mut choices = self.choices(&loc.system);
             choices.retain(Choice::valid);
             context.mission_ids = choices.iter().map(Choice::opportunity_id).collect();
-            self.executive = evidence.searches.and_then(|searches| searches.decision_for(&context)).cloned();
+            self.executive = evidence.searches.and_then(|searches| searches.decision_for(&context));
             let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
             if self.strategic_advice().is_some() || primary.activity != OpportunityActivity::Map {
                 self.selected = self
@@ -874,14 +899,18 @@ impl Mission {
         offers.sort_by_cached_key(|offer| {
             let (group, economics) = match offer.activity {
                 OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
-                OpportunityActivity::Redeem => (1, IncomeEconomics::default()),
+                OpportunityActivity::Survey => (1, IncomeEconomics::default()),
+                OpportunityActivity::Redeem => self.income_economics.iter().find(|(key, _)| *key == offer.id)
+                    .map_or((0, IncomeEconomics::default()), |(_, economics)| {
+                        (if economics.immediate { 0 } else if economics.rate.is_some() { 2 } else { 4 }, *economics)
+                    }),
                 OpportunityActivity::Trade | OpportunityActivity::Mining | OpportunityActivity::Travel => {
                     self.income_economics.iter().find(|(key, _)| *key == offer.id)
                         .map_or((4, IncomeEconomics::default()), |(_, economics)| {
                             (if economics.rate.is_some() || offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, *economics)
                         })
                 }
-                OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), rate: None }),
+                OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), ..Default::default() }),
                 _ => (4, IncomeEconomics::default()),
             };
             income_order(group, economics)
@@ -1674,10 +1703,10 @@ impl Restrictions {
 #[cfg(test)]
 #[test]
 fn income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown() {
-    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]) };
-    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]) };
-    let unknown_near = IncomeEconomics { travel: nearer.travel, rate: None };
-    let unknown_far = IncomeEconomics { travel: farther.travel, rate: None };
+    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), immediate: false };
+    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), immediate: false };
+    let unknown_near = IncomeEconomics { travel: nearer.travel, ..Default::default() };
+    let unknown_far = IncomeEconomics { travel: farther.travel, ..Default::default() };
     assert!(income_order(2, farther) < income_order(2, nearer));
     assert!(income_order(2, nearer) < income_order(2, unknown_near));
     assert!(income_order(3, unknown_near) < income_order(3, unknown_far));

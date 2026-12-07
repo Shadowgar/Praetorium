@@ -189,7 +189,7 @@ impl Inputs {
                 Some(Reason::BodyUnavailable)
             } else if task != Task::Sample && scanner == Some(false) {
                 Some(Reason::ScannerUnavailable)
-            } else if task == Task::Sample && plan.sampling_interrupted() {
+            } else if task == Task::Sample && plan.choice.collection().is_none() && plan.sampling_interrupted() {
                 Some(Reason::SamplingInterrupted)
             } else if system.is_some_and(|system| system.lost)
                 && plan

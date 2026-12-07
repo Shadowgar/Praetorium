@@ -1,6 +1,6 @@
 use super::{Action, Completion, Fact, MAX_SHOWN, PlanStep, nondominated};
 use crate::pages::exobio::evidence::{Kind, Lead, Search};
-use crate::objectives::mission::{Activity, Choice, Provenance, Target, outcome::Estimate};
+use crate::objectives::mission::{Activity, Choice, Collection, Provenance, Target, outcome::Estimate};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Survey {
@@ -139,14 +139,15 @@ impl SurveyLead {
                 body_id: None,
             },
             activity,
-            estimate: match self.kind {
-                Kind::Predicted => Some(Estimate::Species {
+            estimate: match (self.kind, activity) {
+                (Kind::Predicted, Activity::SurveyAndSample) => Some(Estimate::Species {
                     name: self.lead.species.clone(),
                     base: self.lead.base,
                     conditional: self.lead.conditional,
                 }),
-                Kind::Recorded if !self.lead.partly_collected => Some(Estimate::BodyBiology(self.lead.base)),
-                Kind::Recorded | Kind::Cartography => None,
+                (Kind::Recorded, Activity::SurveyAndSample) =>
+                    self.estimate_before_costs().map(Estimate::BodyBiology),
+                _ => None,
             },
             provenance: Provenance::Search {
                 origin: self.origin.clone(),
@@ -160,6 +161,10 @@ impl SurveyLead {
                 },
                 requested_at: self.requested_at,
                 observed_at: self.lead.observed_at,
+                collection: (activity == Activity::SurveyAndSample).then(|| Collection {
+                    species: self.lead.species_names().to_vec(),
+                    predicted: self.kind == Kind::Predicted,
+                }),
             },
         })
     }
@@ -168,17 +173,29 @@ impl SurveyLead {
         self.lead.distance
     }
 
-    pub(super) fn duration(&self, jump_range: Option<f64>) -> Option<[u64; 2]> {
-        crate::objectives::opportunities::survey_time_range(
+    pub(super) fn species_count(&self) -> usize {
+        self.lead.species_names().len()
+    }
+
+    pub(super) fn duration(&self, jump_range: Option<f64>, observed_minutes: Option<u64>) -> Option<[u64; 2]> {
+        let [mut fast, mut slow] = crate::objectives::opportunities::survey_time_range(
             f64::from_bits(self.travel_distance_bits()?), jump_range?, self.kind == Kind::Cartography,
-        )
+        )?;
+        if self.kind != Kind::Cartography {
+            let extra = self.species_count().saturating_sub(1) as u64;
+            fast += 4 * extra;
+            let on_site = (35 + 10 * extra).max(observed_minutes.unwrap_or_default());
+            slow = (slow - 35).saturating_add(on_site);
+        }
+        Some([fast, slow])
     }
 
     pub(super) fn estimate_before_costs(&self) -> Option<u64> {
-        if self.kind == Kind::Recorded && self.lead.partly_collected {
-            self.lead.remaining
-        } else {
-            Some(self.lead.base)
+        match self.kind {
+            Kind::Recorded => self.lead.remaining.or_else(|| {
+                (self.lead.complete_species_list() && !self.lead.partly_collected).then_some(self.lead.base)
+            }),
+            Kind::Predicted | Kind::Cartography => Some(self.lead.base),
         }
     }
 
@@ -199,7 +216,7 @@ impl SurveyLead {
             action: if self.kind == Kind::Cartography {
                 "Travel to survey and map the candidate body"
             } else {
-                "Travel to survey, map and sample the candidate body"
+                "Travel to survey, map and collect the listed species"
             }.into(),
             evidence: self.provenance.clone(),
             outcome: if self.kind == Kind::Cartography {

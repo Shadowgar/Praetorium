@@ -26,22 +26,36 @@ enum PlanningIssue {
     Incomplete(&'static str),
     Rejected(Rejection),
     Failed(String),
+    Transient(String),
+    ProviderBlocked(&'static str, String),
 }
 
 impl PlanningIssue {
     fn status(&self) -> &'static str {
         match self {
-            Self::Blocked(_) => "AI planning blocked",
+            Self::Blocked(_) | Self::ProviderBlocked(..) => "AI planning blocked",
             Self::Incomplete(_) | Self::Rejected(_) => "AI planning incomplete",
-            Self::Failed(_) => "AI planning failed",
+            Self::Failed(_) | Self::Transient(_) => "AI planning failed",
         }
     }
 
     fn detail(&self) -> &str {
         match self {
-            Self::Blocked(detail) | Self::Failed(detail) => detail,
+            Self::Blocked(detail) | Self::Failed(detail) | Self::Transient(detail)
+            | Self::ProviderBlocked(_, detail) => detail,
             Self::Incomplete(detail) => detail,
             Self::Rejected(reason) => reason.message(),
+        }
+    }
+
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Blocked(_) => "budget",
+            Self::ProviderBlocked(category, _) => category,
+            Self::Incomplete(_) => "incomplete response",
+            Self::Rejected(_) => "decision validation",
+            Self::Failed(_) => "request or response error",
+            Self::Transient(_) => "temporary transport or provider error",
         }
     }
 }
@@ -50,9 +64,17 @@ impl From<AiError> for PlanningIssue {
     fn from(error: AiError) -> Self {
         match error {
             AiError::SpendLimit | AiError::MissingRates | AiError::UnpricedSession
-            | AiError::Limit("session model requests" | "session tool calls" | "question model requests") => {
+            | AiError::Limit("session model requests" | "session tool calls") => {
                 Self::Blocked(friendly(&error))
             }
+            AiError::Limit("question model requests" | "question tool calls") =>
+                Self::Incomplete("The model did not finish within the planning request allowance."),
+            error if error.is_auth() => Self::ProviderBlocked("provider authentication", friendly(&error)),
+            AiError::Status { code: 429, .. } => Self::ProviderBlocked("provider rate or quota", friendly(&error)),
+            AiError::Destination | AiError::Credential | AiError::NoModel
+            | AiError::Status { code: 404, .. } => Self::ProviderBlocked("provider configuration", friendly(&error)),
+            AiError::Http(_) | AiError::Deadline | AiError::ResponseFailed
+            | AiError::Status { code: 500..=599, .. } => Self::Transient(friendly(&error)),
             AiError::Incomplete => Self::Incomplete("The model stopped before completing its planning response."),
             _ => Self::Failed(friendly(&error)),
         }
@@ -84,7 +106,8 @@ pub(crate) struct Executive {
     flight: Option<Flight>,
     pub last_usage: Option<QuestionUsage>,
     overlay: Option<(String, String)>,
-    ranked: Option<DecisionContext>,
+    ranked: Option<(DecisionContext, u8)>,
+    hosted_started: Option<Instant>,
     settings: Option<PlanningSettings>,
     issue: Option<PlanningIssue>,
     configuration_issue: Option<PlanningIssue>,
@@ -92,15 +115,28 @@ pub(crate) struct Executive {
 
 impl Executive {
     fn should_rank(&self, context: &DecisionContext, research_ready: bool, model_allowed: bool) -> bool {
-        research_ready && model_allowed && (!context.offers.is_empty()
-            || context.income.as_ref().is_some_and(|intent| intent.unresolved.is_empty()))
-            && self.ranked.as_ref().is_none_or(|previous| {
-                !context.same_research(previous) || context.offers.len() != previous.offers.len()
-                    || context.offers.iter().zip(&previous.offers).any(|(a, b)| {
-                        a.id != b.id || a.outcome != b.outcome || a.requires != b.requires
-                            || context.can_accept(&a.id) != previous.can_accept(&b.id)
-                    })
+        research_ready && model_allowed
+            && (!context.offers.is_empty()
+                || context.income.as_ref().is_some_and(|intent| intent.unresolved.is_empty()))
+            && self.ranked.as_ref().is_none_or(|(previous, attempts)| {
+                !context.same_research(previous)
+                    || *attempts < 2 && (!context.same_planning_inputs(previous)
+                        || matches!(self.issue, Some(PlanningIssue::Transient(_))))
             })
+    }
+
+    fn hosted_wait(&self, now: Instant) -> Option<Duration> {
+        if matches!(self.issue, Some(PlanningIssue::Blocked(_) | PlanningIssue::ProviderBlocked(..))) {
+            return None;
+        }
+        let cooldown = if matches!(self.issue, Some(PlanningIssue::Transient(_))) {
+            Duration::from_secs(180)
+        } else {
+            Duration::from_secs(120)
+        };
+        Some(self.hosted_started.map_or(Duration::ZERO, |started| {
+            (started + cooldown).saturating_duration_since(now)
+        }))
     }
 
 
@@ -167,6 +203,7 @@ impl Executive {
         self.schedule = Schedule::default();
         self.overlay = None;
         self.ranked = None;
+        self.hosted_started = None;
         self.settings = None;
         self.issue = None;
         self.configuration_issue = None;
@@ -278,9 +315,7 @@ impl AssistantService {
                     .is_some_and(|expires| now < expires),
             })
         });
-        let model_authorized = key.is_some()
-            && objectives.issue().is_none()
-            && !crate::launch::isolated()
+        let model_authorized = !crate::launch::isolated()
             && objectives
                 .ask_scope(model)
                 .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
@@ -315,18 +350,11 @@ impl AssistantService {
                     }
                     mission_context.or(research)
                 });
-            if !self.executive.schedule.current().zip(context.as_ref())
-                .is_some_and(|(previous, next)| previous.same_strategy(next) && previous.offers == next.offers)
-            {
-                self.executive.issue = None;
-            }
-            if self.executive.schedule.observe(context, now) {
-                searches.set_decision(None);
-            }
+            self.executive.schedule.observe(context, now);
         }
         let native_research = self.executive.schedule.current().is_some_and(|context| context.income.is_some());
         let cfg = ai.provider();
-        self.executive.configuration_issue = if model_authorized && self.executive.schedule.current().is_some() {
+        self.executive.configuration_issue = if model_authorized {
             if !cfg.is_ready() || !model_service_allowed(crate::launch::isolated(), &cfg) {
                 Some(PlanningIssue::Blocked("Check the model connection and request permissions in Ask settings.".into()))
             } else if cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only {
@@ -339,9 +367,14 @@ impl AssistantService {
         } else {
             None
         };
-        let model_allowed = model_authorized && self.executive.configuration_issue.is_none();
+        let model_configured = model_authorized && self.executive.configuration_issue.is_none();
+        let executing_mission = snapshot.is_some_and(|(memory, _)| {
+            memory.active.is_some_and(|id| memory.has_current_mission(id)
+                || memory.awaiting_collection_redemption(id))
+        });
+        let model_allowed = model_configured && objectives.issue().is_none() && !executing_mission;
         self.executive.observe_settings(PlanningSettings {
-            allowed: model_allowed,
+            allowed: model_configured,
             // Treat invalid settings consistently so NaN cannot look like an edit
             // on every frame and continually restart background planning.
             limits: nexus_ai::budget::UsageLimits {
@@ -355,14 +388,17 @@ impl AssistantService {
             }),
         }, native_research, now);
         let enabled = model_allowed || native_research;
-        if !model_allowed {
+        if !model_configured {
             searches.set_decision(None);
         }
         if let Some(flight) = &self.executive.flight
             && (flight.cache_deadline.is_some_and(|at| now >= at) || flight.model_allowed && !model_allowed
                 || self.executive.schedule.current().is_none_or(|context| {
-                    !context.same_strategy(&flight.context)
-                        || flight.model_allowed && context.offers != flight.context.offers
+                    if flight.model_allowed {
+                        !context.same_planning_inputs(&flight.context)
+                    } else {
+                        !context.same_research(&flight.context)
+                    }
                 }))
         {
             flight.stop.store(true, Ordering::Release);
@@ -387,14 +423,12 @@ impl AssistantService {
                 let current = self.executive.schedule.current();
                 if enabled && !flight.stop.load(Ordering::Acquire) {
                     if flight.model_allowed && model_allowed {
-                        match (decision, current.filter(|context| *context == &flight.context)) {
+                        match (decision, current.filter(|context| context.same_planning_inputs(&flight.context))) {
                             (Some(Ok(decision)), Some(context)) => {
                                 let decision = decision.for_native(context);
-                                if decision.is_none() {
-                                    self.executive.issue = Some(PlanningIssue::Incomplete(
-                                        "The recommendation could not be matched to the current objective choices.",
-                                    ));
-                                }
+                                self.executive.issue = decision.is_none().then_some(PlanningIssue::Incomplete(
+                                    "The recommendation could not be matched to the current objective choices.",
+                                ));
                                 searches.set_decision(decision.map(|value| (context.clone(), value)));
                             }
                             // Progress-only changes can invalidate a recommendation while
@@ -434,7 +468,7 @@ impl AssistantService {
             match searches.decision_for(context) {
                 Some(Decision::Conditional { candidate, .. }) =>
                     Some(("Preparation or verification required".into(), candidate.destination.clone())),
-                decision => context.overlay(decision.and_then(Decision::ranking)),
+                decision => context.overlay(decision.as_ref().and_then(Decision::ranking)),
             }
         });
         if !enabled
@@ -459,9 +493,22 @@ impl AssistantService {
         } else {
             Some(context.clone())
         };
-        let rank_now = model_context.as_ref().is_some_and(|context| {
+        let sampling = model.active().is_some_and(|game| game.exobio.current.is_some());
+        let rank_now = !sampling && searches.decision_for(&context).is_none() && model_context.as_ref().is_some_and(|context| {
             self.executive.should_rank(context, research_ready, model_allowed)
         });
+        let research_now = native_research && !research_ready;
+        if !research_now {
+            if sampling || !model_allowed {
+                return;
+            }
+            let Some(wait) = self.executive.hosted_wait(now) else { return };
+            let wait = wait.max(self.executive.schedule.coalescing(now));
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+        }
         if !rank_now {
             if research_ready {
                 return;
@@ -478,10 +525,16 @@ impl AssistantService {
             }
             self.executive.schedule.started(now);
         }
-        let research_now = native_research && !research_ready;
-        let call_model = model_allowed && !research_now;
+        let call_model = !research_now;
+        if call_model {
+            self.executive.hosted_started = Some(now);
+        }
         let ranking_report = if rank_now {
-            self.executive.ranked = model_context.clone();
+            self.executive.ranked = model_context.clone().map(|context| {
+                let attempts = self.executive.ranked.as_ref().filter(|(previous, _)| context.same_research(previous))
+                    .map_or(1, |(_, attempts)| attempts.saturating_add(1));
+                (context, attempts)
+            });
             searches.fresh_income_report(&context).cloned()
         } else {
             None
@@ -511,9 +564,6 @@ impl AssistantService {
         } else {
             policy.requests = policy.requests.min(1);
             policy.tools = 0;
-        }
-        if call_model {
-            self.executive.issue = None;
         }
         let model_budget = cfg.model_budget(policy);
         let stop = Arc::new(AtomicBool::new(false));
@@ -587,7 +637,7 @@ impl AssistantService {
                     .ok_or_else(|| PlanningIssue::Failed("Could not prepare the objective for AI planning.".into()))?;
                 let decision = run_decision(&remote, host, packet, context, &cancel, deadline, policy, &session, &mut usage, follow_up.as_ref());
                 if let Err(issue) = &decision {
-                    tracing::info!(status = issue.status(), "Income planning ended");
+                    tracing::info!(status = issue.status(), category = issue.category(), "Income planning ended");
                 }
                 decision
             });
@@ -705,7 +755,7 @@ mod tests {
             backend, &host, packet.clone(), context.clone(), &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(2), policy, &session, &mut QuestionUsage::default(), Some(&host),
         );
-        assert!(matches!(run(&Script(None)), Err(PlanningIssue::Failed(_))));
+        assert!(matches!(run(&Script(None)), Err(PlanningIssue::ProviderBlocked(..))));
         assert!(!input.mission_choices(&input.generate(memory.active.unwrap()).unwrap()).is_empty());
         let decision = run(&Replay).unwrap();
         assert_eq!(session.counts(), (3, 1));
@@ -842,8 +892,20 @@ mod tests {
         assert!(executive.should_rank(&initial, true, true));
         assert!(!executive.should_rank(&reviewed, true, false));
         assert!(executive.should_rank(&reviewed, true, true));
-        executive.ranked = Some(reviewed.clone());
+        executive.ranked = Some((reviewed.clone(), 1));
         assert!(!executive.should_rank(&reviewed, true, true));
+        let now = Instant::now();
+        executive.hosted_started = Some(now);
+        executive.issue = Some(AiError::Status { code: 503, message: "fixture".into() }.into());
+        assert_eq!(executive.hosted_wait(now), Some(Duration::from_secs(180)));
+        assert_eq!(executive.hosted_wait(now + Duration::from_secs(180)), Some(Duration::ZERO));
+        assert!(executive.should_rank(&reviewed, true, true));
+        executive.ranked = Some((reviewed.clone(), 2));
+        assert!(!executive.should_rank(&reviewed, true, true));
+        executive.issue = Some(AiError::Status { code: 429, message: "fixture".into() }.into());
+        assert_eq!(executive.hosted_wait(now + Duration::from_secs(600)), None);
+        executive.issue = None;
+        executive.ranked = Some((reviewed.clone(), 1));
         reviewed.offers[0].outcome = "Materially different estimate".into();
         assert!(executive.should_rank(&reviewed, true, true));
     }
@@ -1013,7 +1075,7 @@ mod tests {
         assert_eq!(ranked.primary, 1);
         assert_eq!(local.0.get(), 2);
         assert_eq!(session.counts(), (2, 2));
-        executive.ranked = Some(context.clone());
+        executive.ranked = Some((context.clone(), 1));
         assert!(!executive.should_rank(&context, true, true));
 
         let now = Instant::now();
@@ -1187,7 +1249,7 @@ mod tests {
             QuestionPolicy::new(TaskClass::Planning, false, UsageLimits::default()),
             &session, &mut usage, Some(&host),
         );
-        assert!(matches!(decision, Err(PlanningIssue::Failed(_))));
+        assert!(matches!(decision, Err(PlanningIssue::ProviderBlocked(..))));
         let output = report.summary();
         assert!(output.contains("1,500 Cr commodity margin"));
         assert!(output.contains("Exobiology · 1 current-system bodies"));

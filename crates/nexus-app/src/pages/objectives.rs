@@ -669,7 +669,7 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
-    let mission_lines = memory.mission_lines(id);
+    let mission_view = memory.mission_view(id);
     let has_current_mission = memory.has_current_mission(id);
     let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
         let key = input.display_revision(id);
@@ -682,76 +682,11 @@ fn show_objective(
         state.recommendation = None;
         None
     };
-    widgets::cards(ui, 2, 315.0, |cards| {
-        cards.add(|ui| {
-            widgets::card(ui, "Progress", |ui| {
-                ui.strong(objective.draft.criterion.summary());
-                let AssessmentResult::Assessed(assessment) = &assessment else {
-                    if let Some(message) = assessment.missing_message() {
-                        ui.label(message);
-                    }
-                    return;
-                };
-                ui.label(assessment.progress_text());
-                if let Some(progress) = &assessment.progress {
-                    let target = objective.draft.criterion.target();
-                    let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
-                    let basis = match progress.state {
-                        EvidenceState::Reported => "Commander report",
-                        EvidenceState::LastRecorded => "Last recorded progress",
-                        _ => "Journal evidence",
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .text(format!("{:.0}% ? {basis}", fraction * 100.0)),
-                    );
-                }
-                if let Some(tracked) = assessment.tracked_balance_text() {
-                    ui.label(tracked);
-                }
-                if let Some(estimate) = assessment.estimate_text() {
-                    ui.label(estimate);
-                }
-                if let Some(freshness) = assessment.balance_freshness_text() {
-                    ui.small(freshness);
-                }
-                if let Some(notice) = assessment
-                    .guidance
-                    .as_ref()
-                    .and_then(|guidance| guidance.evidence_notice())
-                {
-                    ui.small(notice);
-                }
-                let refresh = assessment.evidence_notice();
-                let evidence_title = if refresh.is_some() {
-                    "Progress evidence and refresh"
-                } else {
-                    "Progress evidence"
-                };
-                ui.collapsing(evidence_title, |ui| {
-                    ui.label(objective.draft.criterion.measurement());
-                    if let Some(refresh) = refresh {
-                        ui.label(refresh);
-                    }
-                    if let Some(progress) = &assessment.progress {
-                        if let Some(source) = assessment.evidence_source() {
-                            evidence(ui, source, progress.recorded.observed_at);
-                        }
-                        if let Some((_, at)) = assessment.balance.and_then(|b| b.tracked) {
-                            evidence(
-                                ui,
-                                "Last transaction applied to the tracked estimate",
-                                Some(at),
-                            );
-                        }
-                    }
-                });
-            })
-        });
-        cards.add(|ui| widgets::card(ui, "Next action", |ui| {
-            if let Some(lines) = mission_lines.as_ref().filter(|_| has_current_mission || generated.is_none()) {
-                for line in lines {
-                    ui.label(line);
+    widgets::card(ui, "Next action", |ui| {
+            if let Some(view) = mission_view.as_ref().filter(|_| has_current_mission) {
+                ui.strong(&view.status);
+                if let Some(action) = view.action {
+                    ui.label(action);
                 }
                 if let Some(line) = plan_input.and_then(|input| input.recovery_line(id)) { ui.label(line); }
                 if editable
@@ -772,7 +707,8 @@ fn show_objective(
                         });
                     }
                 }
-                if editable && has_current_mission && widgets::button(ui, "Abandon mission").clicked() {
+                let finish = if view.finish_early { "Finish early" } else { "Abandon mission" };
+                if editable && widgets::button(ui, finish).clicked() {
                     command = Some(Command::AbandonMission(id));
                 }
             } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
@@ -847,14 +783,6 @@ fn show_objective(
                     value.filter(|_| click).map(|value| Command::Report(id, value))
                 }).inner;
             }
-            if !objective.draft.description.trim().is_empty() {
-                ui.strong("Purpose");
-                ui.label(&objective.draft.description);
-            }
-            if !objective.draft.constraints.trim().is_empty() {
-                ui.strong("Conditions");
-                ui.label(&objective.draft.constraints);
-            }
             if !objective.draft.steps.is_empty() {
                 ui.strong("Checklist");
                 let checklist = show_checklist(ui, objective, editable);
@@ -862,12 +790,99 @@ fn show_objective(
                     command = checklist;
                 }
             }
-        }));
+    });
+    if let Some(view) = &mission_view {
+        widgets::card(ui, if has_current_mission { "Mission progress" } else { "Latest mission" }, |ui| {
+            if !has_current_mission {
+                ui.strong(&view.status);
+            }
+            for reward in &view.rewards {
+                ui.label(reward);
+            }
+            if let Some(summary) = &view.collection {
+                ui.label(summary);
+            }
+            ui.collapsing("Activities and evidence", |ui| {
+                for line in &view.progress {
+                    ui.label(line);
+                }
+            });
+        });
+    }
+    egui::CollapsingHeader::new("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
+        ui.strong(objective.draft.criterion.summary());
+        if !objective.draft.constraints.trim().is_empty() {
+            ui.strong("Conditions");
+            ui.label(&objective.draft.constraints);
+        }
+        if !objective.draft.description.trim().is_empty() {
+            ui.label(&objective.draft.description);
+        }
+        let AssessmentResult::Assessed(assessment) = &assessment else {
+            if let Some(message) = assessment.missing_message() {
+                ui.label(message);
+            }
+            return;
+        };
+        ui.label(assessment.progress_text());
+        if let Some(progress) = &assessment.progress {
+            let target = objective.draft.criterion.target();
+            let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
+            let basis = match progress.state {
+                EvidenceState::Reported => "Commander report",
+                EvidenceState::LastRecorded => "Last recorded progress",
+                _ => "Journal evidence",
+            };
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .text(format!("{:.0}% ? {basis}", fraction * 100.0)),
+            );
+        }
+        if let Some(tracked) = assessment.tracked_balance_text() {
+            ui.label(tracked);
+        }
+        if let Some(estimate) = assessment.estimate_text() {
+            ui.label(estimate);
+        }
+        if let Some(freshness) = assessment.balance_freshness_text() {
+            ui.small(freshness);
+        }
+        if let Some(notice) = assessment
+            .guidance
+            .as_ref()
+            .and_then(|guidance| guidance.evidence_notice())
+        {
+            ui.small(notice);
+        }
+        let refresh = assessment.evidence_notice();
+        let evidence_title = if refresh.is_some() {
+            "Progress evidence and refresh"
+        } else {
+            "Progress evidence"
+        };
+        ui.collapsing(evidence_title, |ui| {
+            ui.label(objective.draft.criterion.measurement());
+            if let Some(refresh) = refresh {
+                ui.label(refresh);
+            }
+            if let Some(progress) = &assessment.progress {
+                if let Some(source) = assessment.evidence_source() {
+                    evidence(ui, source, progress.recorded.observed_at);
+                }
+                if let Some((_, at)) = assessment.balance.and_then(|b| b.tracked) {
+                    evidence(
+                        ui,
+                        "Last transaction applied to the tracked estimate",
+                        Some(at),
+                    );
+                }
+            }
+        });
     });
     if command.is_some() {
         return command;
     }
-    let mut history = mission_lines.clone().filter(|_| !has_current_mission && generated.is_some()).into_iter().chain(memory.earlier_missions(id)).peekable();
+    let mut history = memory.earlier_missions(id).peekable();
     if history.peek().is_some() {
         ui.collapsing("Earlier missions", |ui| {
             for mission in history {
@@ -885,8 +900,11 @@ fn show_objective(
         if opportunities.len() > 1 {
             ui.collapsing("Alternatives", |ui| {
                 for opportunity in opportunities.iter().skip(1) {
-                    ui.separator();
-                    show_opportunity(ui, opportunity);
+                    ui.strong(&opportunity.destination);
+                    ui.label(&opportunity.action);
+                    if !opportunity.outcome.is_empty() {
+                        widgets::footnote(ui, &opportunity.outcome);
+                    }
                 }
             });
         }
@@ -962,7 +980,7 @@ fn show_objective(
                 }
             }
         }
-    } else if mission_lines.is_none() {
+    } else if mission_view.is_none() {
         ui.collapsing("Plan", |ui| show_plan_preview(ui, state, id, plan_input));
     }
     if editable {
@@ -1630,11 +1648,7 @@ mod tests {
             };
             let progress = bounds("Progress");
             let action = bounds("Next action");
-            if width > 650.0 {
-                assert!(action.x0 > progress.x1 && (action.y0 - progress.y0).abs() < 5.0);
-            } else {
-                assert!((action.x0 - progress.x0).abs() < 5.0 && action.y0 > progress.y1);
-            }
+            assert!(progress.y0 > action.y1);
             for label in [
                 "The available sample list may be incomplete.",
                 "Conditions",
