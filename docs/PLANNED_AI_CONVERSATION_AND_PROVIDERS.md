@@ -4,6 +4,8 @@
 
 ## Objectives as a conversational command center
 
+The owner has selected the ChatGPT desktop/web experience as the visual benchmark for the entire future application, not just chat. See the [Praetorium design direction](PRAETORIUM_DESIGN_DIRECTION.md) for the scope, independent branding and design approval gates.
+
 We plan to bring the same AI assistant used by Ask into Objectives, with a persistent, resizable/collapsible conversation pane beside mission status, next action, progress, and earnings. A commander should be able to ask why a mission was chosen, what to do next, which opportunities remain, or whether a different plan would be better, without repeating the destination or switching screens. Proposed material changes will be previewed for approval; conversation will not silently abandon an accepted mission or erase progress. Ask will remain useful for general questions. The longer-term design may expose that same conversation on specialist screens and through voice interfaces.
 
 ## Planned connection choices
