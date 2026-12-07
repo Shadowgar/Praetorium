@@ -2,7 +2,7 @@
 
 ## Owner-approved development priority — 2026-12-07
 
-PR #49 is integrated. The owner approved scoped technical acceptance of PR #50 and one local Windows Release build of 0.1.0-alpha.13 after exact-head hosted verification. Ordinary gameplay acceptance and integration are separate decisions. Preserve all 181 baseline requirements, the alpha.12 executable and receipt, the alpha.11 fallback and V3 recovery artifacts.
+PR #49 and PR #50 are integrated within scoped owner acceptance. Alpha.13 executable from `232e53702d0b03a4a5b38d5839a1c06d6ae0a2cd` includes right-hand mission conversation and clarified next-action and earnings presentation; merge `b507b73061190aba22b79c5de5f49aba1b2c2adb`. Permanent design remains paused; owner wants chat window to closely match ChatGPT in appearance and interaction, but no mockup is approved. Next priority is bounded upstream reconciliation planning and then the 181-requirement audit, not further Core expansion. Separate authorization required for implementation. Preserve all 181 requirements, alpha.13 executable and receipt, prior alpha.13 and alpha.12 rollback artifacts, alpha.11 fallback and V3 recovery artifacts.
 
 ## Prior Cognitive Core checkpoint — 2026-12-05
 
