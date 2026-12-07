@@ -553,7 +553,7 @@ impl Mission {
                         mission.income_economics.push((route.key(), IncomeEconomics {
                             travel: Some(candidate.ring_distance_ly().to_bits()), rate: None,
                         }));
-                        mission.trades.push((route, candidate.line()));
+                        mission.trades.push((route, candidate.line_for(game)));
                     }
                 }
             }

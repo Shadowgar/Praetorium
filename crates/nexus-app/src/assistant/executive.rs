@@ -1,5 +1,5 @@
 use super::*;
-use super::research::{DecisionEvidence, Report, Research};
+use super::research::{DecisionEvidence, MiningEquipment, Report, Research};
 use crate::jobs::Job;
 use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult};
 use crate::objectives::executive::{Advice, DecisionContext, INSTRUCTIONS, Schedule, Strategy};
@@ -539,6 +539,7 @@ impl AssistantService {
         let (http, session, rt) = (self.http.clone(), self.session_usage.clone(), tools.rt.clone());
         let jump = model.active().map(crate::tours::jump_range).unwrap_or(20.0);
         let observed_jump = model.active().and_then(|game| game.fleet.current()).map(|ship| ship.max_jump_range);
+        let mining_equipment = model.active().and_then(MiningEquipment::observed);
         let flight_context = context.clone();
         let rates = ai.token_rates;
         let (publish_native, native_preview) = crossbeam_channel::bounded(1);
@@ -572,7 +573,9 @@ impl AssistantService {
             });
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
                 .map(|(report, context)| {
-                    let host = DecisionEvidence::new(&tools, context, report, allow_frontier).with_jump(observed_jump);
+                    let host = DecisionEvidence::new(&tools, context, report, allow_frontier)
+                        .with_jump(observed_jump)
+                        .with_mining_equipment(mining_equipment);
                     if let Some(request) = regional.as_ref() {
                         host.with_regional(&tools, request, jump)
                     } else {

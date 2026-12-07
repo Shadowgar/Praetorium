@@ -61,12 +61,14 @@ pub(super) struct DecisionEvidence<'a> {
     steps: RefCell<Vec<StrategicStep>>,
     regional: Option<(&'a NexusTools, &'a Request, f64)>,
     jump: Option<f64>,
+    mining_equipment: Option<MiningEquipment>,
     owned: RefCell<Vec<u64>>,
 }
 
 impl<'a> DecisionEvidence<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report, allow_frontier: bool) -> Self {
-        Self { tools, context, report, allow_frontier, steps: RefCell::default(), regional: None, jump: None, owned: RefCell::default() }
+        Self { tools, context, report, allow_frontier, steps: RefCell::default(), regional: None, jump: None,
+            mining_equipment: None, owned: RefCell::default() }
     }
 
     pub(super) fn with_regional(mut self, tools: &'a NexusTools, request: &'a Request, jump: f64) -> Self {
@@ -76,6 +78,11 @@ impl<'a> DecisionEvidence<'a> {
 
     pub(super) fn with_jump(mut self, jump: Option<f64>) -> Self {
         self.jump = jump;
+        self
+    }
+
+    pub(super) fn with_mining_equipment(mut self, equipment: Option<MiningEquipment>) -> Self {
+        self.mining_equipment = equipment;
         self
     }
 
@@ -351,9 +358,13 @@ impl ToolHost for DecisionEvidence<'_> {
             Some("expanded_exploration") => self.survey_steps("expanded_exploration", IncomeDomain::Exploration, true),
             Some("expanded_exobiology") => self.survey_steps("expanded_exobiology", IncomeDomain::Exobiology, true),
             Some("expanded_trade") => self.expanded_trade(ship),
-            Some("mining") => Ok(json!({"steps": self.publish("mining", Stage::Activity, Some(IncomeDomain::Mining),
-                self.report.mining.iter().map(|lead| (format!("Check {} mining", lead.commodity), lead.line())).collect()),
-                "caveat": "One-tonne sale value only. Extraction rate and full operating costs are unknown."})),
+            Some("mining") => {
+                let rows = self.report.mining.iter().map(|lead| {
+                    (format!("Check {} mining", lead.commodity), lead.line(self.mining_equipment))
+                }).collect();
+                Ok(json!({"steps": self.publish("mining", Stage::Activity, Some(IncomeDomain::Mining), rows),
+                    "caveat": "One-tonne sale value only. Extraction rate and full operating costs are unknown."}))
+            }
             _ => Err("That check is outside the authorized scope.".into()),
         }
     }
@@ -828,6 +839,55 @@ impl TradeOpportunity {
 
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MiningEquipment {
+    observed_at: nexus_journal::Timestamp,
+    laser: bool,
+    refinery: bool,
+}
+
+impl MiningEquipment {
+    pub(super) fn observed(game: &nexus_model::GameState) -> Option<Self> {
+        let ship = game.fleet.current()?;
+        if ship.loadout_ts.is_zero() || ship.loadout_ts < game.cmdr.last_login
+            || ship.loadout_ts < game.fleet.measurements.since || ship.loadout_ts > game.last_event
+            || ship.modules.is_empty()
+            || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
+            || game.fleet.left_at.is_some()
+        {
+            return None;
+        }
+        let fitted = |prefix: &str| ship.modules.iter().any(|module| {
+            module.on && module.health.is_finite() && module.health > 0.0
+                && module.item.to_ascii_lowercase().starts_with(prefix)
+        });
+        Some(Self {
+            observed_at: ship.loadout_ts,
+            laser: fitted("hpt_mininglaser_"),
+            refinery: fitted("int_refinery_"),
+        })
+    }
+
+    fn ready(self) -> bool {
+        self.laser && self.refinery
+    }
+
+    fn describe(self) -> String {
+        if self.ready() {
+            return format!(
+                "The journal loadout at {} records an enabled, functional mining laser and refinery. Verify both before departure.",
+                self.observed_at.to_iso(),
+            );
+        }
+        let equipment = match (self.laser, self.refinery) {
+            (false, true) => "a mining laser",
+            (true, false) => "a refinery",
+            _ => "a mining laser or refinery",
+        };
+        format!("The current journal loadout does not verify {equipment} as enabled and functional. Check the fit and module status before departure.")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MiningLead {
     source: crate::objectives::mission::commerce::Market,
@@ -882,16 +942,9 @@ impl MiningLead {
         use crate::objectives::mission::commerce::Trade;
         let ship = game.fleet.current()?;
         let cargo = &game.inventory.cargo;
-        let fitted = |prefix: &str| ship.modules.iter().any(|module| {
-            module.on && module.health.is_finite() && module.health > 0.0
-                && module.item.to_ascii_lowercase().starts_with(prefix)
-        });
         if !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty() || intent.minutes.is_some()
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
-            || ship.loadout_ts.is_zero() || ship.loadout_ts < game.cmdr.last_login
-            || !fitted("hpt_mininglaser_") || !fitted("int_refinery_")
-            || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
-            || game.fleet.left_at.is_some()
+            || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
             || cargo.updated.is_zero() || cargo.updated < game.cmdr.last_login
             || cargo.count(&self.symbol) != 0 || i64::from(ship.cargo_capacity) <= cargo.total()
         {
@@ -907,8 +960,16 @@ impl MiningLead {
 
     pub(crate) fn ring_distance_ly(&self) -> f64 { self.ring_from_origin_ly }
 
-    pub(crate) fn line(&self) -> String {
-        format!("{} Cr quoted gross for one tonne. Ring {:.1} ly and buyer {:.1} ly from the current system. The journal records an enabled mining laser and refinery. Yield, operating costs and duration are unknown.",
+    pub(crate) fn line_for(&self, game: &nexus_model::GameState) -> String {
+        self.line(MiningEquipment::observed(game))
+    }
+
+    fn line(&self, equipment: Option<MiningEquipment>) -> String {
+        let readiness = equipment.map_or_else(
+            || "Mining equipment is unverified. Check for an enabled, functional mining laser and refinery.".into(),
+            MiningEquipment::describe,
+        );
+        format!("{} Cr quoted gross for one tonne. Ring {:.1} ly and buyer {:.1} ly from the current system. {readiness} Yield, operating costs and duration are unknown.",
             nexus_data::names::group_unsigned(self.gross), self.ring_from_origin_ly, self.buyer_from_origin_ly)
     }
 }
@@ -954,6 +1015,69 @@ impl ToolHost for Research<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mining_strategy_evidence_requires_current_enabled_equipment() {
+        use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
+        use crate::objectives::executive::Strategy;
+        use nexus_journal::{Event, EventCtx, Timestamp};
+
+        struct NoTools;
+        impl ToolHost for NoTools {
+            fn tools(&self) -> Vec<ToolSpec> { Vec::new() }
+            fn call(&self, name: &str, _: &Value) -> Result<Value, String> {
+                panic!("unexpected lookup {name}");
+            }
+        }
+
+        let (mut model, mut memory, _) = crate::pages::exobio::evidence::colonia_fixture(false);
+        memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
+        let now = Timestamp::now();
+        let report = Report::mining_fixture(&json!({
+            "commodity": "Platinum", "commodity_symbol": "platinum",
+            "hotspots": [{"ring":"Fixture Ring A", "system":"Fixture Ring", "system_address":10,
+                "ring_type":"Metallic", "distance_ly":4.0}],
+            "best_sell_prices": [{"station":"Buyer Port", "system":"Fixture Buyer", "system_address":2,
+                "market_id":70, "observed_unix":now.0 - 60, "demand":20, "price":200000,
+                "distance_ly":5.0, "fleet_carrier":false}]
+        }));
+        let laser = json!({"Slot":"SmallHardpoint1", "Item":"Hpt_MiningLaser_Fixed_Small", "On":true, "Health":1.0});
+        let refinery = json!({"Slot":"Slot01", "Item":"Int_Refinery_Size2_Class1", "On":true, "Health":1.0});
+        let mut refinery_off = refinery.clone();
+        refinery_off["On"] = json!(false);
+        let mut laser_unknown = laser.clone();
+        laser_unknown.as_object_mut().unwrap().remove("On");
+        let arrival = model.active().unwrap().location.last_arrival.0;
+        for (index, (modules, stale, expected, ready)) in [
+            (vec![], false, "Mining equipment is unverified", false),
+            (vec![refinery.clone()], false, "does not verify a mining laser", false),
+            (vec![laser.clone(), refinery_off], false, "does not verify a refinery", false),
+            (vec![laser_unknown, refinery.clone()], false, "does not verify a mining laser", false),
+            (vec![laser.clone(), refinery.clone()], true, "Mining equipment is unverified", false),
+            (vec![laser, refinery], false, "records an enabled, functional mining laser and refinery", true),
+        ].into_iter().enumerate() {
+            let ts = Timestamp(arrival + index as i64 + 1);
+            let line = json!({"Ship":"sidewinder", "ShipID":7, "CargoCapacity":20, "Modules":modules}).to_string();
+            model.apply(&EventCtx { ts, name: "Loadout", line: &line, live: false },
+                &Event::parse("Loadout", &line).unwrap(), &mut nexus_model::Alerts::disabled());
+            model.active_mut().unwrap().inventory.cargo.updated = ts;
+            let evidence = AssessmentEvidence::capture(&model, true);
+            let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, evidence)
+                else { panic!("active fixture") };
+            let context = DecisionContext::income(&assessment, evidence).unwrap();
+            let game = model.active_mut().unwrap();
+            if stale { game.fleet.measurements.since = Timestamp(ts.0 + 1); }
+            let host = DecisionEvidence::new(&NoTools, &context, &report, false)
+                .with_mining_equipment(MiningEquipment::observed(game));
+            let response = host.call("investigate_income", &json!({"check":"mining"})).unwrap();
+            let detail = response["steps"][0]["detail"].as_str().unwrap();
+            assert!(detail.contains(expected), "{detail}");
+            assert_eq!(detail.contains("records an enabled"), ready, "{detail}");
+            let strategy = Strategy::validate(context.clone(), r#"{"strategy":["mining/0"]}"#, &host.steps()).unwrap();
+            assert_eq!(strategy.steps[0].detail, detail);
+            assert_eq!(report.mining[0].route(game, context.income.as_ref().unwrap(), now).is_some(), ready);
+        }
+    }
 
     #[test]
     fn trade_income_evidence_rejects_stale_or_insufficient_quotes() {
