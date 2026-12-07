@@ -775,6 +775,10 @@ mod tests {
         let packet = hosted.prompt(&[], &[]).unwrap();
         assert!(packet.contains("trade/50/70/gold/10"));
         assert!(!packet.contains("Frontier") && !packet.contains("987,654"));
+        let hosted_packet = DecisionEvidence::new(&NoTools, &hosted, &report, false)
+            .packet(serde_json::from_str(&packet).unwrap()).to_string();
+        assert!(hosted_packet.contains("Gold") && hosted_packet.contains("trade/50/70/gold/10"));
+        assert!(!hosted_packet.contains("Frontier") && !hosted_packet.contains("987,654"));
         let comparison = |allow_frontier| DecisionEvidence::new(&NoTools, &hosted, &report, allow_frontier)
             .call("investigate_income", &json!({"check":"comparison"})).unwrap().to_string();
         assert!(comparison(true).contains("987,654"));

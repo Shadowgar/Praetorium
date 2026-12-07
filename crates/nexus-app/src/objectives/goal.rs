@@ -299,7 +299,10 @@ impl IncomeIntent {
         // Split attached clauses from the goal and from one another.
         let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
             " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
-        if let Some(at) = markers.iter().filter_map(|marker| clause.find(marker)).min() {
+        // The "only" in this recognized prefix belongs to the restriction itself.
+        let attached = clause.strip_prefix("use only ").unwrap_or(clause);
+        if let Some(offset) = markers.iter().filter_map(|marker| attached.find(marker)).min() {
+            let at = clause.len() - attached.len() + offset;
             let prefix = clause[..at].trim_end_matches(" and");
             self.clause(prefix, conditions);
             self.clause(clause[at..].trim(), true);
@@ -402,6 +405,23 @@ pub(crate) fn exploration_fortune_fixture() -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn use_only_restrictions_survive_attached_clause_splitting() {
+        let mut goal = interpret("I am in Colonia and need to make the most money possible.").unwrap();
+        goal.constraints = "Use only trading".into();
+        let intent = IncomeIntent::from_draft(&goal).unwrap();
+        assert!(intent.unresolved.is_empty());
+        assert_eq!(IncomeDomain::ALL.into_iter().filter(|domain| intent.allows(*domain)).collect::<Vec<_>>(),
+            [IncomeDomain::Trading]);
+
+        goal.constraints = "Use only trading and exploration within 40 ly of Colonia".into();
+        let intent = IncomeIntent::from_draft(&goal).unwrap();
+        assert!(intent.unresolved.is_empty());
+        assert_eq!(intent.radius, Some((40, Some("colonia".into()))));
+        assert_eq!(IncomeDomain::ALL.into_iter().filter(|domain| intent.allows(*domain)).collect::<Vec<_>>(),
+            [IncomeDomain::Trading, IncomeDomain::Exploration]);
+    }
 
     #[test]
     fn income_negation_distinguishes_a_goal_from_activity_restrictions() {
