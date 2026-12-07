@@ -1,10 +1,14 @@
 # Working on Praetorium
 
-## Owner-approved development priority — 2026-12-05
+## Owner-approved development priority — 2026-12-07
+
+PR #49 is integrated. The owner approved scoped technical acceptance of PR #50 and one local Windows Release build of 0.1.0-alpha.13 after exact-head hosted verification. Ordinary gameplay acceptance and integration are separate decisions. Preserve all 181 baseline requirements, the alpha.12 executable and receipt, the alpha.11 fallback and V3 recovery artifacts.
+
+## Prior Cognitive Core checkpoint — 2026-12-05
 
 Frontier foundation is accepted in scope and integrated through PR #48, merge `c33805c`. The ordinary alpha.11 executable at `56ea19e` passed owner startup restoration and automatic synchronization; the subsequent `dfc7218` changes only the Frontier capability documentation. Windows CI and exact-head Codex review passed, with no unresolved review threads. The Windows callback normalization, protected credentials and scoped snapshot cache remain in place. See [Frontier guide](docs/FRONTIER.md). Long-running/docking refresh and live disconnect/cancel are not separately accepted.
 
-**Next authorized work: one coherent five-package Cognitive Core correction**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
+**That checkpoint authorized one coherent five-package Cognitive Core correction** using existing agent, tool and storage infrastructure. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
 
 1. Interpret broad natural objectives, hard constraints versus preferences, and adaptive bounded search geography rather than requiring manually selected professions or radii.
 2. Reuse the Ask agent loop and read-only validated research tools to investigate relevant income domains, compare feasible net returns/time/uncertainty, and generate a concrete mission after selection. The bounded cross-domain proof with existing trading, mining, exploration and exobiology services is authorized as part of this correction, not full P04/P05 implementation.

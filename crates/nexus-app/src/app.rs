@@ -8,7 +8,7 @@ use crate::tts::Speaker;
 use crate::widgets;
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_phosphor::regular as icon;
-use nexus_model::{Alert, Priority};
+use nexus_model::{Alert, Model, Priority};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -292,7 +292,11 @@ impl NexusApp {
             assistant: if ov.demo && shot.is_some() { crate::assistant::AssistantService::demo() } else { Default::default() },
             ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
             objectives,
-            objective_ui: Default::default(),
+            objective_ui: {
+                let mut state = pages::objectives::ObjectiveUi::default();
+                state.conversation_open = shot_tab.as_deref() == Some("conversation");
+                state
+            },
             mcp,
             agents_spansh,
             overrides: ov,
@@ -805,7 +809,7 @@ impl NexusApp {
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
         let mut clear_exobio = None;
-        let scroll = !matches!(self.page, Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
+        let scroll = !matches!(self.page, Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
         let page = self.page;
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
@@ -815,12 +819,50 @@ impl NexusApp {
         let mut market_goto = None;
         // The Fleet carrier page asks Navigation for a route to the carrier, or its planner.
         let mut carrier_action = None;
+        let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
             Page::Objectives => {
-                match pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live,
-                    &self.exo.search_evidence, self.assistant.executive.planning_message()) {
+                let memory = self.objectives.memory(&model);
+                let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
+                let objective_id = objective.map(|objective| objective.id);
+                let action = if self.objective_ui.conversation_open { "Hide conversation" } else { "Show conversation" };
+                if widgets::button(ui, action).clicked() {
+                    self.objective_ui.conversation_open = !self.objective_ui.conversation_open;
+                }
+                if self.objective_ui.conversation_open {
+                    // Balance the two reading columns at the minimum window size.
+                    let available = ui.available_width();
+                    let max_width = (available * 0.55).min(640.0);
+                    let min_width = 280.0_f32.min(max_width);
+                    egui::Panel::right("objectives-conversation-right").resizable(true)
+                        .default_size((available * 0.42).clamp(min_width, max_width))
+                        .min_size(min_width).max_size(max_width)
+                        .show(ui, |ui| {
+                            ui.set_height(ui.available_height());
+                            if let (Some(objective), Some(memory)) = (objective, memory) {
+                                let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected inactive objective" };
+                                widgets::footnote(ui, &format!("Conversation · {scope} · {}", objective.draft.title));
+                                if let Some(mission) = memory.mission_heading(objective.id) {
+                                    widgets::footnote(ui, &mission);
+                                }
+                            } else {
+                                widgets::footnote(ui, "Conversation · No objective selected");
+                            }
+                            if let pages::ask::AskAction::Ask { question, allow_expanded } =
+                                pages::ask::mission_chat(ui, &mut self.assistant, &mut self.ask_ui, &self.settings.ai)
+                            {
+                                ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Objectives(objective_id)));
+                            }
+                        });
+                }
+                let action = egui::ScrollArea::vertical().id_salt(("page", page as u8))
+                    .auto_shrink([false, false]).show(ui, |ui| {
+                        pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live,
+                            &self.exo.search_evidence, self.assistant.executive.planning_message())
+                    }).inner;
+                match action {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
                             self.assistant.retire_objective_context();
@@ -859,9 +901,7 @@ impl NexusApp {
             Page::Ask => {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
-                let text_only = self.settings.ai.provider == nexus_ai::ProviderKind::OpenAi && self.settings.ai.openai_text_only;
-                let memory_enabled = !text_only && !crate::launch::isolated()
-                    && self.objectives.ask_scope(&model).is_some_and(|(fid, source)| self.settings.ai.memory_enabled(fid, source));
+                let memory_enabled = conversation_memory_enabled(&self.settings.ai, &self.objectives, &model);
                 if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
                     && (from_commander || memory_enabled)
                 {
@@ -898,25 +938,7 @@ impl NexusApp {
                 }
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
-                        self.assistant.sync_scope(&self.settings.ai, &model);
-                        self.assistant.submit_question_with_searches(question, &model, live, self.objectives.local_snapshot(&model), Some(&self.exo.search_evidence), |assistant, question| {
-                            let caller = crate::ai_tools::Caller::for_provider(self.settings.ai.provider);
-                            let tools = crate::ai_tools::NexusTools {
-                                model: self.core.model.clone(),
-                                commander_scope: None,
-                                ask_work: None,
-                                db: self.market.db.clone(),
-                                index: self.core.index.clone(),
-                                spansh: self.spansh.clone(),
-                                rt: self.rt.handle().clone(),
-                                routes: Default::default(),
-                                frontier: (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache()),
-                                caller,
-                                budget: caller.budget(),
-                            };
-                            assistant.ask(question, &self.settings.ai, allow_expanded, tools, &model, navigation,
-                                || memory_enabled.then(|| self.objectives.ask_memory(&model)), ui.ctx());
-                        });
+                        ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
@@ -993,6 +1015,31 @@ impl NexusApp {
             egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| body(ui));
         } else {
             body(ui);
+        }
+        if let Some((question, allow_expanded, target)) = ask_submission {
+            let ai = &self.settings.ai;
+            let context = conversation_context(&self.objectives, &model, live, &self.exo.search_evidence);
+            self.assistant.sync_scope(ai, &model);
+            self.assistant.retire_stale_mission(context, target);
+            self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
+                let caller = crate::ai_tools::Caller::for_provider(ai.provider);
+                let mut tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
+                tools.caller = caller;
+                tools.budget = caller.budget();
+                tools.frontier = (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache());
+                let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
+                let mission_question = mission.is_some() || matches!(target, crate::assistant::mission::Target::Objectives(_));
+                assistant.ask(question, ai, allow_expanded, tools, &model, navigation, mission_question, || {
+                    if !conversation_memory_enabled(ai, &self.objectives, &model) {
+                        return None;
+                    }
+                    match mission {
+                        Some(id) => self.objectives.local_memory(&model).and_then(|_| context.shared_memory(id)),
+                        None if mission_question => None,
+                        None => Some(self.objectives.ask_memory(&model)),
+                    }
+                }, ui.ctx());
+            });
         }
         if let Some(pages::galaxy_map::MapAction::PlotTo(system)) = map_action {
             self.nav.to = system;
@@ -1265,6 +1312,22 @@ impl NexusApp {
 
 /// The tools AI agents get over MCP: the commander's model and journal, the market database, a Spansh client of their
 /// own. They plan no routes, so theirs go nowhere.
+fn conversation_context<'a>(
+    objectives: &'a crate::objectives::ObjectiveService, model: &'a Model, live: bool,
+    searches: &'a crate::pages::exobio::evidence::SearchEvidence,
+) -> crate::assistant::mission::Context<'a> {
+    crate::assistant::mission::Context {
+        snapshot: objectives.local_snapshot(model), model, live, searches: Some(searches),
+        plan: objectives.plan_input(model, live).map(|input| input.with_searches(searches)),
+    }
+}
+
+fn conversation_memory_enabled(ai: &crate::settings::AiSettings, objectives: &crate::objectives::ObjectiveService, model: &Model) -> bool {
+    !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
+        && !crate::launch::isolated()
+        && objectives.ask_scope(model).is_some_and(|(fid, source)| ai.memory_enabled(fid, source))
+}
+
 fn agent_tools(core: &Core, db: Option<nexus_galaxy::GalaxyDb>, rt: &tokio::runtime::Handle, spansh: &nexus_spansh::Spansh) -> crate::ai_tools::NexusTools {
     crate::ai_tools::NexusTools {
         model: core.model.clone(),
@@ -1546,7 +1609,9 @@ impl eframe::App for NexusApp {
             }
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
+                let conversation_open = self.objective_ui.conversation_open;
                 self.objective_ui = Default::default();
+                self.objective_ui.conversation_open = conversation_open;
                 self.assistant.invalidate_native_memory();
                 self.assistant.retire_objective_context();
             }
@@ -1564,6 +1629,14 @@ impl eframe::App for NexusApp {
             let regional = (live && !crate::launch::isolated()).then(|| self.exo.regional_request()).flatten();
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
                 &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
+            let target = if self.page == Page::Objectives {
+                crate::assistant::mission::Target::Objectives(self.objectives.memory(&model)
+                    .and_then(|memory| self.objective_ui.conversation_objective(memory))
+                    .map(|objective| objective.id))
+            } else {
+                crate::assistant::mission::Target::Ask
+            };
+            self.assistant.retire_stale_mission(conversation_context(&self.objectives, &model, live, &self.exo.search_evidence), target);
             self.assistant.poll();
         }
         self.sync.tick(&self.core);

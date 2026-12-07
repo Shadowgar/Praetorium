@@ -1,12 +1,14 @@
-# Planned mission conversation and AI provider options
+# Mission conversation and planned AI provider options
 
-**Status: development proposal, not an available feature or release announcement.** Updated 2026-12-07. Praetorium is an independent community project, not an official OpenAI or Frontier product; no partnership or endorsement is implied.
+**Status: alpha.13 mission conversation acceptance candidate. Provider connection proposals remain in design.** Updated 2026-12-07. Praetorium is an independent community project.
 
-## Objectives as a conversational command center
+## Mission conversation in Objectives
 
 The owner has selected the ChatGPT desktop/web experience as the visual benchmark for the entire future application, not just chat. See the [Praetorium design direction](PRAETORIUM_DESIGN_DIRECTION.md) for the scope, independent branding and design approval gates.
 
-We plan to bring the same AI assistant used by Ask into Objectives, with a persistent, resizable/collapsible conversation pane beside mission status, next action, progress, and earnings. A commander should be able to ask why a mission was chosen, what to do next, which opportunities remain, or whether a different plan would be better, without repeating the destination or switching screens. Proposed material changes will be previewed for approval; conversation will not silently abandon an accepted mission or erase progress. Ask will remain useful for general questions. The longer-term design may expose that same conversation on specialist screens and through voice interfaces.
+**Show conversation** opens a resizable right-hand panel in Objectives. Ask and Objectives share the session transcript, draft, pending response and Stop control. The panel identifies the active or selected inactive objective. A follow-up in Ask can continue that objective's conversation. Choose **New conversation** in Ask to start a separate topic. Earlier replies reflect the evidence available when they were written. The transcript lasts for the current app session. Saved objectives and mission progress continue to restore through the existing storage.
+
+Supported mission questions use the same evidence as Objectives. Other questions can use the configured provider within existing permissions and budgets. If the commander enables contextual sharing, the provider can request a bounded, read-only summary for the conversation objective, including eligible current recommendations. Raw journals, account identifiers, credentials, private note text and Frontier payloads stay local. The assistant directs material changes to the existing preview and approval controls. The broader specialist, voice and permanent layout work remains planned.
 
 ## Planned connection choices
 
@@ -30,7 +32,7 @@ We intend to retain API-key access alongside subscription sign-in, with a visibl
 
 ## Delivery and verification
 
-The current alpha.12 gameplay acceptance and upstream reconciliation are not replaced by this proposal. Basic mission-aware conversation is a proposed Core acceptance follow-on; the permanent conversation layout belongs to the planned design system. Subscription authentication and provider selection need a separately authorized, bounded implementation and interactive verification before being advertised as available. No new release date is promised.
+The alpha.13 candidate includes mission conversation and the PR #49 commercial presentation corrections. Original rationale can be incomplete for accepted missions. Hosted replay is partial and can lose earlier context when mission evidence changes. Ordinary gameplay acceptance, integration and upstream reconciliation remain open. Subscription authentication and new provider connection options remain planned.
 
 ## Official references (checked 2026-12-07)
 

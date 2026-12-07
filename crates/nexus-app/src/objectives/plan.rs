@@ -99,6 +99,10 @@ impl<'a> PlanInput<'a> {
             AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches))
     }
 
+    pub(crate) fn redemption_line(self, id: Id) -> Option<String> {
+        self.generate(id).ok()?.mission?.vista_guidance()
+    }
+
     pub(crate) fn mission_for(
         assessment: &Assessment<'_>,
         evidence: AssessmentEvidence<'_>,

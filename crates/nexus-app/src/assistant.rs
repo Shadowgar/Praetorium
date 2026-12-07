@@ -13,6 +13,7 @@ use nexus_ai::provider::{ModelBudget, QUESTION_TIMEOUT};
 use nexus_model::Model;
 
 mod native;
+pub(crate) mod mission;
 mod executive;
 #[cfg(test)]
 pub(crate) use executive::colonia_decide;
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 /// One question and its answer.
 pub struct Exchange {
     pub question: String,
+    pub mission: Option<String>,
     /// None while the assistant is working, and after it was stopped.
     pub answer: Option<Result<String, String>>,
     pub tools: Vec<String>,
@@ -182,6 +184,8 @@ pub struct AssistantService {
     conv: Vec<Turn>,
     native_roster: Vec<u64>,
     native_memory: Option<native::memory::Anchor>,
+    mission_anchor: Option<mission::Anchor>,
+    hosted_mission: Option<mission::Revision>,
     model_ordinal_context: bool,
     pending: Option<Pending>,
     proposal: Option<RouteProposal>,
@@ -199,6 +203,7 @@ impl AssistantService {
         let mut s = AssistantService { model: Some("gemini-3.5-flash-lite".into()), ..Default::default() };
         s.exchanges.push(Exchange {
             question: "Are you aware of the first footfall status of planets on the route we're planning for exobiology? I need planets where I can find expensive biology that nobody has walked on yet.".into(),
+            mission: None,
             answer: Some(Ok("Yes. The exobiology planner (powered by Spansh) targets bodies that typically carry high-value biology such as **Stratum Tectonicas**, worth about 19 M Cr base or about 95 M Cr with the first-logged bonus.\n\nTo get the ×5 bonus:\n- Pick systems a little off the beaten path, where no commander has stamped their name.\n- When you scan a body with the FSS or DSS, check its footfall status before you land; bodies nobody has walked on in unpopulated systems qualify.\n  - Populated systems never pay the bonus, even when the body shows no footfall.\n\nOpen the Navigation page to plan the trip. Happy hunting!".into())),
             tools: vec!["system_bodies".into(), "knowledge".into()],
             usage: Some(QuestionUsage {
@@ -216,7 +221,7 @@ impl AssistantService {
             usage_open: false, native_evidence: Vec::new(),
             stopped: false,
         });
-        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), stopped: false });
+        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), mission: None, answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
         s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
@@ -321,6 +326,8 @@ impl AssistantService {
         self.conv.clear();
         self.native_roster.clear();
         self.native_memory = None;
+        self.mission_anchor = None;
+        self.hosted_mission = None;
         self.model_ordinal_context = false;
         self.model = None;
     }
@@ -352,18 +359,115 @@ impl AssistantService {
         self.submit_question_with_searches(question, model, live, snapshot, None, fallback);
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_question_with_searches(
         &mut self, question: String, model: &Model, live: bool,
         snapshot: Option<(&crate::objectives::Memory, i64)>,
         searches: Option<&crate::pages::exobio::evidence::SearchEvidence>,
         fallback: impl FnOnce(&mut Self, String),
     ) {
-        if !question.trim().is_empty() && !self.dispatch_native_with_searches(&question, model, live, snapshot, searches) {
-            fallback(self, question);
+        self.submit_conversation(question, mission::Target::Ask,
+            mission::Context { snapshot, model, live, plan: None, searches },
+            |service, question, _| fallback(service, question));
+    }
+
+    pub(crate) fn submit_conversation(
+        &mut self, question: String, target: mission::Target, context: mission::Context<'_>,
+        fallback: impl FnOnce(&mut Self, String, Option<crate::objectives::Id>),
+    ) {
+        let trimmed = question.trim();
+        if self.busy() || self.draining() || trimmed.is_empty() {
+            return;
+        }
+        let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(context.model))
+            && context.model.verified_fid().is_some();
+        let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
+        let intent = within_limit.then(|| mission::intent(trimmed)).flatten();
+        let continues_mission = within_limit
+            && self.exchanges.last().is_some_and(|exchange| exchange.mission.is_some());
+        let mut stale_followup = false;
+        let id = if !verified {
+            None
+        } else {
+            match target {
+                mission::Target::Objectives(id) => id,
+                mission::Target::Ask if intent.is_some() || continues_mission => {
+                    if trimmed.to_ascii_lowercase().contains("my active mission") {
+                        context.snapshot.and_then(|(memory, _)| memory.active)
+                    } else if let Some(anchor) = &self.mission_anchor {
+                        stale_followup = context.anchor(anchor.id).as_ref() != Some(anchor);
+                        (!stale_followup).then_some(anchor.id)
+                    } else if mission::explicit(trimmed) {
+                        context.snapshot.and_then(|(memory, _)| memory.active)
+                    } else {
+                        None
+                    }
+                }
+                mission::Target::Ask => None,
+            }
+        };
+        let label = if stale_followup {
+            self.exchanges.last().and_then(|exchange| exchange.mission.clone())
+        } else {
+            id.and_then(|id| context.label(id))
+        };
+        if let (Some(id), Some(intent)) = (id, intent)
+            && let Some(answer) = context.answer(id, intent)
+        {
+            self.record_native(&question, answer, Vec::new(), Instant::now());
+            self.mission_anchor = context.anchor(id);
+        } else if self.dispatch_native_with_searches(&question, context.model, context.live,
+            context.snapshot.filter(|(memory, _)| id.is_none_or(|id| Some(id) == memory.active)),
+            context.searches)
+        {
+            return;
+        } else if stale_followup {
+            self.hosted_mission = None;
+            self.clear_model_followups();
+            self.record_native(&question,
+                "That mission context changed. Open Objectives to continue with the current mission.".into(),
+                Vec::new(), Instant::now());
+        } else {
+            let revision = id.and_then(|id| context.revision(id));
+            if self.hosted_mission != revision
+                || revision.is_none() && matches!(target, mission::Target::Objectives(_))
+            {
+                self.clear_model_followups();
+            }
+            fallback(self, question, id);
+            self.hosted_mission = revision;
+            if let Some(id) = id {
+                self.mission_anchor = context.anchor(id);
+            }
+        }
+        if let Some(exchange) = self.exchanges.last_mut() {
+            exchange.mission = label;
         }
     }
 
-    pub fn ask(&mut self, question: String, ai: &AiSettings, allow_expanded: bool, mut tools: NexusTools, model: &Model, navigation: Option<RouteContext>, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
+    fn clear_model_followups(&mut self) {
+        self.conv.clear();
+        self.model_ordinal_context = false;
+    }
+
+    pub(crate) fn retire_stale_mission(&mut self, context: mission::Context<'_>, target: mission::Target) {
+        let Some(previous) = &self.hosted_mission else { return };
+        let selected_elsewhere = matches!(target, mission::Target::Objectives(id) if id != Some(previous.id));
+        if selected_elsewhere || context.revision(previous.id).as_ref() != Some(previous) {
+            self.hosted_mission = None;
+            self.clear_model_followups();
+            let pending = self.busy();
+            self.stop();
+            if pending {
+                if let Some(exchange) = self.exchanges.last_mut() {
+                    exchange.stopped = false;
+                    exchange.answer = Some(Err("Mission evidence changed while the assistant was working. Retry with the current context.".into()));
+                }
+            }
+        }
+    }
+
+    pub fn ask(&mut self, question: String, ai: &AiSettings, allow_expanded: bool, mut tools: NexusTools, model: &Model, navigation: Option<RouteContext>, mission_question: bool, memory: impl FnOnce() -> Option<AskMemory>, ctx: &egui::Context) {
         let started = Instant::now();
         let cfg = ai.provider();
         let question = question.trim().to_string();
@@ -387,15 +491,17 @@ impl AssistantService {
         }
         let model_budget = cfg.model_budget(policy);
         policy.output_tokens = model_budget.output_tokens;
-        let contextual = if !text_only && question.len() <= MAX_QUESTION_BYTES {
+        let contextual = if !mission_question && !text_only && question.len() <= MAX_QUESTION_BYTES {
             self.contextual_selection(&question, model)
         } else { None };
         self.prepare_exchange();
-        let selection = contextual.as_ref().map(|(selection, _)| *selection).or_else(|| Selection::recognize(
+        let selection = (!mission_question).then(|| contextual.as_ref().map(|(selection, _)| *selection).or_else(|| Selection::recognize(
             &question,
             !text_only && self.conv.is_empty() && self.exchanges.is_empty(),
-        ));
-        let prompt = if let Some((_, evidence)) = &contextual {
+        ))).flatten();
+        let prompt = if mission_question && !text_only {
+            nexus_ai::with_context("This question concerns one conversation objective. Use objective_context if offered. A selected inactive mission is historical. If scoped evidence is unavailable, say so. Mission changes require the commander's approval in Objectives.", &question)
+        } else if let Some((_, evidence)) = &contextual {
             nexus_ai::with_context(evidence, &question)
         } else if text_only || cfg.kind == ProviderKind::OpenAi {
             question.clone()
@@ -421,12 +527,12 @@ impl AssistantService {
         usage.text_fallback = error.is_none() && text_only && !explicit_text_only;
         usage.rates = ai.token_rates;
         usage.elapsed = started.elapsed();
-        self.exchanges.push(Exchange { question, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
+        self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
         }
-        let memory = available_memory(text_only || class == TaskClass::Explanation, selection, memory);
+        let memory = available_memory(text_only || !mission_question && class == TaskClass::Explanation, selection, memory);
         self.status = Some("Thinking...".into());
         let (tx, events) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
@@ -453,7 +559,7 @@ impl AssistantService {
                 ctx.request_repaint();
             };
             let budget = RequestBudget::new(deadline).with_model_budget(model_budget);
-            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, class, memory: memory.as_ref(), selection };
+            let host = Guarded { tools: &tools, stop: &stop, scope: &scope, text_only, class, memory: memory.as_ref(), selection, mission_question };
             if !host.current() {
                 return;
             }
@@ -603,7 +709,11 @@ impl AssistantService {
 
     pub fn retire_objective_context(&mut self) {
         self.executive.cancel();
-        if self.pending.as_ref().is_some_and(|pending| pending.objective.is_some()) {
+        let mission = self.hosted_mission.take().is_some();
+        if mission {
+            self.clear_model_followups();
+        }
+        if mission || self.pending.as_ref().is_some_and(|pending| pending.objective.is_some()) {
             self.stop();
         }
         self.dismiss_objective_offer();
@@ -626,6 +736,7 @@ struct Guarded<'a> {
     class: TaskClass,
     memory: Option<&'a AskMemory>,
     selection: Option<Selection>,
+    mission_question: bool,
 }
 
 impl Guarded<'_> {
@@ -645,6 +756,9 @@ impl ToolHost for Guarded<'_> {
             return Vec::new();
         }
         let mut tools = self.tools.tools();
+        if self.mission_question {
+            tools.retain(|tool| tool.name != "journal_search");
+        }
         if self.class == TaskClass::Explanation {
             tools.retain(|tool| tool.name == "knowledge");
         }
@@ -658,7 +772,7 @@ impl ToolHost for Guarded<'_> {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if self.text_only || !self.current() {
+        if self.text_only || self.mission_question && name == "journal_search" || !self.current() {
             return Err("The tool is unavailable in this conversation.".into());
         }
         let result = if matches!(name, crate::objectives::RETRIEVE | crate::objectives::PROPOSE) {
@@ -731,12 +845,77 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
         svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
-        svc.exchanges.push(Exchange { question: "fixture".into(), answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), stopped: false });
+        svc.exchanges.push(Exchange { question: "fixture".into(), mission: None, answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), stopped: false });
         (send, stop)
     }
 
     pub(super) fn done(text: &str) -> Event {
         Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())], Duration::from_millis(150))
+    }
+
+    #[test]
+    fn mission_conversation_retires_late_results_on_context_change_without_submitting_again() {
+        use crate::objectives::plan::mapping_fixture;
+        let (model, mut memory) = mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let id = memory.active.unwrap();
+        let context = |revision| mission::Context {
+            snapshot: Some((&memory, revision)), model: &model, live: true, plan: None, searches: None,
+        };
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&AiSettings::default(), &model);
+        let (sender, stopped) = pending(&mut svc);
+        svc.hosted_mission = context(1).revision(id);
+        svc.retire_stale_mission(context(1), mission::Target::Ask);
+        svc.retire_stale_mission(context(1), mission::Target::Objectives(Some(id)));
+        assert!(svc.busy());
+        assert!(!stopped.load(Ordering::Acquire));
+        sender.send(done("Late mission result")).unwrap();
+        svc.retire_stale_mission(context(2), mission::Target::Ask);
+        svc.poll();
+        assert!(stopped.load(Ordering::Acquire));
+        assert_eq!(svc.exchanges.len(), 1);
+        assert!(matches!(svc.exchanges[0].answer, Some(Err(_))));
+        assert!(svc.conv.is_empty());
+        svc.submit_conversation("What should I do next?".into(), mission::Target::Objectives(Some(id)),
+            context(2), |_, _, _| panic!("native answer must remain usable after cancellation"));
+        assert!(matches!(svc.exchanges[1].answer, Some(Ok(_))));
+        let (sender, _) = pending(&mut svc);
+        svc.hosted_mission = context(2).revision(id);
+        sender.send(Event::Done(Err(AiError::Http("fixture provider failure".into())),
+            None, Vec::new(), Duration::ZERO)).unwrap();
+        svc.poll();
+        assert!(matches!(svc.exchanges[2].answer, Some(Err(_))));
+        svc.submit_conversation("Show mission progress".into(), mission::Target::Ask,
+            context(2), |_, _, _| panic!("native answer must remain usable after a provider error"));
+        assert!(matches!(svc.exchanges[3].answer, Some(Ok(_))));
+        assert_eq!(svc.session_usage(), (0, 0));
+    }
+
+    #[test]
+    fn mission_conversation_blocks_raw_journal_tool_on_the_provider_path() {
+        let (model, _) = crate::objectives::plan::mapping_fixture();
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&AiSettings::default(), &model);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let caller = crate::ai_tools::Caller::Ask;
+        let tools = NexusTools {
+            model: Arc::new(parking_lot::RwLock::new(model)),
+            commander_scope: None, ask_work: None, db: None, index: Default::default(),
+            rt: rt.handle().clone(), spansh: nexus_spansh::Spansh::new(),
+            routes: Default::default(), frontier: None, caller, budget: caller.budget(),
+        };
+        let stop = AtomicBool::new(false);
+        let mut guarded = Guarded {
+            tools: &tools, stop: &stop, scope: svc.scope.as_ref().unwrap(), text_only: false,
+            class: TaskClass::classify("Compare regional survey alternatives"),
+            memory: None, selection: None, mission_question: true,
+        };
+        assert!(!guarded.tools().iter().any(|tool| tool.name == "journal_search"));
+        assert_eq!(guarded.call("journal_search", &serde_json::json!({"query": "fixture"})),
+            Err("The tool is unavailable in this conversation.".into()));
+        guarded.mission_question = false;
+        assert!(guarded.tools().iter().any(|tool| tool.name == "journal_search"));
     }
 
     #[test]

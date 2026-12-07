@@ -91,7 +91,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 if let Some((fid, source)) = cx.memory_scope {
                     let mut enabled = ai.memory_enabled(fid, source);
                     let label = format!("Share with {}", ai.provider.label());
-                    if g.switch(&mut enabled, &label, "Allow this model destination to look up objectives and notes marked for sharing for the current commander and journal source.") {
+                    if g.switch(&mut enabled, &label, "Allow this model destination to look up objectives, notes marked for sharing and a bounded mission summary for the current commander and journal source.") {
                         ai.set_memory_enabled(fid, source, enabled);
                         cx.memory_sharing_changed = true;
                         cx.changed = true;

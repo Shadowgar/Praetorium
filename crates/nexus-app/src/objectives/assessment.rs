@@ -53,7 +53,7 @@ impl<'a> AssessmentEvidence<'a> {
         })
     }
 
-    pub(super) fn mapping_ship(self) -> Option<&'a nexus_model::fleet::Ship> {
+    pub(crate) fn mapping_ship(self) -> Option<&'a nexus_model::fleet::Ship> {
         let game = self.game?;
         game.fleet.current().filter(|ship| {
             self.current(ship.loadout_ts)

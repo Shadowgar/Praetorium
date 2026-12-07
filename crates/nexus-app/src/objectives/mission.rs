@@ -225,6 +225,7 @@ const CARGO_ATTRIBUTION_INTERRUPTED: &str =
 
 pub(crate) struct MissionView {
     pub status: String,
+    pub completed: bool,
     pub action: Option<String>,
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
@@ -387,7 +388,15 @@ impl Memory {
     }
 
     pub(crate) fn mission_view(&self, id: Id) -> Option<MissionView> {
-        let plan = self.missions.iter().rev().find(|plan| plan.objective == id)?;
+        self.mission_view_matching(id, |_| true)
+    }
+
+    pub(crate) fn completed_mission_view(&self, id: Id) -> Option<MissionView> {
+        self.mission_view_matching(id, |plan| plan.state == Lifecycle::Completed)
+    }
+
+    fn mission_view_matching(&self, id: Id, matches: impl Fn(&Accepted) -> bool) -> Option<MissionView> {
+        let plan = self.missions.iter().rev().find(|plan| plan.objective == id && matches(plan))?;
         let next = plan.steps.iter().find(|step| step.completed_at.is_none());
         let route = match &plan.choice.provenance {
             Provenance::Trade { route } => Some(route),
@@ -417,6 +426,7 @@ impl Memory {
         };
         Some(MissionView {
             status: plan.headline(),
+            completed: plan.state == Lifecycle::Completed,
             action,
             progress: plan.progress_lines(),
             rewards: match route {
@@ -430,6 +440,15 @@ impl Memory {
                     scope.species.len(), scope.species.len().saturating_sub(analysed))
             }),
         })
+    }
+
+    pub(crate) fn mission_version(&self, id: Id) -> Option<(u8, i64)> {
+        self.missions.iter().rev().find(|plan| plan.objective == id)
+            .map(|plan| (plan.id, plan.revision))
+    }
+
+    pub(crate) fn mission_heading(&self, id: Id) -> Option<String> {
+        self.missions.iter().rev().find(|plan| plan.objective == id).map(Accepted::headline)
     }
 
     pub(crate) fn mission_lines(&self, id: Id) -> Option<Vec<String>> {
