@@ -566,7 +566,7 @@ pub(crate) async fn regional_search(
         }
         let plotted = if cartography {
             spansh.riches_route(&nexus_spansh::RichesRouteRequest::road_to_riches(&request.origin, jump)
-                .radius(radius).max_results(STOPS)).await
+                .radius(radius).max_results(STOPS).use_mapping_value(true)).await
         } else {
             spansh.exobiology_route(&nexus_spansh::ExobiologyRouteRequest::new(&request.origin, jump)
                 .radius(radius).max_results(STOPS).min_value(0)).await
