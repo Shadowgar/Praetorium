@@ -7,6 +7,74 @@ use nexus_model::Model;
 const PRIVATE: &str = "Mining preference: synthetic private flight marker";
 
 #[test]
+fn mission_conversation_uses_the_same_native_thread_and_keeps_approval_local() {
+    use crate::assistant::mission::{Context, Target};
+    use crate::objectives::plan::{fixture_input, mapping_fixture};
+
+    let (model, mut memory) = mapping_fixture();
+    crate::objectives::populate_mission_fixture(&mut memory, false);
+    let id = memory.active.unwrap();
+    let mut assistant = AssistantService::default();
+    assistant.sync_scope(&AiSettings::default(), &model);
+    let context = Context {
+        snapshot: Some((&memory, 1)), model: &model, live: true,
+        plan: Some(fixture_input(&memory, 1, &model, true)), searches: None,
+    };
+    for (target, question) in [
+        (Target::Objectives(Some(id)), "What should I do next?"),
+        (Target::Ask, "Have I actually earned those credits yet?"),
+        (Target::Ask, "Can we change the current plan?"),
+    ] {
+        assistant.submit_conversation(question.into(), target, context, |_, _, _| {
+            panic!("mission evidence and approval guidance are local");
+        });
+    }
+    assert_eq!(assistant.exchanges.len(), 3);
+    let answer = |index: usize| assistant.exchanges[index].answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer(0).contains("Fixture destination"));
+    for line in memory.mission_view(id).unwrap().rewards {
+        assert!(answer(1).contains(&line));
+    }
+    assert!(answer(2).contains("approve"));
+    assert!(assistant.objective_offer(&model, std::time::Instant::now()).is_none());
+    assert_eq!(assistant.session_usage(), (0, 0));
+}
+
+#[test]
+fn mission_conversation_keeps_inactive_objective_and_hosted_evidence_scoped() {
+    use crate::assistant::mission::{Context, Target};
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    crate::objectives::populate_mission_fixture(&mut memory, false);
+    let active = memory.active.unwrap();
+    let mut other = memory.objective(active).unwrap().clone();
+    other.id = active + 1;
+    other.draft.title = PRIVATE.into();
+    other.draft.constraints = PRIVATE.into();
+    let other_id = other.id;
+    memory.objectives.push(other);
+    let context = Context { snapshot: Some((&memory, 1)), model: &model, live: true, plan: None, searches: None };
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    service.submit_conversation("Show mission progress".into(), Target::Objectives(Some(other_id)), context,
+        |_, _, _| panic!("the selected objective has no accepted mission"));
+    service.submit_conversation("What about the payout?".into(), Target::Ask, context,
+        |_, _, _| panic!("Ask should retain the selected objective"));
+    for exchange in &service.exchanges {
+        assert!(exchange.mission.as_ref().unwrap().starts_with("Selected inactive objective"));
+        assert!(!exchange.answer.as_ref().unwrap().as_ref().unwrap().contains("Fixture destination"));
+    }
+    let tools = context.shared_memory(other_id).unwrap();
+    assert_eq!(tools.specs().map(|tool| tool.name).collect::<Vec<_>>(), [crate::objectives::RETRIEVE]);
+    let payload = tools.call(crate::objectives::RETRIEVE, &serde_json::json!({})).unwrap().to_string();
+    assert!(payload.contains("selected_inactive"));
+    assert!(!payload.contains(PRIVATE) && !payload.contains("Fixture destination"));
+    assert!(tools.call(crate::objectives::RETRIEVE, &serde_json::json!({"active": true})).is_err());
+    assert!(tools.call(crate::objectives::PROPOSE, &serde_json::json!({})).is_err());
+    service.replace_source();
+    assert!(service.exchanges.is_empty());
+}
+
+#[test]
 fn core0307_native_ask_uses_shared_committed_recovery_without_model_requests() {
     let (model, mut memory) = crate::objectives::plan::mapping_fixture();
     crate::objectives::populate_recovery_fixture(&mut memory, &model);
@@ -408,6 +476,7 @@ fn native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire()
                 tools,
                 &live,
                 None,
+                false,
                 || None,
                 &egui::Context::default(),
             );

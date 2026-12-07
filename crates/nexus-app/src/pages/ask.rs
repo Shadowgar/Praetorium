@@ -342,7 +342,6 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
-    let mut action = AskAction::None;
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
         ui.label(if ready { provider.label() } else { "Local answers" });
@@ -373,6 +372,16 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
         ui.add_space(6.0);
     }
+    conversation(ui, svc, st, ready, text_only, false)
+}
+
+pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &AiSettings) -> AskAction {
+    let cfg = ai.provider();
+    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), true)
+}
+
+fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool, embedded: bool) -> AskAction {
+    let mut action = AskAction::None;
     if svc.draining() {
         widgets::footnote(ui, "Waiting for the previous task to finish stopping.");
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
@@ -381,13 +390,15 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         && TaskClass::classify(&st.input) == TaskClass::Planning;
     let input_h = if offer_expanded { 124.0 } else { 82.0 };
     ScrollArea::vertical()
-        .id_salt("ask-chat")
-        .max_height((ui.available_height() - input_h).max(120.0))
+        .id_salt(("ask-chat", embedded))
+        .max_height((ui.available_height() - input_h).max(if embedded { 24.0 } else { 120.0 }))
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
-                if svc.exchanges.is_empty() {
+                if svc.exchanges.is_empty() && embedded {
+                    widgets::footnote(ui, "Ask about the recommendation, next step, sampling progress or rewards.");
+                } else if svc.exchanges.is_empty() {
                     widgets::empty(ui, icon::SPARKLE, "What do you want to do, Commander?", if !ready {
                         "Ask about your credit balance, current system, fleet, or active objective. Connect a model for other questions."
                     } else if text_only {
@@ -407,12 +418,15 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                 let width = ui.available_width();
                 for ex in &mut svc.exchanges {
                     ui.add_space(14.0);
+                    if let Some(mission) = &ex.mission {
+                        widgets::footnote(ui, mission);
+                    }
                     question_bubble(ui, &ex.question, width);
                     ui.add_space(10.0);
                     ui.horizontal_top(|ui| {
                         ui.label(RichText::new(icon::SPARKLE).size(size::HEADLINE).color(pal::DIM));
                         ui.vertical(|ui| {
-                            ui.set_width(width - 44.0);
+                            ui.set_width((width - 44.0).max(40.0));
                             match &ex.answer {
                                 None if ex.stopped => {
                                     ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::DIM));
@@ -469,6 +483,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                 let field = ui.add_sized(
                     [width, 30.0],
                     TextEdit::singleline(&mut st.input)
+                        .id(egui::Id::new(("assistant-composer", embedded)))
                         .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
                         .hint_text("Ask a question"),
                 );

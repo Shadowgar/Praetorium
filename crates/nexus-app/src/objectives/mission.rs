@@ -432,6 +432,15 @@ impl Memory {
         })
     }
 
+    pub(crate) fn mission_version(&self, id: Id) -> Option<(u8, i64)> {
+        self.missions.iter().rev().find(|plan| plan.objective == id)
+            .map(|plan| (plan.id, plan.revision))
+    }
+
+    pub(crate) fn mission_heading(&self, id: Id) -> Option<String> {
+        self.missions.iter().rev().find(|plan| plan.objective == id).map(Accepted::headline)
+    }
+
     pub(crate) fn mission_lines(&self, id: Id) -> Option<Vec<String>> {
         self.missions
             .iter()

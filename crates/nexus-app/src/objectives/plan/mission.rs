@@ -1218,6 +1218,17 @@ impl Mission {
         })
     }
 
+    pub(super) fn vista_guidance(&self) -> Option<String> {
+        if let Some(offer) = self.ranked_opportunities().into_iter().find(|offer| {
+            offer.activity == OpportunityActivity::Redeem && offer.action.contains("Vista Genomics")
+        }) {
+            return Some(offer.line());
+        }
+        let candidate = self.selected.map(|index| &self.candidates[index])?;
+        matches!(candidate.id, CandidateId::Vista { .. })
+            .then(|| format!("{} {}", candidate.action(), candidate.metrics.text()))
+    }
+
     pub(crate) fn opportunity_summary(&self) -> String {
         if let Some(context) = &self.decision_context {
             let primary = self.strategic_advice().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);

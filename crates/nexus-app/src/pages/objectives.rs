@@ -13,6 +13,7 @@ use nexus_model::Model;
 #[derive(Default)]
 pub struct ObjectiveUi {
     selected: Option<Id>,
+    pub(crate) conversation_open: bool,
     plan: Option<PlanProposal>,
     recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
@@ -391,6 +392,12 @@ impl Editor {
 }
 
 impl ObjectiveUi {
+    pub(crate) fn conversation_objective<'a>(&self, memory: &'a Memory) -> Option<&'a Objective> {
+        self.selected.and_then(|id| memory.objective(id))
+            .or_else(|| memory.active.and_then(|id| memory.objective(id)))
+            .or_else(|| memory.objectives.first())
+    }
+
     pub fn proposal_submitted(&mut self, accept: bool) {
         self.saving_offer = Some(accept);
         self.offer_receipt = None;

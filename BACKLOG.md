@@ -1,5 +1,11 @@
 # Praetorium active backlog
 
+## Mission conversation
+
+- [ ] Verify the shared Objectives and Ask conversation during ordinary gameplay at a separately approved playable checkpoint. Check the active and inactive objective labels, multi-species progress, reward attribution and plan approvals.
+- [ ] Evaluate restart continuity for conversation in a future assignment. The current transcript is session-only. Objectives and accepted missions continue to use existing persistence.
+- The proposed CORE-CHAT01 alias is for traceability. The 181 baseline requirements remain in force.
+
 ## Alpha.12 gameplay stabilization — PR 49
 
 - [x] **Review December 7 local evidence.** The owner reported 60 hosted attempts, 41 successes, 19 failures and 13 tool calls. The application log retained 19 failure status entries and later blocked planning entries, with no provider status or response details for the 19 failures. Reported usage was 84,040 input and 10,313 output tokens. Estimated reported spending was $0.109439 and the unreported reserve was $0.232675. The saved mission completed after the first analysis, 19 min 56 s after acceptance. All eight species were analysed by 66 min 9 s after arrival. The itemized Vista receipt was 67,709,100 Cr at 83 min 37 s after arrival. A separate 1,198,918 Cr multi-system cartographic batch posted at 86 min 10 s, and a 416 Cr fuel debit preceded redemption. The balance subsequently reconciled. The historical failure codes, timestamped Status transitions and intermediate balance inputs are unavailable in the retained evidence.

@@ -190,15 +190,17 @@ impl AssistantService {
     }
 
     pub(crate) fn invalidate_native_memory(&mut self) {
+        self.mission_anchor = None;
         if let Some(anchor) = &mut self.native_memory {
             *anchor = memory::Anchor::default();
         }
     }
 
-    fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
+    pub(super) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
             question: question.trim().into(),
+            mission: None,
             answer: Some(Ok(answer)),
             tools: Vec::new(),
             usage: Some(QuestionUsage {
