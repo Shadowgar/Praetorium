@@ -143,7 +143,6 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
                     index,
                     generation,
                     more: &mut false,
-                    empty_known_samples: false,
                 }),
                 || Ok(()),
                 |_| Ok(false),
@@ -300,7 +299,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(
             &db, &scope, edit, Timestamp(42),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
             || Ok(()), |_| Ok(false),
         )
     };
@@ -380,7 +379,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         let update = |store: &mut ProfileStore, journal: &Journal, generation, edit| {
             store.update(
                 &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-                Some(MissionContext { index: &journal.index(generation), generation, more: &mut false, empty_known_samples: false }),
+                Some(MissionContext { index: &journal.index(generation), generation, more: &mut false }),
                 || Ok(()), |_| Ok(false),
             ).unwrap()
         };
@@ -418,7 +417,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         if case == "coverage gap" {
             let blocked = store.update(
                 &db, &scope, None, Timestamp::parse(TIME).unwrap(),
-                Some(MissionContext { index: &journal.index(1), generation: 2, more: &mut false, empty_known_samples: false }),
+                Some(MissionContext { index: &journal.index(1), generation: 2, more: &mut false }),
                 || Ok(()), |_| Ok(false),
             ).unwrap();
             assert_eq!(blocked.memory.missions[0].steps, held.memory.missions[0].steps);
@@ -532,7 +531,7 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(
             &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
             || Ok(()), |_| Ok(false),
         ).unwrap()
     };
@@ -623,6 +622,35 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
 }
 
 #[test]
+fn collection_inventory_requires_a_verified_clearance_and_complete_itemized_history() {
+    let fixture = Fixture::new("collection-inventory-proof");
+    let mut journal = Journal::new(fixture.db().parent().unwrap());
+    let proof = |journal: &Journal| {
+        let source = journal.path.parent().unwrap();
+        let index = journal.index(1);
+        let boundary = journal::boundary(&index, source, 1, "F100").unwrap();
+        journal::empty_biology(&index, source, 1, "F100", &boundary)
+    };
+    journal.write("F100", 1, json!({"event":"Location","StarSystem":"Origin","SystemAddress":1}));
+    assert!(!proof(&journal), "a login and empty local history do not clear existing samples");
+    journal.write("F100", 2, json!({"event":"Died"}));
+    journal.write("F100", 2, sample("Analyse", 7));
+    for _ in 0..150 {
+        journal.write("F100", 2, json!({"event":"Music"}));
+    }
+    assert!(!proof(&journal), "a prior unsold sample could duplicate a mission specimen");
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"BioData":[
+        {"Species":"$test_species;","Variant":"$test_variant;","Value":100,"Bonus":20}
+    ]}));
+    assert!(proof(&journal), "verified itemized sales cleared the known inventory");
+    journal.write("F100", 2, sample("Analyse", 8));
+    journal.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"timestamp":"2026-12-03T17:00:01Z","BioData":[
+        {"Species":"$test_species;","Variant":"$different_variant;","Value":100,"Bonus":20}
+    ]}));
+    assert!(!proof(&journal), "a mismatched sale cannot clear the sample");
+}
+
+#[test]
 fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     let fixture = Fixture::new("partial-collection");
     let db = fixture.db();
@@ -634,7 +662,7 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     let apply = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
             Some(MissionContext {
-                index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: true,
+                index: &journal.index(1), generation: 1, more: &mut false,
             }),
             || Ok(()), |_| Ok(false)).unwrap()
     };
@@ -646,7 +674,7 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     let goal = crate::objectives::goal::interpret("Maximize income.").unwrap();
     let created = apply(&mut store, &journal, Some((0, Command::CreateActive(goal))));
     let id = created.memory.active.unwrap();
-    journal.write("F100", 1, json!({"event":"Location","StarSystem":"Origin","SystemAddress":1}));
+    journal.write("F100", 1, json!({"event":"Died"}));
     apply(&mut store, &journal, Some((created.revision, Command::AcceptMission(id, choice))));
     for line in [jump(), scan(), map()] {
         journal.write("F100", 2, line);
@@ -740,7 +768,7 @@ fn trade_mission_fixture(travelling: bool) {
     let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
             || Ok(()), |_| Ok(false)).unwrap()
     };
     let mut store = ProfileStore::open(&db).unwrap();
@@ -823,7 +851,7 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     offline(profile, StorageAction::MigrateV3).unwrap();
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false, empty_known_samples: false }),
+            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
             || Ok(()), |_| Ok(false)).unwrap()
     };
     let mut store = ProfileStore::open(&db).unwrap();

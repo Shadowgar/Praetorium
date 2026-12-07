@@ -14,7 +14,6 @@ pub(in crate::objectives) struct Context<'a> {
     pub index: &'a RwLock<JournalIndex>,
     pub generation: u64,
     pub more: &'a mut bool,
-    pub empty_known_samples: bool,
 }
 
 pub(super) fn no_boundary() -> Error {
@@ -37,10 +36,9 @@ impl Context<'_> {
 
     pub fn outcome(&self, scope: &Scope, plan: &Accepted, at: Timestamp) -> Track {
         let empty_biology = plan.choice.activity == Activity::SurveyAndSample
-            && (plan.choice.collection().is_some() && self.empty_known_samples
-                || journal::empty_biology(
+            && journal::empty_biology(
                 self.index, Path::new(&scope.source), self.generation, &scope.fid, &plan.activation,
-            ));
+            );
         Track::new(&plan.choice, at, empty_biology)
     }
 }

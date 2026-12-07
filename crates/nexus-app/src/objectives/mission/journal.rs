@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const BATCH: usize = 128;
+const CLEARANCE_BATCHES: usize = 32;
 pub const MAX_LINE: u32 = 1024 * 1024;
 
 pub struct Observation {
@@ -425,8 +426,8 @@ fn sale_has_required_fields(line: &str) -> bool {
     })
 }
 
-/// At acceptance, prove an empty inventory only from a nearby, verified death
-/// in the current segment. Do not scan an unbounded journal prefix.
+/// Prove an empty inventory from a verified death and the contiguous records
+/// that follow in the same game session. A new login can hide an unobserved trip.
 pub(in crate::objectives) fn empty_biology(
     shared: &RwLock<JournalIndex>,
     source: &Path,
@@ -444,32 +445,82 @@ pub(in crate::objectives) fn empty_biology(
         if path != source.join(&activation.segment) || latest.offset != activation.offset {
             return None;
         }
-        let marker = *index.entries.iter().rev().take(BATCH)
-            .take_while(|entry| entry.file == latest.file)
+        let (started, _) = parse_journal_file_name(&activation.segment)?;
+        let marker = *index.entries.iter().rev().take(BATCH * CLEARANCE_BATCHES)
+            .take_while(|entry| {
+                index.files.get(entry.file as usize)
+                    .and_then(|file| file.file_name()?.to_str())
+                    .and_then(parse_journal_file_name)
+                    .is_some_and(|(session, _)| session == started)
+            })
             .find(|entry| index.belongs_to(entry, fid) && index.name(entry.name) == "Died")?;
-        Some((marker, path, index.file_identity(marker.file)?.bytes(), index.line_reader()))
+        let marker_path = index.files.get(marker.file as usize)?.clone();
+        Some((marker, marker_path, index.file_identity(marker.file)?.bytes(), index.line_reader()))
     })();
     let Some((marker, path, identity, mut reader)) = marker else { return false };
     let anchor = entry_line(&mut reader, &marker).and_then(|line| {
         VerifiedSegment::open(path, identity)?.cursor(&marker, &line)
     });
-    let Some(anchor) = anchor else { return false };
-    if anchor == *activation {
-        return true;
-    }
-    after(shared, source, generation, fid, &anchor).is_some_and(|batch| {
-        let mut tail = &anchor;
-        for event in &batch.events {
+    let Some(mut cursor) = anchor else { return false };
+    let mut inventory = nexus_model::exobio::ExoBio::default();
+    let mut last_sale = None;
+    for _ in 0..CLEARANCE_BATCHES {
+        if cursor == *activation {
+            return inventory.unsold.is_empty();
+        }
+        let Some(batch) = after(shared, source, generation, fid, &cursor) else { return false };
+        for event in batch.events {
             if event.cursor.order() > activation.order() {
-                break;
-            }
-            if (event.scoped && event.may_add_organic_reward())
-                || (event.unowned && (event.may_add_organic_reward() || event.may_remove_organic_reward()))
-            {
                 return false;
             }
-            tail = &event.cursor;
+            if event.unowned && (event.may_add_organic_reward() || event.may_remove_organic_reward()) {
+                return false;
+            }
+            if event.scoped && event.organic_sale {
+                let Event::SellOrganicData(sale) = &event.event else { return false };
+                if !event.itemized_sale || last_sale.is_some_and(|at| at >= event.at)
+                    || !inventory_sale_matches(&inventory, sale)
+                {
+                    return false;
+                }
+                inventory.on_sell(sale, event.at);
+                last_sale = Some(event.at);
+            } else if event.scoped && event.may_add_organic_reward() {
+                let Event::ScanOrganic(scan) = &event.event else { return false };
+                if scan.scan_type != "Analyse" || scan.system_address == 0
+                    || scan.system_address != event.system() || scan.species.is_empty()
+                {
+                    return false;
+                }
+                inventory.on_scan_organic(scan, event.at, None, "", "", false);
+            }
+            cursor = event.cursor;
+            if cursor == *activation {
+                return inventory.unsold.is_empty();
+            }
         }
-        tail == activation
-    })
+        if !batch.more {
+            return false;
+        }
+    }
+    false
+}
+
+fn inventory_sale_matches(
+    inventory: &nexus_model::exobio::ExoBio,
+    sale: &nexus_journal::events::SellOrganicData,
+) -> bool {
+    let mut samples = inventory.unsold.iter().collect::<Vec<_>>();
+    let mut proceeds = inventory.sold_total;
+    for row in &sale.bio_data {
+        let Some(total) = proceeds.checked_add(row.value).and_then(|value| value.checked_add(row.bonus))
+            else { return false };
+        proceeds = total;
+        let Some(index) = samples.iter().position(|sample| {
+            row.species == sample.species_symbol
+                && row.variant.as_ref().is_none_or(|variant| sample.variant_symbol.as_ref() == Some(variant))
+        }) else { return false };
+        samples.swap_remove(index);
+    }
+    true
 }
