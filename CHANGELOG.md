@@ -4,13 +4,18 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-- Objectives can open a resizable conversation with the same history and composer as Ask. It answers supported mission questions from local evidence and directs material changes to the existing approval controls.
 - Cognitive Core can investigate and present conditional income strategies even when there are no ready missions. Creation of a persistent mission still requires a commander selection and current native feasibility.
 - The AI toolbar shows session usage and estimated hosted spending. Ask settings can limit estimated spending for both Ask and background planning.
 
 - Active objectives can automatically use ordinary read-only Spansh research, including on existing profiles. Local results stay available while regional lookups run, with provider outcomes in Objectives research evidence.
 - Accounts & Sync consolidates Frontier connection controls and commander, fleet, station and carrier snapshots, with retrieval times and journal comparison.
 - Objectives separates recommendations from research evidence. Ask exposes Cognitive Core activity and proactive model usage from its toolbar.
+
+## [0.1.0-alpha.13] - 2026-12-07
+
+- Objectives and Ask share a resizable mission conversation with one session transcript, composer and Stop control. Native answers use existing evidence for progress, next actions and rewards. Material changes still require explicit approval in Objectives.
+- Includes the PR #49 commercial presentation correction. Objectives shows accepted trade and mining instructions, verified trade receipts and commodity margin, mining gross proceeds with unverified operating costs, and guidance when cargo attribution is interrupted.
+- Conversation history resets on restart. Saved missions retain their existing persistence. Original rationale can be incomplete for accepted missions, and hosted replay is partial. Ordinary gameplay verification is pending.
 
 ## [0.1.0-alpha.12] - 2026-12-06
 

@@ -1,8 +1,8 @@
 # Praetorium roadmap
 
-## Mission conversation — technical checkpoint
+## Alpha.13 playable checkpoint
 
-Objectives and Ask share a conversation for the selected or active mission. The bounded checkpoint uses existing mission evidence, provider permissions and plan approval. The proposed playable alpha.13 requires separate version and build approval. See [mission conversation and planned provider options](docs/PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
+The owner approved scoped technical acceptance of PR #50 at `ae575c4d52ad890fdcb2a376504d9697be9ae5c6` and one local alpha.13 Release build after exact-head hosted verification. Objectives and Ask share a session conversation for the selected or active mission. Alpha.13 also includes the PR #49 trade and mining presentation corrections. Ordinary gameplay acceptance and integration remain pending. See [mission conversation and planned provider options](docs/PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
 
 ## Alpha.12 stabilization and acceptance — 2026-12-07
 

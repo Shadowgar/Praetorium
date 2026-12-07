@@ -1,6 +1,6 @@
 # Mission conversation and planned AI provider options
 
-**Status: mission conversation technical checkpoint. Provider connection proposals remain in design.** Updated 2026-12-07. Praetorium is an independent community project.
+**Status: alpha.13 mission conversation acceptance candidate. Provider connection proposals remain in design.** Updated 2026-12-07. Praetorium is an independent community project.
 
 ## Mission conversation in Objectives
 
@@ -32,7 +32,7 @@ We intend to retain API-key access alongside subscription sign-in, with a visibl
 
 ## Delivery and verification
 
-Mission conversation is a technical follow-on to alpha.12. Ordinary gameplay acceptance and upstream reconciliation remain open. A playable alpha.13 requires separate version and build approval. Subscription authentication and new provider connection options remain planned.
+The alpha.13 candidate includes mission conversation and the PR #49 commercial presentation corrections. Original rationale can be incomplete for accepted missions. Hosted replay is partial and can lose earlier context when mission evidence changes. Ordinary gameplay acceptance, integration and upstream reconciliation remain open. Subscription authentication and new provider connection options remain planned.
 
 ## Official references (checked 2026-12-07)
 
