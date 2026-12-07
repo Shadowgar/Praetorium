@@ -4,7 +4,9 @@
 
 - [x] Record owner approval of the scoped technical checkpoint in PR #50. The accepted implementation head passed 66 focused tests, Windows compile CI and Codex review, with both review threads resolved.
 - [x] Owner exercised alpha.13 in ordinary gameplay and requested a right-hand conversation panel before final acceptance. Native next-action and earnings wording were also flagged for clarification.
-- [ ] Verify the alpha.13 candidate during ordinary gameplay. Check Objectives and Ask continuity, native next actions and earnings, panel resize and scrolling, explicit plan approval, saved mission restart and session transcript reset. Check commercial instructions and receipts as relevant evidence becomes available. No additional full biological expedition is required.
+- [x] Obtain scoped owner functional acceptance of the corrected alpha.13 and integrate PR #50 at `b507b73061190aba22b79c5de5f49aba1b2c2adb`. The owner marked the final right-panel, resize/scroll, next-action, earnings, and Ask continuity checks complete and accepted the build for now. Earlier mission restart/approval checks were owner-reported; no claim of full visual or commercial acceptance.
+- [ ] During the permanent design stage, closely match the ChatGPT chat window's appearance and interaction quality, with readable structured response rendering, natural phrasing, composer and message controls, scrolling, and rich gameplay components. Exact layout, assets and implementation await approval. Current raw/plain-text response formatting is not accepted as a final design.
+- [ ] Verify commercial instructions and receipts as relevant ordinary gameplay evidence becomes available. No additional full biological expedition is required.
 - Original rationale can be incomplete for accepted missions. Hosted replay is partial and subject to contextual sharing and evidence freshness.
 - [ ] Evaluate restart continuity for conversation in a future assignment. The current transcript is session-only. Objectives and accepted missions continue to use existing persistence.
 - The proposed CORE-CHAT01 alias is for traceability. The 181 baseline requirements remain in force.
