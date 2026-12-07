@@ -622,6 +622,127 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
 }
 
 #[test]
+fn live_format_vista_sale_preserves_inventory_attribution_boundary() {
+    use crate::objectives::tests::event;
+    use nexus_model::Model;
+
+    // Localized labels and variant symbols are sufficient to preserve the sale
+    // shape. Commander, location, market and timestamp are fixture values.
+    let specimens = [
+        ("Concha Renibus", "Conchas_01_Niobium", 4_572_400, 1_042),
+        ("Cactoida Vermis", "Cactoid_03_F", 16_202_800, 1_307),
+        ("Fungoida Gelata", "Fungoids_04_Niobium", 3_330_300, 1_569),
+        ("Frutexa Sponsae", "Shrubs_06_F", 5_988_000, 1_736),
+        ("Stratum Paleas", "Stratum_02_F", 1_362_000, 2_469),
+        ("Tussock Virgam", "Tussocks_14_F", 14_313_700, 2_622),
+        ("Clypeus Lacrimam", "Clypeus_01_F", 8_418_000, 2_769),
+        ("Bacterium Tela", "Bacterial_07_Mercury", 1_949_000, 3_081),
+    ];
+    let symbols = |index: usize| {
+        let (name, variant, _, _) = specimens[index];
+        let species = nexus_data::exobio::species(name).unwrap().codex;
+        let genus = variant.split('_').next().unwrap();
+        (species, format!("$Codex_Ent_{variant}_Name;"), format!("$Codex_Ent_{genus}_Genus_Name;"))
+    };
+    let arrival = Timestamp::parse(TIME).unwrap().0 + 100;
+    let timestamp = |elapsed| Timestamp(arrival + elapsed).to_iso();
+    let sample_at = |index, kind, body, elapsed| {
+        let (species, variant, genus) = symbols(index);
+        let mut line = sample(kind, body);
+        line["Species"] = species.into();
+        line["Variant"] = variant.into();
+        line["Genus"] = genus.into();
+        line["timestamp"] = timestamp(elapsed).into();
+        line
+    };
+    let items: Vec<_> = [7, 4, 5, 0, 2, 3, 1, 6].into_iter().map(|index| {
+        let (name, _, value, _) = specimens[index];
+        let (species, variant, genus) = symbols(index);
+        json!({"Genus":genus,"Genus_Localised":name.split(' ').next().unwrap(),
+            "Species":species,"Species_Localised":name,"Variant":variant,
+            "Variant_Localised":format!("{name} - Fixture colour"),"Value":value,"Bonus":0})
+    }).collect();
+    let sale = json!({"event":"SellOrganicData","MarketID":1,"BioData":items,"timestamp":timestamp(5_338)});
+
+    for (case, clearance, competing) in [
+        ("verified", true, false), ("unknown", false, false), ("mixed", true, true),
+    ] {
+        let fixture = Fixture::new(case);
+        let db = fixture.db();
+        let profile = db.parent().unwrap();
+        let _lock = crate::lock_instance(profile).unwrap();
+        offline(profile, StorageAction::InitializeV3).unwrap();
+        let mut journal = Journal::new(profile);
+        if clearance {
+            journal.write("F100", 1, json!({"event":"Died"}));
+        }
+        let mut model = Model::default();
+        event(&mut model, arrival - 100, "Commander", r#"{"Name":"Fixture","FID":"F100"}"#);
+        if competing {
+            let line = sample_at(0, "Analyse", 6, -90);
+            journal.write("F100", 2, line.clone());
+            event(&mut model, arrival - 90, "ScanOrganic", &line.to_string());
+        }
+        let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+        let apply = |store: &mut ProfileStore, journal: &Journal, edit| {
+            store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
+                Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
+                || Ok(()), |_| Ok(false)).unwrap()
+        };
+        let mut choice = choice();
+        if let Provenance::Search { collection, .. } = &mut choice.provenance {
+            *collection = Some(Collection {
+                species: specimens.iter().map(|(name, ..)| (*name).into()).collect(), predicted: true,
+            });
+        }
+        let mut store = ProfileStore::open(&db).unwrap();
+        let goal = crate::objectives::goal::interpret("Maximize income.").unwrap();
+        let created = apply(&mut store, &journal, Some((0, Command::CreateActive(goal))));
+        let id = created.memory.active.unwrap();
+        apply(&mut store, &journal, Some((created.revision, Command::AcceptMission(id, choice))));
+        for (mut line, elapsed) in [(jump(), 0), (scan(), 204), (map(), 624)] {
+            line["timestamp"] = timestamp(elapsed).into();
+            journal.write("F100", 2, line);
+        }
+        for (index, &(_, _, _, end)) in specimens.iter().enumerate() {
+            for (kind, elapsed) in [("Log", end - 100), ("Sample", end - 50), ("Sample", end - 5), ("Analyse", end)] {
+                let line = sample_at(index, kind, 7, elapsed);
+                journal.write("F100", 2, line.clone());
+                event(&mut model, arrival + elapsed, "ScanOrganic", &line.to_string());
+            }
+        }
+        let held = apply(&mut store, &journal, None);
+        assert_eq!(held.memory.missions[0].state, Lifecycle::Completed, "{case}");
+        assert_eq!(held.memory.missions[0].analyses().count(), 8, "{case}");
+        assert!(held.memory.awaiting_collection_redemption(id), "{case}");
+        assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held 8 · 56,136,200 Cr"));
+        assert_eq!(model.active().unwrap().exobio.unsold.len(), if competing { 9 } else { 8 });
+        journal.write("F100", 2, json!({"event":"MultiSellExplorationData","BaseValue":647_560,
+            "Bonus":0,"TotalEarnings":647_560,"Discovered":[{"SystemName":"Target","NumBodies":1},
+            {"SystemName":"Other fixture system","NumBodies":1}],"timestamp":timestamp(5_268)}));
+        assert!(apply(&mut store, &journal, None).memory.awaiting_collection_redemption(id));
+        journal.write("F100", 2, sale.clone());
+        let settled = apply(&mut store, &journal, None);
+        let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+        let expected = if clearance && !competing { "redeemed 56,136,200 Cr across 8 species" } else { "8 unknown · 0 lost" };
+        assert!(lines.contains(expected), "{case}: {lines}");
+        assert!(lines.contains("51 min 21 s") && lines.contains("Mapping reward · unknown attribution"), "{lines}");
+        assert!(!lines.contains("647,560 Cr"), "{lines}");
+        assert!(!settled.memory.awaiting_collection_redemption(id), "{case}");
+        drop(store);
+        let mut store = ProfileStore::open(&db).unwrap();
+        journal.write("F100", 2, sale.clone());
+        assert_eq!(apply(&mut store, &journal, None).memory.missions, settled.memory.missions, "{case}");
+        for _ in 0..2 {
+            event(&mut model, arrival + 5_338, "SellOrganicData", &sale.to_string());
+        }
+        let inventory = &model.active().unwrap().exobio;
+        assert_eq!(inventory.sold_total, 56_136_200, "{case}");
+        assert_eq!(inventory.unsold.len(), usize::from(competing), "{case}");
+    }
+}
+
+#[test]
 fn collection_inventory_requires_a_verified_clearance_and_complete_itemized_history() {
     let fixture = Fixture::new("collection-inventory-proof");
     let mut journal = Journal::new(fixture.db().parent().unwrap());
