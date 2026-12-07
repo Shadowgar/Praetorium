@@ -920,7 +920,8 @@ fn show_objective(
                         ui.label(step);
                     }
                     ui.horizontal_wrapped(|ui| {
-                        copy_destination(ui, choice.system_name());
+                        ui.label(format!("Next travel system · {}", choice.preview_system_name()));
+                        copy_destination(ui, choice.preview_system_name());
                         let accept = widgets::primary_button(ui, "Accept mission").clicked();
                         let close = widgets::button(ui, "Close preview").clicked();
                         (accept, close)

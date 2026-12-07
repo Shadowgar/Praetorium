@@ -629,6 +629,10 @@ fn trade_mission_fixture(travelling: bool) {
     assert_eq!(generated.len(), 1, "{offer:?}");
     assert_eq!(offer.mission.as_ref().unwrap().decision_context.as_ref().unwrap().offers[0].id, "trade/50/70/gold/10");
     let choice = generated[0].clone();
+    let steps = choice.preview_steps().collect::<Vec<_>>();
+    assert_eq!(choice.preview_system_name(), if travelling { "Colonia" } else { "Fixture Buyer" });
+    assert_eq!(steps[0].contains("Fixture Port in Colonia"), travelling);
+    assert!(steps.iter().any(|step| step.contains("Buyer Port in Fixture Buyer")));
 
     let fixture = Fixture::new(if travelling { "researched-trade-travel" } else { "researched-trade" });
     let db = fixture.db();
@@ -702,6 +706,11 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].activity, Activity::Mining);
     let choice = choices[0].clone();
+    let steps = choice.preview_steps().collect::<Vec<_>>();
+    let Provenance::Trade { route } = &choice.provenance else { panic!("mining route expected") };
+    assert_eq!(choice.preview_system_name(), route.pickup.system);
+    assert!(steps[0].contains("Fixture A Ring"));
+    assert!(steps.iter().any(|step| step.contains("Buyer Port")));
 
     let fixture = Fixture::new("mining-mission-recovery");
     let db = fixture.db();

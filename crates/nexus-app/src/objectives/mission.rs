@@ -225,20 +225,36 @@ impl Choice {
         }
     }
 
-    pub(crate) fn preview_steps(&self) -> impl Iterator<Item = &'static str> {
-        self.tasks().iter().map(|task| match task {
-            Task::Arrive => "Travel to the target system.",
-            Task::Survey => "Resolve and verify the target body.",
-            Task::Map => "Map the body with the Detailed Surface Scanner.",
-            Task::Sample => "Land and complete the Genetic Sampler analysis.",
-            Task::Pickup => "Travel to the pickup market.",
-            Task::Acquire if self.activity == Activity::Mining => "Extract and refine the specified cargo.",
-            Task::Acquire => "Confirm the quote and buy the specified cargo.",
-            Task::Deliver => "Deliver that cargo to the listed buyer.",
-            Task::Sell => "Sell the cargo and check the journal receipt.",
+    pub(crate) fn preview_system_name(&self) -> &str {
+        match &self.provenance {
+            Provenance::Trade { route } if route.travel_to_pickup => &route.pickup.system,
+            _ => self.system_name(),
+        }
+    }
+
+    pub(crate) fn preview_steps(&self) -> impl Iterator<Item = String> {
+        self.tasks().iter().map(|task| {
+            if let Provenance::Trade { route } = &self.provenance {
+                match task {
+                    Task::Pickup => return format!("Travel to {} in {}.", route.pickup.station, route.pickup.system),
+                    Task::Deliver => return format!("Deliver the cargo to {} in {}.", route.delivery.station, route.delivery.system),
+                    _ => {}
+                }
+            }
+            match task {
+                Task::Arrive => "Travel to the target system.",
+                Task::Survey => "Resolve and verify the target body.",
+                Task::Map => "Map the body with the Detailed Surface Scanner.",
+                Task::Sample => "Land and complete the Genetic Sampler analysis.",
+                Task::Pickup => "Travel to the pickup location.",
+                Task::Acquire if self.activity == Activity::Mining => "Extract and refine the specified cargo.",
+                Task::Acquire => "Confirm the quote and buy the specified cargo.",
+                Task::Deliver => "Deliver the cargo to the buyer.",
+                Task::Sell => "Sell the cargo and check the journal receipt.",
+            }.into()
         }).chain(match self.activity {
-            Activity::Survey | Activity::Mapping => Some("Redeem eligible mapping data at Universal Cartographics."),
-            Activity::SurveyAndSample => Some("Redeem eligible samples at Vista Genomics. Sell any mapping data at Universal Cartographics."),
+            Activity::Survey | Activity::Mapping => Some("Redeem eligible mapping data at Universal Cartographics.".into()),
+            Activity::SurveyAndSample => Some("Redeem eligible samples at Vista Genomics. Sell any mapping data at Universal Cartographics.".into()),
             _ => None,
         })
     }
