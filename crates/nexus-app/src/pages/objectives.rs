@@ -1,6 +1,6 @@
 use crate::objectives::assessment::{AssessmentResult, EvidenceState, Selection};
 use crate::objectives::goal::{interpret, whole_number};
-use crate::objectives::plan::{Fact, PlanInput, PlanProposal, PlanState, PrerequisiteState};
+use crate::objectives::plan::{Fact, PlanError, PlanInput, PlanProposal, PlanState, PrerequisiteState};
 use crate::objectives::{
     Author, Command, Criterion, Draft, HistoryKind, Id, MAX_STEPS, MAX_TEXT, MAX_TITLE, Memory,
     Note, NoteKind, Objective, ObjectiveOffer, ObjectiveService, Status, Step,
@@ -16,6 +16,8 @@ pub struct ObjectiveUi {
     plan: Option<PlanProposal>,
     recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
+    plan_error: Option<(Id, PlanError)>,
+    mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
     editor: Option<Editor>,
     note: Option<Note>,
     report: String,
@@ -430,6 +432,8 @@ pub fn show(
     }
     if !bound {
         state.plan = None;
+        state.mission_preview = None;
+        state.plan_error = None;
         state.plan_expired = false;
         ui.label(
             "Choose your Elite Dangerous journal folder and load your commander to use Objectives.",
@@ -457,6 +461,8 @@ pub fn show(
                 state.report.clear();
                 state.confirm = None;
                 state.plan = None;
+                state.mission_preview = None;
+                state.plan_error = None;
                 state.plan_expired = false;
             }
             if state.saving_editor {
@@ -492,6 +498,8 @@ pub fn show(
             .map(Action::Write);
         }
         state.plan = None;
+        state.mission_preview = None;
+        state.plan_error = None;
         state.plan_expired = false;
         if service.damaged()
             && ui
@@ -579,6 +587,8 @@ fn show_memory(
         state.report.clear();
         state.confirm = None;
         state.plan = None;
+        state.mission_preview = None;
+        state.plan_error = None;
         state.plan_expired = false;
     }
     ui.add_space(8.0);
@@ -766,26 +776,41 @@ fn show_objective(
                     command = Some(Command::AbandonMission(id));
                 }
             } else if let Some(mission) = generated.as_ref().and_then(|plan| plan.mission.as_ref()) {
-                if let Some(strategy) = mission.strategy() {
-                    widgets::footnote(ui, "AI-assisted strategy / Preparation or verification required");
-                    for step in &strategy.steps {
-                        ui.strong(&step.title);
-                        ui.label(&step.detail);
-                    }
-                    ui.separator();
-                }
-                widgets::footnote(ui, if mission.ai_source_local() { "Native recommendation" } else { "AI-assisted recommendation" });
-                let opportunities = mission.ranked_opportunities();
-                if let Some(opportunity) = opportunities.first() {
-                    show_opportunity(ui, opportunity);
-                    if let Some(advice) = mission.strategic_advice() {
-                        widgets::footnote(ui, advice.rationale());
-                        if let Some(phase) = advice.next_phase() {
-                            widgets::footnote(ui, &phase);
+                use crate::objectives::executive::Decision;
+                match mission.executive_decision() {
+                    Some(Decision::Conditional { candidate, preparation }) => {
+                        widgets::footnote(ui, "Preparation or verification required");
+                        show_opportunity(ui, candidate);
+                        if candidate.outcome.is_empty() {
+                            widgets::footnote(ui, &candidate.action);
+                        }
+                        if let Some(step) = preparation {
+                            ui.collapsing("Preparation", |ui| { ui.label(&step.action); });
                         }
                     }
-                } else {
-                    ui.label(mission.opportunity_summary());
+                    Some(Decision::Insufficient(gap)) => {
+                        ui.label(gap.message());
+                        if let Some(native) = mission.ranked_opportunities().first() {
+                            ui.collapsing("Available native opportunity", |ui| show_opportunity(ui, native));
+                        }
+                    }
+                    _ => {
+                        widgets::footnote(ui, if mission.ai_source_local() { "Native recommendation" } else { "AI-assisted recommendation" });
+                        let opportunities = mission.ranked_opportunities();
+                        if let Some(opportunity) = opportunities.first() {
+                            show_opportunity(ui, opportunity);
+                            if let Some(advice) = mission.strategic_advice() {
+                                if advice.rationale() != opportunity.outcome {
+                                    widgets::footnote(ui, advice.rationale());
+                                }
+                                if let Some(phase) = advice.next_phase() {
+                                    widgets::footnote(ui, &phase);
+                                }
+                            }
+                        } else {
+                            ui.label(mission.opportunity_summary());
+                        }
+                    }
                 }
                 if let Some(details) = mission.research_details() {
                     let (status, evidence) = details.split_once('\n').unwrap_or((details, ""));
@@ -858,7 +883,7 @@ fn show_objective(
     {
         let opportunities = mission.ranked_opportunities();
         if opportunities.len() > 1 {
-            widgets::card(ui, "Alternatives", |ui| {
+            ui.collapsing("Alternatives", |ui| {
                 for opportunity in opportunities.iter().skip(1) {
                     ui.separator();
                     show_opportunity(ui, opportunity);
@@ -879,25 +904,60 @@ fn show_objective(
             ui.small("Accepted missions require explicitly enabled V3 objective storage. See the offline objective storage procedure in the user guide.");
         } else if editable && let Some(input) = plan_input {
             let choices = input.mission_choices(proposal);
-            if !choices.is_empty() {
-                let selection = widgets::card(ui, "Accept a mission", |ui| {
-                    ui.small("Review your saved conditions and the destination before accepting.");
-                    for (position, choice) in choices.into_iter().enumerate() {
-                        let chosen = ui.push_id((id, position), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(choice.destination());
-                                copy_destination(ui, choice.system_name());
-                                widgets::button(ui, &format!("Accept {}", choice.label().to_lowercase())).clicked()
-                            }).inner
-                        }).inner;
-                        if chosen && input.is_current(proposal) {
-                            return Some(Command::AcceptMission(id, choice));
-                        }
+            if let Some((objective, choice)) = &state.mission_preview
+                && (*objective != id || !choices.contains(choice))
+            {
+                state.mission_preview = None;
+                state.plan_expired = true;
+            }
+            if state.plan_expired {
+                ui.label("Mission evidence changed. Preview the current choice again.");
+            }
+            if let Some((_, choice)) = &state.mission_preview {
+                let accept = widgets::card(ui, "Mission preview", |ui| {
+                    ui.strong(choice.destination());
+                    for step in choice.preview_steps() {
+                        ui.label(step);
                     }
-                    None
+                    ui.horizontal_wrapped(|ui| {
+                        copy_destination(ui, choice.system_name());
+                        let accept = widgets::primary_button(ui, "Accept mission").clicked();
+                        let close = widgets::button(ui, "Close preview").clicked();
+                        (accept, close)
+                    }).inner
                 });
-                if selection.is_some() {
-                    return selection;
+                let (accept, close) = accept;
+                if accept && input.is_current(proposal) {
+                    return Some(Command::AcceptMission(id, choice.clone()));
+                }
+                if close {
+                    state.mission_preview = None;
+                }
+            } else if let Some((first, more)) = choices.split_first() {
+                let label = if matches!(mission.executive_decision(),
+                    Some(crate::objectives::executive::Decision::Conditional { .. } | crate::objectives::executive::Decision::Insufficient(_)))
+                {
+                    ui.label(first.destination());
+                    "Preview native mission"
+                } else {
+                    "Preview plan"
+                };
+                if widgets::primary_button(ui, label).clicked() {
+                    state.mission_preview = Some((id, first.clone()));
+                    state.plan_expired = false;
+                }
+                if !more.is_empty() {
+                    ui.collapsing("Preview another mission", |ui| {
+                        for (position, choice) in more.iter().enumerate() {
+                            ui.push_id(position, |ui| {
+                                let label = format!("{} / {}", choice.label(), choice.destination());
+                                if widgets::button(ui, &label).clicked() {
+                                    state.mission_preview = Some((id, choice.clone()));
+                                    state.plan_expired = false;
+                                }
+                            });
+                        }
+                    });
                 }
             }
         }
@@ -975,16 +1035,18 @@ fn show_objective(
 
 fn show_opportunity(ui: &mut Ui, opportunity: &crate::objectives::opportunities::Opportunity) {
     ui.strong(format!("{} / {}", opportunity.short_action(), opportunity.destination));
-    let value_width = (ui.available_width() - 112.0).max(100.0);
-    egui::Grid::new(("objective-opportunity", &opportunity.id)).max_col_width(value_width).show(ui, |ui| {
-        widgets::kv(ui, "Activity", &opportunity.action);
-        if !opportunity.outcome.is_empty() {
-            widgets::kv(ui, "Expected return", &opportunity.outcome);
+    if !opportunity.outcome.is_empty() {
+        ui.label(&opportunity.outcome);
+    }
+    if !opportunity.requires.is_empty() {
+        widgets::footnote(ui, &opportunity.requires);
+    }
+    ui.push_id(&opportunity.id, |ui| ui.collapsing("Activity and evidence", |ui| {
+        ui.label(&opportunity.action);
+        if !opportunity.evidence.is_empty() {
+            widgets::footnote(ui, &opportunity.evidence);
         }
-        if !opportunity.requires.is_empty() {
-            widgets::kv(ui, "Requirements", &opportunity.requires);
-        }
-    });
+    }));
 }
 
 fn copy_destination(ui: &mut Ui, system: &str) {
@@ -1044,13 +1106,20 @@ fn show_plan_preview(ui: &mut Ui, state: &mut ObjectiveUi, id: Id, input: Option
                 Ok(plan) => {
                     state.plan = Some(plan);
                     state.plan_expired = false;
+                    state.plan_error = None;
                 }
-                Err(_) => {
-                    ui.label("A plan preview could not be created for this objective.");
+                Err(error) => {
+                    tracing::info!(reason = ?error, "Objective plan preview rejected");
+                    state.plan_error = Some((id, error));
                 }
             }
         }
     });
+    if let Some((objective, error)) = &state.plan_error
+        && *objective == id
+    {
+        ui.label(error.preview_message());
+    }
     if state.plan_expired {
         ui.label("Objective details or evidence changed. Preview the plan again to review the latest information.");
     }
@@ -1601,11 +1670,14 @@ mod tests {
             assert!(show_memory(ui, &mut state, &memory, Some(input), true).is_none());
         });
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        for label in std::iter::once(mission.summary()).chain(mission.options()) {
-            assert!(
-                nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())),
-                "{label}"
-            );
+        let ranked = mission.ranked_opportunities();
+        let lead = ranked.first().unwrap();
+        for label in [
+            format!("{} / {}", lead.short_action(), lead.destination),
+            lead.outcome.clone(),
+            "Alternatives".to_owned(),
+        ] {
+            assert!(nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())), "{label}");
         }
     }
 
@@ -1625,33 +1697,32 @@ mod tests {
             assert!(show_memory(ui, &mut state, &memory, Some(input), true).is_none());
         });
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        for label in std::iter::once(mission.summary())
-            .chain(mission.action_lines())
-            .chain(mission.options())
-        {
-            assert!(
-                nodes
-                    .iter()
-                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())),
-                "{label}"
-            );
+        let ranked = mission.ranked_opportunities();
+        let mapping = ranked.first().unwrap();
+        for label in [
+            format!("{} / {}", mapping.short_action(), mapping.destination),
+            mapping.outcome.clone(),
+            mapping.requires.clone(),
+        ] {
+            assert!(nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(label.as_str())), "{label}");
         }
     }
 
     #[test]
     fn core11_mock_strategy_reaches_objectives_native_ask_and_pip_with_the_same_destination() {
         use crate::assistant::AssistantService;
-        use crate::objectives::executive::Advice;
+        use crate::objectives::executive::Decision;
         use crate::overlay::{Inputs, Rhythm, Size};
         use nexus_model::context::{Activity, Context};
         let (model, memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(true);
         let local = fixture_input(&memory, 1, &model, true).with_searches(&searches).generate(1).unwrap();
         let context = local.mission.unwrap().decision_context.unwrap();
         assert!(context.offers.len() >= 2);
-        let selection = |i:usize| serde_json::json!({"id": context.offers[i].id, "evidence": i});
-        let packet = serde_json::json!({"primary":selection(1),"basis":"estimate", "after":selection(0),"alternatives":[]});
-        searches.advice = Advice::validate(context.clone(), &packet.to_string(), context.offers.len());
-        let display = context.overlay(searches.advice.as_ref()).unwrap();
+        let packet = serde_json::json!({"outcome":"actionable", "candidate":context.offers[1].id,
+            "basis":"estimate", "after":context.offers[0].id});
+        let decision = Decision::validate(context.clone(), &packet.to_string(), context.offers.len(), &[]).unwrap();
+        let display = context.overlay(decision.ranking()).unwrap();
+        searches.set_decision(Some((context.clone(), decision)));
         assert_eq!(display.1, context.offers[1].destination);
         let input = fixture_input(&memory,1,&model,true).with_searches(&searches);
         let mission = input.generate(1).unwrap().mission.unwrap();

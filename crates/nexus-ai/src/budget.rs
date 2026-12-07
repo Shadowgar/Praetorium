@@ -362,6 +362,12 @@ mod tests {
         assert_eq!(openai.model_budget(short).reasoning_effort, Some("minimal"));
         assert_eq!(openai.model_budget(standard).reasoning_effort, Some("low"));
         assert_eq!(openai.model_budget(expanded).reasoning_effort, Some("medium"));
+        for model in ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"] {
+            let provider = ProviderConfig::new(ProviderKind::OpenAi, String::new(), model.into());
+            assert!(provider.tools_enabled());
+            assert_eq!(provider.model_budget(standard).reasoning_effort, Some("low"));
+            assert_eq!(provider.model_budget(standard).output_tokens, standard.output_tokens);
+        }
         let gemini = ProviderConfig::new(ProviderKind::Gemini, String::new(), "gemini-2.5-flash".into());
         assert_eq!(gemini.model_budget(short).reasoning_effort, Some("none"));
         let claude = ProviderConfig::new(ProviderKind::Claude, String::new(), "claude-haiku-5-5".into());

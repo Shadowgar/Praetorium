@@ -132,6 +132,28 @@ pub(crate) fn colonia_fixture(include_bonus: bool) -> (Model, Memory, SearchEvid
     (model, memory, evidence)
 }
 
+pub(crate) fn colonia_income_searches(model: &Model, exclude: Option<&str>) -> Vec<Search> {
+    let mut ui = ExobioUi::default();
+    ui.update_search_evidence(model, AssessmentEvidence::capture(model, true));
+    let request = ui.search_context.unwrap();
+    let [x, y, z] = request.position.unwrap();
+    let mut biology = recorded(&request, &example_tour(), 50, 20.0, 25, 5_000_000);
+    biology.leads.retain(|lead| Some(lead.system.as_str()) != exclude);
+    let tour = Tour {
+        route: ScanRoute { systems: vec![ScanSystem {
+            name: "Colonia mapping fixture".into(),
+            x: Some(x + 6.0), y: Some(y), z: Some(z),
+            bodies: vec![ScanBody {
+                name: "Colonia mapping fixture A 1".into(),
+                estimated_mapping_value: 650_000, ..Default::default()
+            }],
+            ..Default::default()
+        }]},
+        web_url: String::new(), radius: 50, widened_from: None,
+    };
+    vec![mapping(&request, &tour), biology]
+}
+
 #[test]
 fn objective_mission_search_evidence_survives_jump_and_retires_on_scope_session_and_expiry() {
     let mut model = colonia_model();

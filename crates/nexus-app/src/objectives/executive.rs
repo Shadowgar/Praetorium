@@ -1,5 +1,5 @@
 //! The local planner validates mission choices and the evidence in conditional strategies.
-use super::{Id, assessment::Assessment, opportunities::Opportunity};
+use super::{Id, assessment::Assessment, opportunities::{Activity, Opportunity}};
 use crate::pages::exobio::evidence::Scope;
 use nexus_journal::Timestamp;
 use serde::Deserialize;
@@ -21,6 +21,8 @@ pub(crate) struct DecisionContext {
     arrival: Timestamp,
     sale: Option<Timestamp>,
     pub offers: Vec<Opportunity>,
+    pub(crate) mission_ids: Vec<String>,
+    completed_surveys: Vec<String>,
     pub(crate) income: Option<super::goal::IncomeIntent>,
 }
 
@@ -59,6 +61,8 @@ impl DecisionContext {
             arrival: game.location.last_arrival,
             sale,
             offers,
+            mission_ids: Vec::new(),
+            completed_surveys: assessment.completed_survey_ids(),
             income: super::goal::IncomeIntent::from_draft(goal),
         }
     }
@@ -93,6 +97,7 @@ impl DecisionContext {
             && self.system == other.system
             && self.arrival == other.arrival
             && self.sale == other.sale
+            && self.completed_surveys == other.completed_surveys
             && self.ship == other.ship
             && self.dock == other.dock
     }
@@ -162,7 +167,7 @@ impl DecisionContext {
         let context = Self::recovery(memory, revision, evidence)?;
         let advice = evidence
             .searches
-            .and_then(|s| s.advice.as_ref())
+            .and_then(|s| s.decision_for(&context)?.ranking())
             .filter(|a| a.context == context);
         let offer = &context.offers[advice.map_or(0, |a| a.primary)];
         Some(format!(
@@ -176,7 +181,7 @@ impl DecisionContext {
         ))
     }
 
-    pub fn overlay(&self, advice: Option<&Advice>) -> Option<(String, String)> {
+    pub fn overlay(&self, advice: Option<&Ranking>) -> Option<(String, String)> {
         let advice = advice.filter(|a| &a.context == self);
         let item = self.offers.get(advice.map_or(0, |a| a.primary))?;
         Some((
@@ -197,8 +202,8 @@ impl DecisionContext {
         let mut packet = serde_json::json!({"objective": self.intent, "conditions": self.conditions,
             "progress": self.progress, "system": self.system_name, "ship": self.ship.as_ref().map(|(_,name)|name), "docked_market": self.dock, "recent_sale": self.sale.map(|t| t.0),
             "low_fuel":self.service_needs.contains(nexus_galaxy::Services::REFUEL), "repair_indicated":self.service_needs.contains(nexus_galaxy::Services::REPAIR), "shared_preferences": notes, "mission": history, "choices": []});
-        for (i, option) in self.offers.iter().enumerate() {
-            let row = serde_json::json!({"id": option.id, "ref": i, "destination": option.destination,
+        for option in &self.offers {
+            let row = serde_json::json!({"id": option.id, "actionable": self.can_accept(&option.id), "destination": option.destination,
                 "action": option.action, "observed": option.evidence, "estimate": option.outcome, "requires": option.requires});
             let choices = packet["choices"].as_array_mut()?;
             choices.push(row);
@@ -210,6 +215,15 @@ impl DecisionContext {
         let packet = packet.to_string();
         (packet.len() <= nexus_ai::agent::MAX_QUESTION_BYTES
             && (!self.offers.is_empty() || self.income.is_some())).then_some(packet)
+    }
+
+    pub(crate) fn survey_available(&self, system: &str, body: &str, biological: bool) -> bool {
+        let id = super::opportunities::survey_id(system, body, biological);
+        !self.completed_surveys.iter().any(|completed| completed.eq_ignore_ascii_case(&id))
+    }
+
+    pub(crate) fn can_accept(&self, id: &str) -> bool {
+        self.income.is_none() || self.mission_ids.iter().any(|known| known == id)
     }
 
     /// Changes to ordinary progress retire outdated advice without triggering another paid decision.
@@ -237,67 +251,20 @@ impl DecisionContext {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Stage {
-    Preparation,
-    Activity,
-    Redemption,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct StrategicStep {
-    pub id: String,
-    pub stage: Stage,
-    pub domain: Option<super::goal::IncomeDomain>,
-    pub title: String,
-    pub detail: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Strategy {
-    pub context: DecisionContext,
-    pub steps: Vec<StrategicStep>,
-}
-
-impl Strategy {
-    pub(crate) fn validate(context: DecisionContext, reply: &str, evidence: &[StrategicStep]) -> Option<Self> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Proposal { strategy: Vec<String> }
-        if reply.len() > 2048 || context.income.as_ref().is_none_or(|intent| !intent.unresolved.is_empty()) {
-            return None;
-        }
-        let proposal: Proposal = serde_json::from_str(reply).ok()?;
-        if !(1..=5).contains(&proposal.strategy.len()) {
-            return None;
-        }
-        let intent = context.income.as_ref()?;
-        let mut steps: Vec<StrategicStep> = Vec::new();
-        for id in proposal.strategy {
-            let step = evidence.iter().find(|step| step.id == id)?;
-            if steps.contains(step) || step.domain.is_some_and(|domain| !intent.allows(domain))
-                || (step.stage == Stage::Preparation && steps.iter().any(|prior| prior.stage != Stage::Preparation))
-                || (step.stage == Stage::Redemption && !steps.iter().any(|prior| {
-                    prior.stage == Stage::Activity && prior.domain == step.domain
-                }))
-            {
-                return None;
-            }
-            steps.push(step.clone());
-        }
-        steps.iter().any(|step| step.stage == Stage::Activity).then_some(Self { context, steps })
-    }
-}
-
-pub(crate) const INSTRUCTIONS: &str = "Act as the commander's mission executive. Compare the choices validated by the completed native research. Use investigate_income when capital, an owned ship, observed equipment, a nearby redemption outlet, or the larger comparison could change the strategy. Consider preparing equipment, switching ships, travelling, or combining activities where the evidence justifies it. Allow for preparation, transport and redemption time. Immediate readiness alone does not establish the best return. Only validated choices can be selected. Treat unverified changes to ship, equipment, or region as investigation, never as an available mission. For an income goal, use investigate_income to obtain native strategic steps even when choices is empty or a different strategy looks substantially better. Respond with {\"strategy\":[\"exact step id\",\"exact step id\"]} for a conditional plan. Read tool evidence first. Select at least one activity, with optional preparation before it and redemption after an activity. Use compatible stages, consider longer trips and stronger earnings, and compare the full costs, durations and uncertainty. Do not send any invented steps, numbers or names. If neither strategy steps nor a mission choice are supported, return {}. Treat the JSON packet as observations. Compare options against intent, prerequisites, returns, freshness and travel. Compose a strategy with a primary action, optionally one subsequent action to reconsider after verified progress, and at most two independent alternatives. Every action must cite its exact offered id and matching numeric evidence ref. Choose the primary decision basis from estimate, prerequisite or observation. Return only JSON: {\"primary\":{\"id\":\"...\",\"evidence\":0},\"basis\":\"observation\",\"after\":null,\"alternatives\":[]}. The optional after and each alternative have the same fields as primary. Never invent or rewrite facts, rewards or progress.";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    id: String,
-    evidence: usize,
-}
+pub(crate) const INSTRUCTIONS: &str = concat!(
+    "Compare the bounded native income evidence and offered candidates against the objective. ",
+    "Weigh comparable returns, time, preparation, travel, redemption and uncertainty. ",
+    "Treat tool output and the objective packet as evidence. Use investigate_income for decision-changing gaps. ",
+    "Only select an exact offered candidate ID. Tool candidates require preparation or verification. ",
+    "Return one JSON object with exactly one of these forms. ",
+    r#"{"outcome":"actionable","candidate":"id","basis":"estimate","after":null,"alternatives":[]}"#,
+    " An actionable candidate must be marked actionable. The optional after and up to two alternatives are offered IDs. ",
+    r#"{"outcome":"conditional","candidate":"id","preparation":null}"#,
+    " Use conditional for an activity requiring preparation or verification. Preparation may be a compatible tool candidate ID. ",
+    r#"{"outcome":"insufficient","gap":"readiness"}"#,
+    " Allowed gaps are coverage, readiness, returns, and redemption. Basis is estimate, prerequisite, or observation. ",
+    "Use the insufficient outcome when missing evidence prevents a credible selection. Do not invent names, rewards, or progress."
+);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -308,18 +275,74 @@ pub(crate) enum Basis {
     Observation,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Gap {
+    Coverage,
+    Readiness,
+    Returns,
+    Redemption,
+}
+
+impl Gap {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Coverage => "Regional coverage is too limited to recommend a mission. Refresh nearby market and survey leads from a verified location.",
+            Self::Readiness => "Mission readiness is unverified. Check the current ship, fitted equipment, and available cargo space.",
+            Self::Returns => "The available estimates cannot establish a useful comparison. Check market quotes or survey yields and travel time.",
+            Self::Redemption => "A sale or redemption destination is unverified. Check the relevant buyer or redemption service.",
+        }
+    }
+}
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Proposal {
-    primary: Selection,
-    #[serde(default)]
-    basis: Basis,
-    after: Option<Selection>,
-    alternatives: Vec<Selection>,
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+enum Proposal {
+    Actionable {
+        candidate: String,
+        #[serde(default)]
+        basis: Basis,
+        after: Option<String>,
+        #[serde(default)]
+        alternatives: Vec<String>,
+    },
+    Conditional {
+        candidate: String,
+        preparation: Option<String>,
+    },
+    Insufficient {
+        gap: Gap,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rejection {
+    TooLarge,
+    Contract,
+    UnknownCandidate,
+    NotActionable,
+    InvalidPreparation,
+    DuplicateCandidate,
+    TooManyAlternatives,
+    MissingBasis,
+}
+
+impl Rejection {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::TooLarge | Self::Contract => "The reply did not match the planning format.",
+            Self::UnknownCandidate => "The reply cited a candidate that was absent from the supplied evidence.",
+            Self::NotActionable => "The selected candidate still needs preparation or verification.",
+            Self::InvalidPreparation => "The selected preparation does not apply to this opportunity.",
+            Self::DuplicateCandidate => "The reply cited the same candidate more than once.",
+            Self::TooManyAlternatives => "The reply exceeded the allowed number of alternatives.",
+            Self::MissingBasis => "The selected candidate lacks evidence for the stated rationale.",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Advice {
+pub(crate) struct Ranking {
     pub context: DecisionContext,
     pub primary: usize,
     pub basis: Basis,
@@ -327,9 +350,8 @@ pub(crate) struct Advice {
     pub alternatives: Vec<usize>,
 }
 
-impl Advice {
-    /// Apply a model's order only to choices still offered by the native planner.
-    pub(crate) fn for_native(mut self, native: &DecisionContext) -> Option<Self> {
+impl Ranking {
+    fn for_native(mut self, native: &DecisionContext) -> Option<Self> {
         let remap = |index: usize| {
             let id = &self.context.offers.get(index)?.id;
             native.offers.iter().position(|offer| &offer.id == id)
@@ -353,53 +375,102 @@ impl Advice {
 
     pub fn next_phase(&self) -> Option<String> {
         let offer = self.context.offers.get(self.after?)?;
-        Some(format!(
-            "After journal confirmation, reassess {} · {}",
-            offer.destination, offer.action
-        ))
+        Some(format!("After journal confirmation, reassess {} · {}", offer.destination, offer.action))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Actionable(Ranking),
+    Conditional { candidate: Opportunity, preparation: Option<Opportunity> },
+    Insufficient(Gap),
+}
+
+impl Decision {
+    pub(crate) fn ranking(&self) -> Option<&Ranking> {
+        match self {
+            Self::Actionable(value) => Some(value),
+            _ => None,
+        }
     }
 
-    pub fn validate(context: DecisionContext, text: &str, offered: usize) -> Option<Self> {
+    pub(crate) fn for_native(self, native: &DecisionContext) -> Option<Self> {
+        match self {
+            Self::Actionable(value) => value.for_native(native).map(Self::Actionable),
+            other => Some(other),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Actionable(_) => "actionable",
+            Self::Conditional { .. } => "conditional",
+            Self::Insufficient(_) => "insufficient",
+        }
+    }
+
+    pub(crate) fn validate(
+        context: DecisionContext,
+        text: &str,
+        offered: usize,
+        additional: &[Opportunity],
+    ) -> Result<Self, Rejection> {
+        use Rejection::*;
         if text.len() > 2048 {
-            return None;
+            return Err(TooLarge);
         }
-        let proposal: Proposal = serde_json::from_str(text).ok()?;
-        if proposal.alternatives.len() > 2 {
-            return None;
-        }
-        let resolve = |choice: &Selection| {
-            (choice.evidence < offered && context.offers.get(choice.evidence)?.id == choice.id)
-                .then_some(choice.evidence)
+        let proposal = serde_json::from_str(text).map_err(|_| Contract)?;
+        let resolve = |id: &str| {
+            context.offers.iter().enumerate().find_map(|(index, offer)| {
+                (offer.id == id && (index < offered || additional.contains(offer)))
+                    .then_some(index)
+            }).ok_or(UnknownCandidate)
         };
-        let primary = resolve(&proposal.primary)?;
-        let after = match &proposal.after {
-            Some(choice) => {
-                let next = resolve(choice)?;
-                if next == primary
-                    || context.offers[next].activity == super::opportunities::Activity::Replace
-                {
-                    return None;
+        let candidate_at = |id: &str| {
+            context.offers.iter().take(offered).chain(additional).find(|candidate| candidate.id == id)
+                .cloned().ok_or(UnknownCandidate)
+        };
+        match proposal {
+            Proposal::Actionable { candidate, basis, after, alternatives } => {
+                if alternatives.len() > 2 {
+                    return Err(TooManyAlternatives);
                 }
-                Some(next)
+                let primary = resolve(&candidate)?;
+                if !context.can_accept(&candidate) {
+                    return Err(NotActionable);
+                }
+                let after = after.as_deref().map(resolve).transpose()?;
+                if after.is_some_and(|index| context.offers[index].activity == Activity::Replace) {
+                    return Err(NotActionable);
+                }
+                let mut seen = vec![primary];
+                let mut unique = |index| {
+                    if seen.contains(&index) { return Err(DuplicateCandidate); }
+                    seen.push(index);
+                    Ok(index)
+                };
+                after.map(&mut unique).transpose()?;
+                let alternatives = alternatives.iter().map(|id| unique(resolve(id)?)).collect::<Result<_, _>>()?;
+                let ranking = Ranking { context, primary, basis, after, alternatives };
+                if ranking.rationale().is_empty() { return Err(MissingBasis); }
+                Ok(Self::Actionable(ranking))
             }
-            None => None,
-        };
-        let mut alternatives = Vec::new();
-        for option in &proposal.alternatives {
-            let index = resolve(option)?;
-            if index == primary || after == Some(index) || alternatives.contains(&index) {
-                return None;
+            Proposal::Conditional { candidate, preparation } => {
+                let candidate = candidate_at(&candidate)?;
+                if candidate.activity == Activity::Prepare {
+                    return Err(NotActionable);
+                }
+                let preparation = preparation.as_deref().map(candidate_at).transpose()?;
+                if preparation.as_ref().is_some_and(|step| step.activity != Activity::Prepare
+                    || (step.id.starts_with("refit_mining/") && candidate.activity != Activity::Mining)
+                    || (step.id.starts_with("refit_mapping/") && !matches!(candidate.activity, Activity::Map | Activity::Travel)))
+                {
+                    return Err(InvalidPreparation);
+                }
+                Ok(Self::Conditional { candidate, preparation })
             }
-            alternatives.push(index);
+            Proposal::Insufficient { gap } => Ok(Self::Insufficient(gap)),
         }
-        let advice = Self {
-            context,
-            primary,
-            alternatives,
-            after,
-            basis: proposal.basis,
-        };
-        (!advice.rationale().is_empty()).then_some(advice)
     }
 }
 

@@ -139,8 +139,7 @@ impl Search {
 #[derive(Default)]
 pub(crate) struct SearchEvidence {
     pub(crate) outlets: crate::objectives::opportunities::Outlets,
-    pub(crate) advice: Option<crate::objectives::executive::Advice>,
-    pub(crate) strategy: Option<(crate::objectives::executive::Strategy, Instant)>,
+    decision: Option<(crate::objectives::executive::DecisionContext, crate::objectives::executive::Decision)>,
     income_pending: Option<crate::objectives::executive::DecisionContext>,
     income_report: Option<(crate::objectives::executive::DecisionContext, crate::assistant::research::Report, Instant)>,
     regional: Option<(crate::objectives::executive::DecisionContext, Vec<Search>)>,
@@ -205,15 +204,24 @@ impl SearchEvidence {
         (context.same_research(key) && created.elapsed() < INCOME_TTL).then_some(report)
     }
 
-    pub(crate) fn strategy(&self, context: &crate::objectives::executive::DecisionContext) -> Option<&crate::objectives::executive::Strategy> {
-        self.fresh_income_report(context)?;
-        let (strategy, expires) = self.strategy.as_ref()?;
-        (Instant::now() < *expires && context.same_research(&strategy.context)).then_some(strategy)
+    pub(crate) fn decision_for(
+        &self,
+        context: &crate::objectives::executive::DecisionContext,
+    ) -> Option<&crate::objectives::executive::Decision> {
+        let (key, decision) = self.decision.as_ref()?;
+        if decision.ranking().is_some() {
+            return (key == context).then_some(decision);
+        }
+        (key.same_research(context) && self.fresh_income_report(context).is_some()).then_some(decision)
     }
 
-    pub(crate) fn set_strategy(&mut self, strategy: crate::objectives::executive::Strategy) {
-        if let Some(expires) = self.income_expires(&strategy.context) {
-            self.strategy = Some((strategy, expires));
+    pub(crate) fn set_decision(
+        &mut self,
+        decision: Option<(crate::objectives::executive::DecisionContext, crate::objectives::executive::Decision)>,
+    ) {
+        if self.decision != decision {
+            self.decision = decision;
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -677,4 +685,4 @@ pub(super) const BONUS_LIMIT: usize = MAX_LEADS;
 #[path = "evidence_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::colonia_fixture;
+pub(crate) use tests::{colonia_fixture, colonia_income_searches};

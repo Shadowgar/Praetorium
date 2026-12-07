@@ -188,12 +188,30 @@ pub(crate) struct AssessedProgress {
 }
 
 pub(crate) struct Assessment<'a> {
+    memory: &'a Memory,
     pub(crate) objective: &'a Objective,
     pub(crate) revision: i64,
     pub(crate) progress: Option<AssessedProgress>,
     next: NextStep<'a>,
     pub(crate) balance: Option<BalanceEvidence>,
     pub(crate) guidance: Option<Guidance>,
+}
+
+impl Assessment<'_> {
+    pub(super) fn completed_survey_ids(&self) -> Vec<String> {
+        use super::{mission::{Activity, Lifecycle}, opportunities::survey_id};
+        self.memory.missions.iter().filter(|plan| {
+            plan.objective == self.objective.id && plan.state == Lifecycle::Completed
+                && matches!(plan.choice.activity, Activity::Mapping | Activity::Survey | Activity::SurveyAndSample)
+        }).flat_map(|plan| {
+            let target = &plan.choice.target;
+            [
+                Some(survey_id(&target.system, &target.body, false)),
+                (plan.choice.activity == Activity::SurveyAndSample)
+                    .then(|| survey_id(&target.system, &target.body, true)),
+            ].into_iter().flatten()
+        }).collect()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -320,6 +338,7 @@ pub(crate) fn assess<'a>(
     .then(|| Guidance::capture(&objective.draft, evidence))
     .flatten();
     AssessmentResult::Assessed(Assessment {
+        memory,
         objective,
         revision,
         progress,

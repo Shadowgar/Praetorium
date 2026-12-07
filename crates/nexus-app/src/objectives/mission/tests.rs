@@ -494,14 +494,27 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
 
 #[test]
 fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
-    use crate::objectives::plan::fixture_input;
-    let (model, mut memory, searches) = crate::pages::exobio::evidence::colonia_fixture(false);
-    let goal = crate::objectives::goal::interpret("Maximize credits within 50 ly. Only exobiology.").unwrap();
+    use crate::objectives::{plan::fixture_input, tests::event};
+    let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let goal = crate::objectives::goal::interpret("I am in Colonia and need to make the most money possible.").unwrap();
     memory.objectives[0].draft = goal.clone();
+    let arrival = model.active().unwrap().location.last_arrival.0;
+    event(&mut model, arrival + 1, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,
+        "Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0},
+        {"Slot":"Slot02_Size1","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    event(&mut model, arrival + 2, "Docked",
+        r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Pickup","MarketID":50}"#);
+    model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrival + 2);
+    let selected = crate::assistant::colonia_decide(&model, &memory, 1, &mut searches, None);
     let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
     let plan = input.generate(1).unwrap();
-    let choice = input.mission_choices(&plan).into_iter()
-        .find(|choice| choice.activity == Activity::SurveyAndSample).expect("researched biology choice");
+    assert!(input.is_current(&plan));
+    let mut choices = input.mission_choices(&plan).into_iter();
+    let choice = choices.next().expect("selected mission is first in preview");
+    assert_eq!(choice.opportunity_id(), selected);
+    assert_eq!(choice.activity, Activity::SurveyAndSample);
+    assert!(choice.preview_steps().any(|step| step.contains("Vista Genomics")));
+    assert!(choices.any(|choice| choice.activity == Activity::Trade));
     let system = choice.target.system.clone();
     let body = choice.target.body.clone();
 
@@ -547,17 +560,27 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     }
     let held = update(&mut store, &journal, None);
     assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
     let sale = json!({"event":"SellOrganicData","MarketID":1,
         "BioData":[{"Species":species.codex,"Value":120,"Bonus":30}],
         "timestamp":"2026-12-03T17:30:00Z"});
     journal.write("F200", 2, sale.clone());
     assert!(update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join("\n").contains("held"));
-    journal.write("F100", 2, sale);
+    journal.write("F100", 2, sale.clone());
     let settled = update(&mut store, &journal, None);
     assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("redeemed 150"));
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert!(!settled.memory.has_current_mission(id));
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
+    event(&mut model, arrival + 3, "SellOrganicData", &sale.to_string());
+    let following = crate::assistant::colonia_decide(
+        &model, &settled.memory, settled.revision, &mut searches, Some(&system),
+    );
+    assert_ne!(following, selected);
+    let next = fixture_input(&settled.memory, settled.revision, &model, true).with_searches(&searches);
+    assert_eq!(next.mission_choices(&next.generate(id).unwrap())[0].opportunity_id(), following);
 }
 
 #[test]

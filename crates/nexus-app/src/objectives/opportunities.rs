@@ -63,6 +63,23 @@ impl Opportunity {
     }
 }
 
+pub(crate) fn survey_time_range(distance: f64, jump: f64, cartography: bool) -> Option<[u64; 2]> {
+    if !distance.is_finite() || !(0.0..=160.0).contains(&distance) || !jump.is_finite() || jump <= 0.0 {
+        return None;
+    }
+    // Straight-line jump count is a best-case proxy. Use a shorter effective jump for the slower scenario.
+    let fast = (distance / jump).ceil() as u64;
+    let slow = (distance / (jump * 0.65)).ceil().min(200.0) as u64;
+    if fast > slow { return None; }
+    let on_site = if cartography { [5, 12] } else { [15, 35] };
+    Some([fast * 4 + on_site[0] + 5, slow * 6 + on_site[1] + 15])
+}
+
+pub(crate) fn survey_id(system: &str, body: &str, biological: bool) -> String {
+    let activity = if biological { "sample-travel" } else { "travel" };
+    format!("{activity}/{system}/{body}")
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct CatalogRequest {
     scope: Scope,

@@ -6,8 +6,8 @@ use crate::pages::exobio::evidence::{Request, Search, regional_search};
 use nexus_ai::{ToolHost, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::objectives::opportunities::Activity;
-use crate::objectives::executive::{DecisionContext, Stage, StrategicStep};
+use crate::objectives::opportunities::{Activity, Opportunity, survey_time_range};
+use crate::objectives::executive::DecisionContext;
 use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +46,19 @@ impl Report {
         summary
     }
 
+    pub(super) fn log_coverage(&self) {
+        use crate::pages::exobio::evidence::Kind;
+        tracing::info!(
+            trade_candidates = self.trades.len(),
+            mining_leads = self.mining.len(),
+            exploration_leads = self.regional.iter().filter(|search| search.kind == Kind::Cartography)
+                .map(|search| search.leads.len()).sum::<usize>(),
+            exobiology_leads = self.regional.iter().filter(|search| search.kind != Kind::Cartography)
+                .map(|search| search.leads.len()).sum::<usize>(),
+            "Income research coverage"
+        );
+    }
+
     pub(crate) fn public_summary(&self) -> String {
         self.lines.iter().chain(&self.regional_status).cloned().collect::<Vec<_>>().join("\n")
     }
@@ -58,7 +71,7 @@ pub(super) struct DecisionEvidence<'a> {
     context: &'a DecisionContext,
     report: &'a Report,
     allow_frontier: bool,
-    steps: RefCell<Vec<StrategicStep>>,
+    candidates: RefCell<Vec<Opportunity>>,
     regional: Option<(&'a NexusTools, &'a Request, f64)>,
     jump: Option<f64>,
     mining_equipment: Option<MiningEquipment>,
@@ -67,7 +80,7 @@ pub(super) struct DecisionEvidence<'a> {
 
 impl<'a> DecisionEvidence<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report, allow_frontier: bool) -> Self {
-        Self { tools, context, report, allow_frontier, steps: RefCell::default(), regional: None, jump: None,
+        Self { tools, context, report, allow_frontier, candidates: RefCell::default(), regional: None, jump: None,
             mining_equipment: None, owned: RefCell::default() }
     }
 
@@ -86,19 +99,113 @@ impl<'a> DecisionEvidence<'a> {
         self
     }
 
-    pub(super) fn steps(&self) -> std::cell::Ref<'_, Vec<StrategicStep>> {
-        self.steps.borrow()
+    pub(super) fn candidates(&self) -> std::cell::Ref<'_, Vec<Opportunity>> {
+        self.candidates.borrow()
     }
 
-    fn publish(&self, check: &str, stage: Stage, domain: Option<IncomeDomain>, rows: Vec<(String, String)>) -> Value {
-        let mut steps = self.steps.borrow_mut();
-        let cards: Vec<_> = rows.into_iter().take(6).enumerate().map(|(index, (title, detail))| {
-            let id = format!("{check}/{index}");
-            let step = StrategicStep { id, stage, domain, title, detail };
-            steps.push(step.clone());
-            step
-        }).collect();
+    fn register(&self, cards: Vec<Opportunity>) -> Value {
+        let mut candidates = self.candidates.borrow_mut();
+        for card in &cards {
+            if !candidates.iter().any(|known| known.id == card.id) {
+                candidates.push(card.clone());
+            }
+        }
         json!(cards)
+    }
+
+    fn publish(&self, check: &str, activity: Activity, rows: Vec<(String, String)>) -> Value {
+        let start = self.candidates.borrow().len();
+        self.register(rows.into_iter().take(6).enumerate().map(|(index, (destination, detail))| Opportunity {
+            activity, id: format!("{check}/{}", start + index), destination,
+            action: detail, evidence: String::new(), outcome: String::new(), requires: String::new(),
+        }).collect())
+    }
+
+    pub(super) fn packet(&self, mut packet: Value) -> Value {
+        let choices = packet["choices"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        let mut baseline = self.baseline();
+        // Keep coverage for every allowed domain even when observations contain long labels.
+        for detail in baseline.as_object_mut().into_iter().flatten().map(|(_, value)| value) {
+            if let Some(text) = detail.as_str() {
+                *detail = json!(&text[..text.floor_char_boundary(text.len().min(430))]);
+            }
+        }
+        packet["research"] = baseline;
+        let maximum = nexus_ai::agent::MAX_QUESTION_BYTES;
+        for optional in ["mission", "shared_preferences"] {
+            if packet.to_string().len() <= maximum { break; }
+            packet[optional] = json!([]);
+        }
+        for mut choice in choices {
+            for (key, limit) in [("action", 80), ("observed", 90), ("estimate", 165), ("requires", 110)] {
+                if let Some(text) = choice[key].as_str() {
+                    choice[key] = json!(&text[..text.floor_char_boundary(text.len().min(limit))]);
+                }
+            }
+            packet["choices"].as_array_mut().unwrap().push(choice);
+            if packet.to_string().len() > maximum {
+                packet["choices"].as_array_mut().unwrap().pop();
+                break;
+            }
+        }
+        packet
+    }
+
+    fn baseline(&self) -> Value {
+        use crate::pages::exobio::evidence::Kind;
+        let Some(intent) = self.context.income.as_ref() else { return json!({}) };
+        let summary = |domain: IncomeDomain| {
+            let prefix = format!("{} · ", domain.label());
+            self.report.lines.iter().find_map(|line| line.strip_prefix(&prefix)).unwrap_or("No evidence recorded.")
+        };
+        let survey = |domain: IncomeDomain| {
+            let mapping = domain == IncomeDomain::Exploration;
+            let pick = self.report.regional.iter().filter(|search| (search.kind == Kind::Cartography) == mapping)
+                .flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
+                .filter(|(_, lead)| self.context.survey_available(&lead.system, &lead.body, !mapping))
+                .filter_map(|(search, lead)| Some((search, lead, f64::from_bits(lead.distance?))))
+                .max_by_key(|(_, lead, _)| lead.remaining.unwrap_or(lead.base));
+            let Some((search, lead, distance)) = pick else {
+                let status = self.report.regional_status.iter()
+                    .find(|line| line.starts_with(domain.label()))
+                    .map(String::as_str)
+                    .or_else(|| self.report.regional_status.first().map(String::as_str))
+                    .unwrap_or("No regional lead published.");
+                return format!("{} {}", summary(domain), status);
+            };
+            let duration = self.jump.and_then(|range| survey_time_range(distance, range, mapping))
+                .map_or_else(|| "Duration unverified".into(), |[low, high]| format!("{low}–{high} min illustrative round trip"));
+            let (equipment, outlet) = if mapping {
+                ("Detailed Surface Scanner", "Universal Cartographics")
+            } else {
+                ("Artemis suit and Genetic Sampler", "Vista Genomics")
+            };
+            format!("{} / {}, {distance:.1} ly. {} Cr estimated before costs; {duration}. Verify {equipment}, access and {outlet}. {} ly Spansh search on {}. {}",
+                lead.system, lead.body, lead.remaining.unwrap_or(lead.base), search.radius, search.requested_at().to_iso(),
+                if mapping { "Payout depends on mapping." } else { "First-logged bonus unverified." })
+        };
+        let trade = || self.report.trades.first().map_or_else(|| summary(IncomeDomain::Trading).to_owned(), |route| {
+            let timing = route.cycle_estimate(self.jump).map_or_else(|| "Duration unknown".into(),
+                |([low, high], _, _)| format!("{low}–{high} min estimated through sale"));
+            format!("{} t {} from {} to {}. {} Cr margin before costs. Needs {} Cr and free hold. {:.1} ly to pickup, {:.1} ly to buyer; {timing}. Local market quotes up to {:.1} h old. Verify prices and stock.",
+                route.tonnes, route.commodity, route.pickup, route.delivery, route.margin, route.capital,
+                route.pickup_ly, route.delivery_leg_ly, route.oldest_quote_hours)
+        });
+        let mut result = json!({});
+        for (key, domain) in [
+            ("trading", IncomeDomain::Trading), ("mining", IncomeDomain::Mining),
+            ("exploration", IncomeDomain::Exploration), ("exobiology", IncomeDomain::Exobiology),
+        ] {
+            if !intent.allows(domain) { continue; }
+            let line = match domain {
+                IncomeDomain::Trading => trade(),
+                IncomeDomain::Mining => self.report.mining.first().map_or_else(
+                    || summary(domain).to_owned(), |lead| lead.line(self.mining_equipment)),
+                _ => survey(domain),
+            };
+            result[key] = json!(line);
+        }
+        result
     }
 
     fn radius(&self, default: u32) -> Result<u32, String> {
@@ -112,7 +219,7 @@ impl<'a> DecisionEvidence<'a> {
         Ok(if intent.stay_in.is_some() { 0 } else { intent.radius.as_ref().map_or(default, |(ly, _)| (*ly).min(default)) })
     }
 
-    fn survey_steps(&self, check: &str, domain: IncomeDomain, expand: bool) -> Result<Value, String> {
+    fn survey_steps(&self, domain: IncomeDomain, expand: bool) -> Result<Value, String> {
         use crate::pages::exobio::evidence::Kind;
         let cartography = domain == IncomeDomain::Exploration;
         let max = self.radius(160)?;
@@ -132,7 +239,8 @@ impl<'a> DecisionEvidence<'a> {
             expansion_issue = Some("Wider Spansh research needs verified coordinates in a live game session.");
         }
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
-            .filter(|(_, lead)| lead.distance.is_some()).collect::<Vec<_>>();
+            .filter(|(_, lead)| lead.distance.is_some()
+                && self.context.survey_available(&lead.system, &lead.body, !cartography)).collect::<Vec<_>>();
         leads.sort_by_key(|(_, lead)| std::cmp::Reverse(lead.remaining.unwrap_or(lead.base)));
         let mut seen = Vec::new();
         let rows = leads.into_iter().filter(|(_, lead)| {
@@ -154,11 +262,18 @@ impl<'a> DecisionEvidence<'a> {
                 Some(format!("{}-{} min and {}-{} gross Cr/hour before operating costs. Scenario assumes 2-3 min per jump each way, {} min on site and 5-15 min for redemption near the origin. Verify the outlet and actual route.",
                     fast, slow, units(rate(slow)?), units(rate(fast)?), if cartography { "5-12" } else { "15-35" }))
             }).unwrap_or_else(|| "Full duration and hourly return are unverified.".into());
-            (format!("{} / {}", domain.label(), lead.body), format!("{} in {}, {:.1} ly from origin. {} Cr {basis}. Verify {equipment}. {scenario} {}",
-                lead.body, lead.system, distance, units(estimated), search.provenance()))
+            Opportunity {
+                activity: Activity::Travel,
+                id: crate::objectives::opportunities::survey_id(&lead.system, &lead.body, !cartography),
+                destination: format!("{} · {}", lead.system, lead.body),
+                action: format!("Travel {distance:.1} ly to survey the body."),
+                evidence: search.provenance(),
+                outcome: format!("{} Cr {basis}. {scenario}", units(estimated)),
+                requires: format!("Verify {equipment}, the route and the redemption outlet before leaving."),
+            }
         }).collect();
-        Ok(json!({"steps": self.publish(check, Stage::Activity, Some(domain), rows),
-            "planning_only": true, "expansion_issue": expansion_issue, "operating_costs": "Unverified; rates exclude fuel, refit, transfer and other costs."}))
+        Ok(json!({"candidates": self.register(rows),
+            "requires_verification": true, "expansion_issue": expansion_issue, "operating_costs": "Unverified; rates exclude fuel, refit, transfer and other costs."}))
     }
 
     fn expanded_trade(&self, ship: Option<u64>) -> Result<Value, String> {
@@ -192,7 +307,7 @@ impl<'a> DecisionEvidence<'a> {
                     pickup.system, delivery.system))
             }).collect();
         let category = ship.map_or_else(|| "expanded_trade".to_owned(), |id| format!("owned_trade_{id}"));
-        Ok(json!({"steps": self.publish(&category, Stage::Activity, Some(IncomeDomain::Trading), rows),
+        Ok(json!({"candidates": self.publish(&category, Activity::Trade, rows),
             "radius_ly": radius, "source": "Local galaxy market database"}))
     }
 
@@ -240,7 +355,7 @@ impl<'a> DecisionEvidence<'a> {
             alternatives.push((format!("Prepare owned {hull}"), format!("Journal lists {station} in {system}. {switch} Verify the fitted equipment and cargo capacity before departing.")));
         }
         Ok(json!({
-            "steps": self.publish("fleet", Stage::Preparation, None, alternatives),
+            "candidates": self.publish("fleet", Activity::Prepare, alternatives),
             "ships": summary["ships"], "ships_known": summary["ships_known"],
             "ships_omitted": summary["ships_omitted"], "source": "Local journal",
             "caveat": "Ship capabilities depend on observed loadouts. Check ship location, transfer time and fitted equipment before committing."
@@ -256,7 +371,7 @@ impl<'a> DecisionEvidence<'a> {
         }))
     }
 
-    fn refit(&self, check: &str, domain: IncomeDomain, modules: &[&str]) -> Result<Value, String> {
+    fn refit(&self, check: &str, modules: &[&str]) -> Result<Value, String> {
         if self.regional.is_none() { return Err("Automatic Spansh research is unavailable.".into()); }
         let radius = self.radius(100)?;
         let result = self.tools.call("where_to_buy", &json!({
@@ -282,7 +397,7 @@ impl<'a> DecisionEvidence<'a> {
                 "{} in {system}, {distance:.1} ly. Spansh lists {} ({age}). {cost_note} Verify fit, stock and other equipment before purchase.",
                 station, modules.join(", "))))
         }).collect();
-        Ok(json!({"steps": self.publish(check, Stage::Preparation, Some(domain), rows), "source": "Spansh outfitting listings"}))
+        Ok(json!({"candidates": self.publish(check, Activity::Prepare, rows), "source": "Spansh outfitting listings"}))
     }
 
     fn outlet(&self, service: &str) -> Result<Value, String> {
@@ -316,9 +431,9 @@ impl<'a> DecisionEvidence<'a> {
             };
             Some((format!("{purpose} {name}"), format!("{name} in {system}. {limits} Source: local station catalog.")))
         }).collect();
-        let stage = if domain.is_some() { Stage::Redemption } else { Stage::Preparation };
+        let activity = if domain.is_some() { Activity::Redeem } else { Activity::Prepare };
         Ok(json!({"service": service, "stations": stations,
-            "steps": self.publish(service, stage, domain, rows), "source": "Local station catalog", "radius_ly": radius,
+            "candidates": self.publish(service, activity, rows), "source": "Local station catalog", "radius_ly": radius,
             "caveat": "Catalog evidence only. Verify station access and redemption in game."}))
     }
 }
@@ -329,7 +444,7 @@ impl ToolHost for DecisionEvidence<'_> {
         if queries.is_empty() { return Vec::new(); }
         vec![ToolSpec {
             name: "investigate_income".into(),
-            description: "Investigate income strategy using market routes (expanded_trade), mining leads, regional destination evidence (exploration/exobiology or expanded variants), alternative owned ships (fleet), capital, preparation services or redemption outlets. Returns native step IDs for a conditional strategy. Use only returned IDs; these do not authorize missions or purchases.".into(),
+            description: "Investigate income strategy using market routes (expanded_trade), mining leads, regional destination evidence (exploration/exobiology or expanded variants), alternative owned ships (fleet), capital, preparation services or redemption outlets. Returns evidence and native candidate IDs for conditional opportunities. Use only returned IDs.".into(),
             parameters: json!({"type":"object","properties":{"check":{"type":"string","enum":queries},
                 "ship_id":{"type":"integer","description":"Only for expanded_trade. First look up the owned ship with fleet."}},
                 "required":["check"],"additionalProperties":false}),
@@ -337,49 +452,61 @@ impl ToolHost for DecisionEvidence<'_> {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        let check = args["check"].as_str().filter(|check| self.queries().contains(check));
+        let check = self.queries().into_iter().find(|check| Some(*check) == args["check"].as_str());
         let ship = args.get("ship_id").and_then(Value::as_u64);
         if name != "investigate_income" || args.as_object().is_none_or(|args| args.len() != if ship.is_some() { 2 } else { 1 })
             || (ship.is_some() && check != Some("expanded_trade")) {
             return Err("Use a single permitted evidence check.".into());
         }
-        match check {
-            Some("comparison") => Ok(json!({"scope": self.context.system_name(), "findings": if self.allow_frontier { self.report.summary() } else { self.report.public_summary() }})),
+        let before = self.candidates.borrow().len();
+        let mut result = match check {
+            Some("comparison") => {
+                let choices = &self.context.offers[..self.context.offers.len().min(6)];
+                let mut candidates = self.candidates.borrow_mut();
+                for choice in choices {
+                    if !candidates.iter().any(|known| known.id == choice.id) {
+                        candidates.push(choice.clone());
+                    }
+                }
+                Ok(json!({
+                    "findings": self.baseline(),
+                    "candidates": choices.iter().map(|candidate| json!({
+                        "id": candidate.id, "destination": candidate.destination,
+                        "activity": candidate.activity, "actionable": self.context.can_accept(&candidate.id),
+                        "estimate": candidate.outcome, "requires": candidate.requires,
+                    })).collect::<Vec<_>>(),
+                    "local_readiness": self.allow_frontier.then(|| self.report.summary()),
+                }))
+            }
             Some("fleet") => self.fleet(),
             Some("capital") => self.capital(),
             Some("vista") => self.outlet("vista_genomics"),
             Some("cartographics") => self.outlet("universal_cartographics"),
             Some("outfitting") => self.outlet("outfitting"),
-            Some("refit_mapping") => self.refit("refit_mapping", IncomeDomain::Exploration, &["Detailed Surface Scanner"]),
-            Some("refit_mining") => self.refit("refit_mining", IncomeDomain::Mining, &["1D Mining Laser", "2A Refinery"]),
+            Some("refit_mapping") => self.refit("refit_mapping", &["Detailed Surface Scanner"]),
+            Some("refit_mining") => self.refit("refit_mining", &["1D Mining Laser", "2A Refinery"]),
             Some("shipyard") => self.outlet("shipyard"),
-            Some("exploration") => self.survey_steps("exploration", IncomeDomain::Exploration, false),
-            Some("exobiology") => self.survey_steps("exobiology", IncomeDomain::Exobiology, false),
-            Some("expanded_exploration") => self.survey_steps("expanded_exploration", IncomeDomain::Exploration, true),
-            Some("expanded_exobiology") => self.survey_steps("expanded_exobiology", IncomeDomain::Exobiology, true),
+            Some("exploration") => self.survey_steps(IncomeDomain::Exploration, false),
+            Some("exobiology") => self.survey_steps(IncomeDomain::Exobiology, false),
+            Some("expanded_exploration") => self.survey_steps(IncomeDomain::Exploration, true),
+            Some("expanded_exobiology") => self.survey_steps(IncomeDomain::Exobiology, true),
             Some("expanded_trade") => self.expanded_trade(ship),
             Some("mining") => {
                 let rows = self.report.mining.iter().map(|lead| {
                     (format!("Check {} mining", lead.commodity), lead.line(self.mining_equipment))
                 }).collect();
-                Ok(json!({"steps": self.publish("mining", Stage::Activity, Some(IncomeDomain::Mining), rows),
+                Ok(json!({"candidates": self.publish("mining", Activity::Mining, rows),
                     "caveat": "One-tonne sale value only. Extraction rate and full operating costs are unknown."}))
             }
             _ => Err("That check is outside the authorized scope.".into()),
+        };
+        if result.as_ref().is_ok_and(|value| value.to_string().len() > nexus_ai::agent::MAX_RESULT_CHARS) {
+            self.candidates.borrow_mut().truncate(before);
+            result = Err("Evidence exceeded the response limit. Choose a narrower check.".into());
         }
+        tracing::info!(check = check.unwrap_or("unavailable"), success = result.is_ok(), "Income tool check");
+        result
     }
-}
-
-fn survey_time_range(distance: f64, jump: f64, cartography: bool) -> Option<[u64; 2]> {
-    if !distance.is_finite() || !(0.0..=160.0).contains(&distance) || !jump.is_finite() || jump <= 0.0 {
-        return None;
-    }
-    // Straight-line jump count is a best-case proxy. Use a shorter effective jump for the slower scenario.
-    let fast = (distance / jump).ceil() as u64;
-    let slow = (distance / (jump * 0.65)).ceil().min(200.0) as u64;
-    if fast > slow { return None; }
-    let on_site = if cartography { [5, 12] } else { [15, 35] };
-    Some([fast * 4 + on_site[0] + 5, slow * 6 + on_site[1] + 15])
 }
 
 pub(super) struct Research<'a> {
@@ -597,7 +724,7 @@ impl<'a> Research<'a> {
         }
     }
 
-    pub(super) fn finish(&self, model_failed: bool) -> Report {
+    pub(super) fn finish(&self) -> Report {
         let scope = if let Some(system) = &self.intent.stay_in {
             format!("Search limited to {system}.")
         } else if let Some((ly, anchor)) = &self.intent.radius {
@@ -606,9 +733,6 @@ impl<'a> Research<'a> {
             format!("Local database radius {} ly from the verified location. Regional providers report their radius separately.", self.radius())
         };
         let mut lines = vec![scope];
-        if model_failed {
-            lines.push("Model advice unavailable. Showing the scoped native research.".into());
-        }
         if let Some(minutes) = self.intent.minutes {
             lines.push(format!("Time limit: {minutes} min. Treat results without an estimated duration as leads."));
         }
@@ -969,46 +1093,10 @@ impl MiningLead {
             || "Mining equipment is unverified. Check for an enabled, functional mining laser and refinery.".into(),
             MiningEquipment::describe,
         );
-        format!("{} Cr quoted gross for one tonne. Ring {:.1} ly and buyer {:.1} ly from the current system. {readiness} Yield, operating costs and duration are unknown.",
-            nexus_data::names::group_unsigned(self.gross), self.ring_from_origin_ly, self.buyer_from_origin_ly)
-    }
-}
-
-impl ToolHost for Research<'_> {
-    fn tools(&self) -> Vec<ToolSpec> {
-        let domains: Vec<_> = IncomeDomain::ALL.into_iter().filter(|domain| self.permitted(*domain))
-            .map(IncomeDomain::label).collect();
-        if domains.is_empty() {
-            return Vec::new();
-        }
-        vec![ToolSpec {
-            name: "investigate_income".into(),
-            description: "Investigate one permitted income domain using scoped, read-only specialist evidence. The tool fixes geography and restrictions locally. Treat leads and conditional estimates as such.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {"domain": {"type": "string", "enum": domains}},
-                "required": ["domain"],
-                "additionalProperties": false
-            }),
-        }]
-    }
-
-    fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if name != "investigate_income" || args.as_object().is_none_or(|args| args.len() != 1) {
-            return Err("Use investigate_income with a single domain argument.".into());
-        }
-        let domain = args["domain"].as_str().and_then(|name| {
-            IncomeDomain::ALL.into_iter().find(|domain| domain.label() == name && self.permitted(*domain))
-        }).ok_or("The domain is outside the authorized research scope.")?;
-        let summary = self.investigate(domain);
-        if domain == IncomeDomain::Trading {
-            let trades = self.trades.borrow();
-            return Ok(json!({"domain": domain.label(), "evidence": summary,
-                "trade_leads": &trades[..trades.len().min(2)]}));
-        }
-        let readiness = matches!(domain, IncomeDomain::Exploration | IncomeDomain::Mining)
-            .then_some(self.readiness.as_ref()).flatten();
-        Ok(json!({"domain": domain.label(), "evidence": summary, "supplemental_readiness": readiness}))
+        format!("{} in {}, {} ({:.1} ly). Buyer {} in {} ({:.1} ly). {} Cr quoted gross per tonne at {}. Yield, costs and duration unknown. {readiness}",
+            self.commodity, self.source.station, self.source.system, self.ring_from_origin_ly, self.buyer.station,
+            self.buyer.system, self.buyer_from_origin_ly, nexus_data::names::group_unsigned(self.gross),
+            self.quote_at.to_iso())
     }
 }
 
@@ -1019,7 +1107,7 @@ mod tests {
     #[test]
     fn mining_strategy_evidence_requires_current_enabled_equipment() {
         use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
-        use crate::objectives::executive::Strategy;
+        use crate::objectives::executive::Decision;
         use nexus_journal::{Event, EventCtx, Timestamp};
 
         struct NoTools;
@@ -1070,11 +1158,13 @@ mod tests {
             let host = DecisionEvidence::new(&NoTools, &context, &report, false)
                 .with_mining_equipment(MiningEquipment::observed(game));
             let response = host.call("investigate_income", &json!({"check":"mining"})).unwrap();
-            let detail = response["steps"][0]["detail"].as_str().unwrap();
+            let detail = response["candidates"][0]["action"].as_str().unwrap();
             assert!(detail.contains(expected), "{detail}");
             assert_eq!(detail.contains("records an enabled"), ready, "{detail}");
-            let strategy = Strategy::validate(context.clone(), r#"{"strategy":["mining/0"]}"#, &host.steps()).unwrap();
-            assert_eq!(strategy.steps[0].detail, detail);
+            let decision = Decision::validate(context.clone(),
+                r#"{"outcome":"conditional","candidate":"mining/0"}"#, 0, &host.candidates()).unwrap();
+            let Decision::Conditional { candidate, .. } = decision else { panic!("expected mining lead") };
+            assert_eq!(candidate.action, detail);
             assert_eq!(report.mining[0].route(game, context.income.as_ref().unwrap(), now).is_some(), ready);
         }
     }

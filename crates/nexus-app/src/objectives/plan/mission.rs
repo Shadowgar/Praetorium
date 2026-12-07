@@ -11,7 +11,7 @@ use crate::objectives::mission::{Accepted, Activity, Choice, Provenance, Target,
 use nexus_journal::Timestamp;
 use survey::Survey;
 use crate::objectives::opportunities::{self, Activity as OpportunityActivity, Opportunity};
-use crate::objectives::executive::{Advice, DecisionContext};
+use crate::objectives::executive::{Decision as ExecutiveDecision, DecisionContext, Ranking};
 
 pub(in crate::objectives) const MAX_MAPPING_BODIES: usize = 16;
 const MAX_HELD_SAMPLES: usize = 32;
@@ -357,10 +357,9 @@ pub(crate) struct Mission {
     activity: Option<String>,
     can_discover: bool,
     pub(crate) decision_context: Option<DecisionContext>,
-    ai: Option<Advice>,
+    executive: Option<ExecutiveDecision>,
     recent_sale: Option<Timestamp>,
     income_report: Option<String>,
-    strategy: Option<super::super::executive::Strategy>,
     trades: Vec<(super::super::mission::commerce::Trade, String)>,
     income_economics: Vec<(String, IncomeEconomics)>,
 }
@@ -410,10 +409,11 @@ impl Mission {
         if let Some(context) = &self.decision_context
             && context.income.is_some()
         {
+            let primary = self.strategic_advice().map(|advice| advice.primary);
             choices.sort_by_key(|choice| {
                 let key = choice.opportunity_id();
                 let index = context.offers.iter().position(|offer| offer.id == key);
-                (index != self.ai.as_ref().map(|advice| advice.primary), index.unwrap_or(usize::MAX))
+                (primary.is_some() && index != primary, index.unwrap_or(usize::MAX))
             });
         }
         choices
@@ -480,12 +480,11 @@ impl Mission {
             activity: None,
             can_discover: false,
             decision_context: None,
-            ai: None,
+            executive: DecisionContext::income(assessment, evidence)
+                .and_then(|context| evidence.searches?.decision_for(&context).cloned()),
             recent_sale: None,
             trades: Vec::new(),
             income_economics: Vec::new(),
-            strategy: DecisionContext::income(assessment, evidence)
-                .and_then(|context| evidence.searches?.strategy(&context)).cloned(),
             income_report: DecisionContext::income(assessment, evidence)
                 .and_then(|context| evidence.searches?.income_report(&context)),
         };
@@ -614,15 +613,21 @@ impl Mission {
                             let body = system.bodies.get(body)?;
                             Some((&system.name, &body.name, species))
                         }).collect();
+                    let completed = assessment.completed_survey_ids();
+                    let mut widened = false;
                     let survey = Survey::compare(
                         searches.filter(|search| {
-                            (income.is_some() || search.radius == search.asked) && previous.is_none_or(|plan| {
+                            let outside = income.is_none() && search.radius != search.asked;
+                            widened |= outside;
+                            !outside && previous.is_none_or(|plan| {
                                 balance && matches!(&plan.choice.provenance, Provenance::Search { requested_radius, .. }
                                     if search.asked <= *requested_radius)
                             })
                         }),
                         loc.star_pos,
                         |kind, lead| region.contains(&lead.system, lead.position())
+                            && !completed.iter().any(|id| id.eq_ignore_ascii_case(
+                                &opportunities::survey_id(&lead.system, &lead.body, kind != Kind::Cartography)))
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
                             && !game.exploration.current_system().filter(|system| {
                                 system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
@@ -651,7 +656,11 @@ impl Mission {
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some("No usable survey destinations under the current evidence and restrictions.")
+                    empty.then_some(if widened {
+                        "The provider widened the search beyond the requested range. Run a search within the saved area."
+                    } else {
+                        "No usable survey destinations under the current evidence and restrictions."
+                    })
                 };
             }
         }
@@ -713,8 +722,15 @@ impl Mission {
             id: route.key(),
             destination: format!("{} · {}", route.delivery.system, route.delivery.station),
             action: route.instructions(),
-            evidence: format!("Local market quotes at or after {}", route.oldest_quote_at.to_iso()),
-            outcome: summary.replacen("Trade lead · ", "", 1),
+            evidence: summary.replacen("Trade lead · ", "", 1),
+            outcome: if route.mining {
+                format!("{} Cr quoted for one tonne. Yield, time and costs are unknown.",
+                    nexus_data::names::group_unsigned(route.quoted_gross))
+            } else {
+                format!("{} Cr estimated commodity margin. {} Cr needed for {} t.",
+                    nexus_data::names::group_unsigned(route.quoted_gross - route.quoted_cost),
+                    nexus_data::names::group_unsigned(route.quoted_cost), route.tonnes)
+            },
             requires: if route.mining {
                 "Verify the ring and the buyer. The quote applies if one tonne is refined and sold"
             } else {
@@ -783,7 +799,20 @@ impl Mission {
             offers.extend(local_bio);
         }
         if let Some(survey) = &self.survey {
-            offers.extend(survey.leads.iter().take(2).map(|lead| lead.opportunity()));
+            let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+            for lead in &survey.leads {
+                let mut offer = lead.opportunity();
+                let rate = lead.duration(jump).and_then(|[fast, slow]| {
+                    offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
+                    let credits = u128::from(lead.estimate_before_costs()?);
+                    let per_hour = |minutes| u64::try_from(credits * 60 / u128::from(minutes)).ok();
+                    Some([per_hour(slow)?, per_hour(fast)?])
+                });
+                self.income_economics.push((offer.id.clone(), IncomeEconomics {
+                    travel: lead.travel_distance_bits(), rate,
+                }));
+                offers.push(offer);
+            }
         }
         self.recent_sale = sale;
         if offers.is_empty()
@@ -825,13 +854,12 @@ impl Mission {
             if let Some(research) = DecisionContext::income(assessment, evidence) {
                 context.match_income_scope(&research);
             }
-            self.ai = evidence
-                .searches
-                .and_then(|s| s.advice.as_ref())
-                .filter(|a| a.context == context)
-                .cloned();
-            let primary = &context.offers[self.ai.as_ref().map_or(0, |advice| advice.primary)];
-            if self.ai.is_some() || primary.activity != OpportunityActivity::Map {
+            let mut choices = self.choices(&loc.system);
+            choices.retain(Choice::valid);
+            context.mission_ids = choices.iter().map(Choice::opportunity_id).collect();
+            self.executive = evidence.searches.and_then(|searches| searches.decision_for(&context)).cloned();
+            let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
+            if self.strategic_advice().is_some() || primary.activity != OpportunityActivity::Map {
                 self.selected = self
                     .frontier
                     .iter()
@@ -847,20 +875,13 @@ impl Mission {
             let (group, economics) = match offer.activity {
                 OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
                 OpportunityActivity::Redeem => (1, IncomeEconomics::default()),
-                OpportunityActivity::Trade | OpportunityActivity::Mining => {
-                    let economics = self.income_economics.iter().find(|(key, _)| *key == offer.id)
-                        .map_or(IncomeEconomics::default(), |(_, economics)| *economics);
-                    (if offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, economics)
+                OpportunityActivity::Trade | OpportunityActivity::Mining | OpportunityActivity::Travel => {
+                    self.income_economics.iter().find(|(key, _)| *key == offer.id)
+                        .map_or((4, IncomeEconomics::default()), |(_, economics)| {
+                            (if economics.rate.is_some() || offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, *economics)
+                        })
                 }
                 OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), rate: None }),
-                OpportunityActivity::Travel => {
-                    let lead = self.survey.as_ref().and_then(|survey| {
-                        survey.leads.iter().find(|lead| lead.opportunity().id == offer.id)
-                    });
-                    (if lead.is_some() { 3 } else { 4 }, IncomeEconomics {
-                        travel: lead.and_then(|lead| lead.travel_distance_bits()), rate: None,
-                    })
-                }
                 _ => (4, IncomeEconomics::default()),
             };
             income_order(group, economics)
@@ -1148,19 +1169,20 @@ impl Mission {
         self.can_discover && self.frontier.is_empty() && self.survey.is_none() && self.decision_context.as_ref().is_none_or(|c| c.offers.iter().all(|o| o.activity == OpportunityActivity::Prepare))
     }
 
-    pub(crate) fn ai_source_local(&self) -> bool { self.ai.is_none() }
+    pub(crate) fn ai_source_local(&self) -> bool { self.strategic_advice().is_none() }
 
     pub(crate) fn summary(&self) -> String {
-        let summary = if let Some(strategy) = &self.strategy {
-            let mut lines = vec!["AI-assisted conditional strategy. Verify preparation and destinations before accepting a mission.".to_owned()];
-            lines.extend(strategy.steps.iter().map(|step| format!("{}: {}", step.title, step.detail)));
-            lines.join("\n")
-        } else {
-            self.opportunity_summary()
+        let summary = match self.executive.as_ref() {
+            Some(ExecutiveDecision::Conditional { candidate, preparation }) => {
+                let preparation = preparation.as_ref().map_or("", |step| step.action.as_str());
+                format!("Preparation or verification required. {} {} {preparation}", candidate.destination, candidate.action)
+            }
+            Some(ExecutiveDecision::Insufficient(gap)) => format!("{}\n{}", gap.message(), self.opportunity_summary()),
+            _ => self.opportunity_summary(),
         };
         self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
             let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
-            let explanation = if ranked && self.ai.is_none() {
+            let explanation = if ranked && self.strategic_advice().is_none() {
                 "\nContinued activities and redemption come first. Among ready or conditional choices, compare the low end of supported credits per hour before operating costs, then distance to the first stop. Gross rewards and commodity margins without comparable durations are not ranked by raw payout."
             } else { "" };
             format!("{summary}{explanation}\n{report}")
@@ -1169,15 +1191,15 @@ impl Mission {
 
     pub(crate) fn opportunity_summary(&self) -> String {
         if let Some(context) = &self.decision_context {
-            let primary = self.ai.as_ref().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
-            if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.ai.is_none() {
+            let primary = self.strategic_advice().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
+            if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.strategic_advice().is_none() {
                 return format!("{} Review {} for its estimated added mapping value. {}", self.local_summary(), primary.destination, primary.outcome);
             }
-            if self.ai.is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade | OpportunityActivity::Mining) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
-                let source = if self.ai.is_some() { "AI-assisted" } else { "Local" };
+            if self.strategic_advice().is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade | OpportunityActivity::Mining) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
+                let source = if self.strategic_advice().is_some() { "AI-assisted" } else { "Local" };
                 let cycle = if self.recent_sale.is_some() { "Redemption recorded. Check the confirmed balance before committing to the next expedition. " } else { "" };
                 let mut line = format!("{cycle}{source} · {}", primary.line());
-                if let Some(advice) = &self.ai {
+                if let Some(advice) = self.strategic_advice() {
                     if !line.contains(advice.rationale()) { line.push_str(&format!(". Decision basis · {}", advice.rationale())); }
                     if let Some(phase) = advice.next_phase() { line.push_str(&format!(". {phase}")); }
                 }
@@ -1234,12 +1256,12 @@ impl Mission {
         format!("{reason}. {} {}", choice.action(), choice.metrics.text())
     }
 
-    pub(crate) fn strategy(&self) -> Option<&super::super::executive::Strategy> {
-        self.strategy.as_ref()
+    pub(crate) fn executive_decision(&self) -> Option<&ExecutiveDecision> {
+        self.executive.as_ref()
     }
 
-    pub(crate) fn strategic_advice(&self) -> Option<&Advice> {
-        self.ai.as_ref()
+    pub(crate) fn strategic_advice(&self) -> Option<&Ranking> {
+        self.executive.as_ref()?.ranking()
     }
 
     pub(crate) fn research_details(&self) -> Option<&str> {
@@ -1248,7 +1270,7 @@ impl Mission {
 
     pub(crate) fn ranked_opportunities(&self) -> Vec<&Opportunity> {
         let Some(context) = &self.decision_context else { return Vec::new() };
-        let Some(advice) = &self.ai else { return context.offers.iter().collect() };
+        let Some(advice) = self.strategic_advice() else { return context.offers.iter().collect() };
         let reviewed: Vec<_> = std::iter::once(advice.primary).chain(advice.alternatives.iter().copied()).collect();
         reviewed.iter().copied().chain((0..context.offers.len()).filter(|i| !reviewed.contains(i)))
             .map(|i| &context.offers[i]).collect()
@@ -1318,7 +1340,7 @@ impl Mission {
         if let Some(survey) = &self.survey {
             lines.extend(survey.lines());
         }
-        if let Some(advice) = &self.ai {
+        if let Some(advice) = self.strategic_advice() {
             for &index in advice.alternatives.iter().rev() {
                 let offer = &advice.context.offers[index];
                 lines.insert(0, format!("AI-assisted alternative · {} · {}", offer.line(), offer.evidence));
@@ -1349,9 +1371,9 @@ impl Mission {
 
     fn single_survey(&self) -> Option<&survey::SurveyLead> {
         if let Some(context) = &self.decision_context {
-            let primary = &context.offers[self.ai.as_ref().map_or(0, |advice| advice.primary)];
+            let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
             if primary.activity != OpportunityActivity::Travel { return None; }
-            if self.ai.is_some() {
+            if self.strategic_advice().is_some() {
                 return self.survey.as_ref()?.leads.iter().find(|lead| lead.opportunity().id == primary.id);
             }
         }

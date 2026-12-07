@@ -14,6 +14,8 @@ use nexus_model::Model;
 
 mod native;
 mod executive;
+#[cfg(test)]
+pub(crate) use executive::colonia_decide;
 pub(crate) mod research;
 mod selective;
 

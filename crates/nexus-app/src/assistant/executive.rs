@@ -2,7 +2,7 @@ use super::*;
 use super::research::{DecisionEvidence, MiningEquipment, Report, Research};
 use crate::jobs::Job;
 use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult};
-use crate::objectives::executive::{Advice, DecisionContext, INSTRUCTIONS, Schedule, Strategy};
+use crate::objectives::executive::{Decision, DecisionContext, INSTRUCTIONS, Rejection, Schedule};
 use crate::objectives::plan::PlanInput;
 use crate::objectives::{NoteKind, ObjectiveService};
 use crate::pages::exobio::evidence::{Scope, SearchEvidence};
@@ -20,15 +20,11 @@ struct InputRevision {
     research_fresh: bool,
 }
 
-enum Decision {
-    Mission(Advice),
-    Strategy(Strategy),
-}
-
 #[derive(Debug)]
 enum PlanningIssue {
     Blocked(String),
     Incomplete(&'static str),
+    Rejected(Rejection),
     Failed(String),
 }
 
@@ -36,7 +32,7 @@ impl PlanningIssue {
     fn status(&self) -> &'static str {
         match self {
             Self::Blocked(_) => "AI planning blocked",
-            Self::Incomplete(_) => "AI planning incomplete",
+            Self::Incomplete(_) | Self::Rejected(_) => "AI planning incomplete",
             Self::Failed(_) => "AI planning failed",
         }
     }
@@ -45,6 +41,7 @@ impl PlanningIssue {
         match self {
             Self::Blocked(detail) | Self::Failed(detail) => detail,
             Self::Incomplete(detail) => detail,
+            Self::Rejected(reason) => reason.message(),
         }
     }
 }
@@ -101,6 +98,7 @@ impl Executive {
                 !context.same_research(previous) || context.offers.len() != previous.offers.len()
                     || context.offers.iter().zip(&previous.offers).any(|(a, b)| {
                         a.id != b.id || a.outcome != b.outcome || a.requires != b.requires
+                            || context.can_accept(&a.id) != previous.can_accept(&b.id)
                     })
             })
     }
@@ -206,9 +204,12 @@ fn run_decision(
     usage: &mut QuestionUsage,
     evidence: Option<&DecisionEvidence<'_>>,
 ) -> PlanningResult {
-    let offered = serde_json::from_str::<Value>(&packet).ok()
-        .and_then(|value| value.get("choices")?.as_array().map(Vec::len))
-        .ok_or_else(|| PlanningIssue::Failed("Could not prepare the planning choices.".into()))?;
+    let packet = serde_json::from_str::<Value>(&packet).map_err(|_| {
+        PlanningIssue::Failed("Could not prepare the planning choices.".into())
+    })?;
+    let packet = if let Some(host) = evidence { host.packet(packet) } else { packet };
+    let offered = packet["choices"].as_array().map_or(0, Vec::len);
+    let packet = packet.to_string();
     let reply = nexus_ai::ask_with_budget(
         backend,
         INSTRUCTIONS,
@@ -224,11 +225,13 @@ fn run_decision(
     if reply.truncated {
         return Err(PlanningIssue::Incomplete("The model's planning response was cut short."));
     }
-    if let Some(strategy) = evidence.and_then(|evidence| Strategy::validate(context.clone(), &reply.text, &evidence.steps())) {
-        return Ok(Decision::Strategy(strategy));
+    let candidates = evidence.map(|host| host.candidates());
+    let decision = Decision::validate(context, &reply.text, offered, candidates.as_deref().map_or(&[], Vec::as_slice));
+    match &decision {
+        Ok(value) => tracing::info!(outcome = value.kind(), "Income decision"),
+        Err(reason) => tracing::info!(rejection = ?reason, "Income decision rejected"),
     }
-    Advice::validate(context, &reply.text, offered).map(Decision::Mission)
-        .ok_or(PlanningIssue::Incomplete("The model finished responding, but its recommendation could not be validated against current evidence."))
+    decision.map_err(PlanningIssue::Rejected)
 }
 
 fn hosted_income_context(
@@ -318,8 +321,7 @@ impl AssistantService {
                 self.executive.issue = None;
             }
             if self.executive.schedule.observe(context, now) {
-                searches.advice = None;
-                searches.strategy = None;
+                searches.set_decision(None);
             }
         }
         let native_research = self.executive.schedule.current().is_some_and(|context| context.income.is_some());
@@ -354,8 +356,7 @@ impl AssistantService {
         }, native_research, now);
         let enabled = model_allowed || native_research;
         if !model_allowed {
-            searches.advice = None;
-            searches.strategy = None;
+            searches.set_decision(None);
         }
         if let Some(flight) = &self.executive.flight
             && (flight.cache_deadline.is_some_and(|at| now >= at) || flight.model_allowed && !model_allowed
@@ -387,18 +388,14 @@ impl AssistantService {
                 if enabled && !flight.stop.load(Ordering::Acquire) {
                     if flight.model_allowed && model_allowed {
                         match (decision, current.filter(|context| *context == &flight.context)) {
-                            (Some(Ok(Decision::Mission(advice))), Some(context)) => {
-                                searches.advice = advice.for_native(context);
-                                searches.strategy = None;
-                                if searches.advice.is_none() {
+                            (Some(Ok(decision)), Some(context)) => {
+                                let decision = decision.for_native(context);
+                                if decision.is_none() {
                                     self.executive.issue = Some(PlanningIssue::Incomplete(
                                         "The recommendation could not be matched to the current objective choices.",
                                     ));
                                 }
-                            }
-                            (Some(Ok(Decision::Strategy(strategy))), Some(_)) => {
-                                searches.advice = None;
-                                searches.set_strategy(strategy);
+                                searches.set_decision(decision.map(|value| (context.clone(), value)));
                             }
                             // Progress-only changes can invalidate a recommendation while
                             // the request failure still applies to the same planned work.
@@ -434,10 +431,11 @@ impl AssistantService {
         }
         let current = self.executive.schedule.current();
         self.executive.overlay = current.and_then(|context| {
-            if let Some(strategy) = searches.strategy(context) {
-                return strategy.steps.first().map(|step| ("AI strategy / See Objectives".into(), step.title.clone()));
+            match searches.decision_for(context) {
+                Some(Decision::Conditional { candidate, .. }) =>
+                    Some(("Preparation or verification required".into(), candidate.destination.clone())),
+                decision => context.overlay(decision.and_then(Decision::ranking)),
             }
-            context.overlay(searches.advice.as_ref())
         });
         if !enabled
             || !storage_ready
@@ -563,12 +561,13 @@ impl AssistantService {
             }
             let research = research_now.then(|| Research::new(&tools, &context, position)).flatten().map(|research| {
                 let research = research.with_readiness(&tools);
-                let mut report = research.finish(false);
+                let mut report = research.finish();
                 if regional.is_some() && !cancel.load(Ordering::Acquire) {
                     let _ = publish_native.try_send(report.clone());
                     repaint.request_repaint();
                 }
                 research.regional(&tools, regional.as_ref(), jump, &mut report);
+                report.log_coverage();
                 report
             });
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
@@ -586,7 +585,11 @@ impl AssistantService {
             let advice = call_model.then(|| {
                 let (packet, context) = packet.zip(model_context.clone())
                     .ok_or_else(|| PlanningIssue::Failed("Could not prepare the objective for AI planning.".into()))?;
-                run_decision(&remote, host, packet, context, &cancel, deadline, policy, &session, &mut usage, follow_up.as_ref())
+                let decision = run_decision(&remote, host, packet, context, &cancel, deadline, policy, &session, &mut usage, follow_up.as_ref());
+                if let Err(issue) = &decision {
+                    tracing::info!(status = issue.status(), "Income planning ended");
+                }
+                decision
             });
             let report = if cancel.load(Ordering::Acquire) {
                 None
@@ -604,17 +607,121 @@ impl AssistantService {
 }
 
 #[cfg(test)]
+pub(crate) use tests::colonia_decide;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::objectives::plan::{fixture_input, mapping_fixture};
     use nexus_ai::budget::UsageLimits;
 
+    pub(crate) fn colonia_decide(
+        model: &Model,
+        memory: &crate::objectives::Memory,
+        revision: i64,
+        searches: &mut SearchEvidence,
+        exclude: Option<&str>,
+    ) -> String {
+        use nexus_ai::ToolCall;
+        use serde_json::json;
+        struct LocalData;
+        impl ToolHost for LocalData {
+            fn tools(&self) -> Vec<ToolSpec> { Vec::new() }
+            fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+                let now = nexus_journal::Timestamp::now().0;
+                match name {
+                    "trade_routes" => Ok(json!({"capital_cr": 50_000, "free_cargo_t": 8, "routes":[{
+                        "commodity":"Gold", "commodity_symbol":"gold", "tonnes":8,"hop_ly":2,
+                        "buy_at":{"station":"Fixture Pickup", "system":"Colonia", "system_address":12345,
+                            "market_id":50, "observed_unix":now-60,"price":100,"stock":12,"age_hours":0.02,"distance_ly":0},
+                        "sell_at":{"station":"Fixture Buyer", "system":"Nearby", "system_address":2,
+                            "market_id":70, "observed_unix":now-60,"price":350,"demand":12,"age_hours":0.02,"distance_ly":2}
+                    }]})),
+                    "mining_hotspots" if args["commodity"] == "Platinum" => Ok(json!({
+                        "commodity":"Platinum","commodity_symbol":"platinum",
+                        "hotspots":[{"ring":"Ring B", "system":"Nearby", "system_address":2,
+                            "distance_ly":2,"ring_type":"Metallic"}],
+                        "best_sell_prices":[{"system":"Colonia","station":"Fixture Buyer","market_id":50,
+                            "system_address":12345,"price":250000,"demand":12,
+                            "observed_unix":now-60,"fleet_carrier":false,"distance_ly":0}]
+                    })),
+                    "mining_hotspots" | "conflicts_near" => Ok(json!({})),
+                    "exobiology_here" => Ok(json!({"bio_bodies": []})),
+                    "nearest_service" if args["service"] == "vista_genomics" => Ok(json!({"stations":[{
+                        "station":"Fixture Vista","system":"Colonia","distance_ly":0,
+                    }]})),
+                    _ => panic!("unexpected controlled lookup {name}"),
+                }
+            }
+        }
+
+        struct Replay;
+        impl Backend for Replay {
+            fn complete(&self, system: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
+                assert!(system.contains("insufficient"));
+                assert_eq!(tools[0].name, "investigate_income");
+                let Some(Turn::User(packet)) = turns.first() else { panic!("native packet expected") };
+                let packet: Value = serde_json::from_str(packet).unwrap();
+                let research = &packet["research"];
+                assert!(research["trading"].as_str().unwrap().contains("Gold"));
+                assert!(research["mining"].as_str().unwrap().contains("Platinum"));
+                assert!(research["exploration"].as_str().unwrap().contains("650000 Cr"));
+                assert!(research["exobiology"].as_str().unwrap().contains("Genetic Sampler"));
+                let (text, calls) = if let Some(Turn::ToolResult { content, is_error, .. }) = turns.last() {
+                    assert!(!is_error && content.contains("Fixture Vista"));
+                    let choice = packet["choices"].as_array().unwrap().iter().find(|row| {
+                        row["actionable"] == true && row["id"].as_str().unwrap().starts_with("sample-travel/")
+                    }).expect("advertised journal-trackable biology candidate");
+                    (json!({"outcome":"actionable","candidate":choice["id"],"basis":"estimate"}).to_string(), vec![])
+                } else {
+                    (String::new(), vec![ToolCall {
+                        id: "check-vista".into(), name: "investigate_income".into(), args: json!({"check":"vista"}),
+                    }])
+                };
+                Ok(Reply { text, calls, raw: Value::Null, usage: Usage::default(), truncated: false })
+            }
+        }
+
+        let assessment_evidence = AssessmentEvidence::capture(model, true);
+        let AssessmentResult::Assessed(assessment) = crate::objectives::assessment::assess(
+            Some((memory, revision)), crate::objectives::assessment::Selection::Active, assessment_evidence,
+        ) else { panic!("running Colonia objective expected") };
+        let key = DecisionContext::income(&assessment, assessment_evidence).unwrap();
+        let local = LocalData;
+        let mut report = Research::new(&local, &key, true).unwrap().finish();
+        report.regional = crate::pages::exobio::evidence::colonia_income_searches(model, exclude);
+        searches.set_regional(Some((key.clone(), report.regional.clone())));
+        searches.set_income_report(key, report.clone());
+
+        let input = fixture_input(memory, revision, model, true).with_searches(searches);
+        let native_plan = input.generate(memory.active.unwrap()).unwrap();
+        assert!(!input.mission_choices(&native_plan).is_empty(), "native mission preview");
+        let context = native_plan.mission.unwrap().decision_context.unwrap();
+        let packet = context.prompt(&[], &[]).unwrap();
+        let host = DecisionEvidence::new(&local, &context, &report, false).with_jump(Some(20.0));
+        let policy = QuestionPolicy::new(TaskClass::Planning, false, UsageLimits::default());
+        let session = SessionUsage::default();
+        let run = |backend: &dyn Backend| run_decision(
+            backend, &host, packet.clone(), context.clone(), &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(2), policy, &session, &mut QuestionUsage::default(), Some(&host),
+        );
+        assert!(matches!(run(&Script(None)), Err(PlanningIssue::Failed(_))));
+        assert!(!input.mission_choices(&input.generate(memory.active.unwrap()).unwrap()).is_empty());
+        let decision = run(&Replay).unwrap();
+        assert_eq!(session.counts(), (3, 1));
+        let ranking = decision.ranking().unwrap();
+        let id = context.offers[ranking.primary].id.clone();
+        searches.set_decision(Some((context, decision)));
+        id
+    }
+
     struct Script(Option<String>);
     impl Backend for Script {
         fn complete(&self, _: &str, tools: &[ToolSpec], _: &[Turn]) -> Result<Reply, AiError> {
+            let text = self.0.clone().ok_or(AiError::NoModel)?;
             assert!(tools.is_empty());
             Ok(Reply {
-                text: self.0.clone().ok_or(AiError::NoModel)?,
+                text,
                 calls: Vec::new(),
                 raw: Value::Null,
                 usage: Usage {
@@ -663,7 +770,7 @@ mod tests {
         searches.set_income_report(key.clone(), report.clone());
         let gameplay = evidence.with_searches(Some(&searches));
         let native = PlanInput::mission_for(&assessment, gameplay).unwrap().decision_context.unwrap();
-        assert!(native.offers[0].outcome.contains("987,654"));
+        assert!(native.offers[0].evidence.contains("987,654"));
         let hosted = hosted_income_context((&memory, 1), gameplay).unwrap();
         let packet = hosted.prompt(&[], &[]).unwrap();
         assert!(packet.contains("trade/50/70/gold/10"));
@@ -765,7 +872,7 @@ mod tests {
                 let (text, calls) = if let Some(result) = result {
                     assert!(result.contains("2,400 Cr commodity margin"));
                     assert!(result.contains("expanded_trade/0"));
-                    (json!({"strategy": [self.0]}).to_string(), Vec::new())
+                    (json!({"outcome":"conditional","candidate":self.0}).to_string(), Vec::new())
                 } else {
                     assert!(matches!(turns.last(), Some(Turn::User(text)) if text.contains("\"choices\":[]")));
                     (String::new(), vec![ToolCall { id: "compare".into(), name: "investigate_income".into(),
@@ -800,11 +907,11 @@ mod tests {
                 &AtomicBool::new(false), Instant::now() + Duration::from_secs(1),
                 policy, &session, &mut QuestionUsage::default(), Some(&host))
         };
-        let Ok(Decision::Strategy(strategy)) = execute("expanded_trade/0", policy) else {
+        let Ok(Decision::Conditional { candidate, .. }) = execute("expanded_trade/0", policy) else {
             panic!("the real executive loop should accept a supported conditional strategy")
         };
-        assert!(strategy.steps[0].detail.contains("Depot"));
-        assert!(matches!(execute("invented/0", policy), Err(PlanningIssue::Incomplete(_))));
+        assert!(candidate.action.contains("Depot"));
+        assert!(matches!(execute("invented/0", policy), Err(PlanningIssue::Rejected(Rejection::UnknownCandidate))));
         let mut blocked = policy;
         blocked.limits.session_spend_usd = Some(0.0);
         assert!(matches!(execute("expanded_trade/0", blocked), Err(PlanningIssue::Blocked(_))));
@@ -847,7 +954,7 @@ mod tests {
                     assert!(new_evidence[0].contains("Verified Catalog Port"));
                     assert!(new_evidence[1].contains("Asp Explorer"));
                     assert!(!new_evidence[1].contains("Omit Commander Identity"));
-                    (json!({"primary":{"id":self.0,"evidence":1},"alternatives":[]}).to_string(), Vec::new())
+                    (json!({"outcome":"actionable","candidate":self.0}).to_string(), Vec::new())
                 } else {
                     let rendered = format!("{turns:?}");
                     assert!(rendered.contains(self.0));
@@ -876,6 +983,7 @@ mod tests {
         option.id = "mapped-native-alternative".into();
         context.offers.truncate(1);
         context.offers.push(option);
+        context.mission_ids = context.offers.iter().map(|offer| offer.id.clone()).collect();
         let report = Report::trade_fixture(&json!({
             "commodity":"Gold","tonnes":1,"hop_ly":1,
             "buy_at":{"station":"A","price":100,"distance_ly":0,"stock":2,"age_hours":1},
@@ -897,7 +1005,7 @@ mod tests {
             &AtomicBool::new(false), Instant::now() + Duration::from_secs(1),
             policy, &session, &mut usage, Some(&host),
         ).unwrap();
-        let Decision::Mission(ranked) = ranked else { panic!("expected validated mission") };
+        let Decision::Actionable(ranked) = ranked else { panic!("expected validated mission") };
         assert_eq!(ranked.primary, 1);
         assert_eq!(local.0.get(), 2);
         assert_eq!(session.counts(), (2, 2));
@@ -954,7 +1062,7 @@ mod tests {
             .unwrap();
         let id = &context.offers[0].id;
         let reply =
-            serde_json::json!({"primary":{"id":id,"evidence":0},"alternatives":[]}).to_string();
+            serde_json::json!({"outcome":"actionable","candidate":id}).to_string();
         let session = SessionUsage::default();
         let policy = QuestionPolicy::new(
             TaskClass::Planning,
@@ -979,21 +1087,21 @@ mod tests {
                 &mut usage,
                 None,
             ).ok().and_then(|decision| match decision {
-                Decision::Mission(advice) => Some(advice),
-                Decision::Strategy(_) => None,
+                Decision::Actionable(ranking) => Some(ranking),
+                _ => None,
             })
         };
         let advice = run(Some(reply.clone()), policy).unwrap();
         assert_eq!(advice.primary, 0);
         for invalid in [
-            serde_json::json!({"primary":{"id":"fabricated station","evidence":0},"alternatives":[]}),
-            serde_json::json!({"primary":{"id":id,"evidence":0},"alternatives":[],"reward":100}),
-            serde_json::json!({"primary":{"id":id,"evidence":0},"alternatives":[{"id":id,"evidence":0}]}),
-            serde_json::json!({"primary":{"id":id,"evidence":1},"alternatives":[]}),
+            serde_json::json!({"outcome":"actionable","candidate":"fabricated station"}),
+            serde_json::json!({"outcome":"actionable","candidate":id,"reward":100}),
+            serde_json::json!({"outcome":"actionable","candidate":id,"alternatives":[id]}),
+            serde_json::json!({"outcome":"actionable","candidate":id,"after":"unoffered"}),
         ] {
-            assert!(Advice::validate(context.clone(), &invalid.to_string(), 1).is_none());
+            assert!(Decision::validate(context.clone(), &invalid.to_string(), 1, &[]).is_err());
         }
-        assert!(Advice::validate(context.clone(), &reply, 0).is_none());
+        assert!(Decision::validate(context.clone(), &reply, 0, &[]).is_err());
         assert!(run(None, policy).is_none());
         stop.store(true, Ordering::Release);
         assert!(run(Some(reply.clone()), policy).is_none());
@@ -1038,14 +1146,14 @@ mod tests {
                 let round = self.0.get();
                 self.0.set(round + 1);
                 if round != 0 {
-                    assert!(turns.iter().any(|turn| matches!(turn, Turn::ToolResult { content, .. } if content.contains("2,500 Cr gross"))));
+                    assert!(turns.iter().any(|turn| matches!(turn, Turn::ToolResult { content, .. } if content.contains("1500 Cr margin"))));
                     return Err(AiError::NoModel);
                 }
                 Ok(Reply {
                     text: String::new(),
                     calls: vec![ToolCall {
                         id: "trade".into(), name: "investigate_income".into(),
-                        args: serde_json::json!({"domain": "Trading"}),
+                        args: serde_json::json!({"check": "comparison"}),
                     }],
                     raw: Value::Null,
                     usage: Usage::default(),
@@ -1065,23 +1173,44 @@ mod tests {
         let context = DecisionContext::income(&assessment, evidence).unwrap();
         assert!(context.offers.is_empty());
         let local = LocalData(RefCell::default());
-        let host = Research::new(&local, &context, true).unwrap();
+        let report = Research::new(&local, &context, true).unwrap().finish();
+        let host = DecisionEvidence::new(&local, &context, &report, false);
         let session = SessionUsage::default();
         let mut usage = QuestionUsage::default();
         let decision = run_decision(
             &Investigate(Cell::new(0)), &host, context.prompt(&[], &[]).unwrap(), context.clone(),
             &AtomicBool::new(false), Instant::now() + Duration::from_secs(1),
             QuestionPolicy::new(TaskClass::Planning, false, UsageLimits::default()),
-            &session, &mut usage, None,
+            &session, &mut usage, Some(&host),
         );
         assert!(matches!(decision, Err(PlanningIssue::Failed(_))));
-        let output = host.finish(decision.is_err()).summary();
+        let output = report.summary();
         assert!(output.contains("1,500 Cr commodity margin"));
         assert!(output.contains("Exobiology · 1 current-system bodies"));
         assert!(output.contains("Mining · Skipped"));
-        assert!(output.contains("Model advice unavailable"));
         assert_eq!(session.counts(), (2, 1));
         assert_eq!(&*local.0.borrow(), &["trade_routes", "exobiology_here"]);
+    }
+
+    #[test]
+    fn decision_contract_bounds_preparation_and_has_explicit_evidence_gaps() {
+        use crate::objectives::executive::Gap;
+        use crate::objectives::opportunities::{Activity, Opportunity};
+        let (model, memory) = mapping_fixture();
+        let context = fixture_input(&memory, 1, &model, true)
+            .generate(1).unwrap().mission.unwrap().decision_context.unwrap();
+        let candidate = |id: &str, activity| Opportunity {
+            id: id.into(), activity, destination: "Fixture".into(), action: "Verify in game".into(),
+            evidence: String::new(), outcome: String::new(), requires: String::new(),
+        };
+        let additional = [candidate("mining/0", Activity::Mining), candidate("refit_mining/1", Activity::Prepare)];
+        let validate = |text| Decision::validate(context.clone(), text, context.offers.len(), &additional);
+        assert_eq!(validate(r#"{"outcome":"insufficient","gap":"returns"}"#), Ok(Decision::Insufficient(Gap::Returns)));
+        assert!(matches!(validate(r#"{"outcome":"conditional","candidate":"mining/0","preparation":"refit_mining/1"}"#),
+            Ok(Decision::Conditional { preparation: Some(_), .. })));
+        assert_eq!(validate(r#"{"outcome":"conditional","candidate":"mining/0","preparation":"mining/0"}"#),
+            Err(Rejection::InvalidPreparation));
+        assert_eq!(validate(r#"{"outcome":"actionable","candidate":"mining/0"}"#), Err(Rejection::UnknownCandidate));
     }
 
     #[test]
@@ -1109,13 +1238,13 @@ mod tests {
         schedule.observe(Some(refreshed), now + Duration::from_secs(4));
         assert_eq!(schedule.wait(now + Duration::from_secs(301)), None);
         let mut searches = SearchEvidence::default();
-        searches.advice = Some(Advice {
+        searches.set_decision(Some((initial.clone(), Decision::Actionable(crate::objectives::executive::Ranking {
             context: initial,
             primary: 0,
             basis: Default::default(),
             after: None,
             alternatives: vec![],
-        });
+        }))));
         let current = fixture_input(&memory, 1, &model, true)
             .with_searches(&searches)
             .generate(1)

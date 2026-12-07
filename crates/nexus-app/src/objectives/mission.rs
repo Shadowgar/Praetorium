@@ -202,7 +202,9 @@ impl Choice {
         if let (Some(system), Some(body)) = (self.target.system_id, self.target.body_id) {
             return format!("map/{system}/{body}");
         }
-        format!("travel/{}/{}", self.target.system, self.target.body)
+        super::opportunities::survey_id(
+            &self.target.system, &self.target.body, self.activity == Activity::SurveyAndSample,
+        )
     }
 
     pub fn system_name(&self) -> &str {
@@ -221,6 +223,24 @@ impl Choice {
             Activity::Trade => "Buy and deliver cargo",
             Activity::Mining => "Mine and deliver one tonne",
         }
+    }
+
+    pub(crate) fn preview_steps(&self) -> impl Iterator<Item = &'static str> {
+        self.tasks().iter().map(|task| match task {
+            Task::Arrive => "Travel to the target system.",
+            Task::Survey => "Resolve and verify the target body.",
+            Task::Map => "Map the body with the Detailed Surface Scanner.",
+            Task::Sample => "Land and complete the Genetic Sampler analysis.",
+            Task::Pickup => "Travel to the pickup market.",
+            Task::Acquire if self.activity == Activity::Mining => "Extract and refine the specified cargo.",
+            Task::Acquire => "Confirm the quote and buy the specified cargo.",
+            Task::Deliver => "Deliver that cargo to the listed buyer.",
+            Task::Sell => "Sell the cargo and check the journal receipt.",
+        }).chain(match self.activity {
+            Activity::Survey | Activity::Mapping => Some("Redeem eligible mapping data at Universal Cartographics."),
+            Activity::SurveyAndSample => Some("Redeem eligible samples at Vista Genomics. Sell any mapping data at Universal Cartographics."),
+            _ => None,
+        })
     }
 
     fn tasks(&self) -> &'static [Task] {

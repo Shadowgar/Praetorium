@@ -168,6 +168,12 @@ impl SurveyLead {
         self.lead.distance
     }
 
+    pub(super) fn duration(&self, jump_range: Option<f64>) -> Option<[u64; 2]> {
+        crate::objectives::opportunities::survey_time_range(
+            f64::from_bits(self.travel_distance_bits()?), jump_range?, self.kind == Kind::Cartography,
+        )
+    }
+
     pub(super) fn estimate_before_costs(&self) -> Option<u64> {
         if self.kind == Kind::Recorded && self.lead.partly_collected {
             self.lead.remaining
@@ -188,9 +194,13 @@ impl SurveyLead {
         };
         crate::objectives::opportunities::Opportunity {
             activity: crate::objectives::opportunities::Activity::Travel,
-            id: format!("travel/{}/{}", lead.system, lead.body),
+            id: crate::objectives::opportunities::survey_id(&lead.system, &lead.body, self.kind != Kind::Cartography),
             destination: self.destination(),
-            action: "Travel to survey the candidate body".into(),
+            action: if self.kind == Kind::Cartography {
+                "Travel to survey and map the candidate body"
+            } else {
+                "Travel to survey, map and sample the candidate body"
+            }.into(),
             evidence: self.provenance.clone(),
             outcome: if self.kind == Kind::Cartography {
                 format!("{basis} · {estimate}")
@@ -200,7 +210,7 @@ impl SurveyLead {
             requires: if self.kind == Kind::Cartography {
                 "Verify route, arrive, scan and map with the Detailed Surface Scanner"
             } else {
-                "Verify route, landing access and uncollected species"
+                "Verify route, Artemis suit, Genetic Sampler, landing access and uncollected species"
             }.into(),
         }
     }
