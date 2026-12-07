@@ -1,8 +1,8 @@
 # Praetorium roadmap
 
-## Alpha.13 playable checkpoint
+## Alpha.13 — scoped integration complete, 2026-12-07
 
-The owner approved scoped technical acceptance of PR #50 at `ae575c4d52ad890fdcb2a376504d9697be9ae5c6` and one local alpha.13 Release build after exact-head hosted verification. Objectives and Ask share a session conversation for the selected or active mission. Alpha.13 also includes the PR #49 trade and mining presentation corrections. Ordinary gameplay acceptance and integration remain pending. See [mission conversation and planned provider options](docs/PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
+[PR #50](https://github.com/Shadowgar/Praetorium/pull/50) merged into main at `b507b73061190aba22b79c5de5f49aba1b2c2adb` from reviewed and locally built head `232e53702d0b03a4a5b38d5839a1c06d6ae0a2cd`. The owner accepted the corrected right-side Objectives conversation for current functional use, including shared Ask continuity, next-action and reward presentation, after ordinary gameplay. Exact-head Windows compile CI and Codex review passed; both review threads resolved. The owner explicitly deferred chat formatting and interaction polish to the permanent design stage. No mockup or final design is accepted. Alpha.13 also includes PR #49 commercial presentation corrections; live commercial verification, original mission rationale, session-only transcript, partial hosted replay, and earlier Core evidence limitations remain open. Next: upstream reconciliation planning, then the 181-requirement audit. No public release. See [mission conversation and planned provider options](docs/PLANNED_AI_CONVERSATION_AND_PROVIDERS.md).
 
 ## Alpha.12 stabilization and acceptance — 2026-12-07
 
