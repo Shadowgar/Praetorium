@@ -1,5 +1,13 @@
 # Praetorium active backlog
 
+## Storage prevention — 2026-12-08
+
+- [x] Controlled debug-cache recovery, owner-reported 53.60 GiB reclaimed; protected binary hashes matched, readable data inventories unchanged. Three inaccessible paths remain unverified.
+- [x] PR #51 integrated at `35142c7b0a4f50ebd13afb048c8d382922039bae`, exact reviewed head `3e3fc67fd820c875dd7b8759315feb3d55baf081`: local PowerShell fixture results reported passed, hosted Windows compile CI and Codex review passed, zero unresolved threads. Alpha.13 unchanged; no local Rust build.
+- [ ] Before the next authorized build, confirm active-checkout ignored configuration, actual C:/D: reserves, estimated peak capacity and previous artifact protection. Calibrate peak estimates during that build, not by a standalone rebuild. Direct Cargo/legacy helpers bypass enforcement. Manual cache review only.
+- [ ] Resume bounded upstream reconciliation and subsequent 181-ID audit. No blind merge, permanent redesign, migration or new implementation without scoped authorization.
+
+
 ## Alpha.13 mission conversation
 
 - [x] Record owner approval of the scoped technical checkpoint in PR #50. The accepted implementation head passed 66 focused tests, Windows compile CI and Codex review, with both review threads resolved.
