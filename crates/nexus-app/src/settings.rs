@@ -505,7 +505,7 @@ impl Default for Settings {
             tts_voice: String::new(),
             toast_seconds: 7.0,
             ui_scale: 1.0,
-            high_value_threshold: 1_000_000,
+            high_value_threshold: nexus_model::exploration::HIGH_VALUE_THRESHOLD,
             auto_copy_next_system: true,
             auto_page: false,
             auto_page_altitude_km: 150.0,

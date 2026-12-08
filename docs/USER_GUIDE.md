@@ -302,6 +302,10 @@ Alerts are spoken through Windows speech (on Linux through speech-dispatcher's `
 distributions include, or `espeak-ng` / `espeak` without it; with none of them alerts are shown, not spoken; on macOS
 through the system's `say`). Settings › **Test voice** says which one spoke, or why none could.
 
+Exploration scan alerts use **Settings › Exploration › High-value body** for the credit cutoff. Notable body types can
+still trigger an alert below the cutoff. When a known body is scanned again, the alert reports only newly noteworthy
+information, such as a more detailed scan revealing its type or bringing its estimated value up to the cutoff.
+
 On Windows, Settings › **Speech engine** chooses between **Windows speech** (the default: the voices of Windows
 Settings › Time & language › Speech) and **SAPI** (Windows' classic speech engine: its desktop voices and the voices
 other programs install for it, such as IVONA or CereProc, which Windows speech doesn't list). **Voice** picks one of
