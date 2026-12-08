@@ -16,6 +16,8 @@ cargo +1.100.0 run --locked -p nexus-app -- --isolated
 
 The executable is `Praetorium` (`Praetorium.exe` on Windows). The Windows and macOS developer packaging scripts use Praetorium names. Praetorium resolves a portable `praetorium-data` profile first, then the per-user `Praetorium` directory. macOS bundles use Application Support. `PRAETORIUM_HOME` selects a dedicated profile. Isolated runs without the override get a fresh scratch directory.
 
+On Windows, use `tools/dev/Dev.ps1 Build` and `tools/dev/Dev.ps1 Run` for normal development. Use `Build -Release` for an authorized playable checkpoint or `tools/build-release.ps1` for a local ZIP. See [local Windows storage](docs/DEVELOPMENT_REFERENCE.md#local-windows-storage) for project-local paths, space preflight and rollback records.
+
 ## Command-line options
 
 | Option | What it does |

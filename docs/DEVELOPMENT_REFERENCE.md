@@ -20,13 +20,29 @@ Consult only the relevant section. [AGENTS.md](../AGENTS.md) governs scope, safe
 
 ## Local tools
 
-* On Windows, `tools\dev\cargo.ps1 -Log build -CargoArgs "+1.100.0 build --locked -p nexus-app -j 4"` runs cargo at BelowNormal
-  priority and writes the output to `target\cc\<Log>.log`, so a game running on the same PC keeps its frame rate.
-  It dot-sources `tools\env.ps1`, which puts a toolchain that isn't on PATH on it through a git-ignored
-  `tools\env.local.ps1` (see the comment in `env.ps1`).
+* On Windows, use the focused `tools/dev/Dev.ps1` commands in [Development resource budget](DEVELOPMENT_BUDGET.md).
 * Tests that need the internet are `#[ignore]`d, e.g. `cargo test -p nexus-app untouched -- --ignored --nocapture`.
 * Spansh planners, live: `cargo run -p nexus-spansh --example smoke -- --only riches,exobio` (all steps: no `--only`).
 * More dev tools (journal stats, model summary, replay, EDDN upload validation) are listed in `CONTRIBUTING.md`.
+
+## Local Windows storage
+
+Use the existing git-ignored `tools/env.local.ps1` with these owner-workstation settings.
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:\PraetoriumCargoTarget'
+$env:PRAETORIUM_TEST_ROOT = 'D:\PraetoriumTest'
+$env:PRAETORIUM_RELEASE_ROOT = 'C:\PraetoriumBuild'
+$PraetoriumStorageReserveGiB = @{ 'C:\' = 50; 'D:\' = 30 }
+```
+
+Set up the file in the active checkout. Dev.ps1 loads that checkout's copy automatically. Dot-source `tools/env.ps1` to apply the target to direct Cargo commands. Direct Cargo and legacy helpers such as `tools/dev/cargo.ps1` bypass Dev.ps1 storage enforcement. The portable defaults use the checkout's target folder and the system temp directory. A Release build without a staging root stays in the Cargo target. Hosted CI keeps its existing configuration.
+
+- Check, Test and Build stop before Cargo if a volume is unavailable or short of space. The initial estimates add 30 GiB for the debug target or 50 GiB for the Release target, 5 GiB for the active temp volume, and 2 GiB plus the previous executable's size per Release destination. Demand on the same volume adds together. Reassess unusually large builds before starting. A Cargo cache above 80 GiB of logical file size produces a warning.
+- Dev.ps1 Test and isolated Run temporarily set TEMP and TMP to the test root for tools and fixtures that honor Windows temp settings. Review disposable synthetic artifacts once they are seven days old. Verify purpose and dependencies before requesting cleanup. Exclude production profiles, credentials, journals, build evidence, recovery records and rollback artifacts. The review is manual.
+- Build -Release stages the Cargo-reported executable after success and verification of Windows file version, product version and SHA-256. The owner's playable path is `C:\PraetoriumBuild\release\Praetorium.exe`. New receipts and preserved binaries go under `build-records\receipts` and `build-records\rollback` in the Release root. Close the playable copy before building. Run -Release uses the cached executable with isolation. Ordinary gameplay launches the staged copy directly.
+- Staged and packaged Release builds require a clean Git working tree before Cargo runs and again before staging. The receipt records the full HEAD, which must match at both checks. Git-ignored files such as the workstation configuration are allowed. The Windows packaging script uses the same preflight and staging, then creates a uniquely named local ZIP with the package executable and listed documents in `dist`.
+- Keep debug incremental compilation at its Cargo default. Measure cache growth and repeat-build times before changing it.
 
 ## Linux
 

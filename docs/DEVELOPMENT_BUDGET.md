@@ -12,7 +12,7 @@ An assignment needs only: objective, relevant scope, one verification method, bu
 
 ## Local operations (ordinary PowerShell)
 
-Run from the active repository; the toolchain must already be installed. Keep the same Cargo target for incremental builds.
+Run from the active repository with the pinned toolchain installed. Follow the [local Windows storage setup and preflight](DEVELOPMENT_REFERENCE.md#local-windows-storage) and reuse the Cargo target for incremental builds.
 
 ```powershell
 .\tools\dev\Dev.ps1 Check
