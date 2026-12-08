@@ -1,5 +1,10 @@
 # Praetorium roadmap
 
+## Current checkpoint — 2026-12-08 — UPSTREAM-M02C integrated
+
+[PR #54](https://github.com/Shadowgar/Praetorium/pull/54) merged at `4fb01bdcbfe803530ac504d213e3cdbd2a22b807` from exact reviewed head `383a0654864dbdd8bd7d41963a03820901117fa2`. Windows compile and Codex review passed, zero unresolved threads, merge matches reviewed source. Shorter commodity-cache lock, same-snapshot ID validation and parallel read-budget propagation integrated; nine focused checks reported passed. Experimental index and alternate routing remain test-only because outputs differ; no production speedup claimed, activation separately gated. Next M02D targeted historical replay/model accuracy review with existing identity, mission, ship measurement and upload protections. Alpha.13 unchanged; no release. All 181 retained.
+
+
 ## Current checkpoint — 2026-12-08 — UPSTREAM-M02B integrated
 
 [PR #53](https://github.com/Shadowgar/Praetorium/pull/53) merged at `b3545fa74f724e94e97248b0fbc956cfdd877bfe` from reviewed head `93e3a869d917817ca4b866305255d57957d42fd3`. Exact-head Windows compile and Codex review passed; no unresolved threads; integrated source matches reviewed head. Four earlier focused tests and corrected 1100/1350 physical-pixel rendered tables reported passed; warning interaction remains unverified and deferred to consolidated playable acceptance. No version increment or new executable. Next bounded M02C: price-index/query and lock performance adaptation with disposable benchmarks, preserve schema 3, provenance, read limits, and writer integrity; no production index activation without separate approval. M02D historical accuracy follows. All 181 retained.
