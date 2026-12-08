@@ -605,7 +605,15 @@ impl NexusTools {
         if hold.is_empty() {
             return Ok(json!({ "message": "The hold has no sellable cargo (mission cargo, stolen goods and limpets are left out)." }));
         }
-        let plan = finder::sell_plan(self.db()?, origin, &hold, me.pad, arg_f64(a, "max_distance_ly").unwrap_or(60.0), 72.0)?;
+        const MAX_AGE_HOURS: f64 = 72.0;
+        let plan = finder::sell_plan(self.db()?, origin, &hold, me.pad, arg_f64(a, "max_distance_ly").unwrap_or(60.0), MAX_AGE_HOURS)?;
+        let now = nexus_journal::Timestamp::now().0;
+        let quote = |h: &nexus_galaxy::CommodityHit| json!({
+            "station": h.station, "system": h.system, "price": h.price, "demand": h.quantity,
+            "distance_ly": h.distance_ly.map(r1), "fleet_carrier": h.is_carrier,
+            "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()),
+            "observed_unix": h.updated_unix, "age_hours": quote_age_hours(h.updated_unix),
+        });
         Ok(json!({
             "near": near,
             "hold": hold.iter().map(|(_, n, t)| json!({ "name": n, "tonnes": t })).collect::<Vec<_>>(),
@@ -614,10 +622,25 @@ impl NexusTools {
                 "buys": s.lines.iter().map(|(n, t, p)| json!({ "name": n, "tonnes": t, "price": p })).collect::<Vec<_>>(),
                 "fleet_carrier": s.hit.is_carrier, "docking_access": docking_access(s.hit.is_carrier, s.hit.carrier_access.as_deref()), "age_hours": quote_age_hours(s.hit.updated_unix),
             })).collect::<Vec<_>>(),
-            "best_buyer_per_item": plan.per_item.iter().map(|(n, t, hits)| json!({
-                "name": n, "tonnes": t,
-                "best": hits.first().map(|h| json!({ "station": h.station, "system": h.system, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly.map(r1), "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()) })),
-            })).collect::<Vec<_>>(),
+            "best_buyer_per_item": plan.per_item.iter().map(|item| {
+                use finder::FullQuantityBuyer::*;
+                let (status, buyer) = match item.full_quantity(now, MAX_AGE_HOURS) {
+                    Observed(hit) => ("observed", Some(quote(hit))),
+                    NoObservedBuyer => ("no_observed_buyer", None),
+                    UnknownCommodity => ("unknown_commodity", None),
+                    Incomplete => ("incomplete", None),
+                    Interrupted => ("interrupted", None),
+                    Unavailable => ("unavailable", None),
+                    Stale => ("stale", None),
+                };
+                json!({
+                    "name": item.name, "tonnes": item.tonnes,
+                    "best": item.hits.first().map(quote),
+                    "tonnes_above_reported_demand": item.excess_tonnes(),
+                    "full_quantity_status": status,
+                    "full_quantity_buyer": buyer,
+                })
+            }).collect::<Vec<_>>(),
         }))
     }
 
@@ -2370,7 +2393,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "sell_my_cargo",
         title: "Where to sell your cargo",
-        description: "Where to sell everything currently in the hold: the best single stations (limited by their demand) and the best buyer for each item.",
+        description: "Sell the current hold using observed demand. The best field ranks price per tonne. Use full_quantity_buyer for the highest-paying observed buyer of the entire item quantity, full_quantity_status for evidence coverage, and tonnes_above_reported_demand for shortfalls. The reported price is supported up to observed demand.",
         params: || schema(json!({ "max_distance_ly": { "type": "number", "description": "Default 60." }, "near_system": { "type": "string", "description": NEAR } }), &[]),
         working: "Planning your cargo sale…",
         noun: "your cargo",
@@ -3010,6 +3033,18 @@ mod tests {
         let sell = tools.call("sell_my_cargo", &json!({})).unwrap();
         assert_eq!(sell["best_single_stops"][0]["station"], "Beta Hub", "takes all 100 t: {sell}");
         assert_eq!(sell["best_single_stops"][0]["total_credits"], 100 * 55_000);
+        let gold = &sell["best_buyer_per_item"][0];
+        assert_eq!(gold["best"]["station"], "Alpha Port");
+        assert_eq!(gold["best"]["demand"], 80);
+        assert_eq!(gold["tonnes_above_reported_demand"], 20);
+        assert_eq!(gold["full_quantity_status"], "observed");
+        let buyer = &gold["full_quantity_buyer"];
+        assert_eq!(buyer["station"], "Beta Hub");
+        assert_eq!(buyer["system"], "Beta");
+        assert_eq!(buyer["price"], 55_000);
+        assert_eq!(buyer["demand"], 1000);
+        assert_eq!(buyer["distance_ly"], 10.0);
+        assert!(buyer["age_hours"].as_f64().is_some());
 
         let k = tools.call("knowledge", &json!({ "query": "neutron star jump range boost" })).unwrap();
         assert!(k["sections"][0]["title"].as_str().unwrap().contains("Travel"));

@@ -532,6 +532,21 @@ pub struct CommodityHit {
     pub commodity: Option<RowCommodity>,
 }
 
+/// Coverage of the eligible market rows in a commodity search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommoditySearchCoverage {
+    Complete,
+    ResultLimit,
+    /// A market row could not be resolved to a station or failed the docking-access recheck.
+    Incomplete,
+    UnknownCommodity,
+}
+
+pub struct CommoditySearch {
+    pub hits: Vec<CommodityHit>,
+    pub coverage: CommoditySearchCoverage,
+}
+
 /// The commodity of a row in a search over several (rare goods).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RowCommodity {

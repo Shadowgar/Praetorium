@@ -21,4 +21,11 @@ pub enum GalaxyError {
     Other(String),
 }
 
+impl GalaxyError {
+    pub fn read_interrupted(&self) -> bool {
+        matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::OperationInterrupted)
+    }
+}
+
 pub type Result<T, E = GalaxyError> = std::result::Result<T, E>;
