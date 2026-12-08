@@ -1189,6 +1189,7 @@ impl NexusApp {
     fn after_settings(&mut self, ctx: &egui::Context, changed: bool, test_voice: bool, restart: bool) {
         if changed {
             self.settings_dirty = Some(Instant::now());
+            self.core.set_scan_alert_threshold(self.settings.high_value_threshold);
             self.speaker.set_rate(self.settings.tts_rate);
             self.speaker.set_volume(self.settings.tts_volume);
             self.speaker.set_voice(&self.settings.tts_voice);
@@ -1348,7 +1349,14 @@ fn agent_tools(core: &Core, db: Option<nexus_galaxy::GalaxyDb>, rt: &tokio::runt
 /// and how far each commander cleared their unsold exobiology list.
 fn start_core(ctx: &egui::Context, journal_dir: Option<&PathBuf>, history: Option<crate::core::HistorySink>, settings: &Settings) -> Core {
     let repaint_ctx = ctx.clone();
-    Core::start(journal_dir.cloned(), move || repaint_ctx.request_repaint(), history, pages::mining::drops(&settings.mining), settings.exobio.cleared.clone())
+    Core::start(
+        journal_dir.cloned(),
+        move || repaint_ctx.request_repaint(),
+        history,
+        pages::mining::drops(&settings.mining),
+        settings.exobio.cleared.clone(),
+        settings.high_value_threshold,
+    )
 }
 
 #[derive(Clone, Copy)]

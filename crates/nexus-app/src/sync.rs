@@ -277,7 +277,10 @@ mod tests {
     #[test]
     fn production_gate_never_opens_upload_queues() {
         let fixture = std::env::temp_dir().join(format!("gen2-gated-uplink-{}", std::process::id()));
-        let core = Core::start(Some(fixture.join("journals")), || {}, None, Default::default(), Default::default());
+        let core = Core::start(
+            Some(fixture.join("journals")), || {}, None, Default::default(), Default::default(),
+            nexus_model::exploration::HIGH_VALUE_THRESHOLD,
+        );
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let acc = Accounts { eddn_upload: true, edastro_enabled: true, ..Default::default() };
         let sync = SyncService::start(&core, &acc, &fixture, rt.handle());

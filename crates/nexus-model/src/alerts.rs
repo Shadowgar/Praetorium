@@ -73,19 +73,30 @@ impl Alert {
 }
 
 /// Sink for alerts. Historical replays use a disabled sink so nothing fires for old events.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Alerts {
     pub enabled: bool,
     pub items: Vec<Alert>,
+    pub high_value_threshold: i64,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            items: Vec::new(),
+            high_value_threshold: crate::exploration::HIGH_VALUE_THRESHOLD,
+        }
+    }
 }
 
 impl Alerts {
     pub fn live() -> Self {
-        Alerts { enabled: true, items: Vec::new() }
+        Self { enabled: true, ..Self::default() }
     }
 
     pub fn disabled() -> Self {
-        Alerts { enabled: false, items: Vec::new() }
+        Self::default()
     }
 
     #[inline]

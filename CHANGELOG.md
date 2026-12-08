@@ -4,6 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Exploration scan alerts follow **Settings › Exploration › High-value body**. Rescans announce only newly noteworthy information about that body.
 - Cognitive Core can investigate and present conditional income strategies even when there are no ready missions. Creation of a persistent mission still requires a commander selection and current native feasibility.
 - The AI toolbar shows session usage and estimated hosted spending. Ask settings can limit estimated spending for both Ask and background planning.
 

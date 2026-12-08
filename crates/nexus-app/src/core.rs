@@ -12,7 +12,7 @@ use nexus_model::{Alert, Alerts, Model};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -148,29 +148,48 @@ pub struct Core {
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
     stop: Arc<AtomicBool>,
+    scan_alert_threshold: Arc<AtomicI64>,
 }
 
 impl Core {
     /// `drops`: Rhino launches recorded on earlier runs ([`nexus_model::mining::Mining::drops`]), and `exobio_cleared`:
     /// how far each commander cleared their unsold exobiology list, both given to the model before it reads the
     /// journals.
-    pub fn start(journal_dir: Option<PathBuf>, repaint: impl Fn() + Send + 'static, history_sink: Option<HistorySink>, drops: Drops, exobio_cleared: ExobioCleared) -> Core {
+    pub fn start(
+        journal_dir: Option<PathBuf>,
+        repaint: impl Fn() + Send + 'static,
+        history_sink: Option<HistorySink>,
+        drops: Drops,
+        exobio_cleared: ExobioCleared,
+        scan_alert_threshold: i64,
+    ) -> Core {
         let model = Arc::new(RwLock::new(Model::default()));
         let index = Arc::new(RwLock::new(JournalIndex::default()));
         let status = Arc::new(RwLock::new(CoreStatus::default()));
         let subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>> = Arc::new(RwLock::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let scan_alert_threshold = Arc::new(AtomicI64::new(scan_alert_threshold));
         let scope_listener = Arc::new(ScopeListener::default());
         let (alert_tx, alert_rx) = crossbeam_channel::unbounded();
         {
             let (model, index, status, subscribers, stop) = (model.clone(), index.clone(), status.clone(), subscribers.clone(), stop.clone());
             let scope_listener = scope_listener.clone();
+            let scan_alert_threshold = scan_alert_threshold.clone();
             std::thread::Builder::new()
                 .name("nexus-core".into())
-                .spawn(move || run(journal_dir, model, index, status, subscribers, scope_listener, alert_tx, stop, repaint, history_sink, drops, exobio_cleared))
+                .spawn(move || {
+                    run(
+                        journal_dir, model, index, status, subscribers, scope_listener, alert_tx, stop,
+                        repaint, history_sink, drops, exobio_cleared, &scan_alert_threshold,
+                    )
+                })
                 .expect("spawn core thread");
         }
-        Core { model, index, status, alerts: alert_rx, subscribers, scope_listener, stop }
+        Core { model, index, status, alerts: alert_rx, subscribers, scope_listener, stop, scan_alert_threshold }
+    }
+
+    pub fn set_scan_alert_threshold(&self, threshold: i64) {
+        self.scan_alert_threshold.store(threshold, Ordering::Relaxed);
     }
 
     /// Receive every live journal event / companion update (for uploaders etc.).
@@ -212,6 +231,7 @@ fn run(
     mut history_sink: Option<HistorySink>,
     drops: Drops,
     exobio_cleared: ExobioCleared,
+    scan_alert_threshold: &AtomicI64,
 ) {
     let local_profile = journal_dir.is_none();
     let Some(dir) = journal_dir.or_else(nexus_journal::default_journal_dir) else {
@@ -231,7 +251,7 @@ fn run(
         let live_from = Timestamp::now();
         let found = replay_and_follow(
             &dir, &model, &index, &status, &subscribers, &scope_listener, &alert_tx, &stop, &repaint,
-            history_sink.take(), &drops, &exobio_cleared, generation, live_from, local_profile,
+            history_sink.take(), &drops, &exobio_cleared, generation, live_from, local_profile, scan_alert_threshold,
         );
         if !found {
             break;
@@ -267,6 +287,7 @@ fn replay_and_follow(
     generation: u64,
     live_from: Timestamp,
     local_profile: bool,
+    scan_alert_threshold: &AtomicI64,
 ) -> bool {
     let files = match list_journal_files(dir) {
         Ok(f) => f,
@@ -296,6 +317,7 @@ fn replay_and_follow(
     let mut idx = JournalIndex::default();
     idx.source_generation = generation;
     let mut quiet = Alerts::disabled();
+    quiet.high_value_threshold = scan_alert_threshold.load(Ordering::Relaxed);
     let mut snapshots = SnapshotScope { local_profile, ..Default::default() };
     let mut current: Option<JournalFile> = None;
     let mut identities = HashSet::new();
@@ -389,6 +411,8 @@ fn replay_and_follow(
             }
         }
         let mut alerts = Alerts::live();
+        alerts.high_value_threshold = scan_alert_threshold.load(Ordering::Relaxed);
+        quiet.high_value_threshold = alerts.high_value_threshold;
         let mut forward = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         {
@@ -628,7 +652,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Journal.2026-09-05T001329.01.log");
         std::fs::write(&path, format!("{OWNER_A}\n")).unwrap();
-        let core = Core::start(Some(dir.clone()), || {}, None, Default::default(), Default::default());
+        let core = Core::start(
+            Some(dir.clone()), || {}, None, Default::default(), Default::default(),
+            nexus_model::exploration::HIGH_VALUE_THRESHOLD,
+        );
         let events = core.subscribe();
         let wait = |fid: &str| {
             let deadline = Instant::now() + Duration::from_secs(6);

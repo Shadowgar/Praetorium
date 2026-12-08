@@ -6,7 +6,7 @@ use crate::carrier::{Carrier, CarrierKind};
 use crate::colonisation::Colonisation;
 use crate::commander::{Commander, PowerplayStatus, Squadron};
 use crate::exobio::{ExoBio, ScanOutcome};
-use crate::exploration::{interesting, BodyKind, Exploration, Interest};
+use crate::exploration::{is_high_value, notable_kinds, BodyKind, Exploration, Interest};
 use crate::fleet::{Fleet, Ship, ShipLocation, ShipPlace};
 use crate::history::{DeathRecord, Deed, DockRecord, History, JumpRecord, LedgerCategory};
 use crate::inventory::{Inventory, MaterialCategory};
@@ -119,6 +119,8 @@ pub struct GameState {
     pub legal_state: Option<String>,
     // Retain provenance only for commodities whose observed hold consists entirely of refined cargo.
     refined_cargo: BTreeMap<String, i64>,
+    // Rebuild from journal replay and scope to this commander, system and body.
+    scan_alert_reasons: HashSet<(u64, u32, Interest)>,
     depot_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
@@ -1377,27 +1379,21 @@ impl GameState {
         if new && matches!(body.kind, BodyKind::Star | BodyKind::Planet) {
             self.history.deed(ts, Deed::Scan { first: body.first_discovery() });
         }
-        if !alerts.enabled {
+        if !body.has_scan {
             return;
         }
-        let tags = interesting(body, sys);
-        let notable: Vec<&Interest> = tags
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t,
-                    Interest::EarthLike
-                        | Interest::WaterWorld
-                        | Interest::AmmoniaWorld
-                        | Interest::Terraformable
-                        | Interest::GasGiantLife
-                        | Interest::HighValue
-                )
-            })
-            .collect();
-        if !notable.is_empty() {
+        let high_value = is_high_value(body, alerts.high_value_threshold).then_some(Interest::HighValue);
+        let mut labels = Vec::new();
+        for reason in notable_kinds(body).chain(high_value) {
+            // An address-less scan cannot reliably share a body identity with other journal scans.
+            let newly_notable = addr == 0 || self.scan_alert_reasons.insert((addr, id, reason));
+            if newly_notable && alerts.enabled {
+                labels.push(reason.label());
+            }
+        }
+        if !labels.is_empty() {
             let short = body.short_name(&sys.name).to_string();
-            let label = notable.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ");
+            let label = labels.join(", ");
             let value = body.value.mapped;
             alerts.push(
                 Alert::new(ts, AlertKind::Exploration, Priority::High, format!("{short}: {label}"))
@@ -1948,6 +1944,70 @@ impl Model {
         if let Some(gs) = self.active_mut() {
             gs.apply_companion(c, live, alerts);
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_alert_tests {
+    use super::*;
+
+    fn scan(planet_class: &str) -> ev::Scan {
+        serde_json::from_value(serde_json::json!({
+            "ScanType": "Detailed", "BodyName": "Alpha 1", "BodyID": 1,
+            "StarSystem": "Alpha", "SystemAddress": 100, "PlanetClass": planet_class,
+            "MassEM": 1.0, "WasDiscovered": false, "WasMapped": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn scan_alert_threshold_is_inclusive_and_kind_remains_independent() {
+        let mut state = GameState::default();
+        let mut alerts = Alerts::live();
+        alerts.high_value_threshold = i64::MAX;
+        let body = scan("High metal content body");
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        assert!(alerts.items.is_empty());
+
+        let value = state.exploration.systems[&100].bodies[&1].value;
+        alerts.high_value_threshold = value.mapped.max(value.current);
+        assert!(alerts.high_value_threshold > 0);
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        assert_eq!(alerts.items.len(), 1);
+        assert_eq!(alerts.items[0].title, "1: High value");
+        assert_eq!(alerts.items[0].priority, Priority::High);
+
+        alerts.high_value_threshold = i64::MAX;
+        let mut earth_like = scan("Earthlike body");
+        earth_like.body_id = 2;
+        earth_like.body_name = "Alpha 2".into();
+        state.on_scan(&earth_like, Timestamp::ZERO, &mut alerts);
+        assert_eq!(alerts.items.len(), 2);
+        assert_eq!(alerts.items[1].title, "2: Earth-like world");
+    }
+
+    #[test]
+    fn scan_alert_replay_and_rescans_only_announce_new_reasons() {
+        let mut state = GameState::default();
+        let mut quiet = Alerts::disabled();
+        let mut alerts = Alerts::live();
+        let mut body = scan("Earthlike body");
+        body.scan_type = "NavBeaconDetail".into();
+        state.on_scan(&body, Timestamp::ZERO, &mut quiet);
+        assert!(quiet.items.is_empty());
+
+        body.scan_type = "Detailed".into();
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        assert!(alerts.items.is_empty());
+
+        body.system_address += 1;
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        body.scan_type = "AutoScan".into();
+        state.on_scan(&body, Timestamp::ZERO, &mut alerts);
+        assert_eq!(alerts.items.len(), 1);
+        assert_eq!(alerts.items[0].kind, AlertKind::Exploration);
+        assert!(alerts.items[0].speech.is_some());
     }
 }
 
