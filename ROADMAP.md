@@ -1,5 +1,10 @@
 # Praetorium roadmap
 
+## Current checkpoint — 2026-12-08 — UPSTREAM-M02B integrated
+
+[PR #53](https://github.com/Shadowgar/Praetorium/pull/53) merged at `b3545fa74f724e94e97248b0fbc956cfdd877bfe` from reviewed head `93e3a869d917817ca4b866305255d57957d42fd3`. Exact-head Windows compile and Codex review passed; no unresolved threads; integrated source matches reviewed head. Four earlier focused tests and corrected 1100/1350 physical-pixel rendered tables reported passed; warning interaction remains unverified and deferred to consolidated playable acceptance. No version increment or new executable. Next bounded M02C: price-index/query and lock performance adaptation with disposable benchmarks, preserve schema 3, provenance, read limits, and writer integrity; no production index activation without separate approval. M02D historical accuracy follows. All 181 retained.
+
+
 ## Current checkpoint — 2026-12-08 — UPSTREAM-M02A integrated
 
 [PR #52](https://github.com/Shadowgar/Praetorium/pull/52) merged at `1faa70505ff5c2c8f1fa94290d806a315eb5b005` from verified head `c9f72f9180727ccd3f7ba3faeedaa0771f4fc393`. Focused model tests reported 2 passed, exit 0; exact-head Windows compile CI and Codex review passed, zero unresolved threads. Configured exploration scan-alert threshold and per-body repeat suppression integrated, quiet replay seeds evidence. Partial upstream adoption: Exploration/Dashboard tags still use fixed threshold; settings normalization and voice topics remain deferred. Local full Git inventory generated; detailed source dispositions not complete. First focused D: compilation passed storage preflight, 75.83 seconds, target grew 701,165,064 bytes, C: net consumption 2,187,264 bytes (reported). No full-build peak measurement, new playable executable, version increment, or gameplay acceptance. Alpha.13 remains baseline. Next separately authorized slice: per-commodity Market demand warning and full-quantity alternative with bounded lookup and existing evidence constraints; then database performance adaptation and historical replay/model review. All 181 retained.
