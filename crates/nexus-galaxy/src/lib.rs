@@ -322,19 +322,31 @@ impl GalaxyDb {
         max_age_hours: Option<f64>,
     ) -> Result<Option<CommoditySummary>> {
         let conn = self.inner.pool.get()?;
-        let cache = self.inner.shared.commodities.read();
-        let Some(cid) = cache.resolve(commodity) else {
+        let shared = &self.inner.shared;
+        let found = {
+            let cache = shared.commodities.read();
+            cache.resolve(commodity).and_then(|cid| cache.meta(cid).cloned().map(|meta| (cid, meta)))
+        };
+        let Some((cid, meta)) = found else {
             return Ok(None);
         };
-        query::commodity_summary(&conn, &self.inner.shared.stations, &cache, query::Goods::One(cid), max_age_hours)
+        // The writer can cache an ID before commit. Check its identity in the same SQLite
+        // snapshot as the prices, since a rollback can make the ID available for reuse.
+        let read = conn.unchecked_transaction()?;
+        if !read.prepare_cached("SELECT 1 FROM commodities WHERE id = ?1 AND symbol = ?2")?
+            .exists(rusqlite::params![cid, meta.symbol])? {
+            return Ok(None);
+        }
+        let summary = query::commodity_summary(&read, &shared.stations, Some(meta), query::Goods::One(cid), max_age_hours)?;
+        read.commit()?;
+        Ok(summary)
     }
 
     /// [`Self::commodity_summary`] for rare goods taken as one (see [`Self::search_rare_goods`]). Its
     /// symbol and name are empty: the caller names it. The average is the mean of each rare good's own.
     pub fn rare_goods_summary(&self, category: Option<&str>, max_age_hours: Option<f64>) -> Result<Option<CommoditySummary>> {
         let conn = self.inner.pool.get()?;
-        let cache = self.inner.shared.commodities.read();
-        query::commodity_summary(&conn, &self.inner.shared.stations, &cache, query::Goods::Rare(category), max_age_hours)
+        query::commodity_summary(&conn, &self.inner.shared.stations, None, query::Goods::Rare(category), max_age_hours)
     }
 
     /// Every market trading one commodity, newest update first, with both its prices (the query's
@@ -479,7 +491,10 @@ impl GalaxyDb {
 
     /// Prices far better than the galactic average near an origin, best value for one hold first.
     pub fn price_deals(&self, q: &DealQuery) -> Result<Vec<Deal>> {
-        deals::price_deals(&self.inner.pool, &self.inner.shared, q)
+        ReadBudget::check_current()?;
+        let deals = deals::price_deals(&self.inner.pool, &self.inner.shared, q)?;
+        ReadBudget::check_current()?;
+        Ok(deals)
     }
 
     /// Recorded price changes of one commodity at one station, oldest first.

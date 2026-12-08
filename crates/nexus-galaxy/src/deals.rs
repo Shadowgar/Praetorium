@@ -10,7 +10,7 @@
 use crate::error::Result;
 use crate::index::StationFilter;
 use crate::model::*;
-use crate::query::{MAX_RADIUS, ReadPool, station};
+use crate::query::{MAX_RADIUS, ReadBudget, ReadPool, station};
 use crate::station::Pad;
 use crate::util::{age_cutoff, dist};
 use crate::writer::Shared;
@@ -18,8 +18,13 @@ use rayon::prelude::*;
 use rusqlite::Connection;
 use rustc_hash::FxHashMap;
 
+#[cfg(test)]
+mod m02c;
+
 /// Stations per parallel loading task.
 const LOAD_CHUNK: usize = 192;
+const MARKET_ROWS: &str =
+    "SELECT commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE market_id = ?1";
 
 struct Row {
     market: i64,
@@ -61,6 +66,10 @@ pub(crate) fn price_deals(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Re
     if q.min_ratio >= INDEXED_RATIO {
         return abnormal_prices(pool, shared, q);
     }
+    by_market(pool, shared, q)
+}
+
+fn by_market(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Result<Vec<Deal>> {
     let cutoff = age_cutoff(q.max_age_hours).max(1);
     let filter = StationFilter {
         min_pad: match q.min_pad.and_then(Pad::from_char) {
@@ -101,15 +110,16 @@ pub(crate) fn price_deals(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Re
     };
 
     // 2. market rows
-    let parts: Vec<Result<Vec<Row>>> = stations
-        .par_chunks(LOAD_CHUNK)
-        .map(|chunk| {
+    // The caller's cancellation, deadline and instruction counter are shared by all Rayon workers.
+    let budget = ReadBudget::current();
+    let parts: Vec<Result<Vec<Row>>> = stations.par_chunks(LOAD_CHUNK).map(|chunk| {
+        let load = || {
+            ReadBudget::check_current()?;
             let conn = pool.get()?;
-            let mut stmt = conn.prepare_cached(
-                "SELECT commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE market_id = ?1",
-            )?;
+            let mut stmt = conn.prepare_cached(MARKET_ROWS)?;
             let mut out = Vec::with_capacity(chunk.len() * 64);
             for &(market, dist) in chunk {
+                ReadBudget::check_current()?;
                 let mut rows = stmt.query([market])?;
                 while let Some(r) = rows.next()? {
                     out.push(Row {
@@ -126,8 +136,12 @@ pub(crate) fn price_deals(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Re
                 }
             }
             Ok(out)
-        })
-        .collect();
+        };
+        match &budget {
+            Some(budget) => budget.run(load),
+            None => load(),
+        }
+    }).collect();
     let mut rows = Vec::new();
     for p in parts {
         rows.extend(p?);
@@ -221,22 +235,11 @@ fn abnormal_prices(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Result<Ve
         max_dist_ls: -1.0,
     };
     let radius = q.max_distance_ly.filter(|d| d.is_finite() && *d >= 0.0);
-    // The WHERE clauses repeat the index conditions word for word, so SQLite uses the indexes.
-    let (priced, unpriced) = match q.mode {
-        TradeMode::SellToStation => (
-            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market              WHERE mean > 0 AND sell > 0 AND demand > 0 AND sell * 2 >= mean * 3 AND updated >= ?1",
-            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market              WHERE mean <= 0 AND sell > 0 AND demand > 0 AND updated >= ?1",
-        ),
-        TradeMode::BuyFromStation => (
-            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market              WHERE mean > 0 AND buy > 0 AND stock > 0 AND buy * 3 <= mean * 2 AND updated >= ?1",
-            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market              WHERE mean <= 0 AND buy > 0 AND stock > 0 AND updated >= ?1",
-        ),
-    };
     let conn = pool.get()?;
     let mut rows: Vec<Row> = Vec::new();
     {
         let idx = shared.stations.read();
-        for sql in [priced, unpriced] {
+        for sql in anomaly_rows(q.mode) {
             let mut stmt = conn.prepare_cached(sql)?;
             let mut it = stmt.query([cutoff])?;
             while let Some(r) = it.next()? {
@@ -310,6 +313,20 @@ fn abnormal_prices(pool: &ReadPool, shared: &Shared, q: &DealQuery) -> Result<Ve
     cands.sort_by_key(|c| std::cmp::Reverse(c.extra));
     cands.truncate(q.limit.clamp(1, 500));
     finish(&conn, shared, &rows, cands)
+}
+
+fn anomaly_rows(mode: TradeMode) -> [&'static str; 2] {
+    // The WHERE clauses repeat the index conditions word for word, so SQLite uses the indexes.
+    match mode {
+        TradeMode::SellToStation => [
+            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE mean > 0 AND sell > 0 AND demand > 0 AND sell * 2 >= mean * 3 AND updated >= ?1",
+            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE mean <= 0 AND sell > 0 AND demand > 0 AND updated >= ?1",
+        ],
+        TradeMode::BuyFromStation => [
+            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE mean > 0 AND buy > 0 AND stock > 0 AND buy * 3 <= mean * 2 AND updated >= ?1",
+            "SELECT market_id, commodity_id, buy, sell, mean, stock, demand, updated FROM market WHERE mean <= 0 AND buy > 0 AND stock > 0 AND updated >= ?1",
+        ],
+    }
 }
 
 /// Names and station details for the winning rows.

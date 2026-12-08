@@ -1,6 +1,6 @@
 //! Read connections and the query implementations (run on the caller's thread).
 
-use crate::commodities::CommodityCache;
+use crate::commodities::{CommodityCache, CommodityMeta};
 use crate::error::Result;
 use crate::index::{StationFilter, StationIndex};
 use crate::model::*;
@@ -46,6 +46,10 @@ impl ReadBudget {
 
     pub fn exhausted(&self) -> bool {
         *self.ticks.lock() == 0
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        READ_BUDGET.with(|slot| slot.borrow().clone())
     }
 
     fn stopped(&self) -> bool {
@@ -133,7 +137,7 @@ impl ReadPool {
             Some(c) => c,
             None => crate::schema::open_reader(&self.path)?,
         };
-        let budget = READ_BUDGET.with(|slot| slot.borrow().clone());
+        let budget = ReadBudget::current();
         let limited = budget.is_some();
         if let Some(budget) = budget {
             conn.progress_handler(PROGRESS_INTERVAL, Some(move || budget.interrupt()))?;
@@ -512,16 +516,16 @@ fn rare_average(conn: &Connection, category: Option<&str>) -> Result<Option<i64>
 pub(crate) fn commodity_summary(
     conn: &Connection,
     index: &RwLock<StationIndex>,
-    cache: &CommodityCache,
+    meta: Option<CommodityMeta>,
     goods: Goods,
     max_age_hours: Option<f64>,
 ) -> Result<Option<CommoditySummary>> {
     let (symbol, name, category, is_rare, average) = match goods {
         Goods::One(cid) => {
-            let Some(meta) = cache.meta(cid) else {
+            let Some(meta) = meta else {
                 return Ok(None);
             };
-            (meta.symbol.clone(), meta.name.clone(), meta.category.clone(), meta.rare, crate::deals::global_average(conn, cid)?)
+            (meta.symbol, meta.name, meta.category, meta.rare, crate::deals::global_average(conn, cid)?)
         }
         Goods::Rare(category) => (String::new(), String::new(), category.unwrap_or_default().to_string(), true, rare_average(conn, category)?),
     };

@@ -4,6 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Market summaries release the commodity cache before reading prices, and bounded deal searches enforce cancellation and read limits across parallel workers.
 - **Market › Sell my cargo** warns when the highest reported price per tonne covers only part of a commodity in your hold. Open the demand warning for the shortfall and, when observed, the highest-paying buyer that can take the full quantity under the same filters. The assistant uses the same demand evidence.
 
 - Exploration scan alerts follow **Settings › Exploration › High-value body**. Rescans announce only newly noteworthy information about that body.
