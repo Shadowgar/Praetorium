@@ -277,9 +277,21 @@ impl GalaxyDb {
 
     /// Best stations to buy from / sell to for one commodity.
     pub fn search_commodity(&self, q: &CommodityQuery) -> Result<Vec<CommodityHit>> {
+        self.commodity_search(q).map(|search| search.hits)
+    }
+
+    /// Ranked observations with coverage for callers that need to reason about missing hits.
+    pub fn search_commodity_with_coverage(&self, q: &CommodityQuery) -> Result<CommoditySearch> {
+        ReadBudget::check_current()?;
+        let search = self.commodity_search(q)?;
+        ReadBudget::check_current()?;
+        Ok(search)
+    }
+
+    fn commodity_search(&self, q: &CommodityQuery) -> Result<CommoditySearch> {
         let cid = self.inner.shared.commodities.read().resolve(&q.commodity);
         let Some(cid) = cid else {
-            return Ok(Vec::new());
+            return Ok(CommoditySearch { hits: Vec::new(), coverage: CommoditySearchCoverage::UnknownCommodity });
         };
         query::search_commodity(
             &*self.inner.pool.get()?,
@@ -298,7 +310,7 @@ impl GalaxyDb {
             &self.inner.shared.stations,
             query::Goods::Rare(category),
             q,
-        )
+        ).map(|search| search.hits)
     }
 
     /// Galaxy-wide facts about one commodity: its galactic average, how many markets sell and buy

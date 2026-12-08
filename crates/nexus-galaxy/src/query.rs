@@ -48,6 +48,20 @@ impl ReadBudget {
         *self.ticks.lock() == 0
     }
 
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || Instant::now() >= self.deadline
+    }
+
+    // Short reads may finish between SQLite progress callbacks.
+    pub(crate) fn check_current() -> Result<()> {
+        if READ_BUDGET.with(|slot| slot.borrow().as_ref().is_some_and(|b| b.stopped() || b.exhausted())) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT), None,
+            ).into());
+        }
+        Ok(())
+    }
+
     pub fn run<T>(&self, read: impl FnOnce() -> T) -> T {
         struct Restore(Option<ReadBudget>);
         impl Drop for Restore {
@@ -60,7 +74,7 @@ impl ReadBudget {
     }
 
     fn interrupt(&self) -> bool {
-        if self.stop.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+        if self.stopped() {
             return true;
         }
         let mut ticks = self.ticks.lock();
@@ -293,7 +307,7 @@ pub(crate) fn search_commodity(
     index: &RwLock<StationIndex>,
     goods: Goods,
     q: &CommodityQuery,
-) -> Result<Vec<CommodityHit>> {
+) -> Result<CommoditySearch> {
     let limit = q.limit.clamp(1, 100_000);
     let filter = StationFilter {
         min_pad: pad_code(q.min_pad) as u8,
@@ -308,6 +322,8 @@ pub(crate) fn search_commodity(
     // (and the price changes, so that equal prices are all collected for the distance tie-break).
     let early_stop = q.sort == Sort::BestPrice;
     let mut cands: Vec<Cand> = Vec::new();
+    let mut limited = false;
+    let mut incomplete = false;
     {
         let mut stmt = conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params![
@@ -320,10 +336,12 @@ pub(crate) fn search_commodity(
         while let Some(r) = rows.next()? {
             let price: i64 = r.get(1)?;
             if early_stop && cands.len() >= limit && last_price != Some(price) {
+                limited = true;
                 break;
             }
             let market_id: i64 = r.get(0)?;
             let Some(st) = idx.get(market_id) else {
+                incomplete = true;
                 continue;
             };
             if !filter.passes(st) {
@@ -363,6 +381,7 @@ pub(crate) fn search_commodity(
         Sort::Freshest => b.updated.cmp(&a.updated).then(price(a, b)),
     };
     if cands.len() > limit {
+        limited = true;
         cands.select_nth_unstable_by(limit, cmp);
         cands.truncate(limit);
     }
@@ -402,11 +421,22 @@ pub(crate) fn search_commodity(
                 })
             })
             .optional()?;
-        out.extend(hit.filter(|h| {
+        if let Some(hit) = hit.filter(|h| {
             !q.open_carriers_only || crate::CarrierAccess::allows_public_docking(h.is_carrier, h.carrier_access.as_deref())
-        }));
+        }) {
+            out.push(hit);
+        } else {
+            incomplete = true;
+        }
     }
-    Ok(out)
+    let coverage = if incomplete {
+        CommoditySearchCoverage::Incomplete
+    } else if limited {
+        CommoditySearchCoverage::ResultLimit
+    } else {
+        CommoditySearchCoverage::Complete
+    };
+    Ok(CommoditySearch { hits: out, coverage })
 }
 
 /// Rows of one commodity with stock (`market_sellers`) or demand (`market_buyers`): the WHERE

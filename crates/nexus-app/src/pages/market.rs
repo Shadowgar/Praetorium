@@ -4908,26 +4908,39 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         }
         None => return None,
     };
-    if plan.stops.is_empty() {
-        empty(ui, icon::STOREFRONT, "No known buyer in range", "Widen Buyers within, or fill the database: Database & feed imports every station from Spansh.");
-        return None;
-    }
     let mut nav = None;
     let buyers = if plan.stops.len() == 1 { "1 station".to_string() } else { format!("{} stations", plan.stops.len()) };
     crate::widgets::card_with(ui, "Best single stop", |ui| {
         ui.label(RichText::new(buyers).size(size::CAPTION).color(pal::FAINT));
     }, |ui| {
+        if plan.stops.is_empty() {
+            ui.label(RichText::new("No single-stop proceeds from the available market reports.").color(pal::DIM));
+            return;
+        }
         const TABLE: &str = "sell-stops";
+        let compact = ui.available_width() < 820.0;
+        let layout = if compact { "sell-stops/compact" } else { TABLE };
         let mut sort = TableSort::load(ui, TABLE);
-        crate::widgets::table(ui, TABLE, |table| {
+        crate::widgets::table(ui, layout, |table| {
+            let table = table.vscroll(false);
+            let table = if compact {
+                table
+                    .column(crate::widgets::flex_column(130.0))
+                    .column(crate::widgets::flex_column(130.0))
+                    .column(Column::exact(65.0))
+                    .column(Column::exact(91.0))
+                    .column(Column::exact(120.0))
+                    .column(Column::exact(48.0))
+            } else {
+                table
+                    .column(Column::initial(250.0).at_least(100.0).clip(true))
+                    .column(crate::widgets::flex_column(160.0))
+                    .column(Column::initial(70.0).at_least(50.0).clip(true))
+                    .column(Column::initial(110.0).at_least(60.0).clip(true))
+                    .column(Column::initial(120.0).at_least(70.0).clip(true))
+                    .column(Column::initial(60.0).at_least(40.0).clip(true))
+            };
             let table = table
-                .vscroll(false)
-                .column(Column::initial(250.0).at_least(100.0).clip(true))
-                .column(crate::widgets::flex_column(160.0))
-                .column(Column::initial(70.0).at_least(50.0).clip(true))
-                .column(Column::initial(110.0).at_least(60.0).clip(true))
-                .column(Column::initial(120.0).at_least(70.0).clip(true))
-                .column(Column::initial(60.0).at_least(40.0).clip(true))
                 .header(30.0, |mut h| {
                     let heads: Heads = vec![("Station", Some((0, false))), ("System", Some((1, false))), ("Distance", Some((2, false))), ("Pays", Some((3, true))), ("Buys", Some((4, true))), ("Age", Some((5, false)))];
                     headings(&mut h, &heads, &mut sort, TABLE);
@@ -4996,24 +5009,39 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
     ui.add_space(8.0);
     card(ui, "Best buyer per commodity", |ui| {
         const TABLE: &str = "sell-items";
+        let compact = ui.available_width() < 760.0;
+        let layout = if compact { "sell-items/compact" } else { TABLE };
+        let now = nexus_journal::Timestamp::now().0;
+        let max_age_hours = st.prefs.max_age_h;
         let mut sort = TableSort::load(ui, TABLE);
-        crate::widgets::table(ui, TABLE, |table| {
-            // The commodity, the station and the system share what the numbers leave, so the names fit where there's
-            // room and the table fits a 1,000-pixel window.
+        crate::widgets::table(ui, layout, |table| {
+            let table = table.vscroll(false);
+            // Reserve room for the quantities and warning before dividing the remaining width among the names.
+            let table = if compact {
+                table
+                    .column(crate::widgets::flex_column(80.0))
+                    .column(Column::exact(54.0))
+                    .column(Column::exact(90.0))
+                    .column(crate::widgets::flex_column(128.0))
+                    .column(crate::widgets::flex_column(95.0))
+                    .column(Column::exact(64.0))
+                    .column(Column::exact(100.0))
+            } else {
+                table
+                    .column(crate::widgets::flex_column(130.0))
+                    .column(Column::initial(60.0).at_least(44.0).clip(true))
+                    .column(Column::initial(96.0).at_least(70.0).clip(true))
+                    .column(crate::widgets::flex_column(130.0))
+                    .column(crate::widgets::flex_column(130.0))
+                    .column(Column::initial(72.0).at_least(50.0).clip(true))
+                    .column(Column::initial(80.0).at_least(60.0).clip(true))
+            };
             let table = table
-                .vscroll(false)
-                .column(crate::widgets::flex_column(130.0))
-                .column(Column::initial(60.0).at_least(44.0).clip(true))
-                .column(Column::initial(96.0).at_least(70.0).clip(true))
-                .column(crate::widgets::flex_column(130.0))
-                .column(crate::widgets::flex_column(130.0))
-                .column(Column::initial(72.0).at_least(50.0).clip(true))
-                .column(Column::initial(80.0).at_least(60.0).clip(true))
                 .header(30.0, |mut h| {
                     let heads: Heads = vec![
                         ("Commodity", Some((0, false))),
                         ("Tonnes", Some((1, true))),
-                        ("Best price", Some((2, true))),
+                        ("Cr / t", Some((2, true))),
                         ("Station", Some((3, false))),
                         ("System", Some((4, false))),
                         ("Distance", Some((5, false))),
@@ -5025,10 +5053,10 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             let desc = sort.descending;
             let missing = move |v: Option<f64>| v.or(if desc { Some(f64::NEG_INFINITY) } else { None });
             let order = sort.order(&plan.per_item, |a, b, c| {
-                let (x, y) = (a.2.first(), b.2.first());
+                let (x, y) = (a.hits.first(), b.hits.first());
                 match c {
-                    0 => cmp_text(&a.0, &b.0),
-                    1 => a.1.cmp(&b.1),
+                    0 => cmp_text(&a.name, &b.name),
+                    1 => a.tonnes.cmp(&b.tonnes),
                     2 => cmp_opt(missing(x.map(|h| h.price as f64)), missing(y.map(|h| h.price as f64))),
                     3 => cmp_text(x.map_or("", |h| h.station.as_str()), y.map_or("", |h| h.station.as_str())),
                     4 => cmp_text(x.map_or("", |h| h.system.as_str()), y.map_or("", |h| h.system.as_str())),
@@ -5038,21 +5066,24 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             });
             table.body(|body| {
                 body.rows(32.0, plan.per_item.len(), |mut row| {
-                    let (name, count, hits) = &plan.per_item[order[row.index()]];
+                    let item = &plan.per_item[order[row.index()]];
+                    let finder::SellItem { name, tonnes, hits, .. } = item;
+                    let full = item.full_quantity(now, max_age_hours);
                     row.col(|ui| {
                         if nav_label(ui, RichText::new(name).color(pal::TEXT), "Every buyer and the latest prices") {
                             nav = Some(Nav::Commodity { name: name.clone(), side: Some(Side::Sell) });
                         }
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(nexus_data::names::group_digits(*count)).color(pal::DIM));
+                        ui.label(RichText::new(nexus_data::names::group_digits(*tonnes)).color(pal::DIM));
                     });
                     let Some(h) = hits.first() else {
                         row.col(|ui| {
                             ui.label(RichText::new("—").color(pal::FAINT));
                         });
                         row.col(|ui| {
-                            ui.label(RichText::new("no buyer in range").color(pal::FAINT));
+                            ui.add(egui::Label::new(RichText::new(full_quantity_message(full)).color(pal::DIM)).truncate())
+                                .on_hover_text(full_quantity_message(full));
                         });
                         for _ in 0..3 {
                             row.col(|_| {});
@@ -5083,13 +5114,53 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                         ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::DIM));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(format!("{} t", nexus_data::names::group_digits(h.quantity))).color(pal::DIM));
+                        let digits = nexus_data::names::group_digits;
+                        if let Some(excess) = item.excess_tonnes() {
+                            ui.menu_button(RichText::new(format!("{} {} t", icon::WARNING, digits(h.quantity))).color(pal::WARN), |ui| {
+                                ui.set_max_width(340.0);
+                                ui.label(RichText::new("Insufficient reported demand").color(pal::WARN));
+                                ui.label(format!("{} t carried · {} t reported demand · {} t above demand", digits(*tonnes), digits(h.quantity), digits(excess)));
+                                ui.label(format!("This price covers the reported demand. Quote age is {}.", age(h.updated_unix).0));
+                                ui.separator();
+                                if let finder::FullQuantityBuyer::Observed(buyer) = full {
+                                    ui.label("Highest-paying observed buyer for the full quantity");
+                                    if nav_label(ui, RichText::new(&buyer.station).color(pal::TEXT), "Open the station market") {
+                                        nav = Some(Nav::Station(buyer.market_id));
+                                        ui.close();
+                                    }
+                                    if ui.link(&buyer.system).on_hover_text("Click to copy the system").clicked() {
+                                        ui.ctx().copy_text(buyer.system.clone());
+                                    }
+                                    let distance = buyer.distance_ly.map_or("Distance unknown".into(), |d| format!("{d:.1} ly"));
+                                    ui.label(format!("{} Cr/t · {} t demand · {distance}", digits(buyer.price), digits(buyer.quantity)));
+                                    ui.label(format!("Quote age is {}.", age(buyer.updated_unix).0));
+                                } else {
+                                    ui.label(full_quantity_message(full));
+                                }
+                            }).response.on_hover_text("Insufficient reported demand. Open for quantities and full-quantity buyer evidence.");
+                        } else {
+                            let demand = if h.quantity > 0 { format!("{} t", digits(h.quantity)) } else { "Unknown".into() };
+                            ui.label(RichText::new(demand).color(pal::DIM)).on_hover_text(format!("Reported demand · quote age {}", age(h.updated_unix).0));
+                        }
                     });
                 });
             });
         });
     });
     nav
+}
+
+fn full_quantity_message(buyer: &finder::FullQuantityBuyer) -> &'static str {
+    use finder::FullQuantityBuyer::*;
+    match buyer {
+        Observed(_) => "Full-quantity buyer observed",
+        NoObservedBuyer => "No buyer with enough observed demand met the search filters.",
+        UnknownCommodity => "This commodity is unknown to the market database.",
+        Incomplete => "Buyer evidence is incomplete. Plan again to retry.",
+        Interrupted => "The full-quantity search was interrupted. Plan again to retry.",
+        Unavailable => "Full-quantity buyer evidence is unavailable.",
+        Stale => "The full-quantity quote is now outside the selected age limit. Plan again for current evidence.",
+    }
 }
 
 fn describe_watch(w: &PriceWatch) -> String {

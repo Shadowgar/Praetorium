@@ -4,7 +4,7 @@
 //! (the Market page and the overlay).
 
 use crate::pages::navigation::{PlannedRoute, Waypoint};
-use nexus_galaxy::{CommodityHit, CommodityQuery, GalaxyDb, Sort, TradeMode};
+use nexus_galaxy::{CommodityHit, CommodityQuery, CommoditySearch, CommoditySearchCoverage, GalaxyDb, Sort, TradeMode};
 use nexus_model::location::distance;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -52,7 +52,77 @@ pub struct SellPlan {
     /// Best single stations, most credits first.
     pub stops: Vec<SellStop>,
     /// Best buyers per commodity.
-    pub per_item: Vec<(String, i64, Vec<CommodityHit>)>,
+    pub per_item: Vec<SellItem>,
+}
+
+pub struct SellItem {
+    pub name: String,
+    pub tonnes: i64,
+    /// Up to three quotes, highest price per tonne first.
+    pub hits: Vec<CommodityHit>,
+    full_quantity: FullQuantityBuyer,
+}
+
+pub enum FullQuantityBuyer {
+    Observed(CommodityHit),
+    NoObservedBuyer,
+    UnknownCommodity,
+    Incomplete,
+    Interrupted,
+    Unavailable,
+    Stale,
+}
+
+impl SellItem {
+    pub fn excess_tonnes(&self) -> Option<i64> {
+        let demand = self.hits.first()?.quantity;
+        (demand > 0 && demand < self.tonnes).then(|| self.tonnes - demand)
+    }
+
+    pub fn full_quantity(&self, now_unix: i64, max_age_hours: f64) -> &FullQuantityBuyer {
+        if let FullQuantityBuyer::Observed(hit) = &self.full_quantity
+            && max_age_hours.is_finite() && max_age_hours > 0.0
+            && (hit.updated_unix <= 0 || now_unix.saturating_sub(hit.updated_unix) > (max_age_hours * 3600.0) as i64)
+        {
+            return &FullQuantityBuyer::Stale;
+        }
+        &self.full_quantity
+    }
+}
+
+fn full_quantity_buyer(
+    initial: &CommoditySearch,
+    tonnes: i64,
+    lookup: impl FnOnce() -> nexus_galaxy::Result<CommoditySearch>,
+) -> FullQuantityBuyer {
+    use CommoditySearchCoverage as Coverage;
+    use FullQuantityBuyer as Buyer;
+
+    match initial.coverage {
+        Coverage::UnknownCommodity => return Buyer::UnknownCommodity,
+        Coverage::Incomplete => return Buyer::Incomplete,
+        _ => {}
+    }
+    if let Some(hit) = initial.hits.iter().find(|hit| hit.quantity > 0 && hit.quantity >= tonnes) {
+        return Buyer::Observed(hit.clone());
+    }
+    if initial.coverage == Coverage::Complete {
+        return Buyer::NoObservedBuyer;
+    }
+
+    // Only a truncated ranking needs another search. The caller keeps every
+    // filter and raises the minimum demand before asking for its first result.
+    match lookup() {
+        Ok(CommoditySearch { coverage: Coverage::Incomplete, .. }) => Buyer::Incomplete,
+        Ok(CommoditySearch { coverage: Coverage::UnknownCommodity, .. }) => Buyer::UnknownCommodity,
+        Ok(CommoditySearch { hits, coverage }) => match hits.into_iter().next() {
+            Some(hit) => Buyer::Observed(hit),
+            None if coverage == Coverage::Complete => Buyer::NoObservedBuyer,
+            None => Buyer::Incomplete,
+        },
+        Err(error) if error.read_interrupted() => Buyer::Interrupted,
+        Err(_) => Buyer::Unavailable,
+    }
 }
 
 /// Where to sell the hold: the best buyers of each commodity within `radius_ly`, and the stations
@@ -74,8 +144,8 @@ pub fn sell_plan(db: &GalaxyDb, origin: [f64; 3], hold: &[Line], min_pad: Option
             limit: 60,
             ..Default::default()
         };
-        let hits = db.search_commodity(&q).map_err(|e| e.to_string())?;
-        for h in &hits {
+        let search = db.search_commodity_with_coverage(&q).map_err(|e| e.to_string())?;
+        for h in &search.hits {
             let tons = (*count).min(h.quantity.max(0));
             if tons <= 0 {
                 continue;
@@ -84,7 +154,10 @@ pub fn sell_plan(db: &GalaxyDb, origin: [f64; 3], hold: &[Line], min_pad: Option
             stop.total += tons * h.price;
             stop.lines.push((name.clone(), tons, h.price));
         }
-        per_item.push((name.clone(), *count, hits.into_iter().take(3).collect()));
+        let full_quantity = full_quantity_buyer(&search, *count, || {
+            db.search_commodity_with_coverage(&CommodityQuery { min_quantity: *count, limit: 1, ..q })
+        });
+        per_item.push(SellItem { name: name.clone(), tonnes: *count, hits: search.hits.into_iter().take(3).collect(), full_quantity });
     }
     let mut stops: Vec<SellStop> = stops.into_values().collect();
     stops.sort_by_key(|s| std::cmp::Reverse(s.total));
@@ -632,11 +705,102 @@ mod tests {
         assert_eq!(plan.stops[0].hit.station, "Beta Hub");
         assert_eq!(plan.stops[0].total, 100 * 55_000 + 50 * 5_000);
         assert_eq!(plan.stops[1].total, 80 * 60_000, "limited by Alpha's demand");
-        assert_eq!(plan.per_item[0].2[0].station, "Alpha Port", "best gold price");
+        let now = nexus_journal::Timestamp::now().0;
+        let gold = &plan.per_item[0];
+        assert_eq!(gold.hits[0].station, "Alpha Port", "best gold price");
+        assert_eq!(gold.excess_tonnes(), Some(20));
+        assert!(matches!(gold.full_quantity(now, 24.0), FullQuantityBuyer::Observed(hit) if hit.station == "Beta Hub" && hit.quantity == 1000));
+        assert!(matches!(gold.full_quantity(now + 25 * 3600, 24.0), FullQuantityBuyer::Stale));
+        let silver = &plan.per_item[1];
+        assert_eq!(silver.excess_tonnes(), None);
+        assert!(matches!(silver.full_quantity(now, 24.0), FullQuantityBuyer::Observed(hit) if hit.station == "Beta Hub"));
 
         // 500 t of steel with a 200 t hold: Alpha's 100 t is not enough, Beta is the nearest real supplier.
         let s = suppliers(db, [0.0; 3], &[("steel".to_string(), "Steel".to_string(), 500)], None, 200, 24.0).unwrap();
         assert_eq!(s[0].hits[0].station, "Beta Hub");
+    }
+
+    #[test]
+    fn sell_plan_finds_the_best_full_quantity_buyer_below_the_first_sixty() {
+        use nexus_galaxy::{Ingest, MarketItem, MarketSnapshot, Source};
+
+        let t = TempDb::new("sell-plan-full-quantity");
+        let db = t.db();
+        for i in 0..60 {
+            station(db, ("Alpha", 1001, 0.0), &format!("Short {i}"), 5100 + i, json!([good("gold", 0, 0, 61_000 - i as i64, 80)]));
+        }
+        station(db, ("Beta", 1002, 10.0), "Exact", 5200, json!([good("gold", 0, 0, 55_000, 100)]));
+        station(db, ("Beta", 1002, 10.0), "Cheaper", 5201, json!([good("gold", 0, 0, 54_000, 500)]));
+        station(db, ("Distant", 1003, 60.0), "Outside radius", 5202, json!([good("gold", 0, 0, 59_000, 500)]));
+        let now = nexus_journal::Timestamp::now().0;
+        for (id, access, timestamp, demand) in [
+            (5301, Some("Squadron"), now, 500),
+            (5302, None, now, 500),
+            (5303, Some("All"), now - 25 * 3600, 500),
+            (5304, Some("All"), 0, 500),
+            (5305, Some("All"), now, 0),
+            (5306, Some("All"), now, -1),
+        ] {
+            db.ingest(Ingest::Market(MarketSnapshot {
+                market_id: id, system_name: "Alpha".into(), station_name: format!("TST-{id}"),
+                station_type: Some("FleetCarrier".into()), carrier_docking_access: access.map(str::to_owned),
+                timestamp, source: Source::Journal,
+                items: vec![MarketItem { symbol: "gold".into(), sell: 70_000, demand, ..Default::default() }],
+                ..Default::default()
+            }));
+        }
+        db.flush().unwrap();
+
+        let plan = sell_plan(db, [0.0; 3], &[line("gold", "Gold", 100)], Some('L'), 50.0, 24.0).unwrap();
+        let gold = &plan.per_item[0];
+        assert_eq!(gold.hits[0].station, "Short 0");
+        assert_eq!(gold.excess_tonnes(), Some(20));
+        assert!(matches!(gold.full_quantity(now, 24.0), FullQuantityBuyer::Observed(hit)
+            if hit.market_id == 5200 && hit.price == 55_000 && hit.quantity == 100 && hit.distance_ly == Some(10.0)));
+        assert_eq!(plan.stops[0].total, 80 * 61_000);
+        assert!(plan.stops.iter().all(|stop| stop.hit.market_id != 5200), "fallback must not change stop scoring");
+    }
+
+    #[test]
+    fn sell_plan_buyer_coverage_distinguishes_complete_unknown_and_interrupted_searches() {
+        use std::sync::{Arc, atomic::AtomicBool};
+        use std::time::{Duration, Instant};
+        use CommoditySearchCoverage as Coverage;
+        use FullQuantityBuyer as Buyer;
+
+        let t = TempDb::new("sell-plan-evidence");
+        let db = t.db();
+        station(db, ("Alpha", 1001, 0.0), "Short", 5001, json!([good("gold", 0, 0, 60_000, 80)]));
+        station(db, ("Alpha", 1001, 0.0), "Zero", 5002, json!([good("gold", 0, 0, 65_000, 0)]));
+        db.flush().unwrap();
+        let q = CommodityQuery {
+            commodity: "gold".into(), mode: TradeMode::SellToStation, origin: Some([0.0; 3]),
+            max_age_hours: Some(24.0), limit: 60, ..Default::default()
+        };
+        let mut initial = db.search_commodity_with_coverage(&q).unwrap();
+        assert_eq!(initial.coverage, Coverage::Complete);
+        assert_eq!(initial.hits.len(), 1);
+        let should_not_search = || panic!("no fallback lookup is needed");
+        assert!(matches!(full_quantity_buyer(&initial, 100, should_not_search), Buyer::NoObservedBuyer));
+        assert!(matches!(full_quantity_buyer(&initial, 80, should_not_search), Buyer::Observed(_)));
+        initial.coverage = Coverage::Incomplete;
+        assert!(matches!(full_quantity_buyer(&initial, 100, should_not_search), Buyer::Incomplete));
+        initial.coverage = Coverage::UnknownCommodity;
+        assert!(matches!(full_quantity_buyer(&initial, 100, should_not_search), Buyer::UnknownCommodity));
+        initial.coverage = Coverage::ResultLimit;
+        for (ticks, cancelled) in [(0, false), (5000, true)] {
+            let budget = nexus_galaxy::ReadBudget::new(ticks, Arc::new(AtomicBool::new(cancelled)), Instant::now() + Duration::from_secs(5));
+            let outcome = full_quantity_buyer(&initial, 100, || budget.run(|| db.search_commodity_with_coverage(&q)));
+            assert!(matches!(outcome, Buyer::Interrupted));
+            assert!(budget.run(|| sell_plan(db, [0.0; 3], &[line("gold", "Gold", 100)], None, 50.0, 24.0)).is_err());
+        }
+        assert!(matches!(full_quantity_buyer(&initial, 100, || Err(nexus_galaxy::GalaxyError::WriterGone)), Buyer::Unavailable));
+
+        for demand in [0, -1, 100, 101] {
+            initial.hits[0].quantity = demand;
+            let item = SellItem { name: "Gold".into(), tonnes: 100, hits: initial.hits.clone(), full_quantity: Buyer::Unavailable };
+            assert_eq!(item.excess_tonnes(), None);
+        }
     }
 
     fn line(symbol: &str, name: &str, tonnes: i64) -> Line {

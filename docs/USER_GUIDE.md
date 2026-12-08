@@ -121,6 +121,14 @@ Market price alerts are evaluated from newly committed live reports for the acti
 system or watch settings discards pending evaluations. Distance-limited watches need your system coordinates.
 If several watches match the same commodity and trade direction in one report, you receive a single notification.
 
+### Selling carried cargo
+
+In **Market › Sell my cargo › Best buyer per commodity**, the price column shows the highest reported credits per tonne. When the buyer reported less positive demand than you carry, open the warning in **Demand** to see tonnes carried, reported demand and tonnes above demand. The reported price is supported up to the observed demand. **Best single stop** counts proceeds only up to that demand for each commodity.
+
+The warning also shows the highest-paying observed buyer for the full carried quantity when it can be established. It includes station, system, price per tonne, reported demand, distance and quote age. The same radius, landing pad, carrier docking access and price age filters apply. The comparison uses reports in Praetorium’s local market database. A complete search without a qualifying observation is shown separately from incomplete, interrupted, unavailable or stale evidence. Use the refresh button to plan again with current reports.
+
+Ask can report the same distinction between the highest price per tonne and the highest-paying observed buyer for the full quantity, using its own search radius and freshness settings.
+
 ## Frontier Companion API
 
 On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, market, shipyard and carrier snapshots. Expand **Frontier** in **Accounts & Sync** for connection and synchronization controls, records, timestamps and comparison with the local journal. The [Frontier guide](FRONTIER.md) covers sign-in, freshness, scope and normal Windows acceptance.
