@@ -1,6 +1,6 @@
 //! Where the commander is: system, body, station, and what they are sitting in.
 
-use nexus_data::names::{clean_station_name, is_colonisation_ship, localised_or};
+use nexus_data::names::{clean_station_name, is_colonisation_ship, localised_or, station_display_name};
 use nexus_journal::companion::{flags, flags2, Status, StatusDestination};
 use nexus_journal::events as ev;
 use nexus_journal::Timestamp;
@@ -75,8 +75,9 @@ impl SystemInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct StationInfo {
-    /// Display name: `$EXT_PANEL_ColonisationShip; Hind's Pride` is kept as `Hind's Pride`.
+    /// Existing name used by station matching.
     pub name: String,
+    display_name: String,
     /// The name exactly as the journal wrote it, which uploads send.
     pub journal_name: String,
     pub market_id: u64,
@@ -94,6 +95,10 @@ pub struct StationInfo {
 }
 
 impl StationInfo {
+    pub fn display_name(&self) -> &str {
+        if self.display_name.is_empty() { &self.name } else { &self.display_name }
+    }
+
     pub fn is_fleet_carrier(&self) -> bool {
         self.station_type == "FleetCarrier"
     }
@@ -126,6 +131,14 @@ pub struct FsdTarget {
     pub remaining_jumps: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CrewRole {
+    #[default]
+    Unknown,
+    Host,
+    Guest,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Location {
     pub system: String,
@@ -147,7 +160,9 @@ pub struct Location {
     pub srv_type: Option<String>,
     pub in_fighter: bool,
     pub in_taxi: bool,
+    pub(crate) journal_taxi: bool,
     pub multicrew: bool,
+    pub(crate) crew_role: CrewRole,
     pub supercruise: bool,
     pub hyperspace: bool,
     pub lat_lon: Option<(f64, f64)>,
@@ -159,9 +174,19 @@ pub struct Location {
 }
 
 impl Location {
+    pub(crate) fn passenger_context(&self, taxi: bool, multicrew: bool) -> bool {
+        taxi || self.journal_taxi || self.crew_role == CrewRole::Guest
+            || (multicrew && self.crew_role != CrewRole::Host)
+    }
+
+    pub(crate) fn in_passenger_ship(&self) -> bool {
+        self.passenger_context(self.in_taxi, self.multicrew)
+    }
+
     /// Location / FSDJump / CarrierJump.
     pub fn on_arrival(&mut self, a: &ev::SystemArrival, ts: Timestamp, kind: ArrivalKind) {
-        let new_system = a.system_address != self.system_address;
+        let new_system = a.system_address != self.system_address
+            || (a.system_address == 0 && a.star_system != self.system);
         self.system = a.star_system.clone();
         let same_system = a.system_address != 0 && self.system_address == a.system_address;
         self.system_address = a.system_address;
@@ -179,6 +204,7 @@ impl Location {
         self.docking = None;
         if let Some(t) = a.taxi {
             self.in_taxi = t;
+            self.journal_taxi = t;
         }
         if let Some(m) = a.multicrew {
             self.multicrew = m;
@@ -203,6 +229,7 @@ impl Location {
                 if self.docked {
                     self.station = Some(StationInfo {
                         name: clean_station_name(a.station_name.as_deref().unwrap_or_default()),
+                        display_name: station_display_name(a.station_name.as_deref().unwrap_or_default(), a.station_name_localised.as_deref()),
                         journal_name: a.station_name.clone().unwrap_or_default(),
                         market_id: a.market_id.unwrap_or_default(),
                         station_type: a.station_type.clone().unwrap_or_default(),
@@ -251,6 +278,7 @@ impl Location {
         }
         self.station = Some(StationInfo {
             name: clean_station_name(&d.station_name),
+            display_name: station_display_name(&d.station_name, d.station_name_localised.as_deref()),
             journal_name: d.station_name.clone(),
             market_id: d.market_id,
             station_type: d.station_type.clone(),
@@ -336,7 +364,7 @@ impl Location {
         }
         if let Some(st) = &self.station
             && self.docked {
-                return format!("Docked at {}", st.name);
+                return format!("Docked at {}", st.display_name());
             }
         if self.landed {
             return format!("Landed on {}", self.body.as_deref().unwrap_or("a body"));

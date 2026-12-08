@@ -104,7 +104,7 @@ fn main() {
         println!("COLONISATION depot {} in {}: {:.0}% ({} t remaining)", d.station.clone().unwrap_or_default(), d.system, d.progress * 100.0, d.remaining_tons());
     }
     let h = &gs.history;
-    println!("HISTORY jumps {}, {:.0} ly, systems visited {}, docks {}, deaths {}, ledger entries {}", h.jumps.len(), h.total_distance_ly, h.visited.len(), h.docks.len(), h.deaths.len(), h.ledger.len());
+    println!("HISTORY jumps {}, {:.0} ly, systems visited {}, docks {}, deaths {}, ledger entries {}", h.jumps.len(), h.total_distance_ly, h.visited_count(), h.docks.len(), h.deaths.len(), h.ledger.len());
     for (cat, inc, exp) in h.totals_since(nexus_journal::Timestamp::ZERO) {
         println!("  {:<14} +{:>14} {:>15}", cat.label(), group_digits(inc), group_digits(exp));
     }

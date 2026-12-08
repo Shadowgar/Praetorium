@@ -738,6 +738,10 @@ impl Exploration {
     }
 
     pub fn enter_system(&mut self, address: u64, name: &str, pos: Option<[f64; 3]>, ts: Timestamp) {
+        if address == 0 {
+            self.current = None;
+            return;
+        }
         let s = self.system_mut(address, name, ts);
         s.last_visit = ts;
         if pos.is_some() {
@@ -777,8 +781,8 @@ impl Exploration {
         (s.system_address, s.body_id)
     }
 
-    pub fn on_fss_discovery(&mut self, f: &ev::FSSDiscoveryScan, ts: Timestamp) {
-        let sys = self.system_mut(f.system_address, &f.system_name, ts);
+    pub(crate) fn on_fss_discovery(&mut self, f: &ev::FSSDiscoveryScan, address: u64, ts: Timestamp) {
+        let sys = self.system_mut(address, &f.system_name, ts);
         sys.fss_body_count = Some(f.body_count);
         sys.fss_non_body_count = Some(f.non_body_count);
         sys.fss_progress = f.progress.clamp(0.0, 1.0);

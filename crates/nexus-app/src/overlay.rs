@@ -753,7 +753,7 @@ fn read_docked(gs: &GameState, pins: &[Pin]) -> Option<Docked> {
     let loc = &gs.location;
     let st = loc.station.as_ref().filter(|_| loc.docked)?;
     Some(Docked {
-        station: st.name.clone(),
+        station: st.display_name().to_owned(),
         system: loc.system.clone(),
         market_id: st.market_id,
         exobio: if st.has_service("vistagenomics") {

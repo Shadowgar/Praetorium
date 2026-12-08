@@ -455,7 +455,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     let mut nearest_visit = None;
     let mut nearest_distance = HIT_RADIUS;
-    for v in gs.history.visited.values() {
+    for v in gs.history.visits_for_display() {
         if let Some(pp) = v.pos {
             let s = cam.to_screen([pp[0], pp[2]]);
             if visible.expand(dot).contains(s) {
@@ -676,7 +676,7 @@ fn fit(pts: &[[f64; 2]], rect: Rect) -> Option<([f64; 2], f64)> {
 }
 
 fn travel_points(gs: &GameState, picks: &[Pick]) -> Vec<[f64; 2]> {
-    gs.history.visited.values().filter_map(|visit| visit.pos.map(|p| [p[0], p[2]]))
+    gs.history.visits_for_display().filter_map(|visit| visit.pos.map(|p| [p[0], p[2]]))
         .chain(picks.iter().filter(|pick| !matches!(pick.kind, PickKind::Landmark | PickKind::Visited { .. })).map(|pick| pick.pos))
         .collect()
 }
@@ -877,7 +877,7 @@ fn legend(p: &egui::Painter, rect: Rect, gs: &GameState, st: &MapUi) {
     if st.selected.is_some() {
         return;
     }
-    let text = format!("{} systems visited · {} ly travelled", gs.history.visited.len(), nexus_data::names::group_digits(gs.history.total_distance_ly as i64));
+    let text = format!("{} systems visited · {} ly travelled", gs.history.visited_count(), nexus_data::names::group_digits(gs.history.total_distance_ly as i64));
     let g = p.layout_no_wrap(text, FontId::proportional(size::CAPTION), pal::DIM);
     let r = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - g.size().y - 10.0), g.size() + vec2(20.0, 10.0));
     p.rect_filled(r, CornerRadius::same(255), Color32::from_black_alpha(140));
@@ -939,8 +939,7 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
     }
     let mut hits: Vec<Pick> = gs
         .history
-        .visited
-        .values()
+        .visits_for_display()
         .filter(|v| v.name.to_lowercase().contains(&q))
         .filter_map(|v| v.pos.map(|[x, y, z]| Pick { name: v.name.clone(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Visited { visits: v.visits, last: v.last } }))
         .chain(LANDMARKS.iter().filter(|(n, _)| n.to_lowercase().contains(&q)).map(|(n, xyz)| landmark(n, *xyz)))

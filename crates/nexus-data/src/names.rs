@@ -51,6 +51,27 @@ pub fn clean_station_name(raw: &str) -> String {
     t.to_string()
 }
 
+/// Player-facing station name. Use localized text for a bare symbol and keep a name written after it.
+pub fn station_display_name(raw: &str, localised: Option<&str>) -> String {
+    let raw = raw.trim();
+    if raw.starts_with('$') && let Some((symbol, suffix)) = raw.split_once(';') {
+        if !suffix.trim().is_empty() {
+            return suffix.trim().to_string();
+        }
+        if let Some(name) = localised.map(str::trim).filter(|name| !name.is_empty()) {
+            return name.to_string();
+        }
+        let symbol = symbol.trim_start_matches('$').split(":#").next().unwrap_or_default();
+        let symbol = symbol.strip_suffix("_Name").or_else(|| symbol.strip_suffix("_name")).unwrap_or(symbol);
+        let fallback = symbol.rsplit('_').next().unwrap_or(symbol);
+        if !fallback.is_empty() {
+            return split_camel(fallback);
+        }
+        return raw.to_string();
+    }
+    clean_station_name(raw)
+}
+
 /// A System Colonisation Ship (`$EXT_PANEL_ColonisationShip; Hind's Pride`): the first construction in a newly
 /// claimed system, which the game names by this symbol rather than by its station type.
 pub fn is_colonisation_ship(raw_station_name: &str) -> bool {

@@ -33,7 +33,7 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                     gs.cmdr.name,
                     journal_files,
                     gs.history.jumps.len(),
-                    gs.history.visited.len(),
+                    gs.history.visited_count(),
                     gs.fleet.ships.len(),
                     if gs.carrier.owned() { format!(" and your carrier {}", gs.carrier.name) } else { String::new() }
                 ),
