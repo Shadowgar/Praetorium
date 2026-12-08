@@ -8,6 +8,10 @@ The [changelog](../CHANGELOG.md) describes user-facing changes. The [architectur
 
 Praetorium reuses the inherited journal, exploration, exobiology, overlay, galaxy catalog and provider infrastructure to compare scoped opportunities for the active objective. The executive can propose a sequence of evidence-backed actions under explicit destination-scoped consent. Journal observers retain sole authority over mission progression and earnings. See the [implementation checkpoint](CORE-11.md) for verification and remaining acceptance gates.
 
+## UPSTREAM-M02C database reads
+
+Adapted the commodity summary lock scope from Elite Nexus and propagated shared read budgets to parallel deal scans. The [disposable performance audit](UPSTREAM-M02C-PERFORMANCE.md) records why the covering-index query and radius-based routing remain test-only.
+
 ## UPSTREAM-M02B market demand intelligence
 
 Adapted the short-demand warning and bounded full-quantity lookup from CMDR Alka Uruskan and the Elite Nexus contributors in [`62124cd`](https://github.com/uruskan/EliteNexus/commit/62124cd0426e39bcbabfb913284f45e6ec4f0f99) and [`34292ab`](https://github.com/uruskan/EliteNexus/commit/34292ab8e55c520cab2d23b5fc6cc12b20399191).
