@@ -1,5 +1,13 @@
 # Praetorium active backlog
 
+## UPSTREAM-M02B / M02C — 2026-12-08
+
+- [x] PR #53 merged at `b3545fa74f724e94e97248b0fbc956cfdd877bfe`, exact reviewed head `93e3a869d917817ca4b866305255d57957d42fd3`; Windows compile/Codex review passed, zero unresolved threads. Demand warnings, bounded full-quantity alternatives and responsive tables integrated.
+- [ ] Verify opening the warning, 20 t shortfall and alternative evidence during consolidated playable acceptance; natural gameplay remains pending. No new executable or version bump.
+- [ ] M02C: selectively adapt upstream `cd800b5782e4ebd3d8f5fe515f17e83adf79ca44` price indexing, range routing and lock lifetime improvements. Validate reference-price semantics (newest sample differs from legacy), results, bounded reads, writer integrity, interruption, rollback and disposable performance; keep production index activation gated. Schema 3 and existing evidence contracts retained.
+- [ ] M02D historical accuracy; then all 181 audit. No blind upstream merge or permanent redesign.
+
+
 ## UPSTREAM-M02A — 2026-12-08
 
 - [x] Pinned full local Git commit/path inventory and initial disposition register (agent-reported); per-commit source review remains incomplete.
