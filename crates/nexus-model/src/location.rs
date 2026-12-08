@@ -174,6 +174,10 @@ pub struct Location {
 }
 
 impl Location {
+    pub(crate) fn status_is_multicrew(st: &Status) -> bool {
+        st.has2(flags2::IN_MULTICREW | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW)
+    }
+
     pub(crate) fn passenger_context(&self, taxi: bool, multicrew: bool) -> bool {
         taxi || self.journal_taxi || self.crew_role == CrewRole::Guest
             || (multicrew && self.crew_role != CrewRole::Host)
@@ -336,7 +340,7 @@ impl Location {
         self.in_fighter = st.has(flags::IN_FIGHTER);
         self.on_foot = st.has2(flags2::ON_FOOT);
         self.in_taxi = st.has2(flags2::IN_TAXI);
-        self.multicrew = st.has2(flags2::IN_MULTICREW);
+        self.multicrew = Self::status_is_multicrew(st);
         self.lat_lon = st.lat_lon();
         self.destination = st.destination.clone();
     }

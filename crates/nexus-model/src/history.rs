@@ -2,7 +2,7 @@
 //! commander did (the statistics count them over any period).
 
 use nexus_journal::Timestamp;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 /// Time in the game: from a login (`LoadGame`) until the commander went back to the main menu or closed the game, as the
@@ -163,6 +163,9 @@ pub struct History {
     pub visited: FxHashMap<u64, VisitedSystem>,
     /// Name-only journal evidence, kept apart from authoritative addresses.
     named_visits: FxHashMap<String, VisitedSystem>,
+    // Conflicting observations disqualify display consolidation without changing canonical positions.
+    conflicting_named_positions: FxHashSet<String>,
+    conflicting_addressed_positions: FxHashSet<u64>,
     /// Exact names seen in addressed arrivals. None means conflicting addresses.
     visit_addresses: FxHashMap<String, Option<u64>>,
     pub total_distance_ly: f64,
@@ -357,11 +360,20 @@ impl History {
         v.last = v.last.max(ts);
         if v.pos.is_none() {
             v.pos = pos;
+        } else if v.pos.zip(pos).is_some_and(|(previous, observed)| previous != observed) {
+            if address == 0 {
+                self.conflicting_named_positions.insert(name.to_string());
+            } else {
+                self.conflicting_addressed_positions.insert(address);
+            }
         }
     }
 
     fn resolved_visit_address(&self, name: &str) -> Option<u64> {
         let address = (*self.visit_addresses.get(name)?)?;
+        if self.conflicting_named_positions.contains(name) || self.conflicting_addressed_positions.contains(&address) {
+            return None;
+        }
         let addressed = self.visited.get(&address)?;
         let historical_pos = self.named_visits.get(name).and_then(|visit| visit.pos);
         (addressed.name == name && addressed.pos.zip(historical_pos).is_none_or(|(a, b)| a == b)).then_some(address)
@@ -407,7 +419,13 @@ impl History {
             } else {
                 Cow::Borrowed(visit)
             }
-        }).chain(self.unresolved_visits().map(Cow::Borrowed))
+        }).chain(self.unresolved_visits().map(|visit| {
+            if self.conflicting_named_positions.contains(&visit.name) {
+                Cow::Owned(VisitedSystem { pos: None, ..visit.clone() })
+            } else {
+                Cow::Borrowed(visit)
+            }
+        }))
     }
 
     pub fn visited_count(&self) -> usize {

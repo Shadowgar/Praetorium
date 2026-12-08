@@ -1,5 +1,86 @@
 use super::*;
 
+#[test]
+fn review_conflicting_visit_coordinates_prevent_consolidation() {
+    for conflict_on_addressed_visit in [false, true] {
+        let conflicting_address = if conflict_on_addressed_visit { 100 } else { 0 };
+        for observations in [
+            [(0, 1.0), (100, 1.0), (conflicting_address, 2.0)],
+            [(0, 1.0), (conflicting_address, 2.0), (100, 1.0)],
+            [(conflicting_address, 2.0), (100, 1.0), (0, if conflict_on_addressed_visit { 2.0 } else { 1.0 })],
+        ] {
+            let mut history = History::default();
+            for (index, (address, x)) in observations.into_iter().enumerate() {
+                history.visit(address, "Alpha", Some([x, 0.0, 0.0]), Timestamp(index as i64 + 1));
+            }
+            assert_eq!(history.visited_count(), 2);
+            assert_eq!(history.visits_for_display().count(), 2);
+            if !conflict_on_addressed_visit {
+                assert_eq!(history.visits_for_display().filter(|visit| visit.pos.is_none()).count(), 1);
+            }
+            assert!(!history.visited.contains_key(&0));
+            let first_addressed = observations.iter().find(|(address, _)| *address == 100).unwrap().1;
+            assert_eq!(history.visited[&100].pos, Some([first_addressed, 0.0, 0.0]));
+        }
+    }
+}
+
+#[test]
+fn review_subtype_status_protects_ship_until_cockpit_returns() {
+    for subtype in [flags2::TELEPRESENCE_MULTICREW, flags2::PHYSICAL_MULTICREW] {
+        let mut model = Model::default();
+        let mut alerts = Alerts::disabled();
+        journal(&mut model, &mut alerts, 1, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":4}"#);
+        journal(&mut model, &mut alerts, 2, "Cargo", r#"{"Vessel":"Ship","Inventory":[{"Name":"gold","Count":2}]}"#);
+        journal(&mut model, &mut alerts, 3, "HullDamage", r#"{"Health":0.8,"PlayerPilot":true}"#);
+        let status = |ts, flags2, fuel| {
+            let mut status: Status = serde_json::from_str(&format!(
+                r#"{{"Flags":{},"Flags2":{flags2},"Fuel":{{"FuelMain":{fuel}}}}}"#, flags::IN_MAIN_SHIP
+            )).unwrap();
+            status.timestamp = Timestamp(ts);
+            Companion::Status(Arc::new(status))
+        };
+        model.apply_companion(&status(4, subtype, 0.5), false, &mut alerts);
+        let cargo = Companion::parse(nexus_journal::companion::CompanionKind::Cargo,
+            r#"{"timestamp":"2026-10-01T10:00:00Z","Vessel":"Ship","Inventory":[]}"#).unwrap();
+        model.apply_companion(&cargo, false, &mut alerts);
+        journal(&mut model, &mut alerts, 5, "Cargo", r#"{"Vessel":"Ship","Inventory":[{"Name":"silver","Count":1}]}"#);
+        journal(&mut model, &mut alerts, 6, "HullDamage", r#"{"Health":0.1,"PlayerPilot":true}"#);
+        let state = model.active().unwrap();
+        assert_eq!(state.fleet.fuel_main, 4.0);
+        assert_eq!(state.fleet.measurements.hull_health, Some(0.8));
+        assert_eq!(state.inventory.cargo.count("gold"), 2);
+        journal(&mut model, &mut alerts, 7, "Died", "{}");
+        let state = model.active().unwrap();
+        assert_eq!(state.history.deaths[0].ship, None);
+        assert_eq!(state.inventory.cargo.count("gold"), 2);
+        model.apply_companion(&status(8, 0, 3.0), false, &mut alerts);
+        let state = model.active().unwrap();
+        assert_eq!(state.aboard(), Some(7));
+        assert_eq!(state.fleet.measurements.fuel, Some(3.0));
+        assert!(state.fleet.measurements.fuel_current);
+    }
+}
+
+#[test]
+fn review_passenger_does_not_get_own_ship_scoop_warning() {
+    let mut model = Model::default();
+    let mut quiet = Alerts::disabled();
+    journal(&mut model, &mut quiet, 1, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1}"#);
+    let state = model.active_mut().unwrap();
+    state.fleet.current_mut().unwrap().fuel_main_capacity = 4.0;
+    let mut alerts = Alerts::live();
+    state.star_class_alert(Timestamp(2), "Alpha", "L", &mut alerts);
+    assert_eq!(alerts.items[0].title, "Next star is not scoopable");
+    journal(&mut model, &mut quiet, 3, "Embark", r#"{"Taxi":true}"#);
+    let mut alerts = Alerts::live();
+    let state = model.active_mut().unwrap();
+    state.star_class_alert(Timestamp(4), "Alpha", "L", &mut alerts);
+    assert!(alerts.items.is_empty());
+    state.star_class_alert(Timestamp(5), "Beta", "N", &mut alerts);
+    assert_eq!(alerts.items.len(), 1);
+}
+
 fn journal(model: &mut Model, alerts: &mut Alerts, ts: i64, name: &str, line: &str) {
     let event = Event::parse(name, line).unwrap();
     model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, alerts);

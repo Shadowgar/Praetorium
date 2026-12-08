@@ -1386,7 +1386,7 @@ impl GameState {
         let fuel_frac = self
             .fleet
             .current()
-            .filter(|s| s.fuel_main_capacity > 0.0)
+            .filter(|s| !self.location.in_passenger_ship() && s.fuel_main_capacity > 0.0)
             .map(|s| self.fleet.fuel_main / s.fuel_main_capacity)
             .unwrap_or(1.0);
         if matches!(class, "N" | "H") || class.starts_with('D') {
@@ -1678,7 +1678,7 @@ impl GameState {
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
         let passenger = self.location.passenger_context(
             st.has2(flags2::IN_TAXI),
-            st.has2(flags2::IN_MULTICREW | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW),
+            Location::status_is_multicrew(st),
         );
         // A snapshot has to identify a main-ship cockpit and follow the current journal context.
         // A taxi or another commander's ship can report the main-ship bit as well.

@@ -31,3 +31,11 @@ Ran the following synthetic checks through `tools/dev/Dev.ps1 Test` on Windows w
 | `nexus-app` | `core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics` | 1 |
 
 The original code reproduced three fixture failures involving scan identity, passenger fuel and station localization. The final model run also covered conflicting commander names, later and conflicting addresses, quiet sales replay, host measurements, cargo snapshots and ride death attribution. The app checks covered historical event publication, session and source transitions, snapshot ownership and mission reward evidence. Neither owner-profile replay nor a Release build was part of verification.
+
+## PR #55 review correction
+
+Telepresence and physical multicrew flags now inform both the immediate fuel reading and the stored location context used by later ship events. Explicit crew roles and journal taxi evidence still take precedence. Passenger travel suppresses the own-fuel scoop warning while general navigation hazard alerts remain active.
+
+Conflicting finite coordinates on either side prevent history consolidation regardless of observation order. A conflicted name-only entry remains in the visit count with no selected map position. Addressed lookups retain their existing recorded position.
+
+Seven focused synthetic model tests passed through `Dev.ps1` with locked Rust 1.100.0. Three new regressions reproduced the review findings at the starting head, then passed with the correction. The four existing checks covered uniquely resolved visits, hosted crew, passenger death and snapshots, and cockpit transitions.
