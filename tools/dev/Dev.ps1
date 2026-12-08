@@ -17,6 +17,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+function Get-CleanReleaseRevision {
+    $revision = & git rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') {
+        throw 'Could not resolve Git HEAD for the Release receipt.'
+    }
+    $changes = & git status --porcelain=v1 --untracked-files=all --ignore-submodules=none
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check Git working tree status for Release.' }
+    if ($changes) { throw 'Staged and packaged Release builds require a clean Git working tree.' }
+    return $revision
+}
 if ($Jobs -lt 1 -or $Jobs -gt 32) { throw 'Jobs must be between 1 and 32.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $PSScriptRoot 'Storage.ps1')
@@ -111,7 +121,7 @@ try {
         if ($Filter) { $cargoArgs += $Filter }
     }
     if ($Action -eq 'Check' -and $Lint) { $cargoArgs += @('--','-D','warnings') }
-    $revision = & git rev-parse HEAD
+    $revision = if ($publish) { Get-CleanReleaseRevision } else { & git rev-parse HEAD }
     Write-Host "Revision: $revision; target: $target"
     Write-Host ('cargo ' + ($cargoArgs -join ' '))
     [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
@@ -119,7 +129,6 @@ try {
         & cargo @cargoArgs
         exit $LASTEXITCODE
     }
-    if (-not $revision) { throw 'Could not resolve the source revision for this Release.' }
     $lockRoot = if ($releaseRoot) { $releaseRoot } else { $dist }
     [IO.Directory]::CreateDirectory($lockRoot) | Out-Null
     $releaseLock = [IO.File]::Open((Join-Path $lockRoot '.release.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -138,6 +147,9 @@ try {
     }
     $cargoExit = $LASTEXITCODE
     if ($cargoExit -ne 0) { exit $cargoExit }
+    if ((Get-CleanReleaseRevision) -cne $revision) {
+        throw 'Git HEAD changed during Cargo. Release staging was skipped.'
+    }
     if ($artifact -ne $exe) { throw "Cargo did not report the expected Release executable at $exe." }
     $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     $identity = Get-DevReleaseIdentity $artifact $version
