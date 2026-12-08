@@ -2,6 +2,7 @@
 #   . .\tools\env.ps1
 # If your toolchain isn't on PATH (installed with --no-modify-path, say), create tools\env.local.ps1 (git-ignored)
 # that sets $env:RUSTUP_HOME and $env:CARGO_HOME; nothing global is changed.
+# For workstation storage settings in the same file, see docs/DEVELOPMENT_REFERENCE.md.
 $local = Join-Path $PSScriptRoot 'env.local.ps1'
 if (Test-Path $local) { . $local }
 if ($env:CARGO_HOME -and -not ($env:Path -split ';' | Where-Object { $_ -eq "$env:CARGO_HOME\bin" })) {
