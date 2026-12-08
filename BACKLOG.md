@@ -1,5 +1,14 @@
 # Praetorium active backlog
 
+## UPSTREAM-M02A — 2026-12-08
+
+- [x] Pinned full local Git commit/path inventory and initial disposition register (agent-reported); per-commit source review remains incomplete.
+- [x] PR #52 integrated at `1faa70505ff5c2c8f1fa94290d806a315eb5b005`, verified head `c9f72f9180727ccd3f7ba3faeedaa0771f4fc393`. Two focused tests reported passed, exact-head hosted Windows compile and Codex review passed, zero unresolved threads.
+- [ ] Complete threshold consistency in Exploration/Dashboard tags and assess settings normalization; voice topics deferred. Scan alert changes await ordinary gameplay in a future authorized playable checkpoint.
+- [ ] Next bounded Market maintenance: per-commodity observed short-demand warning and full-quantity alternative, preserving unknown/stale evidence, access restrictions, existing proceeds caps, and bounded reads. Separate authorization.
+- [ ] Preserve full local inventory and finish disposition review; database performance and historical identity/replay are separate slices. No whole upstream merge, schema downgrade, or version increment. All 181 preserved.
+
+
 ## Storage prevention — 2026-12-08
 
 - [x] Controlled debug-cache recovery, owner-reported 53.60 GiB reclaimed; protected binary hashes matched, readable data inventories unchanged. Three inaccessible paths remain unverified.
