@@ -518,10 +518,7 @@ fn here(ui: &mut Ui, gs: &GameState) {
     };
     card_tinted(ui, glyph, &title, tint, |ui| {
         if let Some(l) = gs.legal_state.as_deref().filter(|l| *l != "Clean") {
-            ui.horizontal_wrapped(|ui| {
-                badge(ui, &legal_state_label(l), pal::BAD);
-                ui.label(RichText::new(legal_state_meaning(l)).size(size::CALLOUT).color(pal::TEXT));
-            });
+            last_reported_legal_status(ui, l);
             ui.add_space(4.0);
         }
         if criminal {
@@ -651,6 +648,17 @@ fn legal_state_label(l: &str) -> String {
         "PassengerWanted" => "Wanted passenger".into(),
         other => other.into(),
     }
+}
+
+fn last_reported_legal_status(ui: &mut Ui, state: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Last legal status reported by the game").size(size::CALLOUT).color(pal::DIM));
+        badge(ui, &legal_state_label(state), if state == "Clean" { pal::GOOD } else { pal::BAD });
+        let meaning = legal_state_meaning(state);
+        if !meaning.is_empty() {
+            ui.label(RichText::new(meaning).size(size::CALLOUT).color(pal::DIM));
+        }
+    });
 }
 
 fn legal_state_meaning(l: &str) -> &'static str {
@@ -832,12 +840,7 @@ fn guide(ui: &mut Ui, gs: &GameState) {
     card_tinted(ui, icon::SHIELD_CHECK, "The short version", pal::GOOD, |ui| bullets(ui, SHORT, pal::TEXT));
     if let Some(l) = gs.legal_state.as_deref() {
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Last legal status reported by the game").size(size::CALLOUT).color(pal::DIM));
-            badge(ui, &legal_state_label(l), if l == "Clean" { pal::GOOD } else { pal::BAD });
-            let meaning = legal_state_meaning(l);
-            ui.label(RichText::new(meaning).size(size::CALLOUT).color(pal::DIM));
-        });
+        last_reported_legal_status(ui, l);
     }
 
     section(ui, "Where you can fight");

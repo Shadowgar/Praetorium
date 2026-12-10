@@ -204,7 +204,10 @@ impl Group {
     }
 }
 
-/// One thing to buy: a module (as many as the build fits) or the hull.
+pub const RETIRED_ITEM_REASON: &str = "Removed in Law & Disorder. This historical module cannot be acquired.";
+pub const RETIRED_BUILD_SCOPE: &str = "Retired equipment is unavailable. Offers cover only the searchable items, so the original build cannot be acquired in full.";
+
+/// One recorded build requirement: a module (as many as the build fits) or the hull.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Need {
     pub group: Group,
@@ -218,9 +221,19 @@ pub struct Need {
     pub buy: bool,
     /// What the commander has covers it (their hull, fitted, stored), or it comes with the hull.
     pub had: bool,
-    /// What the commander already has, or that it comes with the hull.
+    /// Availability or ownership explanation.
     pub note: Option<String>,
     pub unlock: Option<sku::Unlock>,
+}
+
+impl Need {
+    pub fn retired(&self) -> bool {
+        self.group != Group::Hull && outfitting::is_retired(&self.symbol)
+    }
+
+    pub fn selected_for_purchase(&self) -> bool {
+        self.buy && !self.retired()
+    }
 }
 
 /// What `build` needs bought: the hull, then each module once with how many the build fits.
@@ -248,24 +261,24 @@ pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
         unlock: ships::ship(&build.ship).and_then(|h| h.entitlement.as_deref()).and_then(unlock),
     }];
     for f in &build.modules {
-        if outfitting::is_retired(&f.item) {
-            continue;
-        }
         if let Some(n) = out.iter_mut().find(|n| n.group != Group::Hull && n.symbol == f.item) {
             n.count += 1;
             n.engineering.extend(f.engineering.clone());
             continue;
         }
+        let retired = outfitting::is_retired(&f.item);
         out.push(Need {
             group: Group::of(&f.slot),
             symbol: f.item.clone(),
             name: outfitting::display_name(&f.item),
             count: 1,
             engineering: f.engineering.iter().cloned().collect(),
-            buy: true,
+            buy: !retired,
             had: false,
-            note: None,
-            unlock: outfitting::module(&f.item).and_then(|m| m.entitlement.as_deref()).and_then(unlock),
+            note: retired.then(|| RETIRED_ITEM_REASON.into()),
+            unlock: if retired { None } else {
+                outfitting::module(&f.item).and_then(|m| m.entitlement.as_deref()).and_then(unlock)
+            },
         });
     }
     let ship = owned.map(Ship::display_name).unwrap_or_default();
@@ -276,7 +289,7 @@ pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
         _ => Vec::new(),
     };
     let given = |item: &str| build.modules.iter().filter(|f| f.item == item && f.engineering.is_none() && stock.iter().any(|s| s.name.eq_ignore_ascii_case(&f.slot) && s.default.as_deref() == Some(item))).count() as u32;
-    for n in out.iter_mut().filter(|n| n.group != Group::Hull) {
+    for n in out.iter_mut().filter(|n| n.group != Group::Hull && !n.retired()) {
         let given = given(&n.symbol);
         if comes_with_hull(&n.symbol) || given >= n.count {
             n.buy = false;
@@ -546,7 +559,7 @@ pub struct Search {
 impl Search {
     /// Looks for the ticked rows of `needs`, for a ship of hull `ship`.
     pub fn new(needs: &[Need], ship: Option<&str>, near: Reference, carriers: bool, max_age_days: Option<u32>) -> Search {
-        let wanted = needs.iter().filter(|n| n.buy && !outfitting::is_retired(&n.symbol)).map(|n| Wanted { symbol: n.symbol.clone(), name: n.name.clone(), count: n.count, hull: n.group == Group::Hull }).collect();
+        let wanted = needs.iter().filter(|n| n.selected_for_purchase()).map(|n| Wanted { symbol: n.symbol.clone(), name: n.name.clone(), count: n.count, hull: n.group == Group::Hull }).collect();
         let no_ship = ship.is_none();
         let conservative_pad = ship.is_some_and(|hull| ships::known_pad_size(hull).is_none());
         let pad = ship.map_or('S', ships::search_pad);

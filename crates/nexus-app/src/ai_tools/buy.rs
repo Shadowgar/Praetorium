@@ -67,13 +67,41 @@ fn pad(p: char) -> &'static str {
     }
 }
 
+fn skipped_need(need: &Need) -> Value {
+    let mut item = json!({
+        "item": need.name, "count": need.count,
+        "why": if need.retired() { Some(shopping::RETIRED_ITEM_REASON) } else { need.note.as_deref() }
+    });
+    if need.retired() {
+        item["acquirable"] = json!(false);
+    }
+    item
+}
+
+fn no_purchase_reply(what: &str, needs: &[Need]) -> Value {
+    let note = if needs.iter().any(Need::retired) {
+        "No searchable items are selected. The original build includes retired equipment that cannot be acquired."
+    } else if needs.iter().all(|n| n.had) {
+        "The selected equipment is already owned or comes with the hull."
+    } else {
+        "No items are selected for this purchase search."
+    };
+    let mut reply = json!({
+        "searched_for": what, "to_buy": [],
+        "not_searched": needs.iter().map(skipped_need).collect::<Vec<_>>(),
+        "notes": [note],
+    });
+    strip_nulls(&mut reply);
+    reply
+}
+
 /// The reply: what was searched for, and the stations that sell it all, or the stops that cover it between them.
 fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, budget: usize) -> Value {
     let n = q.wanted.len();
     let all: Vec<usize> = (0..n).collect();
     let to_buy: Vec<Value> = needs
         .iter()
-        .filter(|x| x.buy)
+        .filter(|x| x.selected_for_purchase())
         .map(|x| {
             let mut v = json!({ "item": x.name, "count": (x.count > 1).then_some(x.count), "unlock_first": x.unlock.map(|u| u.explain()), "note": x.note });
             if !x.engineering.is_empty() {
@@ -83,10 +111,14 @@ fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, 
             v
         })
         .collect();
-    let skipped: Vec<Value> = needs.iter().filter(|x| !x.buy).map(|x| json!({ "item": x.name, "why": x.note })).collect();
+    let retired: Vec<Value> = needs.iter().filter(|x| x.retired()).map(skipped_need).collect();
+    let other_skipped: Vec<Value> = needs.iter()
+        .filter(|x| !x.retired() && !x.selected_for_purchase()).map(skipped_need).collect();
+    let sells_all = if retired.is_empty() { "sell_everything" } else { "sell_searchable_subset" };
+    let no_full_stop = if retired.is_empty() { "no_station_sells_everything" } else { "no_station_sells_searchable_subset" };
     let mut notes: Vec<String> = vec![checked(out, q), SOURCE.into()];
     notes.extend(q.pad_note().map(str::to_string));
-    if needs.iter().any(|x| x.buy && !x.engineering.is_empty()) {
+    if needs.iter().any(|x| x.selected_for_purchase() && !x.engineering.is_empty()) {
         notes.push("Stations sell modules plain: the engineering on the build is done at engineers afterwards.".into());
     }
     // A hull with no credit price at any listed station may still be an ARX-only early-access ship.
@@ -103,22 +135,29 @@ fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, 
     let stations = out.one_stop.len().max(1);
     let (reply, _) = fit(budget, 2 + stations - 1, |level| {
         let mut v = json!({ "searched_for": what, "near": from, "landing_pad": q.pad_note().is_none().then(|| pad(q.pad)), "station_search_pad": pad(q.pad), "to_buy": to_buy });
-        if level == 0 && !skipped.is_empty() {
+        if !retired.is_empty() {
+            v["search_scope"] = json!(shopping::RETIRED_BUILD_SCOPE);
+        }
+        let mut skipped = retired.clone();
+        if level == 0 {
+            skipped.extend(other_skipped.iter().cloned());
+        } else if !other_skipped.is_empty() {
+            v["not_searched_count"] = json!(retired.len() + other_skipped.len());
+        }
+        if !skipped.is_empty() {
             v["not_searched"] = json!(skipped);
-        } else if !skipped.is_empty() {
-            v["not_searched_count"] = json!(skipped.len());
         }
         let mut notes = notes.clone();
         if !out.one_stop.is_empty() {
             let shown = out.one_stop.len() - level.saturating_sub(1).min(out.one_stop.len() - 1);
-            v["sell_everything"] = out.one_stop[..shown].iter().map(|o| station(o, &all, q, false)).collect();
+            v[sells_all] = out.one_stop[..shown].iter().map(|o| station(o, &all, q, false)).collect();
             if shown < out.one_stop.len() {
                 notes.push(format!("The {} further stations left out to fit.", out.one_stop.len() - shown));
             }
         } else if let Some(first) = &out.first {
             let have: Vec<usize> = all.iter().copied().filter(|&i| first.sells(i)).collect();
             let rest: Vec<usize> = all.iter().copied().filter(|&i| !first.sells(i)).collect();
-            v["no_station_sells_everything"] = json!(true);
+            v[no_full_stop] = json!(true);
             v["first_stop"] = station(first, &have, q, false);
             if let Some(second) = &out.second {
                 v["second_stop"] = station(second, &rest, q, true);
@@ -144,10 +183,10 @@ fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, 
                 }
             }
         } else {
-            v["sell_everything"] = json!([]);
+            v[sells_all] = json!([]);
             notes.push(format!("Spansh knows no station near {from} that sells {}{}. Try without the data-age limit, with fleet carriers, or from another system.", if n == 1 { q.wanted[0].name.clone() } else { "any of these".into() }, match q.pad { 'L' => " with a large pad", 'M' => " with a medium or large pad", _ => "" }));
         }
-        if level > 0 && !skipped.is_empty() {
+        if level > 0 && !other_skipped.is_empty() {
             notes.push("What isn't searched for (fitted on their ship, in storage, come with the hull, or not asked for) left out to fit.".into());
         }
         v["notes"] = json!(notes);
@@ -224,13 +263,7 @@ impl NexusTools {
         };
         let q = Search::new(&needs, hull.as_deref(), near, carriers, max_age);
         if q.wanted.is_empty() {
-            let mut v = json!({
-                "searched_for": what, "to_buy": [],
-                "not_searched": needs.iter().map(|x| json!({ "item": x.name, "why": x.note })).collect::<Vec<_>>(),
-                "notes": ["Nothing to buy: the commander has all of it (fitted on their own ship of that type, in storage, or the hull itself), or it comes with the hull. To buy modules again (for a second ship like it), name them in items, without ship or build."],
-            });
-            strip_nulls(&mut v);
-            return Ok(v);
+            return Ok(no_purchase_reply(&what, &needs));
         }
         let out = self.spansh_search(BUY_TIMEOUT, shopping::find(&self.spansh, &q))?;
         Ok(shape_buy(&what, &from, &needs, &q, &out, self.budget))
@@ -277,6 +310,48 @@ mod tests {
         let needs = vec![find_item("6A Frame Shift Drive").unwrap().need(), find_item("5A Thrusters").unwrap().need()];
         let q = Search::new(&needs, Some("anaconda"), Reference::System("Alpha".into()), true, None);
         (needs, q)
+    }
+
+    #[test]
+    fn ed_4500_review_historical_builds_report_retired_purchase_requirements() {
+        use nexus_model::fleet::{Fleet, Ship};
+
+        let mut fleet = Fleet::default();
+        fleet.ships.insert(1, Ship { id: 1, ship_type: "anaconda".into(), ..Default::default() });
+        let retired = r#"{"Slot":"TinyHardpoint1","Item":"hpt_crimescanner_size0_class5"}"#;
+        let beam = r#"{"Slot":"LargeHardpoint1","Item":"hpt_beamlaser_gimbal_large"}"#;
+        let parse = |modules: &str| shopping::parse_build(&format!(
+            r#"{{"Ship":"anaconda","Modules":[{modules}]}}"#
+        )).unwrap();
+        let needs = shopping::needs(&parse(retired), &fleet);
+        let search = |needs: &[Need]| Search::new(needs, Some("anaconda"), Reference::System("Alpha".into()), true, None);
+        assert!(search(&needs).wanted.is_empty());
+        let entry = needs.iter().find(|n| n.retired()).unwrap();
+        assert_eq!(entry.note.as_deref(), Some(shopping::RETIRED_ITEM_REASON));
+        assert!(!entry.buy && !entry.had);
+        let mut with_retired_ticked = needs.clone();
+        with_retired_ticked.iter_mut().find(|n| n.retired()).unwrap().buy = true;
+        assert!(search(&with_retired_ticked).wanted.is_empty());
+
+        let reply = no_purchase_reply("Historical build", &needs);
+        assert_eq!(reply["to_buy"], json!([]));
+        assert!(reply["notes"][0].as_str().unwrap().contains("cannot be acquired"));
+        assert!(reply["not_searched"].as_array().unwrap().iter().any(|item| item["acquirable"] == false));
+
+        let needs = shopping::needs(&parse(&format!("{retired},{beam}")), &fleet);
+        let q = search(&needs);
+        assert_eq!(q.wanted.len(), 1);
+        assert_eq!(q.wanted[0].symbol, "hpt_beamlaser_gimbal_large");
+        let out = Outcome {
+            one_stop: vec![offer("Near Port", 4.2, &[(0, Some(100))])],
+            ..Outcome::default()
+        };
+        let reply = shape_buy("Historical build", "Alpha", &needs, &q, &out, 11_500);
+        assert_eq!(reply["sell_searchable_subset"][0]["station"], "Near Port");
+        assert!(reply.get("sell_everything").is_none());
+        assert!(reply["not_searched"].as_array().unwrap().iter().any(|item| {
+            item["acquirable"] == false && item["why"] == shopping::RETIRED_ITEM_REASON
+        }));
     }
 
     #[test]

@@ -665,7 +665,7 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
             Mode::Build => {
                 if let Some(s) = gs.fleet.current() {
                     st.load_ship(s, gs);
-                    st.needs.iter_mut().for_each(|n| n.buy = true);
+                    st.needs.iter_mut().filter(|n| !n.retired()).for_each(|n| n.buy = true);
                     search_now = st.build.is_some();
                 }
             }
@@ -727,10 +727,11 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
             }
         },
         |ui| {
-            let to_buy = st.needs.iter().filter(|n| n.buy).count();
+            let to_buy = st.needs.iter().filter(|n| n.selected_for_purchase()).count();
             ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::DIM));
-            // A build they have all of (one of their own ships): say so, rather than leave an empty list to puzzle over.
-            if to_buy == 0 && st.needs.iter().all(|n| n.had) {
+            if st.needs.iter().any(Need::retired) {
+                footnote(ui, shopping::RETIRED_BUILD_SCOPE);
+            } else if to_buy == 0 && st.needs.iter().all(|n| n.had) {
                 ui.add_space(4.0);
                 ui.add(Label::new(RichText::new(format!("{} You have all of it already: the hull, and every module fitted on it or in your storage. Tick what you'd buy again, for a second ship like it, or plan changes to it on the Plan a loadout tab.", icon::CHECK_CIRCLE)).color(pal::GOOD)).wrap());
             }
@@ -756,6 +757,11 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
 
 fn need_row(ui: &mut Ui, n: &mut Need) {
     let name = if n.count > 1 { format!("{} ×{}", n.name, n.count) } else { n.name.clone() };
+    if n.retired() {
+        ui.label(RichText::new(name).color(pal::DIM));
+        footnote(ui, shopping::RETIRED_ITEM_REASON);
+        return;
+    }
     let col = if n.buy { pal::TEXT } else { pal::DIM };
     ui.checkbox(&mut n.buy, RichText::new(name).color(col));
     let extra = n.unlock.is_some() || n.note.is_some() || !n.engineering.is_empty();
@@ -883,7 +889,7 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
         sync_search(&mut st.job, &mut st.request, Some(&current));
         ui.add_space(4.0);
         let busy = st.job.busy();
-        let wanted = st.needs.iter().filter(|n| n.buy).count();
+        let wanted = current.0.wanted.len();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Find stations", icon::MAGNIFYING_GLASS) };
@@ -896,7 +902,12 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
                 ui.spinner();
                 ui.label(RichText::new("Spansh checks the nearest stations first, a page at a time").color(pal::DIM));
             } else if wanted == 0 {
-                ui.label(RichText::new("Nothing ticked to buy").color(pal::DIM));
+                let message = if st.needs.iter().any(Need::retired) {
+                    "No searchable items selected"
+                } else {
+                    "Nothing ticked to buy"
+                };
+                ui.label(RichText::new(message).color(pal::DIM));
             }
         });
         ui.add_space(8.0);
@@ -1047,7 +1058,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
     let n = q.wanted.len();
     let all: Vec<usize> = (0..n).collect();
     if !out.one_stop.is_empty() {
-        let what = if n == 1 { format!("Nearest to {from} that sell {}", q.wanted[0].name) } else { format!("Nearest to {from} that sell all {n}") };
+        let what = if n == 1 { format!("Nearest to {from} that sell {}", q.wanted[0].name) } else { format!("Nearest to {from} that sell all {n} selected items") };
         ui.label(RichText::new(what).font(display(size::HEADLINE)).color(pal::GOLD));
         stats_line(ui, out, q);
         ui.add_space(6.0);
@@ -1061,7 +1072,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         empty(ui, icon::STOREFRONT, "No station found", &format!("Spansh knows no station near {from} that sells {what}{}. Try without the data-age limit, with fleet carriers, or from another system.", pad_clause(q)));
         return None;
     };
-    ui.label(RichText::new(format!("No station near {from} sells all {n}")).font(display(size::HEADLINE)).color(pal::WARN));
+    ui.label(RichText::new(format!("No station near {from} sells all {n} selected items")).font(display(size::HEADLINE)).color(pal::WARN));
     stats_line(ui, out, q);
     ui.add_space(6.0);
     let have: Vec<usize> = all.iter().copied().filter(|&i| first.sells(i)).collect();
