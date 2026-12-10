@@ -633,9 +633,12 @@ mod tests {
             let mut station = serde_json::json!({
                 "timestamp": "2026-01-02T00:00:00Z", "event": "Docked", "StarSystem": "Colonia",
                 "SystemAddress": 12345, "MarketID": market, "StationName": name,
-                "StationType": "Coriolis", "StationServices": ["refuel"],
+                "StationServices": ["refuel"],
             });
+            // A Coriolis type implies large pads even without counts. Leave the type
+            // absent for genuinely unknown pads; use consistent types for known pads.
             if let Some(pad) = pad {
+                station["StationType"] = serde_json::json!(if pad == 'L' { "Coriolis" } else { "Outpost" });
                 station["LandingPads"] = serde_json::json!({
                     "Small": 1, "Medium": 1, "Large": u8::from(pad == 'L')
                 });
@@ -644,6 +647,10 @@ mod tests {
         }
         db.flush().unwrap();
         let rows = db.stations_in_system(12345).unwrap();
+        for (market, expected) in [(41, None), (42, Some('M')), (43, Some('L')), (44, None)] {
+            assert_eq!(rows.iter().find(|row| row.market_id == market).unwrap().max_pad, expected,
+                "fixture pad for market {market}");
+        }
         let game = model.active_mut().unwrap();
         let outlets = |game: &GameState| redemption(game, &rows, false, false, |_, _| true, Services::REFUEL);
         game.fleet.ships.insert(91, nexus_model::fleet::Ship {
