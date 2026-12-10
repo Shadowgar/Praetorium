@@ -13,6 +13,12 @@ on:
           - windows-workspace
           - cross-platform
           - compatibility
+          - windows-app-focused
+      test_filter:
+        description: Test name filter (required only for windows-app-focused)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -30,7 +36,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        os: ${{ fromJSON(inputs.scope == 'windows-workspace' && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON((inputs.scope == 'windows-workspace' || inputs.scope == 'windows-app-focused') && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
         rust: ${{ fromJSON(inputs.scope == 'compatibility' && '["1.95.0","1.100.0","stable"]' || '["1.100.0"]') }}
     steps:
       - uses: actions/checkout@v5
@@ -43,6 +49,18 @@ jobs:
         with:
           key: verification-${{ matrix.rust }}
       - name: Strict lint
+        if: inputs.scope != 'windows-app-focused'
         run: cargo +${{ matrix.rust }} clippy --locked --workspace --all-targets -- -D warnings
       - name: Workspace tests
+        if: inputs.scope != 'windows-app-focused'
         run: cargo +${{ matrix.rust }} test --locked --workspace
+      - name: Focused app tests
+        if: inputs.scope == 'windows-app-focused'
+        shell: pwsh
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          if ($env:TEST_FILTER -notmatch '^[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*$') {
+            throw 'Provide a nonempty Rust test-name filter.'
+          }
+          cargo +1.100.0 test --locked -p nexus-app $env:TEST_FILTER
