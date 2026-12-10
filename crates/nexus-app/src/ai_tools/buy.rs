@@ -85,6 +85,7 @@ fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, 
         .collect();
     let skipped: Vec<Value> = needs.iter().filter(|x| !x.buy).map(|x| json!({ "item": x.name, "why": x.note })).collect();
     let mut notes: Vec<String> = vec![checked(out, q), SOURCE.into()];
+    notes.extend(q.pad_note().map(str::to_string));
     if needs.iter().any(|x| x.buy && !x.engineering.is_empty()) {
         notes.push("Stations sell modules plain: the engineering on the build is done at engineers afterwards.".into());
     }
@@ -101,7 +102,7 @@ fn shape_buy(what: &str, from: &str, needs: &[Need], q: &Search, out: &Outcome, 
     // down the list, one by one, down to the first.
     let stations = out.one_stop.len().max(1);
     let (reply, _) = fit(budget, 2 + stations - 1, |level| {
-        let mut v = json!({ "searched_for": what, "near": from, "landing_pad": pad(q.pad), "to_buy": to_buy });
+        let mut v = json!({ "searched_for": what, "near": from, "landing_pad": q.pad_note().is_none().then(|| pad(q.pad)), "station_search_pad": pad(q.pad), "to_buy": to_buy });
         if level == 0 && !skipped.is_empty() {
             v["not_searched"] = json!(skipped);
         } else if !skipped.is_empty() {
@@ -175,7 +176,7 @@ impl NexusTools {
                         Some(name) => format!("{} ({name})", ships::ship_name(&b.ship)),
                         None => ships::ship_name(&b.ship),
                     };
-                    (what, b.ship.clone(), shopping::needs(&b, &gs.fleet))
+                    (what, Some(b.ship.clone()), shopping::needs(&b, &gs.fleet))
                 }
                 (None, Some(q)) => {
                     let found = super::cmdr::find_ships(gs, &q);
@@ -185,18 +186,18 @@ impl NexusTools {
                         many => return Err(format!("\"{q}\" could be {}: say which by ident or id.", many.iter().map(|s| format!("{} (id {})", s.display_name(), s.id)).collect::<Vec<_>>().join(", "))),
                     };
                     let b = s.loadout_json.as_deref().map(shopping::parse_build).ok_or("No loadout recorded for that ship yet: the game reports it when the ship is flown.")??;
-                    (s.display_name(), b.ship.clone(), shopping::needs(&b, &gs.fleet))
+                    (s.display_name(), Some(b.ship.clone()), shopping::needs(&b, &gs.fleet))
                 }
                 (None, None) if !items.is_empty() => {
                     let hull = items.iter().find_map(|i| if let Item::Hull(s) = i { Some(s.symbol.clone()) } else { None });
-                    let flying = gs.fleet.current().map(|s| s.ship_type.to_ascii_lowercase()).unwrap_or_default();
+                    let flying = gs.fleet.current().map(|s| s.ship_type.to_ascii_lowercase());
                     let names: Vec<String> = items.iter().map(|i| i.name()).collect();
-                    (names.join(", "), hull.unwrap_or(flying), items.iter().map(|i| i.need()).collect())
+                    (names.join(", "), hull.or(flying), items.iter().map(|i| i.need()).collect())
                 }
                 (None, None) => {
                     let s = gs.fleet.current().ok_or("No ship is known yet: give ship, build or items.")?;
                     let b = s.loadout_json.as_deref().map(shopping::parse_build).ok_or("No loadout recorded for the current ship yet: the game reports it at the next login or outfitting.")??;
-                    (s.display_name(), b.ship.clone(), shopping::needs(&b, &gs.fleet))
+                    (s.display_name(), Some(b.ship.clone()), shopping::needs(&b, &gs.fleet))
                 }
             };
             // Items named with a ship or build: only those of it.
@@ -221,7 +222,7 @@ impl NexusTools {
             };
             (what, hull, needs, near, from)
         };
-        let q = Search::new(&needs, &hull, near, carriers, max_age);
+        let q = Search::new(&needs, hull.as_deref(), near, carriers, max_age);
         if q.wanted.is_empty() {
             let mut v = json!({
                 "searched_for": what, "to_buy": [],
@@ -274,7 +275,7 @@ mod tests {
 
     fn two_items() -> (Vec<Need>, Search) {
         let needs = vec![find_item("6A Frame Shift Drive").unwrap().need(), find_item("5A Thrusters").unwrap().need()];
-        let q = Search::new(&needs, "anaconda", Reference::System("Alpha".into()), true, None);
+        let q = Search::new(&needs, Some("anaconda"), Reference::System("Alpha".into()), true, None);
         (needs, q)
     }
 

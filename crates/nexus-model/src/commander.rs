@@ -136,6 +136,8 @@ pub struct Commander {
     pub statistics: Option<Arc<ev::Statistics>>,
     /// When the game wrote `statistics` (at a login).
     pub statistics_at: Timestamp,
+    /// Last valid observations of the four legacy Smuggling figures, kept outside the raw snapshot.
+    pub(crate) legacy_smuggling: [Option<(f64, Timestamp)>; 4],
     pub last_login: Timestamp,
 }
 
@@ -275,5 +277,32 @@ impl Commander {
 
     pub fn unlocked_engineers(&self) -> impl Iterator<Item = &EngineerStatus> {
         self.engineers.values().filter(|e| e.progress == "Unlocked")
+    }
+}
+
+
+impl Commander {
+    pub(crate) fn observe_statistics(&mut self, stats: &ev::Statistics, ts: Timestamp) {
+        for (key, last) in crate::career::LEGACY_SMUGGLING_KEYS.into_iter().zip(&mut self.legacy_smuggling) {
+            if let Some(value) = crate::career::legacy_smuggling_value(stats, key)
+                && last.is_none_or(|(_, at)| ts >= at)
+            {
+                *last = Some((value, ts));
+            }
+        }
+        if self.statistics.is_none() || ts >= self.statistics_at {
+            self.statistics = Some(Arc::new(stats.clone()));
+            self.statistics_at = ts;
+        }
+    }
+
+    /// Retained values which the current raw snapshot does not supply.
+    pub fn historical_smuggling(&self) -> impl Iterator<Item = (&'static str, f64, Timestamp)> + '_ {
+        crate::career::LEGACY_SMUGGLING_KEYS.into_iter().zip(self.legacy_smuggling).filter_map(move |(key, last)| {
+            let (value, at) = last?;
+            self.statistics.as_deref()
+                .filter(|stats| crate::career::legacy_smuggling_value(stats, key).is_none())
+                .map(|_| (key, value, at))
+        })
     }
 }

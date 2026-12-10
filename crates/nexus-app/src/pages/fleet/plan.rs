@@ -265,6 +265,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
                 st.target_with = resolve(gs, st, &p, None, true);
             }
         }
+        if plan.fitted.iter().any(|f| outfitting::is_retired(&f.item)) {
+            widgets::footnote(ui, "This build includes a historical Kill Warrant Scanner. It was removed in Law & Disorder.");
+        }
         // Modules newer than this data count as nothing: say which.
         if !figures.unknown.is_empty() {
             let names: Vec<String> = figures.unknown.iter().map(|s| outfitting::display_name(s)).collect();

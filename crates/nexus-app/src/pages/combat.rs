@@ -353,8 +353,11 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
         if let Some(g) = &hit.government {
             about.push(g.clone());
         }
-        if let Some(s) = hit.security.as_ref().filter(|s| s.as_str() != "Anarchy") {
-            about.push(format!("{s} security"));
+        if let Some(s) = &hit.security {
+            about.push(match s.as_str() {
+                "Low" | "Medium" | "High" => format!("{s} Security"),
+                _ => s.clone(),
+            });
         }
         let when = widgets::ago(Timestamp(hit.updated_unix));
         about.push(if here { format!("as of your arrival, {when}") } else { format!("reported {when}") });
@@ -495,8 +498,11 @@ fn here(ui: &mut Ui, gs: &GameState) {
     let signals = combat_signals(gs);
     // The controlling faction's government is an English word in every client language; the system's is localised.
     let controlling = info.controlling_faction.as_ref().and_then(|c| info.factions.iter().find(|f| &f.name == c));
-    let anarchy = controlling.is_some_and(|f| f.government.eq_ignore_ascii_case("anarchy")) || info.government.to_lowercase().contains("anarch");
-    if conflicts.is_empty() && signals.is_empty() && !anarchy && gs.legal_state.as_deref().is_none_or(|l| l == "Clean") {
+    let criminal = controlling.map_or_else(
+        || criminal_government(&info.government),
+        |f| criminal_government(&f.government),
+    ) && info.population > 0;
+    if conflicts.is_empty() && signals.is_empty() && !criminal && gs.legal_state.as_deref().is_none_or(|l| l == "Clean") {
         return;
     }
     let fighting = conflicts.iter().any(|c| c.kind.is_fight() && c.status == ConflictStatus::Active);
@@ -505,8 +511,8 @@ fn here(ui: &mut Ui, gs: &GameState) {
         (pal::BAD, icon::SWORD, format!("{} is at war", loc.system))
     } else if coming {
         (pal::WARN, icon::SWORD, format!("War is coming to {}", loc.system))
-    } else if anarchy {
-        (pal::WARN, icon::SKULL, format!("{} is an anarchy", loc.system))
+    } else if criminal {
+        (pal::WARN, icon::SKULL, format!("Criminal government in {}", loc.system))
     } else {
         (pal::ACCENT, icon::MAP_PIN, format!("Here: {}", loc.system))
     };
@@ -518,8 +524,8 @@ fn here(ui: &mut Ui, gs: &GameState) {
             });
             ui.add_space(4.0);
         }
-        if anarchy {
-            ui.add(egui::Label::new(RichText::new(ANARCHY_HERE).size(size::CALLOUT).color(pal::TEXT)).wrap());
+        if criminal {
+            ui.add(egui::Label::new(RichText::new(CRIMINAL_HERE).size(size::CALLOUT).color(pal::TEXT)).wrap());
             ui.add_space(4.0);
         }
         if !signals.is_empty() {
@@ -562,8 +568,11 @@ const CONFLICT_HERE: &str = "Conflict zones show in your navigation panel while 
      a side in the Comms panel before you fire; then shoot only the other side's ships.";
 const COMING_HERE: &str = "A war here is declared but hasn't started: its conflict zones appear once it does. Frontier doesn't say how \
      long that takes; players report one to three days.";
-const ANARCHY_HERE: &str = "No law here: no fines, no bounties and no police, so destroying a clean ship costs you nothing, and other \
-     pilots may attack you just as freely. On foot, a settlement of a faction that isn't an anarchy keeps its law.";
+fn criminal_government(government: &str) -> bool {
+    ["Criminal", "Anarchy"].iter().any(|label| government.eq_ignore_ascii_case(label))
+}
+
+const CRIMINAL_HERE: &str = "Criminal factions enforce their own laws with fines, bounties and enforcers. Older reports can call this government Anarchy.";
 
 /// The kinds of combat site logged here since the last arrival. (The exploration record keeps one signal per name,
 /// and zones of one intensity share theirs, so how many there are isn't known.)
@@ -646,19 +655,15 @@ fn legal_state_label(l: &str) -> String {
 
 fn legal_state_meaning(l: &str) -> &'static str {
     match l {
-        "Wanted" => "You have a bounty in this system's jurisdiction: police and bounty hunters may attack you.",
-        "Warrant" => "You have a bounty elsewhere, not here.",
-        "Hostile" => "The local authorities are hostile to you.",
-        "Speeding" => "You're speeding near a station.",
-        "IllegalCargo" => "You carry cargo that's illegal here: a scan means a fine.",
-        "PassengerWanted" => "A passenger aboard is wanted here.",
-        "Allied" => "The local authorities are allied with you.",
+        "Speeding" => "The game reported speeding near a station.",
+        "IllegalCargo" => "The game reported illicit cargo.",
+        "PassengerWanted" => "The game reported a wanted passenger.",
         _ => "",
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// How to fight legally: the game's rules as of version 4.4 (November 2026), checked in docs/research/combat.md.
+// How to fight legally under Frontier's Law & Disorder update (4.5.0.0).
 
 /// One topic of the guide: a tinted heading, what it comes down to, and the points that matter.
 struct Topic {
@@ -670,9 +675,9 @@ struct Topic {
 }
 
 const SHORT: &[&str] = &[
-    "You may destroy a ship when the game shows it as Wanted here (target it and let the scan finish), when it fights for the other side in a conflict zone you've joined, or when it's a Thargoid.",
-    "Anything else is a crime: hitting a clean ship, a station or the police gets you a fine or a bounty, and destroying a clean ship is murder, which also adds to your notoriety.",
-    "Destroyed where you have a bounty, you're sent to a detention centre and pay the bounty with your rebuy. In an anarchy there's no law at all.",
+    "Check a target's legal status in the game. A completed basic targeted scan shows legal status. The game can also expose unconfirmed bounties before that scan.",
+    "A criminal government can enforce laws. Un-Policed systems have no organized security response.",
+    "Redeem bounty vouchers at any Administrative Contact. The contact for paying your own debt depends on its crime tier.",
 ];
 
 const WHERE: &[Topic] = &[
@@ -685,7 +690,7 @@ const WHERE: &[Topic] = &[
             "They show in your navigation panel while you're in supercruise within about 1,000 ls: Conflict Zone, at low, medium or high intensity. High intensity has the toughest ships, sometimes a capital ship.",
             "When you drop in, choose a side in the Comms panel. Don't fire before that: until you've joined, the ships there aren't legal targets.",
             "Once you've joined, nothing you destroy there adds notoriety. Keep off your own side's ships: they're allies, not targets.",
-            "Each kill pays a combat bond from your side. Hand bonds in at a station your side controls (Interstellar Factors takes them anywhere, for a 25 % cut), and before you risk the ship: bonds are lost with it.",
+            "Combat bonds have their own redemption rules. Check the bond's issuing contact in the game.",
             "On foot: sign up at the Frontline Solutions desk in a port of that system (pick the settlement and the side, then ride the dropship), or land near the settlement and accept the prompt in the Comms panel.",
         ],
     },
@@ -693,22 +698,21 @@ const WHERE: &[Topic] = &[
         icon: icon::CROSSHAIR,
         tint: pal::ACCENT,
         title: "Wanted ships",
-        lead: "Bounty hunting: pirates gather at resource extraction sites and nav beacons, and only ships Wanted here are legal targets.",
+        lead: "Pirates gather at resource extraction sites and nav beacons. Check the target's legal status before engaging.",
         points: &[
             "Extraction sites come as low, normal, high and hazardous; the higher, the more ships. System security helps, except at hazardous sites and compromised nav beacons.",
-            "Target a ship and let the scan finish: shoot only when it says Wanted. A ship whose bounties are all elsewhere isn't a legal target; a Kill Warrant Scanner reveals those bounties and pays them on the kill.",
-            "Bounties are paid at a station of the faction that issued them, through its security contact, or at Interstellar Factors for any faction's, for a 25 % cut.",
+            "The Kill Warrant Scanner was removed. Bounty vouchers are awarded on destruction even without a scan.",
+            "Redeem bounty vouchers at any Administrative Contact in station or fleet carrier services. The issuing faction need not be present and there is no local redemption bonus.",
         ],
     },
     Topic {
         icon: icon::SKULL,
         tint: pal::WARN,
-        title: "Anarchy systems",
-        lead: "A system run by an anarchy faction has no law: no fines, no bounties and no police.",
+        title: "Criminal governments and security",
+        lead: "Inhabited systems formerly governed by Anarchy factions can be Criminal. Their factions issue fines and bounties and deploy enforcers.",
         points: &[
-            "Destroying a clean ship there earns no bounty and no notoriety, and even the Pilots' Federation bounty for killing another player doesn't apply.",
-            "The same goes for everyone else: anyone may attack you there.",
-            "On foot, a settlement of a faction that isn't an anarchy keeps its law, and killing there still adds notoriety.",
+            "Low, Medium and High Criminal describe enforcer response. Low, Medium and High Security describe lawful policing. Un-Policed systems have no organized security response.",
+            "A criminal system's government and security level do not establish your legal status there. Check the jurisdiction in the game.",
         ],
     },
     Topic {
@@ -725,11 +729,10 @@ const WHERE: &[Topic] = &[
         icon: icon::CROWN,
         tint: pal::PURPLE,
         title: "Powerplay",
-        lead: "Pledged to a Power? Its rivals' ships earn you merits.",
+        lead: "The faction involved and the system's controlling Power both matter.",
         points: &[
-            "Killing ships of another Power pays merits in acquisition, reinforcement and undermining systems. Frontier still calls it technically a crime until December; players report small bounties for it, and no notoriety.",
-            "Crimes between pledged commanders bring a Power bounty instead: no police come, only that Power's pledges can claim it, and it never sends you to a detention centre.",
-            "Power conflict zones form in contested systems (Power Conflict Zone in the navigation panel): merits for every kill, and bonds cashed only at the Power's stronghold carrier.",
+            "A faction and a Power can treat the same crime differently. The crime system, faction presence, controlling Power and your pledge can affect where the debt applies.",
+            "The PvP exception for opposing pledges applies in a system controlled by either player's Power.",
         ],
     },
     Topic {
@@ -739,7 +742,7 @@ const WHERE: &[Topic] = &[
         lead: "Massacre and assassination missions name your targets. Read the details before you accept.",
         points: &[
             "Pirate massacre targets are Wanted, so killing them is legal. Massacre missions from several factions against the same target faction all count each kill: the Missions page counts the stack.",
-            "Some missions ask for illegal kills; the mission details usually say so, though not always. A clean target is murder, whoever asked for it.",
+            "Read the mission terms and the in-game target status. Law & Disorder suppresses crimes for lawful massacre and assassination missions.",
             "Massacre missions for a side in a war are done in that war's conflict zones.",
         ],
     },
@@ -759,50 +762,48 @@ const FIRST: &[&str] = &[
     "Pick an active war in Fights near you and press Plot route; low intensity zones are the place to start.",
     "In the system, open the navigation panel in supercruise and drop into a Conflict Zone.",
     "Choose a side in the Comms panel as soon as you arrive. Before each kill, check the target's faction: only the other side.",
-    "Cash your bonds at a station of your side before you take the ship back out. If your shields fail, leave: bonds go down with the ship.",
+    "Check the issuing contact for your combat bonds before you leave.",
 ];
 
 const TROUBLE: &[Topic] = &[
     Topic {
         icon: icon::GAVEL,
         tint: pal::BAD,
-        title: "What makes you wanted",
-        lead: "Every crime costs a fine or a bounty from the faction whose space you're in.",
+        title: "Crime tiers and confirmation",
+        lead: "An unconfirmed bounty can bring a response immediately. Escaping without a confirming scan can clear it.",
         points: &[
-            "Fines: illegal or stolen cargo, loitering at a station, hitting ships at speed near a station, abandoned missions, light hits on a clean ship (reckless weapons fire).",
-            "Bounties: damaging or destroying clean ships or SRVs, killing people, trespassing, destroying property. Destroying a clean ship is murder.",
-            "Bounties never expire, and an unpaid fine can turn into one. Bounties from five or more factions of one superpower add a superpower bounty.",
+            "Authority scans can confirm crimes. Death, offences in a no-fire zone and some offences against authorities can confirm them directly.",
+            "Tier 0 is Clean. Tier 1 is fines. Tier 2 requires payment when scanned. Tier 3 requires surrender or leads to an attack. Tiers 4 and 5 trigger combat, with significant reinforcements at tier 5.",
+            "Faction, Power and Pilots' Federation status can differ. Use your in-game cockpit and map to check each jurisdiction.",
         ],
     },
     Topic {
         icon: icon::SIREN,
         tint: pal::WARN,
-        title: "Notoriety",
-        lead: "From 0 to 10: each murder adds 1 (less on foot), and it drops by 1 for every two hours you're logged in, docked or not.",
+        title: "Ship notoriety",
+        lead: "Confirmed crimes can add notoriety to the ship.",
         points: &[
-            "While it's above 0, Interstellar Factors won't clear your bounties, and every point makes a murder's bounty bigger.",
-            "Kills in a conflict zone you've joined, and clean kills in an anarchy, add none.",
+            "Notoriety draws attention and increases scan risk. It decays while playing only with the squadron Crime Decay perk.",
+            "A Record Cleaner can clean the ship for a fee. Check the game's HUD for your ship's reading.",
         ],
     },
     Topic {
         icon: icon::LOCK,
         tint: pal::BAD,
-        title: "The detention centre",
-        lead: "Get destroyed, or killed on foot, where you have a bounty, and whoever claims it sends you there.",
+        title: "Paying criminal debt",
+        lead: "Interstellar Factors was removed. Administrative Contacts handle tiers 1–2 and tier 3 surrender leads to prison.",
         points: &[
-            "You pay your rebuy plus the fines and bounties of that jurisdiction; the others stay on record. A ship you committed crimes in is impounded and costs a release fee. If you can't pay, you start over in a Sidewinder.",
-            "To stay out: pay your bounties first, at Interstellar Factors (in low-security and anarchy systems) once notoriety is 0, but not in a system where the faction that issued them is present. Waiting doesn't clear a bounty.",
-            "Handing yourself in at a station's security contact also pays them, and sends you to the nearest detention centre.",
+            "Tier 3 surrender is available through authorities or an Administrative Contact. For tiers 4–5, use the Record Cleaner filter on the game's Galaxy Map. Only some Medium and High Criminal systems have one.",
+            "A Pilots' Federation bounty is paid at prison release or at a Record Cleaner in a High Criminal system. Clearing a ship's notoriety is a separate service.",
         ],
     },
     Topic {
         icon: icon::USERS,
         tint: pal::PINK,
         title: "Other players",
-        lead: "Attacking another commander is a crime like any other, unless they're Wanted here, you're in an anarchy, or you're both pledged to rival Powers.",
+        lead: "PvP crime normally creates an immediate Pilots' Federation bounty.",
         points: &[
-            "Murdering a player also brings a Pilots' Federation bounty, valid everywhere but in anarchies.",
-            "A player can switch off reporting crimes against them; switched back on, it takes 15 seconds to count.",
+            "Exceptions include the victim disabling crime reporting, an uninhabited system, and opposing pledges in a system controlled by either player's Power.",
         ],
     },
 ];
@@ -826,28 +827,15 @@ fn topic(ui: &mut Ui, t: &Topic) {
 }
 
 fn guide(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::CALENDAR_DOTS, "These rules change in December 2026", pal::WARN, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "This is how the game works now (version 4.4). Frontier's Law & Disorder update, due in December 2026, rewrites crime and punishment: \
-                     crimes will count only once the authorities confirm them, the Kill Warrant Scanner and Interstellar Factors go, inhabited anarchies \
-                     get enforcer ships, and Powerplay kills stop being crimes. After it, trust the game's own Pilot's Handbook over this page.",
-                )
-                .size(size::CALLOUT)
-                .color(pal::TEXT),
-            )
-            .wrap(),
-        );
-    });
+    footnote(ui, "Law & Disorder (4.5). The in-game cockpit and Galaxy Map show your current crime tiers, jurisdictions and ship notoriety.");
     ui.add_space(widgets::GAP);
     card_tinted(ui, icon::SHIELD_CHECK, "The short version", pal::GOOD, |ui| bullets(ui, SHORT, pal::TEXT));
     if let Some(l) = gs.legal_state.as_deref() {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Your status where you are:").size(size::CALLOUT).color(pal::DIM));
+            ui.label(RichText::new("Last legal status reported by the game").size(size::CALLOUT).color(pal::DIM));
             badge(ui, &legal_state_label(l), if l == "Clean" { pal::GOOD } else { pal::BAD });
-            let meaning = if l == "Clean" { "not wanted here." } else { legal_state_meaning(l) };
+            let meaning = legal_state_meaning(l);
             ui.label(RichText::new(meaning).size(size::CALLOUT).color(pal::DIM));
         });
     }

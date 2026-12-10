@@ -368,10 +368,8 @@ pub(super) fn redemption(
         return Vec::new();
     }
     let mut quotes = std::collections::BTreeMap::new();
-    let ship_pad = game
-        .fleet
-        .current()
-        .and_then(|s| nexus_data::ships::known_pad_size(&s.ship_type));
+    let ship_pad = crate::finder::ship_pad(game);
+    let pad_note = crate::finder::ship_pad_note(game);
     let pad = |p| match p {
         'L' => Some(3),
         'M' => Some(2),
@@ -514,6 +512,8 @@ pub(super) fn redemption(
             .collect();
         let access = if docked {
             "Docking confirmed"
+        } else if pads.is_some() && pad_note.is_some() {
+            "Large pad reported as a conservative bound; ship pad and docking permission unverified"
         } else if pads.is_some() {
             "Catalog pad fits the recorded ship; verify docking permission"
         } else {

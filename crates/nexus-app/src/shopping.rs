@@ -248,6 +248,9 @@ pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
         unlock: ships::ship(&build.ship).and_then(|h| h.entitlement.as_deref()).and_then(unlock),
     }];
     for f in &build.modules {
+        if outfitting::is_retired(&f.item) {
+            continue;
+        }
         if let Some(n) = out.iter_mut().find(|n| n.group != Group::Hull && n.symbol == f.item) {
             n.count += 1;
             n.engineering.extend(f.engineering.clone());
@@ -406,10 +409,10 @@ impl Item {
 
     /// The hull the search's landing pad is for: a hull needs its own; a module, the ship the commander flies there
     /// (`flying`).
-    pub fn pad_hull(self, flying: &str) -> String {
+    pub fn pad_hull(self, flying: Option<&str>) -> Option<&str> {
         match self {
-            Item::Hull(s) => s.symbol.clone(),
-            Item::Module(_) => flying.to_string(),
+            Item::Hull(s) => Some(s.symbol.as_str()),
+            Item::Module(_) => flying,
         }
     }
 }
@@ -428,7 +431,7 @@ fn key(name: &str) -> String {
 /// The modules sold under their own name: a MercGear row shares the symbol of the module it's based on, which is what
 /// stations list, and so does the plain twin of a module a new hull comes with.
 fn sold_modules() -> impl Iterator<Item = &'static outfitting::Module> {
-    outfitting::all().iter().filter(|m| m.category != outfitting::ModuleCategory::MercGear && !free_twin(m) && outfitting::module(&m.symbol).is_some_and(|r| std::ptr::eq(r, *m)))
+    outfitting::all().iter().filter(|m| m.category != outfitting::ModuleCategory::MercGear && !free_twin(m) && !outfitting::is_retired(&m.symbol) && outfitting::module(&m.symbol).is_some_and(|r| std::ptr::eq(r, *m)))
 }
 
 /// A module given with a new hull (`…_free`: the Sidewinder's 2E drive, the free vessel hangars) that has a plain twin
@@ -440,6 +443,9 @@ fn free_twin(m: &outfitting::Module) -> bool {
 /// A module or hull asked for: its name as the game shows it ("6A Frame Shift Drive", "2A Gimballed Multi-cannon",
 /// "Mandalay"), its journal symbol, or words only one module's name has.
 pub fn find_item(asked: &str) -> Result<Item, String> {
+    if outfitting::is_retired(asked) {
+        return Err("The Kill Warrant Scanner was removed in Law & Disorder.".into());
+    }
     let k = key(asked);
     if let Some(s) = ships::all().iter().find(|s| key(&s.name) == k || key(&s.fdev_name) == k || s.symbol.eq_ignore_ascii_case(asked.trim())) {
         return Ok(Item::Hull(s));
@@ -451,7 +457,7 @@ pub fn find_item(asked: &str) -> Result<Item, String> {
     let named = |exact: bool| {
         let words: Vec<String> = asked.split_whitespace().map(name_key).filter(|w| !w.is_empty()).collect();
         let mut hits: Vec<&'static outfitting::Module> = Vec::new();
-        for m in outfitting::all().iter().filter(|m| !free_twin(m)) {
+        for m in outfitting::all().iter().filter(|m| !free_twin(m) && !outfitting::is_retired(&m.symbol)) {
             let name = key(&m.display_name());
             let hit = if exact { name == k } else { !words.is_empty() && words.iter().all(|w| name.contains(w.as_str())) };
             // MercGear rows share their module's symbol: the module is what's sold.
@@ -527,8 +533,11 @@ pub struct Wanted {
 pub struct Search {
     pub wanted: Vec<Wanted>,
     pub near: Reference,
-    /// The landing pad the ship needs: 'S', 'M' or 'L'. 'S', so any pad, for a hull this build doesn't know.
+    /// Station search bound. S allows any pad when no ship has been observed.
     pub pad: char,
+    /// Unknown named hulls require a reported large pad.
+    pub conservative_pad: bool,
+    pub no_ship: bool,
     pub carriers: bool,
     /// Leave out stations whose outfitting data is older than this many days.
     pub max_age_days: Option<u32>,
@@ -536,9 +545,29 @@ pub struct Search {
 
 impl Search {
     /// Looks for the ticked rows of `needs`, for a ship of hull `ship`.
-    pub fn new(needs: &[Need], ship: &str, near: Reference, carriers: bool, max_age_days: Option<u32>) -> Search {
-        let wanted = needs.iter().filter(|n| n.buy).map(|n| Wanted { symbol: n.symbol.clone(), name: n.name.clone(), count: n.count, hull: n.group == Group::Hull }).collect();
-        Search { wanted, near, pad: ships::pad_size(ship), carriers, max_age_days }
+    pub fn new(needs: &[Need], ship: Option<&str>, near: Reference, carriers: bool, max_age_days: Option<u32>) -> Search {
+        let wanted = needs.iter().filter(|n| n.buy && !outfitting::is_retired(&n.symbol)).map(|n| Wanted { symbol: n.symbol.clone(), name: n.name.clone(), count: n.count, hull: n.group == Group::Hull }).collect();
+        let no_ship = ship.is_none();
+        let conservative_pad = ship.is_some_and(|hull| ships::known_pad_size(hull).is_none());
+        let pad = ship.map_or('S', ships::search_pad);
+        Search { wanted, near, pad, conservative_pad, no_ship, carriers, max_age_days }
+    }
+    pub fn pad_note(&self) -> Option<&'static str> {
+        if self.conservative_pad {
+            Some("Hull pad unknown. Searching confirmed large pads as a conservative bound.")
+        } else if self.no_ship {
+            Some("No current ship observed. Check station pads before travelling.")
+        } else {
+            None
+        }
+    }
+
+    fn station_matches_pad(&self, station: &StationRecord) -> bool {
+        if self.conservative_pad {
+            station.large_pads.map_or(station.has_large_pad == Some(true), |count| count > 0)
+        } else {
+            has_pad(station, self.pad)
+        }
     }
 }
 
@@ -728,7 +757,7 @@ async fn sellers(spansh: &Spansh, q: &Search, near: &Reference, items: &[usize],
         }
         for st in &res.results {
             stats.read += 1;
-            if !has_pad(st, q.pad) {
+            if !q.station_matches_pad(st) {
                 stats.no_pad += 1;
             } else if closed_carrier(st) {
                 stats.closed += 1;
@@ -752,7 +781,7 @@ async fn sellers(spansh: &Spansh, q: &Search, near: &Reference, items: &[usize],
 /// The nearest stations with outfitting, and what of `q` each sells.
 async fn nearest_with_outfitting(spansh: &Spansh, q: &Search) -> Result<Vec<Offer>, String> {
     let res = spansh.outfitting_search(&query(q, &q.near, Vec::new(), Vec::new(), NEAREST, 0)).await.map_err(|e| format!("Spansh: {e}"))?;
-    Ok(res.results.iter().filter(|st| has_pad(st, q.pad) && !closed_carrier(st)).map(|st| offer(st, &q.wanted)).collect())
+    Ok(res.results.iter().filter(|st| q.station_matches_pad(st) && !closed_carrier(st)).map(|st| offer(st, &q.wanted)).collect())
 }
 
 fn query(q: &Search, near: &Reference, modules: Vec<ModuleFilter>, hulls: Vec<String>, size: u32, page: u32) -> OutfittingQuery {
@@ -1034,8 +1063,8 @@ mod tests {
         assert_eq!(kind("anaconda_armour_grade3"), "Bulkheads");
         // Bought alone: a hull searches with its own pad, a module with the ship flown there.
         let mandalay = find_item("Mandalay").expect("hull");
-        assert_eq!((mandalay.need().group, mandalay.pad_hull("sidewinder")), (Group::Hull, "mandalay".to_string()));
-        assert_eq!(find_item("6A FSD").expect("fsd").pad_hull("sidewinder"), "sidewinder");
+        assert_eq!((mandalay.need().group, mandalay.pad_hull(Some("sidewinder"))), (Group::Hull, Some("mandalay")));
+        assert_eq!(find_item("6A FSD").expect("fsd").pad_hull(Some("sidewinder")), Some("sidewinder"));
     }
 
     #[test]
@@ -1126,7 +1155,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
         let b = parse_build(EDSY_SLEF).expect("build");
         let list = needs(&b, &Fleet::default());
-        let q = Search::new(&list, &b.ship, Reference::System("Sol".into()), true, None);
+        let q = Search::new(&list, Some(&b.ship), Reference::System("Sol".into()), true, None);
         let started = std::time::Instant::now();
         let out = rt.block_on(find(&Spansh::new(), &q)).expect("search");
         println!("{:?} in {:.1} s", out.stats, started.elapsed().as_secs_f64());
@@ -1144,7 +1173,7 @@ mod tests {
     fn live_anaconda_mk_ii_near_sol() {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
         let b = parse_build(r#"{"Ship":"anacondamkii","Modules":[{"Slot":"Armour","Item":"anacondamkii_armour_grade3"},{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_overcharge_size6_class5"},{"Slot":"Slot01_Size7","Item":"int_shieldgenerator_size7_class5"},{"Slot":"HugeHardpoint1","Item":"hpt_multicannon_gimbal_huge"},{"Slot":"TinyHardpoint1","Item":"hpt_shieldbooster_size0_class5"}]}"#).expect("build");
-        let q = Search::new(&needs(&b, &Fleet::default()), &b.ship, Reference::System("Sol".into()), true, None);
+        let q = Search::new(&needs(&b, &Fleet::default()), Some(&b.ship), Reference::System("Sol".into()), true, None);
         assert_eq!(q.pad, 'L');
         let out = rt.block_on(find(&Spansh::new(), &q)).expect("search");
         println!("{:?}", out.stats);
@@ -1196,5 +1225,33 @@ mod phase01dd_import_tests {
         ] {
             assert!(parse_build(input).unwrap_err().contains(hint), "{input}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ed_4500_tests {
+    use super::*;
+
+    #[test]
+    fn ed_4500_shopping_retires_kws_and_distinguishes_pad_evidence() {
+        for asked in ["hpt_crimescanner_size0_class5", "0A Kill Warrant Scanner", "KWS"] {
+            assert!(find_item(asked).err().unwrap().contains("removed"));
+        }
+        assert!(suggest("kill warrant", 10).is_empty());
+
+        fn search(hull: Option<&str>) -> Search {
+            Search::new(&[], hull, Reference::System("Sol".into()), false, None)
+        }
+        let unknown_station: StationRecord = serde_json::from_str(r#"{"name":"Unknown","market_id":1}"#).unwrap();
+        let future = search(Some("future_hull"));
+        assert_eq!(future.pad, 'L');
+        assert!(future.conservative_pad);
+        assert!(!future.station_matches_pad(&unknown_station));
+        assert!(search(Some("")).conservative_pad);
+        let none = search(None);
+        assert!(none.no_ship);
+        assert!(none.station_matches_pad(&unknown_station));
+        assert_eq!(search(Some("mediumsmuggler01")).pad, 'M');
+        assert_eq!(search(Some("sidewinder")).pad, 'S');
     }
 }

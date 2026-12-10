@@ -700,6 +700,12 @@ fn wishlist_rows(ui: &mut Ui, wishlist: &mut Vec<WishItem>) -> bool {
     let mut remove = None;
     crate::widgets::group(ui, |g| {
         for (i, w) in wishlist.iter().enumerate() {
+            if nexus_data::outfitting::is_retired(&w.module) {
+                if g.row(&w.label, "Historical plan · module removed in Law & Disorder", |ui| crate::widgets::icon_button(ui, icon::TRASH, "Remove").clicked()) {
+                    remove = Some(i);
+                }
+                continue;
+            }
             let grades = if w.from == w.to { format!("G{}", w.to) } else { format!("G{} to G{}", w.from, w.to) };
             let rolls = rolls_text(rolls_in(&w.rolls_by_grade(), w.from, w.to));
             let mut detail = match w.module_count() {
@@ -728,7 +734,7 @@ fn wishlist_rows(ui: &mut Ui, wishlist: &mut Vec<WishItem>) -> bool {
 fn shopping_list(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &HashMap<String, i64>, wishlist: &[WishItem], src: &Sources) -> Option<Goto> {
     let mut need: Vec<(String, u32)> = Vec::new();
     let mut coins = 0u32;
-    for w in wishlist {
+    for w in wishlist.iter().filter(|w| !nexus_data::outfitting::is_retired(&w.module)) {
         let (rolls, modules) = (w.rolls_by_grade(), w.module_count());
         if let Some(bp) = eng::blueprint_for(&w.module, &w.blueprint).or_else(|| eng::blueprint(&w.blueprint)) {
             merge_into(&mut need, blueprint_shopping_by_grade(bp, w.from, w.to, &rolls, modules));
@@ -891,7 +897,7 @@ fn works_on(e: &Engineer) -> Vec<String> {
     if e.kind == EngineerKind::OnFoot {
         return e.mods.iter().map(|s| eng::odyssey_mod(s).map_or_else(|| s.clone(), |m| m.name.clone())).collect();
     }
-    e.modules.iter().map(|m| format!("{} G{}", nexus_data::names::split_camel(&m.module), m.max_grade)).collect()
+    e.modules.iter().filter(|m| !nexus_data::outfitting::is_retired(&m.module)).map(|m| format!("{} G{}", nexus_data::names::split_camel(&m.module), m.max_grade)).collect()
 }
 
 /// Engineers: where each is, the commander's standing and their next step, from the journal. A click opens one in

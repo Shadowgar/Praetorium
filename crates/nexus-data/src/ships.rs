@@ -12,6 +12,8 @@ const SHIPYARD_CSV: &str = include_str!("../../../data/fdevids/shipyard.csv");
 
 /// Built-in names (fallback; FDevIDs `shipyard.csv` takes precedence for buyable hulls).
 const SHIPS: &[(&str, &str)] = &[
+    ("mediumsmuggler01", "Copperhead"),
+    ("copperhead", "Copperhead"),
     ("adder", "Adder"),
     ("anaconda", "Anaconda"),
     ("anacondamkii", "Anaconda Mk II"),
@@ -183,9 +185,9 @@ fn suit_name(key: &str) -> Option<String> {
     })
 }
 
-/// Landing pad size a ship needs: 'S', 'M' or 'L' (unknown symbols → 'S').
-pub fn pad_size(symbol: &str) -> char {
-    known_pad_size(symbol).unwrap_or('S')
+/// Conservative search bound. An unknown hull has no verified pad requirement.
+pub fn search_pad(symbol: &str) -> char {
+    known_pad_size(symbol).unwrap_or('L')
 }
 
 /// Landing pad size a ship needs, `None` for a hull this table doesn't know yet (a ship newer than this build).
@@ -217,6 +219,8 @@ pub fn known_pad_size(symbol: &str) -> Option<char> {
         | "mamba"
         | "mandalay"
         | "mediumtransport01"
+        | "mediumsmuggler01"
+        | "copperhead"
         | "python"
         | "python_nx"
         | "type6"
@@ -252,7 +256,7 @@ mod tests {
     fn names() {
         assert_eq!(ship_name("Empire_Courier"), "Imperial Courier");
         assert_eq!(ship_name("explorer_nx"), "Caspian Explorer");
-        assert_eq!(pad_size("Anaconda"), 'L');
+        assert_eq!(search_pad("Anaconda"), 'L');
     }
 
     #[test]
@@ -296,6 +300,15 @@ mod tests {
     }
 
     #[test]
+    fn ed_4500_ship_search_bound() {
+        assert_eq!(ship_name("MediumSmuggler01"), "Copperhead");
+        assert_eq!(known_pad_size("mediumsmuggler01"), Some('M'));
+        assert_eq!(known_pad_size("Copperhead"), Some('M'));
+        assert_eq!(known_pad_size("future_hull"), None);
+        assert_eq!(search_pad("future_hull"), 'L');
+    }
+
+    #[test]
     fn pad_sizes() {
         for s in [
             "sidewinder",
@@ -308,7 +321,7 @@ mod tests {
             "viper_mkiv",
             "smallcombat01_nx",
         ] {
-            assert_eq!(pad_size(s), 'S', "{s}");
+            assert_eq!(search_pad(s), 'S', "{s}");
         }
         for s in [
             "python",
@@ -321,12 +334,12 @@ mod tests {
             "mediumtransport01",
             "federation_gunship",
         ] {
-            assert_eq!(pad_size(s), 'M', "{s}");
+            assert_eq!(search_pad(s), 'M', "{s}");
         }
         for s in
             ["anaconda", "anacondamkii", "cutter", "empire_trader", "orca", "type7", "type9_military", "panthermkii", "explorer_nx"]
         {
-            assert_eq!(pad_size(s), 'L', "{s}");
+            assert_eq!(search_pad(s), 'L', "{s}");
         }
         // Every buyable hull has its pad in the table, so a new one in shipyard.csv fails here until it's added.
         for s in all() {
@@ -334,6 +347,6 @@ mod tests {
         }
         assert_eq!(known_pad_size("SideWinder"), Some('S'));
         assert_eq!(known_pad_size("some_new_ship"), None);
-        assert_eq!(pad_size("some_new_ship"), 'S');
+        assert_eq!(search_pad("some_new_ship"), 'L');
     }
 }

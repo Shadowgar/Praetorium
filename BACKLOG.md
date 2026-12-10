@@ -1,5 +1,10 @@
 # Praetorium active backlog
 
+## ED-4500-B — Law & Disorder compatibility
+
+- [ ] Independent technical review of the draft compatibility correction, then rendered and ordinary gameplay verification at the separately authorized alpha.14 checkpoint. The alpha.13 version and all 181 requirements remain intact.
+- [ ] Evidence-gated follow-up within the existing specialist sequence. Obtain verified 4.5 journal and provider observations before interpreting crime confirmations or payoffs, attributing jurisdictions, expanding target and ship telemetry, identifying Record Cleaner stations, aggregating new smuggling statistics or adding fitting data. Criminal markets, smuggling and piracy planning, and version-aware architecture remain future work.
+
 ## UPSTREAM-M02D integration — 2026-12-10
 
 - [x] PR #55 integrated at `f4b82ac00b0a67fcb28f4035e33eba38f9c4b8bb`, exact reviewed head `4cb550120eedf4e0a17c9befbb8ca8814f2bae5c`; hosted Windows compile and Codex code review passed, zero unresolved threads. Historical visit/scan and ride attribution fixes, coordinate conflict preservation, consistent multicrew context and station display correction integrated.

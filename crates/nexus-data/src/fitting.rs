@@ -215,7 +215,7 @@ impl Hull {
             // Pre-engineered and Merc variants share their module's symbol: the plain one is the one to pick.
             .filter(|m| module(&m.symbol).is_some_and(|r| std::ptr::eq(r, *m)))
             // What a new hull is given (`…_free`) isn't sold: its plain twin is.
-            .filter(|m| !m.symbol.ends_with("_free"))
+            .filter(|m| !m.symbol.ends_with("_free") && !outfitting::is_retired(&m.symbol))
             .filter(|m| self.takes(m))
             .filter(|m| fits_slot(m, slot))
             .collect();
@@ -227,6 +227,9 @@ impl Hull {
     /// hulls built for them, and thrusters or a shield generator only when the hull alone isn't over their maximum
     /// mass (the game won't fit them).
     pub fn takes(&self, m: &ModuleData) -> bool {
+        if outfitting::copperhead_only(&m.symbol) && self.symbol != "mediumsmuggler01" {
+            return false;
+        }
         let hull_ok = match m.grp.as_str() {
             "fh" => self.fighter_hangars,
             "pcq" => self.luxury_cabins,

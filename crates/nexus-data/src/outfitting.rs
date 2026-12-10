@@ -268,6 +268,23 @@ pub fn fdev_names(symbol: &str) -> Vec<&'static str> {
     names
 }
 
+/// This identifier still decodes historical builds but cannot be acquired in the current game.
+pub fn is_retired(item: &str) -> bool {
+    let symbol = normalise_symbol(item);
+    let name = crate::commodities::name_key(item);
+    symbol.starts_with("hpt_crimescanner_")
+        || matches!(name.as_str(), "kws" | "killwarrant" | "crimescanner")
+        || name.ends_with("killwarrantscanner")
+        || name.ends_with("killwarrantscanners")
+}
+
+pub(crate) fn copperhead_only(item: &str) -> bool {
+    matches!(
+        normalise_symbol(item).as_str(),
+        "hpt_manifestscanneutraliser" | "int_silentrunning_mkii_size2_class3"
+    )
+}
+
 /// Display name for a journal module symbol, e.g. `"5A Frame Shift Drive (SCO)"`,
 /// `"3C Fixed Multi-cannon"`, `"Lightweight Alloy (Krait Mk II)"`. Cosmetics and unknown symbols
 /// get a readable fallback.
@@ -275,6 +292,18 @@ pub fn display_name(symbol: &str) -> String {
     let sym = normalise_symbol(symbol);
     if let Some(m) = module(&sym) {
         return m.display_name();
+    }
+    let alias = match sym.as_str() {
+        "hpt_scanjammer" => Some("Scanner Scrambler"),
+        "hpt_manifestscanneutraliser" => Some("Manifest Scan Neutraliser"),
+        "int_silentrunning_mkii_size2_class3" => Some("Emissions Sink Stabiliser"),
+        "hpt_fsddestabiliserminelauncher_fixed_small"
+        | "hpt_fsddestabiliserminelauncher_fixed_medium"
+        | "hpt_fsddestabiliserminelauncher_fixed_large" => Some("FSD Destabiliser Mine Launcher"),
+        _ => None,
+    };
+    if let Some(name) = alias {
+        return name.to_string();
     }
     if let Some(name) = cosmetic_name(&sym) {
         return name.to_string();
@@ -501,6 +530,30 @@ mod tests {
     fn loads_all_rows() {
         assert_eq!(all().len(), 1243);
         assert_eq!(all().iter().filter(|m| m.category == ModuleCategory::MercGear).count(), 25);
+    }
+
+    #[test]
+    fn ed_4500_historical_decoding_and_current_equipment() {
+        let kws = "hpt_crimescanner_size0_class5";
+        assert!(module(kws).is_some());
+        assert_eq!(display_name(kws), "0A Kill Warrant Scanner");
+        assert!(is_retired(kws));
+        assert!(is_retired("0A Kill Warrant Scanner"));
+        assert!(crate::engineering::blueprints_for_module(kws).is_empty());
+        assert!(crate::engineering::experimentals_for(kws).is_empty());
+        assert!(crate::engineering::engineers_for(kws).is_empty());
+        let hull = crate::fitting::hull("anaconda").unwrap();
+        assert!(hull.slots.iter().all(|slot| hull.fits(slot).iter().all(|m| !is_retired(&m.symbol))));
+
+        for (symbol, name) in [
+            ("$Hpt_ScanJammer_name;", "Scanner Scrambler"),
+            ("hpt_manifestscanneutraliser", "Manifest Scan Neutraliser"),
+            ("int_silentrunning_mkii_size2_class3", "Emissions Sink Stabiliser"),
+            ("hpt_fsddestabiliserminelauncher_fixed_medium", "FSD Destabiliser Mine Launcher"),
+        ] {
+            assert_eq!(display_name(symbol), name);
+            assert!(crate::fitting::module(symbol).is_none());
+        }
     }
 
     #[test]

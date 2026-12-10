@@ -877,9 +877,9 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
         };
         let ship = build.ship.clone();
         let name = nexus_data::ships::ship_name(&ship);
-        search_settings(ui, gs, st, &ship, &format!("{} {name}", a_or_an(&name)));
+        search_settings(ui, gs, st, Some(&ship), &format!("{} {name}", a_or_an(&name)));
         let (near, from) = near_ref(gs, &st.near);
-        let current = (Search::new(&st.needs, &ship, near, st.carriers, st.max_age), from);
+        let current = (Search::new(&st.needs, Some(&ship), near, st.carriers, st.max_age), from);
         sync_search(&mut st.job, &mut st.request, Some(&current));
         ui.add_space(4.0);
         let busy = st.job.busy();
@@ -938,16 +938,16 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
         ui.add_space(10.0);
         // A hull is bought where it lands (its own pad); a module, where the ship you fly lands.
         let flying = gs.fleet.current();
-        let flying_type = flying.map(|s| s.ship_type.clone()).unwrap_or_default();
-        let hull = st.item.map_or_else(|| flying_type.clone(), |i| i.pad_hull(&flying_type));
+        let flying_type = flying.map(|s| s.ship_type.as_str());
+        let hull = st.item.map_or(flying_type, |i| i.pad_hull(flying_type));
         let who = match st.item {
             Some(shopping::Item::Hull(s)) => format!("{} {}", a_or_an(&s.name), s.name),
             _ => flying.map_or_else(|| "Your ship".into(), |s| format!("Your {}", s.type_name)),
         };
-        search_settings(ui, gs, st, &hull, &who);
+        search_settings(ui, gs, st, hull, &who);
         let current = |st: &BuyUi| st.item.filter(|i| i.name().eq_ignore_ascii_case(st.item_text.trim())).map(|item| {
             let (near, from) = near_ref(gs, &st.near);
-            (Search::new(&[item.need()], &item.pad_hull(&flying_type), near, st.carriers, st.max_age), from)
+            (Search::new(&[item.need()], item.pad_hull(flying_type), near, st.carriers, st.max_age), from)
         });
         let query = current(st);
         sync_search(&mut st.one_job, &mut st.one_request, query.as_ref());
@@ -1004,16 +1004,15 @@ fn pick_by_name(name: &str) -> Result<shopping::Item, String> {
 
 /// Where to search from and which stations count, all in view: near which system, the landing pad `hull` needs
 /// (`who` lands there: "An Anaconda", "Your Kestrel Mk II"), fleet carriers, and how old a station's list may be.
-fn search_settings(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, hull: &str, who: &str) {
+fn search_settings(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, hull: Option<&str>, who: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         ui.label(RichText::new("Near").color(pal::DIM));
         ui.add(TextEdit::singleline(&mut st.near).hint_text(gs.location.system.as_str()).desired_width(190.0).margin(egui::Margin::symmetric(10, 6)));
-        // A hull newer than this build's ship list is searched with any pad (Search::new), and says so.
-        match nexus_data::ships::known_pad_size(hull) {
+        match hull.and_then(nexus_data::ships::known_pad_size) {
             Some(pad) => badge(ui, &format!("{pad} pad"), pal::GRAY).on_hover_text(format!("{who} lands on {} pads: stations without one are left out.", pad_word(pad))),
-            None if hull.is_empty() => badge(ui, "Any pad", pal::GRAY).on_hover_text("Praetorium doesn't know which ship you fly yet, so stations with any pad are listed: check a station's pads before you fly there."),
-            None => badge(ui, "Pad unknown", pal::WARN).on_hover_text(format!("This version of Praetorium doesn't know which landing pad the {} needs (a ship newer than it), so stations with any pad are listed: check a station's pads before you fly there.", nexus_data::ships::ship_name(hull))),
+            None if hull.is_none() => badge(ui, "Any pad", pal::GRAY).on_hover_text("Praetorium doesn't know which ship you fly yet, so stations with any pad are listed: check a station's pads before you fly there."),
+            None => badge(ui, "Pad unknown · searching large", pal::WARN).on_hover_text("The hull pad is unknown. The search requires a reported large pad as a conservative bound."),
         };
         widgets::toggle(ui, &mut st.carriers, "Fleet carriers").on_hover_text("Carriers sell what their owner stocks, and they move. Those that let only the owner's friends or squadron dock are left out.");
         ui.label(RichText::new("Outfitting data no older than").color(pal::DIM));
@@ -1287,8 +1286,8 @@ mod phase01dd_worker_tests {
     fn phase01dd_changed_shopping_query_retires_running_and_completed_results() {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut slot = Slot::<Found>::default();
-        let a = (Search::new(&[], "python", Reference::System("Sol".into()), false, None), "Sol".into());
-        let b = (Search::new(&[], "python", Reference::System("Sol".into()), true, None), "Sol".into());
+        let a = (Search::new(&[], Some("python"), Reference::System("Sol".into()), false, None), "Sol".into());
+        let b = (Search::new(&[], Some("python"), Reference::System("Sol".into()), true, None), "Sol".into());
         let mut request = Some(a.clone());
         slot.last = Some(Err("previous result".into()));
         slot.run_async(&egui::Context::default(), rt.handle(), std::future::pending());

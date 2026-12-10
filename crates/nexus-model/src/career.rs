@@ -255,7 +255,7 @@ const FIGURES: &[(&str, &str, &str, Unit)] = &[
     ("Smuggling", "Black_Markets_Traded_With", "Black markets traded with", Count),
     ("Smuggling", "Highest_Single_Transaction", "Best single black-market sale", Credits),
     ("Smuggling", "Average_Profit", "Average black-market profit, as the game works it out", Credits),
-    ("Crime", "Notoriety", "Notoriety now (0 to 10)", Count),
+    ("Crime", "Notoriety", "Legacy commander notoriety (0 to 10)", Count),
     ("Crime", "Fines", "Fines received", Count),
     ("Crime", "Total_Fines", "Fines, in all", Credits),
     ("Crime", "Bounties_Received", "Bounties put on you", Count),
@@ -378,6 +378,18 @@ pub fn describe(group: &str, key: &str) -> (String, Unit) {
 }
 
 /// A number as the game wrote it (some arrive as text).
+pub const LEGACY_SMUGGLING_KEYS: [&str; 4] = [
+    "Black_Markets_Profits",
+    "Resources_Smuggled",
+    "Average_Profit",
+    "Highest_Single_Transaction",
+];
+
+/// A reported legacy value, including explicit zero. Missing and malformed values are unknown.
+pub fn legacy_smuggling_value(stats: &nexus_journal::events::Statistics, key: &str) -> Option<f64> {
+    stats.smuggling.get(key).and_then(number).filter(|n| n.is_finite())
+}
+
 fn number(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
@@ -486,6 +498,9 @@ impl<'a> Career<'a> {
 
     /// A figure's number; 0 when the game didn't write it.
     pub fn get(&self, group: &str, key: &str) -> f64 {
+        if group == "Smuggling" && LEGACY_SMUGGLING_KEYS.contains(&key) {
+            return legacy_smuggling_value(self.stats, key).unwrap_or(0.0);
+        }
         self.group(group).get(key).and_then(number).unwrap_or(0.0)
     }
 
@@ -508,7 +523,9 @@ impl<'a> Career<'a> {
             let unit = if text.is_some() && number(v).is_none() { Text } else { unit };
             Figure { key: key.to_string(), label, unit, value: if unit == Text { None } else { number(v) }, text }
         };
-        let mut out: Vec<Figure> = FIGURES.iter().filter(|(g, ..)| *g == group).filter_map(|(_, k, ..)| obj.get(*k).map(|v| figure(k, v))).collect();
+        let mut out: Vec<Figure> = FIGURES.iter().filter(|(g, ..)| *g == group).filter_map(|(_, k, ..)| obj.get(*k)
+            .filter(|_| group != "Smuggling" || !LEGACY_SMUGGLING_KEYS.contains(k) || legacy_smuggling_value(self.stats, k).is_some())
+            .map(|v| figure(k, v))).collect();
         for (k, v) in obj {
             if !FIGURES.iter().any(|(g, fk, ..)| *g == group && *fk == k.as_str()) && (v.is_number() || v.is_string()) {
                 out.push(figure(k, v));
