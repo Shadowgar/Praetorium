@@ -1,5 +1,12 @@
 # Praetorium active backlog
 
+## UPSTREAM-M02D integration — 2026-12-10
+
+- [x] PR #55 integrated at `f4b82ac00b0a67fcb28f4035e33eba38f9c4b8bb`, exact reviewed head `4cb550120eedf4e0a17c9befbb8ca8814f2bae5c`; hosted Windows compile and Codex code review passed, zero unresolved threads. Historical visit/scan and ride attribution fixes, coordinate conflict preservation, consistent multicrew context and station display correction integrated.
+- [ ] Consolidated rendered/gameplay acceptance for M02A–D, including M02B warning interaction. Historical identity reconciliation and pre-marker passenger ambiguity remain explicit limitations; see M02D disposition. No version increment or release authorized by this integration.
+- [ ] Owner-authorized consolidated playable checkpoint, then all 181 requirements audit; preserve deferred upstream research and existing specialist sequence.
+
+
 ## UPSTREAM-M02C / M02D — 2026-12-08
 
 - [x] PR #54 integrated at `4fb01bdcbfe803530ac504d213e3cdbd2a22b807`, reviewed head `383a0654864dbdd8bd7d41963a03820901117fa2`; hosted compile/review passed, zero unresolved threads. Scoped read safety and metadata lock changes.
