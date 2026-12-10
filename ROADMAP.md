@@ -1,5 +1,10 @@
 # Praetorium roadmap
 
+## Current checkpoint — 2026-12-10 — UPSTREAM-M02D integrated
+
+[PR #55](https://github.com/Shadowgar/Praetorium/pull/55) merged at `f4b82ac00b0a67fcb28f4035e33eba38f9c4b8bb` from reviewed head `4cb550120eedf4e0a17c9befbb8ca8814f2bae5c`. Exact-head Windows compile and Codex code review passed; zero unresolved threads, integrated source matches reviewed head. M02A–D scoped implementation packages integrated. Historical identity reconciliation, pre-marker passenger uncertainty, experimental database indexing/routing and consolidated rendered/gameplay acceptance remain deferred or pending as documented. Alpha.13 unchanged; no release or new executable. Next proposed consolidated alpha.14 checkpoint and 181 audit require milestone direction. All 181 retained.
+
+
 ## Current checkpoint — 2026-12-08 — UPSTREAM-M02C integrated
 
 [PR #54](https://github.com/Shadowgar/Praetorium/pull/54) merged at `4fb01bdcbfe803530ac504d213e3cdbd2a22b807` from exact reviewed head `383a0654864dbdd8bd7d41963a03820901117fa2`. Windows compile and Codex review passed, zero unresolved threads, merge matches reviewed source. Shorter commodity-cache lock, same-snapshot ID validation and parallel read-budget propagation integrated; nine focused checks reported passed. Experimental index and alternate routing remain test-only because outputs differ; no production speedup claimed, activation separately gated. Next M02D targeted historical replay/model accuracy review with existing identity, mission, ship measurement and upload protections. Alpha.13 unchanged; no release. All 181 retained.
