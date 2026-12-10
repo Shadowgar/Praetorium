@@ -121,6 +121,12 @@ Market price alerts are evaluated from newly committed live reports for the acti
 system or watch settings discards pending evaluations. Distance-limited watches need your system coordinates.
 If several watches match the same commodity and trade direction in one report, you receive a single notification.
 
+### Older travel records and passenger trips
+
+Logbook and Galaxy Map count named visits from journals that omit the system address. The map needs coordinates recorded by the game. Exploration includes older scans when the journal identifies the system and body.
+
+Taxis, dropships and guest multicrew use another ship. Praetorium keeps your own ship's fuel, cargo and hull readings while you ride. When the journal shows you are hosting, your readings continue to update. Docking notices and the current station display use the game's localized station label when available for a journal symbol.
+
 ### Selling carried cargo
 
 In **Market › Sell my cargo › Best buyer per commodity**, the price column shows the highest reported credits per tonne. When the buyer reported less positive demand than you carry, open the warning in **Demand** to see tonnes carried, reported demand and tonnes above demand. The reported price is supported up to the observed demand. **Best single stop** counts proceeds only up to that demand for each commodity.

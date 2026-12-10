@@ -2,7 +2,7 @@
 //! commander did (the statistics count them over any period).
 
 use nexus_journal::Timestamp;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 /// Time in the game: from a login (`LoadGame`) until the commander went back to the main menu or closed the game, as the
@@ -68,6 +68,12 @@ pub struct VisitedSystem {
     pub first: Timestamp,
     pub last: Timestamp,
     pub visits: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VisitKey<'a> {
+    Address(u64),
+    Name(&'a str),
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +161,13 @@ pub struct LedgerEntry {
 pub struct History {
     pub jumps: Vec<JumpRecord>,
     pub visited: FxHashMap<u64, VisitedSystem>,
+    /// Name-only journal evidence, kept apart from authoritative addresses.
+    named_visits: FxHashMap<String, VisitedSystem>,
+    // Conflicting observations disqualify display consolidation without changing canonical positions.
+    conflicting_named_positions: FxHashSet<String>,
+    conflicting_addressed_positions: FxHashSet<u64>,
+    /// Exact names seen in addressed arrivals. None means conflicting addresses.
+    visit_addresses: FxHashMap<String, Option<u64>>,
     pub total_distance_ly: f64,
     pub docks: Vec<DockRecord>,
     pub deaths: Vec<DeathRecord>,
@@ -314,18 +327,113 @@ impl History {
     }
 
     pub fn visit(&mut self, address: u64, name: &str, pos: Option<[f64; 3]>, ts: Timestamp) {
-        let v = self.visited.entry(address).or_insert_with(|| VisitedSystem {
+        let pos = pos.filter(|p| p.iter().all(|n| n.is_finite()));
+        let new_visit = || VisitedSystem {
             name: name.to_string(),
             pos,
             first: ts,
             last: ts,
             visits: 0,
-        });
+        };
+        let v = if address == 0 {
+            if name.trim().is_empty() {
+                return;
+            }
+            self.named_visits.entry(name.to_string()).or_insert_with(new_visit)
+        } else {
+            if !name.trim().is_empty() {
+                if let Some(known) = self.visit_addresses.get_mut(name) {
+                    if *known != Some(address) {
+                        *known = None;
+                    }
+                } else {
+                    self.visit_addresses.insert(name.to_string(), Some(address));
+                }
+            }
+            self.visited.entry(address).or_insert_with(new_visit)
+        };
+        if v.name.is_empty() {
+            v.name = name.to_string();
+        }
         v.visits += 1;
-        v.last = ts;
+        v.first = v.first.min(ts);
+        v.last = v.last.max(ts);
         if v.pos.is_none() {
             v.pos = pos;
+        } else if v.pos.zip(pos).is_some_and(|(previous, observed)| previous != observed) {
+            if address == 0 {
+                self.conflicting_named_positions.insert(name.to_string());
+            } else {
+                self.conflicting_addressed_positions.insert(address);
+            }
         }
+    }
+
+    fn resolved_visit_address(&self, name: &str) -> Option<u64> {
+        let address = (*self.visit_addresses.get(name)?)?;
+        if self.conflicting_named_positions.contains(name) || self.conflicting_addressed_positions.contains(&address) {
+            return None;
+        }
+        let addressed = self.visited.get(&address)?;
+        let historical_pos = self.named_visits.get(name).and_then(|visit| visit.pos);
+        (addressed.name == name && addressed.pos.zip(historical_pos).is_none_or(|(a, b)| a == b)).then_some(address)
+    }
+
+    pub(crate) fn visit_key<'a>(&self, address: u64, name: &'a str) -> Option<VisitKey<'a>> {
+        if address != 0 {
+            Some(VisitKey::Address(address))
+        } else if let Some(address) = self.resolved_visit_address(name) {
+            Some(VisitKey::Address(address))
+        } else {
+            (!name.trim().is_empty()).then_some(VisitKey::Name(name))
+        }
+    }
+
+    fn earlier_visit(&self, address: u64, visit: &VisitedSystem) -> Option<&VisitedSystem> {
+        let earlier = self.named_visits.get(&visit.name)?;
+        (self.resolved_visit_address(&visit.name) == Some(address)).then_some(earlier)
+    }
+
+    pub(crate) fn first_visit(&self, key: VisitKey<'_>) -> Option<Timestamp> {
+        match key {
+            VisitKey::Address(a) => {
+                let visit = self.visited.get(&a)?;
+                Some(self.earlier_visit(a, visit).map_or(visit.first, |early| visit.first.min(early.first)))
+            }
+            VisitKey::Name(name) => self.named_visits.get(name).map(|visit| visit.first),
+        }
+    }
+
+    /// History displays can include name-only visits without passing invented IDs to other consumers.
+    pub fn visits_for_display(&self) -> impl Iterator<Item = std::borrow::Cow<'_, VisitedSystem>> {
+        use std::borrow::Cow;
+        self.visited.iter().map(|(&address, visit)| {
+            if let Some(early) = self.earlier_visit(address, visit) {
+                Cow::Owned(VisitedSystem {
+                    name: visit.name.clone(),
+                    pos: visit.pos.or(early.pos),
+                    first: visit.first.min(early.first),
+                    last: visit.last.max(early.last),
+                    visits: visit.visits + early.visits,
+                })
+            } else {
+                Cow::Borrowed(visit)
+            }
+        }).chain(self.unresolved_visits().map(|visit| {
+            if self.conflicting_named_positions.contains(&visit.name) {
+                Cow::Owned(VisitedSystem { pos: None, ..visit.clone() })
+            } else {
+                Cow::Borrowed(visit)
+            }
+        }))
+    }
+
+    pub fn visited_count(&self) -> usize {
+        self.visited.len() + self.unresolved_visits().count()
+    }
+
+    fn unresolved_visits(&self) -> impl Iterator<Item = &VisitedSystem> {
+        self.named_visits.values().filter(|visit| self.resolved_visit_address(&visit.name).is_none())
     }
 
     pub fn jump(&mut self, rec: JumpRecord) {
@@ -335,8 +443,12 @@ impl History {
     }
 
     pub fn ledger(&mut self, ts: Timestamp, category: LedgerCategory, amount: i64, note: impl Into<String>) {
+        let ship = self.aboard.last().and_then(|a| a.credit);
+        self.ledger_for_ship(ts, ship, category, amount, note);
+    }
+
+    pub(crate) fn ledger_for_ship(&mut self, ts: Timestamp, ship: Option<u64>, category: LedgerCategory, amount: i64, note: impl Into<String>) {
         if amount != 0 {
-            let ship = self.aboard.last().and_then(|a| a.credit);
             self.ledger.push(LedgerEntry { ts, ship, category, amount, note: note.into() });
         }
     }

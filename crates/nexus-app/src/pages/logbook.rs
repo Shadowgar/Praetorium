@@ -66,9 +66,9 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
                     ui.add_space(16.0);
                     crate::widgets::stat(ui, "distance", format!("{:.0} ly", h.total_distance_ly), pal::ACCENT);
                     ui.add_space(16.0);
-                    crate::widgets::stat(ui, "systems visited", h.visited.len().to_string(), pal::TEXT);
+                    crate::widgets::stat(ui, "systems visited", h.visited_count().to_string(), pal::TEXT);
                     ui.add_space(16.0);
-                    let far = h.visited.values().filter_map(|v| v.pos.map(|p| (v, nexus_model::location::distance(p, [0.0, 0.0, 0.0])))).max_by(|a, b| a.1.total_cmp(&b.1));
+                    let far = h.visits_for_display().filter_map(|v| v.pos.map(|p| (v, nexus_model::location::distance(p, [0.0, 0.0, 0.0])))).max_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((v, d)) = far {
                         crate::widgets::stat(ui, &format!("farthest from Sol ({})", v.name), format!("{d:.0} ly"), pal::PURPLE);
                     }

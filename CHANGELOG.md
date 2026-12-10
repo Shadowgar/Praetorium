@@ -4,6 +4,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Travel history keeps named visits from older journals that omit system addresses. Exploration files historical scans only when the journal identifies the system and body.
+- Taxi, dropship and multicrew guest readings leave your own ship's measurements and cargo snapshots alone. Ride deaths are recorded separately from destruction of your own ship.
+- Docking notices and the current station display prefer the game's localized text for station symbols.
 - Market summaries release the commodity cache before reading prices, and bounded deal searches enforce cancellation and read limits across parallel workers.
 - **Market › Sell my cargo** warns when the highest reported price per tonne covers only part of a commodity in your hold. Open the demand warning for the shortfall and, when observed, the highest-paying buyer that can take the full quantity under the same filters. The assistant uses the same demand evidence.
 

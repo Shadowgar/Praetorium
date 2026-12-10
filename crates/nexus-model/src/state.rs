@@ -10,11 +10,11 @@ use crate::exploration::{is_high_value, notable_kinds, BodyKind, Exploration, In
 use crate::fleet::{Fleet, Ship, ShipLocation, ShipPlace};
 use crate::history::{DeathRecord, Deed, DockRecord, History, JumpRecord, LedgerCategory};
 use crate::inventory::{Inventory, MaterialCategory};
-use crate::location::{ArrivalKind, Location};
+use crate::location::{ArrivalKind, CrewRole, Location};
 use crate::mining::{Mining, SiteKey};
 use crate::missions::{MissionOutcome, Missions};
 use crate::session::Session;
-use nexus_data::names::{clean_station_name, compact_credits, group_digits};
+use nexus_data::names::{clean_station_name, compact_credits, group_digits, station_display_name};
 use nexus_journal::companion::{
     flags, flags2, Companion, FCMaterialsFile, MarketFile, ModulesInfoFile, OutfittingFile, RouteHop, ShipyardFile, Status,
 };
@@ -125,6 +125,7 @@ pub struct GameState {
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
     last_carrier_ride: Timestamp,
+    passenger_death: bool,
 }
 
 impl GameState {
@@ -164,7 +165,11 @@ impl GameState {
         if amount == 0 {
             return;
         }
-        self.history.ledger(ts, cat, amount, note);
+        if cat == LedgerCategory::Rebuy && self.passenger_death {
+            self.history.ledger_for_ship(ts, None, cat, amount, note);
+        } else {
+            self.history.ledger(ts, cat, amount, note);
+        }
         self.cmdr.credits += amount;
         self.history.credit_adjusted_at = Some(ts);
         if cat != LedgerCategory::Transfer {
@@ -281,8 +286,11 @@ impl GameState {
                 let ship = l.ship.as_deref().unwrap_or_default().to_ascii_lowercase();
                 self.location.on_foot = ship.contains("suit");
                 self.location.in_taxi = ship.ends_with("_taxi");
+                self.location.journal_taxi = self.location.in_taxi;
                 self.location.in_srv = false;
                 self.location.multicrew = false;
+                self.location.crew_role = CrewRole::Unknown;
+                self.passenger_death = false;
                 self.game_closed = false;
                 self.at_main_menu = false;
                 let mode = l.game_mode.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
@@ -422,7 +430,7 @@ impl GameState {
                 self.session.jumps += 1;
                 self.session.distance_ly += dist;
                 self.session.systems_visited += 1;
-                if let Some(f) = a.fuel_level {
+                if let Some(f) = a.fuel_level.filter(|_| !self.location.in_passenger_ship()) {
                     self.fleet.fuel_main = f;
                 }
                 let own_jump = self.fleet.measurements.fuel_own_cockpit && self.in_own_main_ship()
@@ -500,30 +508,30 @@ impl GameState {
             Event::Docked(d) => {
                 self.depot_docking_in_scope = true;
                 self.location.on_docked(d);
-                let station = clean_station_name(&d.station_name);
                 self.history.docks.push(DockRecord {
                     ts,
-                    station: station.clone(),
+                    station: clean_station_name(&d.station_name),
                     station_type: d.station_type.clone(),
                     system: d.star_system.clone(),
                     market_id: d.market_id,
                 });
                 self.mining.end_session();
+                let station = station_display_name(&d.station_name, d.station_name_localised.as_deref());
                 self.feed(ts, "Docked", format!("Docked at {station} ({})", d.star_system));
             }
             Event::Undocked(u) => {
                 self.location.on_undocked();
-                self.feed(ts, "Undocked", format!("Undocked from {}", clean_station_name(&u.station_name)));
+                self.feed(ts, "Undocked", format!("Undocked from {}", station_display_name(&u.station_name, u.station_name_localised.as_deref())));
             }
             Event::DockingDenied(d) => {
                 let reason = crate::location::denied_reason(d.reason.as_deref().unwrap_or_default());
-                let station = clean_station_name(&d.station_name);
+                let station = station_display_name(&d.station_name, d.station_name_localised.as_deref());
                 self.location.docking = None;
                 self.feed(ts, "DockingDenied", format!("Docking denied at {station}: {reason}"));
                 alerts.push_with(|| Alert::new(ts, AlertKind::Navigation, Priority::Normal, "Docking denied").detail(format!("{station}: {reason}")));
             }
             Event::DockingGranted(d) => {
-                let station = clean_station_name(&d.station_name);
+                let station = station_display_name(&d.station_name, d.station_name_localised.as_deref());
                 self.location.docking = Some(crate::location::DockingGrant { station: station.clone(), market_id: d.market_id, pad: d.landing_pad, at: ts });
                 let detail = match d.landing_pad {
                     Some(pad) => format!("Pad {pad} · {station}"),
@@ -572,12 +580,16 @@ impl GameState {
                 self.location.settlement_pos = s.latitude.zip(s.longitude);
             }
             Event::Embark(e) => {
+                if e.taxi && !self.location.in_passenger_ship() {
+                    self.remember_ship_location(ts);
+                }
                 self.location.on_foot = false;
                 self.location.in_srv = e.srv;
                 self.location.in_taxi = e.taxi;
+                self.location.journal_taxi = e.taxi;
                 self.location.multicrew = e.multicrew;
                 // Back aboard their own ship (not an SRV, a taxi or another commander's ship): it's where they are.
-                if !e.srv && !e.taxi && !e.multicrew {
+                if !e.srv && !self.location.in_passenger_ship() {
                     if let Some(id) = e.id.filter(|id| self.fleet.ships.contains_key(id)) {
                         self.fleet.select_ship(Some(id), ts);
                     }
@@ -587,10 +599,11 @@ impl GameState {
             Event::Disembark(d) => {
                 self.location.on_foot = true;
                 self.location.in_srv = false;
-                self.location.in_taxi = d.taxi;
+                self.location.in_taxi = false;
+                self.location.journal_taxi = false;
                 self.location.multicrew = d.multicrew;
                 // Out of their own ship: it stays here while they walk, or ride and crew elsewhere.
-                if !d.srv && !d.taxi && !d.multicrew {
+                if !d.srv && !d.taxi && !self.location.in_passenger_ship() {
                     self.fleet.left_at = Some(ShipLocation {
                         system: Some(d.star_system.clone()).filter(|s| !s.is_empty()),
                         station: d.station_name.as_deref().filter(|_| d.on_station).map(clean_station_name),
@@ -605,24 +618,27 @@ impl GameState {
                         self.exploration.on_footfall(d.system_address, body_id);
                     }
             }
-            Event::JoinACrew(_) => {
+            Event::JoinACrew(c) => {
+                let host = !c.captain.is_empty() && c.captain.eq_ignore_ascii_case(&self.cmdr.name);
+                self.location.crew_role = if host { CrewRole::Host } else { CrewRole::Guest };
                 // Their own ship stays where they were when they joined.
-                if self.fleet.left_at.is_none() && self.fleet.current_ship_id.is_some() {
-                    let loc = &self.location;
-                    let station = loc.station.as_ref().filter(|_| loc.docked);
-                    self.fleet.left_at = Some(ShipLocation {
-                        system: Some(loc.system.clone()).filter(|s| !s.is_empty()),
-                        station: station.map(|s| s.name.clone()),
-                        market_id: station.map(|s| s.market_id),
-                        body: loc.body.clone().filter(|_| station.is_none()),
-                        updated: ts,
-                        ..Default::default()
-                    });
+                if !host {
+                    self.remember_ship_location(ts);
                 }
                 self.location.multicrew = true;
             }
             // Back to their own ship: the next arrival (Location) says where it is.
-            Event::QuitACrew(_) => self.location.multicrew = false,
+            Event::QuitACrew(_) => {
+                self.location.multicrew = false;
+                self.location.crew_role = CrewRole::Unknown;
+            }
+            Event::EndCrewSession(_) if self.location.crew_role == CrewRole::Host => {
+                self.location.multicrew = false;
+                self.location.crew_role = CrewRole::Unknown;
+            }
+            Event::CrewMemberJoins(_) if self.location.crew_role != CrewRole::Guest => {
+                self.location.crew_role = CrewRole::Host;
+            }
             Event::LaunchSRV(v) => {
                 self.location.in_srv = true;
                 self.location.srv_type = v.srv_type.clone();
@@ -644,14 +660,14 @@ impl GameState {
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
-            Event::FuelScoop(f) => {
+            Event::FuelScoop(f) if !self.location.in_passenger_ship() => {
                 self.fleet.fuel_main = f.total;
                 self.observe_journal_dashboard_fuel(ctx, "Total");
             }
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
             }
-            Event::ReservoirReplenished(r) => {
+            Event::ReservoirReplenished(r) if !self.location.in_passenger_ship() => {
                 self.fleet.fuel_main = r.fuel_main;
                 self.observe_journal_dashboard_fuel(ctx, "FuelMain");
                 self.fleet.fuel_reservoir = r.fuel_reservoir;
@@ -666,14 +682,23 @@ impl GameState {
                 self.history.deaths.push(DeathRecord { ts, ship: self.aboard(), system: self.location.system.clone(), killers: killers.clone() });
                 self.exploration.on_death();
                 self.exobio.on_death();
-                self.inventory.cargo.items.clear();
-                self.feed(ts, "Died", format!("Ship destroyed{}", if killers.is_empty() { String::new() } else { format!(" by {}", killers.join(", ")) }));
+                self.passenger_death = self.location.in_passenger_ship();
+                let title = if self.passenger_death {
+                    "Died aboard another ship"
+                } else {
+                    self.inventory.cargo.items.clear();
+                    "Ship destroyed"
+                };
+                self.feed(ts, "Died", format!("{title}{}", if killers.is_empty() { String::new() } else { format!(" by {}", killers.join(", ")) }));
                 alerts.push_with(|| {
-                    Alert::new(ts, AlertKind::Combat, Priority::Critical, "Ship destroyed")
+                    Alert::new(ts, AlertKind::Combat, Priority::Critical, title)
                         .detail(format!("Unsold data lost: about {} Cr", compact_credits(lost)))
                 });
             }
-            Event::Resurrect(r) => self.money(ts, LedgerCategory::Rebuy, -r.cost, r.option.clone()),
+            Event::Resurrect(r) => {
+                self.money(ts, LedgerCategory::Rebuy, -r.cost, r.option.clone());
+                self.passenger_death = false;
+            }
             Event::Interdicted(i) => {
                 let who = i.interdictor.clone().unwrap_or_else(|| "unknown".into());
                 self.feed(ts, "Interdicted", format!("Interdicted by {who}"));
@@ -682,7 +707,7 @@ impl GameState {
                         .detail(format!("By {who}{}", if i.is_player { " (player)" } else { "" }))
                 });
             }
-            Event::HullDamage(h) => {
+            Event::HullDamage(h) if !self.location.in_passenger_ship() => {
                 self.fleet.on_hull_damage(h);
                 if h.health < 0.25 && h.player_pilot.unwrap_or(true) {
                     alerts.push_with(|| {
@@ -695,7 +720,7 @@ impl GameState {
             Event::BookTaxi(t) | Event::BookDropship(t) => self.money(ts, LedgerCategory::Taxi, -t.cost, "Transport"),
 
             // ---------------------------------------------------------------- ships
-            Event::Loadout(l) => self.fleet.on_loadout(l, ctx.line, ts),
+            Event::Loadout(l) if !self.location.in_passenger_ship() => self.fleet.on_loadout(l, ctx.line, ts),
             Event::ShipyardBuy(b) => {
                 // Named before the ship sold in part exchange leaves the fleet.
                 self.name_ships();
@@ -771,17 +796,25 @@ impl GameState {
             }
 
             // ---------------------------------------------------------------- exploration
-            Event::Scan(s) => self.on_scan(s, ts, alerts),
-            Event::FSSDiscoveryScan(f) => {
-                self.exploration.on_fss_discovery(f, ts);
-                self.feed(ts, "FSSDiscoveryScan", format!("Honk: {} bodies, {} non-body signals", f.body_count, f.non_body_count));
-                alerts.push_with(|| {
-                    Alert::new(ts, AlertKind::Exploration, Priority::Low, format!("{} bodies detected", f.body_count))
-                        .detail(format!("{} non-body signals", f.non_body_count))
-                        .speak(format!("Discovery scan: {} bodies.", f.body_count))
-                });
+            Event::Scan(s) => {
+                if let Some(scan) = self.journal_scan(s, ctx) {
+                    self.on_scan(&scan, ts, alerts);
+                }
             }
-            Event::FSSAllBodiesFound(f) => {
+            Event::FSSDiscoveryScan(f) => {
+                let address = (f.system_address != 0).then_some(f.system_address)
+                    .or_else(|| self.historical_scan_address(ctx, &f.system_name));
+                if let Some(address) = address {
+                    self.exploration.on_fss_discovery(f, address, ts);
+                    self.feed(ts, "FSSDiscoveryScan", format!("Honk: {} bodies, {} non-body signals", f.body_count, f.non_body_count));
+                    alerts.push_with(|| {
+                        Alert::new(ts, AlertKind::Exploration, Priority::Low, format!("{} bodies detected", f.body_count))
+                            .detail(format!("{} non-body signals", f.non_body_count))
+                            .speak(format!("Discovery scan: {} bodies.", f.body_count))
+                    });
+                }
+            }
+            Event::FSSAllBodiesFound(f) if f.system_address != 0 => {
                 self.exploration.on_all_bodies_found(f, ts);
                 if f.system_address != 0 && f.count > 0 && self.objective_facts.scanned_systems.insert(f.system_address) {
                     self.objective_facts.scanned_at = self.objective_facts.scanned_at.max(ts);
@@ -793,9 +826,11 @@ impl GameState {
                         .detail(format!("{} bodies, ~{} Cr", f.count, compact_credits(value)))
                 });
             }
-            Event::FSSBodySignals(b) => self.on_body_signals(b, false, ts, alerts),
-            Event::SAASignalsFound(b) => self.on_body_signals(b, true, ts, alerts),
-            Event::SAAScanComplete(s) => {
+            Event::FSSBodySignals(b) | Event::SAASignalsFound(b)
+                if b.system_address != 0 && has_journal_body_id(ctx, b.body_id) => {
+                self.on_body_signals(b, matches!(event, Event::SAASignalsFound(_)), ts, alerts);
+            }
+            Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id) => {
                 if self.exploration.on_saa_complete(s, ts) {
                     self.session.bodies_mapped += 1;
                     let b = &self.exploration.systems[&s.system_address].bodies[&s.body_id];
@@ -804,12 +839,12 @@ impl GameState {
                     self.feed(ts, "SAAScanComplete", format!("Mapped {} with {} probes{}", s.body_name, s.probes_used, if efficient { " (efficient)" } else { "" }));
                 }
             }
-            Event::FSSSignalDiscovered(f) => {
-                let name = self.location.system.clone();
+            Event::FSSSignalDiscovered(f) if f.system_address != 0 => {
+                let name = self.arrival_name(f.system_address).to_owned();
                 self.exploration.on_fss_signal(f, &name, ts);
             }
-            Event::NavBeaconScan(n) => {
-                let name = self.location.system.clone();
+            Event::NavBeaconScan(n) if n.system_address != 0 => {
+                let name = self.arrival_name(n.system_address).to_owned();
                 self.exploration.on_nav_beacon(n, &name, ts);
             }
             Event::CodexEntry(c) => {
@@ -906,7 +941,7 @@ impl GameState {
                 if let Some(inv) = &c.inventory {
                     if c.vessel == "SRV" {
                         self.inventory.srv_cargo.snapshot(inv, ts);
-                    } else {
+                    } else if !self.location.in_passenger_ship() {
                         self.inventory.cargo.snapshot(inv, ts);
                     }
                 }
@@ -1280,6 +1315,7 @@ impl GameState {
             self.check_refined_cargo();
         }
         if matches!(event, Event::Embark(_) | Event::Disembark(_) | Event::JoinACrew(_) | Event::QuitACrew(_)
+            | Event::CrewMemberJoins(_) | Event::EndCrewSession(_)
             | Event::LaunchSRV(_) | Event::DockSRV(_) | Event::SRVDestroyed(_)
             | Event::DockFighter(_) | Event::FighterDestroyed(_) | Event::Location(_) | Event::Loadout(_)
             | Event::ShipyardNew(_) | Event::ShipyardSwap(_) | Event::Shutdown(_))
@@ -1298,7 +1334,7 @@ impl GameState {
     fn in_own_main_ship(&self) -> bool {
         let loc = &self.location;
         self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
-            && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_taxi && !loc.multicrew
+            && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_passenger_ship()
             && !self.at_main_menu && !self.game_stopped()
     }
 
@@ -1315,7 +1351,7 @@ impl GameState {
     /// In its SRV or its fighter, the ship that carries them.
     pub fn aboard(&self) -> Option<u64> {
         let l = &self.location;
-        if l.on_foot || l.in_taxi || l.multicrew { None } else { self.fleet.current_ship_id }
+        if l.on_foot || l.in_passenger_ship() { None } else { self.fleet.current_ship_id }
     }
 
     /// The commander's own ship what they do counts for: the one they're in, or the one they stepped out of while
@@ -1327,7 +1363,7 @@ impl GameState {
         }
         let l = &self.location;
         let left = self.fleet.left_at.as_ref()?;
-        if !l.on_foot || l.in_taxi || l.multicrew || left.system.as_deref() != Some(l.system.as_str()) {
+        if !l.on_foot || l.in_passenger_ship() || left.system.as_deref() != Some(l.system.as_str()) {
             return None;
         }
         let nearby = match left.market_id {
@@ -1350,7 +1386,7 @@ impl GameState {
         let fuel_frac = self
             .fleet
             .current()
-            .filter(|s| s.fuel_main_capacity > 0.0)
+            .filter(|s| !self.location.in_passenger_ship() && s.fuel_main_capacity > 0.0)
             .map(|s| self.fleet.fuel_main / s.fuel_main_capacity)
             .unwrap_or(1.0);
         if matches!(class, "N" | "H") || class.starts_with('D') {
@@ -1366,6 +1402,52 @@ impl GameState {
                     .speak("Warning. Next star is not scoopable.")
             });
         }
+    }
+
+    fn historical_scan_address(&self, ctx: &EventCtx<'_>, name: &str) -> Option<u64> {
+        let loc = &self.location;
+        (!ctx.live && self.journal_arrival_in_session && loc.last_arrival >= self.session.start
+            && loc.system_address != 0 && !name.is_empty() && name == loc.system)
+            .then_some(loc.system_address)
+    }
+
+    fn arrival_name(&self, address: u64) -> &str {
+        if address != 0 && self.journal_arrival_in_session && self.location.last_arrival >= self.session.start
+            && address == self.location.system_address
+        {
+            &self.location.system
+        } else {
+            ""
+        }
+    }
+
+    fn journal_scan<'a>(&self, scan: &'a ev::Scan, ctx: &EventCtx<'_>) -> Option<std::borrow::Cow<'a, ev::Scan>> {
+        use std::borrow::Cow;
+        if scan.body_name.trim().is_empty() || !has_journal_body_id(ctx, scan.body_id) {
+            return None;
+        }
+        if scan.system_address != 0 {
+            let name = self.arrival_name(scan.system_address);
+            return Some(if scan.star_system.is_empty() && !name.is_empty() {
+                Cow::Owned(ev::Scan { star_system: name.to_owned(), ..scan.clone() })
+            } else {
+                Cow::Borrowed(scan)
+            });
+        }
+        let name = &self.location.system;
+        let address = self.historical_scan_address(ctx, name)?;
+        let known_body = self.exploration.systems.get(&address)
+            .and_then(|system| system.bodies.get(&scan.body_id));
+        let matches_body = known_body.is_some_and(|body| body.name == scan.body_name);
+        let matches_named_system = scan.star_system == *name
+            && (scan.body_name == *name || scan.body_name.strip_prefix(name).is_some_and(|suffix| suffix.starts_with(' ')));
+        if (!scan.star_system.is_empty() && scan.star_system != *name)
+            || (known_body.is_some() && !matches_body)
+            || (!matches_body && !matches_named_system)
+        {
+            return None;
+        }
+        Some(Cow::Owned(ev::Scan { system_address: address, star_system: name.clone(), ..scan.clone() }))
     }
 
     fn on_scan(&mut self, s: &ev::Scan, ts: Timestamp, alerts: &mut Alerts) {
@@ -1385,8 +1467,7 @@ impl GameState {
         let high_value = is_high_value(body, alerts.high_value_threshold).then_some(Interest::HighValue);
         let mut labels = Vec::new();
         for reason in notable_kinds(body).chain(high_value) {
-            // An address-less scan cannot reliably share a body identity with other journal scans.
-            let newly_notable = addr == 0 || self.scan_alert_reasons.insert((addr, id, reason));
+            let newly_notable = self.scan_alert_reasons.insert((addr, id, reason));
             if newly_notable && alerts.enabled {
                 labels.push(reason.label());
             }
@@ -1574,7 +1655,7 @@ impl GameState {
                 if let Some(inv) = &cf.cargo.inventory {
                     if cf.cargo.vessel == "SRV" {
                         self.inventory.srv_cargo.snapshot(inv, cf.timestamp);
-                    } else {
+                    } else if !self.location.in_passenger_ship() {
                         self.inventory.cargo.snapshot(inv, cf.timestamp);
                         self.check_refined_cargo();
                     }
@@ -1595,6 +1676,10 @@ impl GameState {
     }
 
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
+        let passenger = self.location.passenger_context(
+            st.has2(flags2::IN_TAXI),
+            Location::status_is_multicrew(st),
+        );
         // A snapshot has to identify a main-ship cockpit and follow the current journal context.
         // A taxi or another commander's ship can report the main-ship bit as well.
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
@@ -1602,8 +1687,7 @@ impl GameState {
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
             let own_cockpit = st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-                && !st.has2(flags2::ON_FOOT | flags2::IN_TAXI | flags2::IN_MULTICREW
-                    | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW)
+                && !st.has2(flags2::ON_FOOT) && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
             self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
@@ -1622,7 +1706,7 @@ impl GameState {
             let n = crate::mining::targeted_location(&d.name, mines).filter(|_| here);
             self.mining.on_target(n.map(|n| SiteKey { system_address: d.system, body_id: d.body, location: Some(n) }));
         }
-        if let Some(f) = st.fuel {
+        if let Some(f) = st.fuel.filter(|_| !passenger) {
             self.fleet.fuel_main = f.main.unwrap_or_default();
             self.fleet.fuel_reservoir = f.reservoir;
         }
@@ -1638,7 +1722,7 @@ impl GameState {
         // The first status after start-up has no "previous" state, so don't fire edge alerts.
         if live && prev != 0 {
             let ts = st.timestamp;
-            if rising(flags::LOW_FUEL) {
+            if rising(flags::LOW_FUEL) && !passenger {
                 alerts.push(
                     Alert::new(ts, AlertKind::Navigation, Priority::High, "Fuel low")
                         .detail(format!("{:.1} t remaining", self.fleet.fuel_main))
@@ -1665,8 +1749,23 @@ impl GameState {
         {
             l.system = Some(a.star_system.clone());
         }
-        if a.taxi != Some(true) && a.multicrew != Some(true) && a.on_foot != Some(true) {
+        if !self.location.in_passenger_ship() && a.on_foot != Some(true) {
             self.fleet.left_at = None;
+        }
+    }
+
+    fn remember_ship_location(&mut self, ts: Timestamp) {
+        let loc = &self.location;
+        if self.fleet.left_at.is_none() && self.fleet.current_ship_id.is_some() && !loc.system.is_empty() {
+            let station = loc.station.as_ref().filter(|_| loc.docked);
+            self.fleet.left_at = Some(ShipLocation {
+                system: Some(loc.system.clone()),
+                station: station.map(|s| s.name.clone()),
+                market_id: station.map(|s| s.market_id),
+                body: loc.body.clone().filter(|_| station.is_none()),
+                updated: ts,
+                ..Default::default()
+            });
         }
     }
 
@@ -1686,7 +1785,7 @@ impl GameState {
         };
         let loc = &self.location;
         if self.fleet.current_ship_id == Some(s.id) {
-            let away = loc.in_taxi || loc.multicrew;
+            let away = loc.in_passenger_ship();
             return match &self.fleet.left_at {
                 // On foot beside it, at the station or on the body where they stepped out.
                 Some(l) if !away && l.system.as_deref() == Some(loc.system.as_str()) && (l.station.is_none() || loc.station.as_ref().map(|st| &st.name) == l.station.as_ref()) => {
@@ -1749,6 +1848,12 @@ fn spoken_credits(v: i64) -> String {
     } else {
         format!("{v} credits")
     }
+}
+
+fn has_journal_body_id(ctx: &EventCtx<'_>, id: u32) -> bool {
+    // Zero identifies the main star when present. Serde also defaults a missing BodyID to zero.
+    id != 0 || serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+        .is_some_and(|raw| raw["BodyID"].as_u64() == Some(0))
 }
 
 fn spoken_body(short: &str) -> String {
@@ -2010,6 +2115,9 @@ mod scan_alert_tests {
         assert!(alerts.items[0].speech.is_some());
     }
 }
+
+#[cfg(test)]
+mod m02d_tests;
 
 #[cfg(test)]
 mod dashboard_fuel_tests {

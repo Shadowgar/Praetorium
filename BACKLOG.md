@@ -4,7 +4,7 @@
 
 - [x] PR #54 integrated at `4fb01bdcbfe803530ac504d213e3cdbd2a22b807`, reviewed head `383a0654864dbdd8bd7d41963a03820901117fa2`; hosted compile/review passed, zero unresolved threads. Scoped read safety and metadata lock changes.
 - [ ] Deferred production price index/routing: decide reference semantics, prove equivalent filters/ordering or explicitly approve differences, larger isolated peak/contended/crash/old-executable compatibility verification before activation. See [performance audit](docs/UPSTREAM-M02C-PERFORMANCE.md).
-- [ ] M02D: audit legacy identity/scan/visited-system accuracy and taxi/multicrew/ride death and station display symbols against pinned upstream. Never infer verified FID, weaken source/session scope, manufacture system/body identity, or credit historical activity to missions. Adopt only small demonstrated safe corrections; defer identity migration or broader ship/model changes. Synthetic tests only.
+- [ ] M02D review and integration. See the [historical journal disposition](docs/UPSTREAM-M02D-HISTORICAL-ACCURACY.md) for the model changes, deferred identity work and verification.
 - [ ] Consolidated playable acceptance including M02A/B and pending warning interaction, M02C/D as applicable; version/release separately approved. Complete upstream disposition ledger and all 181 audit.
 
 

@@ -278,9 +278,9 @@ impl Summary {
             }
         }
         s.days_played = s.days.values().filter(|d| d.play_secs > 0).count();
-        let mut systems: HashSet<u64> = HashSet::new();
+        let mut systems = HashSet::new();
         for j in h.jumps.iter().filter(|j| w.contains(j.ts)) {
-            systems.insert(j.address);
+            systems.extend(h.visit_key(j.address, &j.system));
             if j.carrier {
                 s.carrier_jumps += 1;
             } else {
@@ -290,7 +290,7 @@ impl Summary {
         }
         s.systems = systems.len();
         // New among those jumped to (a system first seen at a login isn't one you arrived in).
-        s.first_visits = systems.iter().filter(|a| h.visited.get(a).is_some_and(|v| w.contains(v.first))).count();
+        s.first_visits = systems.into_iter().filter(|&key| h.first_visit(key).is_some_and(|first| w.contains(first))).count();
         let docks: Vec<_> = h.docks.iter().filter(|d| w.contains(d.ts)).collect();
         s.docks = docks.len();
         s.stations = docks.iter().map(|d| d.market_id).collect::<HashSet<_>>().len();
