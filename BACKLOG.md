@@ -1,5 +1,12 @@
 # Praetorium active backlog
 
+## Current next milestone — 181-requirement audit (2026-12-11)
+
+- [x] Alpha.14 version-only PR #57 integrated after exact-head hosted checks and scoped owner gameplay acceptance. Broader unencountered behavior remains unverified.
+- [ ] Audit every original research ID against current implementation and existing evidence; separate implementation status from gameplay acceptance. Preserve the 181 IDs and specialist order. No implementation or new build during audit.
+- [ ] Assistant routing defect: during alpha.14 ordinary gameplay, asking for a more profitable alternative inside an active ongoing-income objective was intercepted as a new objective proposal (local response, zero model requests). `crates/nexus-app/src/assistant/native.rs` invokes goal interpretation; `objectives/goal.rs` uses `nexus-ai/src/budget.rs` income matching, which conflates comparative questions and explicit goal requests. Distinguish analysis/reassessment from goal creation; retain native factual answers, current objective, consent, budget, commander and mission scoping. Use available evidence or authorized model fallback, report unavailable capabilities honestly. Track as targeted Core follow-up in audit, not a new specialist requirement or authorized code change.
+- [ ] Permanent design and application-wide interface rehabilitation after audit, followed by P01–P12. Reconcile older conflicting design sequencing wording before design work. No public release.
+
 ## ED-4500-B integration — 2026-12-11
 
 - [x] Essential Law & Disorder compatibility [PR #56](https://github.com/Shadowgar/Praetorium/pull/56) integrated at `1299ef5ef822baa2a45e4557817b6d5ad26422ab`. Two focused hosted regressions passed; final-head Windows compile passed; previous head Codex review no findings, final change independently reviewed fixture only. No schema or version change.
