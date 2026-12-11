@@ -486,25 +486,6 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     action
 }
 
-pub(crate) fn dashboard_composer(
-    ui: &mut Ui, svc: &AssistantService, input: &mut String, objective: Option<&str>,
-) -> Option<String> {
-    let hint = if let Some(title) = objective {
-        widgets::footnote(ui, &format!("Context · {title}"));
-        "Ask about your active objective"
-    } else {
-        widgets::footnote(ui, "Context · Current commander and journal");
-        "Ask about your ship, cargo or location"
-    };
-    if svc.busy() || svc.draining() {
-        widgets::footnote(ui, "An Ask request is in progress. Open Ask to view its status.");
-    }
-    match composer(ui, false, svc.busy() || svc.draining(), input, hint, false, |_| {}) {
-        Some(AskAction::Ask { question, .. }) => Some(question),
-        _ => None,
-    }
-}
-
 fn composer(
     ui: &mut Ui, busy: bool, blocked: bool, input: &mut String, hint: &str,
     offer_expanded: bool, stop: impl FnOnce(&mut Ui),

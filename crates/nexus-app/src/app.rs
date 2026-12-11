@@ -166,6 +166,7 @@ impl NexusApp {
         crate::theme::install(&cc.egui_ctx);
         let appearance = ov.shot_appearance.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
         crate::theme::apply(&cc.egui_ctx, appearance);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         let wake = cc.egui_ctx.clone();
@@ -514,56 +515,68 @@ impl NexusApp {
         let inner = panel.shrink2(Vec2::new(pad, 14.0));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         let ui = &mut ui;
-        // App identity.
+        let toggle = if drawer { "Close navigation" } else if wide { "Collapse sidebar" } else { "Expand sidebar" };
+        let mut toggle_sidebar = false;
+        let about = format!("Praetorium {}\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.", env!("CARGO_PKG_VERSION"));
+        ui.add_space(5.0);
         ui.horizontal(|ui| {
-            if !wide {
-                ui.add_space(((inner.width() - 32.0) / 2.0).max(0.0));
-            }
-            let (icon, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-            paint_app_tile(ui.painter(), self.brand_icon.id(), icon, 1.0);
+            if !wide { ui.add_space(((inner.width() - 36.0) / 2.0).max(0.0)); }
+            let (tile, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+            paint_app_tile(ui.painter(), self.brand_icon.id(), tile, 1.0);
+            response.on_hover_text(&about);
             if wide {
-                ui.add_space(2.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(crate::identity::NAME).font(display(size::HEADLINE)).color(pal::text()));
-                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(size::CAPTION).color(pal::dim()));
-                    ui.label(RichText::new("Based on Elite Nexus").size(size::FOOTNOTE).color(pal::dim()));
-                    self.update.sidebar_line(ui, &self.settings.updates);
+                ui.label(RichText::new(crate::identity::NAME).font(display(19.0))).on_hover_text(&about);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    toggle_sidebar = toolbar_button(ui, icon::SIDEBAR_SIMPLE, toggle, false).clicked();
                 });
             }
         });
-        if drawer {
-            if widgets::button(ui, "Close navigation").clicked() {
-                ui.close();
-            }
-        } else if expandable {
-            let label = if wide { "Collapse sidebar" } else { "Expand sidebar" };
-            let response = if wide {
-                widgets::button(ui, label)
-            } else {
-                widgets::icon_button(ui, icon::SIDEBAR_SIMPLE, label)
-            };
-            if response.clicked() {
+        if !wide && expandable {
+            ui.add_space(12.0);
+            toggle_sidebar = nav_row(ui, icon::SIDEBAR_SIMPLE, toggle, false, false).clicked();
+        }
+        if toggle_sidebar {
+            if drawer { ui.close(); } else if expandable {
                 self.appearance.collapsed = Some(wide);
                 ui.ctx().request_repaint();
             }
         }
-        let new_conversation = if wide {
-            widgets::button(ui, "New conversation")
-        } else {
-            widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation")
-        };
+        ui.add_space(if wide { 18.0 } else { 3.0 });
+        let new_conversation = sidebar_row(ui, icon::NOTE_PENCIL, "New conversation", false, wide, true, false);
         if new_conversation.clicked() {
             self.assistant.clear();
             self.open_workspace(Page::Ask);
         }
-        let search = wide.then(|| ui.add(egui::TextEdit::singleline(&mut self.workspace_search)
-            .id_salt("workspace-search").hint_text("Find a workspace")
-            .desired_width(f32::INFINITY)));
+        let rail_search = !wide && nav_row(ui, icon::MAGNIFYING_GLASS, "Find a workspace", false, false).clicked();
+        if rail_search {
+            if expandable { self.appearance.collapsed = Some(false); }
+            else { self.drawer_open = true; }
+            ui.ctx().memory_mut(|memory| memory.request_focus(egui::Id::new("workspace-search")));
+            ui.ctx().request_repaint();
+        }
+        let search = wide.then(|| ui.horizontal(|ui| {
+            ui.add_space(11.0);
+            ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(16.0).color(pal::dim()));
+            ui.add_sized([ui.available_width(), 32.0], egui::TextEdit::singleline(&mut self.workspace_search)
+                .id(egui::Id::new("workspace-search")).hint_text("Find a workspace").frame(Frame::new()))
+        }).inner);
+        self.update.sidebar_line(ui, &self.settings.updates);
         let query = if wide { self.workspace_search.trim().to_lowercase() } else { String::new() };
-        let matching = |page: &Page| page.label().to_lowercase().contains(&query);
+        let groups: [(&str, &[(Page, &str)]); 4] = [
+            ("Workspace", &[(Page::Dashboard, "Dashboard"), (Page::Objectives, "Objectives"),
+                (Page::Navigation, "Navigation"), (Page::Fleet, "Fleet & inventory"), (Page::Logbook, "Activity")]),
+            ("Specialists", &[(Page::Exploration, "Exploration"), (Page::Exobiology, "Exobiology"), (Page::Market, "Market")]),
+            ("Conversations", &[(Page::Ask, "Current session")]),
+            ("All workspaces", &[(Page::GalaxyMap, "Galaxy map"), (Page::Mining, "Mining"), (Page::Colonisation, "Colonisation"),
+                (Page::Carrier, "Fleet carrier"), (Page::Engineering, "Engineering"), (Page::Missions, "Missions"),
+                (Page::Combat, "Combat"), (Page::Bgs, "BGS & Powerplay"), (Page::Statistics, "Statistics"),
+                (Page::Bindings, "Bindings"), (Page::Hud, "HUD & cockpit")]),
+        ];
+        let matching = |page: Page, label: &str| page.label().to_lowercase().contains(&query) || label.to_lowercase().contains(&query);
+        let matches = groups.iter().flat_map(|(_, items)| items.iter().copied())
+            .chain([(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")]);
         let results: Vec<Page> = if query.is_empty() { Vec::new() } else {
-            Page::GROUPS.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| matching(p)).copied().collect()
+            matches.filter(|(page, label)| matching(*page, label)).map(|(page, _)| page).collect()
         };
         if let Some(search) = &search {
             if search.changed() {
@@ -585,48 +598,70 @@ impl NexusApp {
             }
         }
         let highlighted = results.get(self.workspace_match).copied().filter(|_| search.as_ref().is_some_and(|r| r.has_focus()));
-        ui.add_space(10.0);
-        let footer_h = if wide { 142.0 } else { 98.0 };
+        ui.add_space(5.0);
+        let footer_h = if wide { 112.0 } else { 96.0 };
         let list_h = (ui.available_height() - footer_h - 8.0).max(16.0);
         let destination = egui::ScrollArea::vertical().id_salt(("nav", wide, drawer))
             .max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             let mut destination = None;
-            for (i, (group, items)) in Page::GROUPS.iter().enumerate() {
-                if !items.iter().any(matching) { continue; }
-                if i > 0 { ui.add_space(8.0); }
+            let mut jump_to_specialists = false;
+            for (i, (group, items)) in groups.iter().enumerate() {
+                if !items.iter().any(|(page, label)| matching(*page, label)) { continue; }
+                if i > 0 { ui.add_space(if wide { 17.0 } else { 8.0 }); }
                 if wide {
                     let open = !query.is_empty() || !self.closed_nav_groups.contains(group);
-                    let glyph = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-                    let response = ui.add(egui::Button::new(format!("{glyph}  {group}"))
-                        .frame(false).min_size(Vec2::new(0.0, 28.0)));
+                    let text = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+                    let response = group_heading(ui, group, text);
                     if query.is_empty() && response.clicked() {
-                        if open { self.closed_nav_groups.insert(group); }
-                        else { self.closed_nav_groups.remove(group); }
+                        if open { self.closed_nav_groups.remove(group); }
+                        else { self.closed_nav_groups.insert(group); }
                     }
                     if !open { continue; }
-                    for page in items.iter().filter(|p| matching(p)) {
-                        let row = nav_row(ui, page.icon(), page.label(), self.page == *page || highlighted == Some(*page), true);
-                        if row.clicked() { destination = Some(*page); }
-                    }
-                } else if i == 0 {
-                    for page in *items {
-                        if nav_row(ui, page.icon(), page.label(), self.page == *page, false).clicked() {
-                            destination = Some(*page);
-                        }
-                    }
                 } else {
-                    let glyph = [icon::GAUGE, icon::PLANET, icon::CHART_LINE_UP, icon::USER_CIRCLE, icon::BOOK_OPEN, icon::GEAR_SIX][i];
-                    let trigger = nav_row(ui, glyph, group, items.contains(&self.page), false);
-                    workspace_popup(ui, &trigger, egui::RectAlign::RIGHT_START, |ui| {
-                        ui.strong(*group);
-                        for page in *items {
-                            if nav_row(ui, page.icon(), page.label(), self.page == *page, true).clicked() {
-                                destination = Some(*page);
-                                ui.close();
+                    ui.separator();
+                }
+                if i == 3 && query.is_empty() {
+                    if jump_to_specialists { ui.scroll_to_cursor(Some(Align::TOP)); }
+                    for pair in items.chunks(2) {
+                        ui.columns(2, |columns| {
+                            for (ui, &(page, label)) in columns.iter_mut().zip(pair) {
+                                if sidebar_row(ui, page.icon(), label, self.page == page, wide, false, true).clicked() {
+                                    destination = Some(page);
+                                }
                             }
-                        }
+                        });
+                    }
+                    continue;
+                }
+                for &(page, label) in items.iter().filter(|(page, label)| matching(*page, label)) {
+                    let glyph = match page {
+                        Page::Dashboard => icon::SQUARES_FOUR,
+                        Page::Ask => icon::CHAT_CIRCLE,
+                        _ => page.icon(),
+                    };
+                    let row = nav_row(ui, glyph, label, self.page == page || highlighted == Some(page), wide);
+                    if row.clicked() { destination = Some(page); }
+                    if highlighted == Some(page) && ui.input(|input| input.key_pressed(egui::Key::ArrowDown) || input.key_pressed(egui::Key::ArrowUp)) {
+                        row.scroll_to_me(Some(Align::Center));
+                    }
+                }
+                if i == 1 && query.is_empty() && nav_row(ui, icon::DOTS_THREE, "All specialists", false, wide).clicked() {
+                    self.closed_nav_groups.remove("All workspaces");
+                    jump_to_specialists = true;
+                }
+                if i == 2 && wide && query.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(34.0);
+                        widgets::footnote(ui, "Available while app is open");
                     });
+                }
+            }
+            for (page, label) in [(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")] {
+                if !query.is_empty() && matching(page, label)
+                    && nav_row(ui, page.icon(), label, self.page == page || highlighted == Some(page), wide).clicked()
+                {
+                    destination = Some(page);
                 }
             }
             if !query.is_empty() && results.is_empty() {
@@ -646,41 +681,52 @@ impl NexusApp {
         if nav_row(&mut footer, Page::Settings.icon(), Page::Settings.label(), self.page == Page::Settings, wide).clicked() {
             self.open_workspace(Page::Settings);
         }
-        let mut trigger = None;
-        if wide {
+        footer.separator();
+        let trigger = if wide {
             footer.horizontal(|ui| {
-                let profile_width = (ui.available_width() - 40.0).max(0.0);
-                if let Some(gs) = gs {
-                    let selected = ui.scope(|ui| {
-                        ui.set_width(profile_width);
-                        nav_row(ui, icon::USER_CIRCLE, &format!("CMDR {}", gs.cmdr.name), false, true)
-                    }).inner;
+                let name = gs.map_or("Commander account", |gs| gs.cmdr.name.as_str());
+                let profile_width = (ui.available_width() - 35.0).max(0.0);
+                let account = ui.scope(|ui| {
+                    ui.set_width(profile_width);
+                    account_row(ui, name, self.page == Page::Accounts)
+                }).inner;
+                let detail = gs.map(|gs| {
                     let ship = gs.fleet.current().map(|ship| {
-                        if ship.name.trim().is_empty() { ship.type_name.clone() }
-                        else { format!("{} · {}", ship.name, ship.type_name) }
+                        let name = if ship.name.trim().is_empty() { &ship.type_name } else { &ship.name };
+                        format!("{name} · {:.1} / {:.0} t fuel\n", gs.fleet.fuel_main, ship.fuel_main_capacity)
                     }).unwrap_or_default();
-                    if selected.on_hover_text(format!("{ship}\n{} · {}", gs.location.system, gs.location.situation())).clicked() {
-                        self.open_workspace(Page::Dashboard);
-                    }
-                }
-                trigger = Some(widgets::icon_button(ui, icon::DOTS_THREE, "Commander account menu"));
-            });
-            if let Some(gs) = gs {
-                footer.add(egui::Label::new(RichText::new(&gs.location.system).size(size::CAPTION).color(pal::dim()))
-                    .truncate()).on_hover_text(gs.location.situation());
-                if let Some(ship) = gs.fleet.current().filter(|ship| ship.fuel_main_capacity > 0.0) {
-                    let fuel = gs.fleet.fuel_main;
-                    let capacity = ship.fuel_main_capacity;
-                    let fraction = (fuel / capacity) as f32;
-                    let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
-                    widgets::bar(&mut footer, fraction, color, 4.0, None)
-                        .on_hover_text(format!("{} {fuel:.1} / {capacity:.0} t fuel", icon::GAS_PUMP));
-                }
-            }
+                    format!("{ship}{} · {}", gs.location.system, gs.location.situation())
+                }).unwrap_or_default();
+                let avatar_at = account.rect.left_center() + Vec2::new(22.0, 0.0);
+                if account.on_hover_text(&detail).clicked() { self.open_workspace(Page::Accounts); }
+                let avatar = Rect::from_center_size(avatar_at, Vec2::splat(36.0));
+                let response = ui.interact(avatar, ui.make_persistent_id("commander-overview"), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Commander overview"));
+                ui.painter().circle_filled(avatar_at, 18.0, if response.hovered() { pal::control() } else { pal::card_hi() });
+                let initials: String = name.split_whitespace().take(2).filter_map(|name| name.chars().next()).collect();
+                ui.painter().text(avatar_at, Align2::CENTER_CENTER, initials, display(12.0), pal::dim());
+                if response.on_hover_text(detail).clicked() { self.open_workspace(Page::Dashboard); }
+                toolbar_button(ui, icon::DOTS_THREE, "Commander account menu", false)
+            }).inner
         } else {
-            trigger = Some(nav_row(&mut footer, icon::USER_CIRCLE, "Commander account menu", self.page == Page::Accounts, false));
+            let response = nav_row(&mut footer, icon::USER_CIRCLE, "Accounts & sync", self.page == Page::Accounts, false);
+            if response.clicked() { self.open_workspace(Page::Accounts); }
+            response.context_menu(|ui| {
+                ui.label(&about);
+                if ui.button("Commander overview").clicked() { self.open_workspace(Page::Dashboard); ui.close(); }
+            });
+            return;
+        };
+        if let Some(gs) = gs
+            && let Some(ship) = gs.fleet.current().filter(|ship| ship.fuel_main_capacity > 0.0)
+        {
+            let fuel = gs.fleet.fuel_main;
+            let capacity = ship.fuel_main_capacity;
+            let fraction = (fuel / capacity) as f32;
+            let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
+            widgets::bar(&mut footer, fraction, color, 3.0, None)
+                .on_hover_text(format!("{fuel:.1} / {capacity:.0} t fuel · {}", gs.location.system));
         }
-        let Some(trigger) = trigger else { return };
         workspace_popup(&footer, &trigger, if wide { egui::RectAlign::TOP_END } else { egui::RectAlign::RIGHT_END }, |ui| {
             if let Some(gs) = gs {
                 ui.strong(format!("CMDR {}", gs.cmdr.name));
@@ -693,6 +739,7 @@ impl NexusApp {
                 }
                 widgets::footnote(ui, &format!("{} · {}", gs.location.system, gs.location.situation()));
             }
+            widgets::footnote(ui, &about);
             for (page, label) in [(Page::Dashboard, "Commander overview"), (Page::Accounts, "Accounts & Sync"), (Page::Settings, "Settings")] {
                 if nav_row(ui, page.icon(), label, page == self.page, true).clicked() {
                     self.open_workspace(page);
@@ -785,11 +832,41 @@ impl NexusApp {
             items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(tip));
         }
         let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Workspace  ›  {}", self.page.label())).color(pal::dim()));
-                if widgets::icon_button(ui, icon::PALETTE, "Appearance settings").clicked() {
-                    self.page = Page::Settings;
+        ui.add_space(12.0);
+        let page_label = self.page.label();
+        let breadcrumb = |ui: &mut Ui| {
+            ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
+            ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
+            ui.label(RichText::new(page_label).font(display(14.0)));
+        };
+        let tight = ui.available_width() < 1040.0;
+        if tight { ui.horizontal(breadcrumb); }
+        let mut settings = false;
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
+            if !tight { breadcrumb(ui); }
+            ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
+                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(3).show(ui, |ui| {
+                    self.accent_controls(ui);
+                });
+                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(2).show(ui, |ui| {
+                    for (theme, glyph, label) in [
+                        (egui::ThemePreference::System, icon::MONITOR, "Follow system appearance"),
+                        (egui::ThemePreference::Light, icon::SUN, "Light appearance"),
+                        (egui::ThemePreference::Dark, icon::MOON, "Dark appearance"),
+                    ] {
+                        if toolbar_button(ui, glyph, label, self.appearance.theme == theme).clicked() {
+                            self.appearance.theme = theme;
+                        }
+                    }
+                });
+                if crate::launch::isolated() {
+                    ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
+                        .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
                 }
+                for item in items.iter().rev() {
+                    action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
+                }
+                settings |= toolbar_button(ui, icon::PALETTE, "Appearance settings", false).clicked();
                 // The alert history, at the far right as macOS keeps its notifications.
                 let unseen = self.alert_history.unseen();
                 let tip = match unseen {
@@ -843,19 +920,26 @@ impl NexusApp {
                         self.settings_dirty = Some(Instant::now());
                     }
                 }
-                ui.add_space(8.0);
-                for item in &items {
-                    action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
-                }
+            });
         });
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(10.0);
-        ui.label(RichText::new(title).font(display(size::LARGE_TITLE)).color(pal::text()));
-        if !subtitle.is_empty() {
-            ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
+        if settings { self.page = Page::Settings; }
+        ui.add_space(12.0);
+        let edge = ui.available_rect_before_wrap().left_top();
+        ui.painter().hline(
+            egui::Rangef::new(edge.x - 48.0, ui.max_rect().right() + 48.0),
+            edge.y, Stroke::new(1.0, pal::separator()),
+        );
+        ui.add_space(13.0);
+        if self.page == Page::Dashboard && title == "Command workspace" {
+            let model = self.core.model.read();
+            if let Some(gs) = model.active() { pages::dashboard::heading(ui, gs, title); }
+        } else {
+            ui.label(RichText::new(title).font(display(size::LARGE_TITLE)).color(pal::text()));
+            if !subtitle.is_empty() {
+                ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
+            }
+            ui.add_space(14.0);
         }
-        ui.add_space(14.0);
         match action {
             Some(CapAction::MarketDb) => {
                 self.page = Page::Market;
@@ -869,6 +953,34 @@ impl NexusApp {
             }
             None => {}
         }
+    }
+
+    fn accent_controls(&mut self, ui: &mut Ui) {
+        use crate::theme::Accent;
+        let selected = self.appearance.accent;
+        let glyph = |accent: Accent| {
+            RichText::new(if selected == accent { icon::RADIO_BUTTON } else { icon::CIRCLE })
+                .size(16.0).color(accent.colors(ui.ctx().theme()).0)
+        };
+        let entries: Vec<_> = [Accent::Gold, Accent::Violet, Accent::Orange].into_iter()
+            .map(|accent| (accent, glyph(accent))).collect();
+        for (accent, symbol) in entries {
+            let title = Accent::OPTIONS.iter().find(|(option, _)| *option == accent).map_or("Accent", |(_, name)| name);
+            if ui.add(egui::Button::new(symbol).frame(false).min_size(Vec2::new(21.0, 24.0)))
+                .on_hover_text(title).clicked()
+            {
+                self.appearance.accent = accent;
+            }
+        }
+        let trigger = ui.add(egui::Button::new(RichText::new("Accent").size(12.0)).frame(false));
+        egui::Popup::menu(&trigger).frame(widgets::popover_frame(ui.style())).show(|ui| {
+            for (accent, label) in Accent::OPTIONS {
+                if ui.selectable_label(selected == accent, label).clicked() {
+                    self.appearance.accent = accent;
+                    ui.close();
+                }
+            }
+        });
     }
 
     /// Writes settings.json, unless it couldn't be read at start (then the file stays as the commander left it).
@@ -924,6 +1036,9 @@ impl NexusApp {
         if self.page == Page::Accounts {
             self.accounts_page(ui, &status.phase);
             return;
+        }
+        if crate::launch::isolated() && (!matches!(status.phase, Phase::Live) || self.core.model.read().active().is_none()) {
+            widgets::footnote(ui, "Isolated test mode · services and protected actions disabled.");
         }
         match &status.phase {
             Phase::Loading { done, total } => {
@@ -982,15 +1097,16 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
+        let shot_scroll = (page == Page::Dashboard && self.shot.is_some()).then(|| {
+            self.overrides.tab.as_deref()?.strip_prefix("scroll-")?.parse::<u16>().ok()
+        }).flatten();
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
                 let active = memory.and_then(|memory| memory.objectives.iter().find(|objective| Some(objective.id) == memory.active));
                 if let Some(destination) = pages::dashboard::show(
-                    ui, gs, &self.settings.colonisation.hidden, active, memory, live, |ui| {
-                        let context = active.map(|objective| objective.draft.title.as_str());
-                        pages::ask::dashboard_composer(ui, &self.assistant, &mut self.dashboard_question, context)
-                    },
+                    ui, gs, &self.settings.colonisation.hidden, active, memory, live,
+                    &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
                 ) {
                     match destination {
                         pages::dashboard::Action::Open(destination) => self.page = destination,
@@ -1216,7 +1332,11 @@ impl NexusApp {
             }
         };
         if scroll {
-            egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| body(ui));
+            let mut area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
+            if let Some(offset) = shot_scroll {
+                area = area.vertical_scroll_offset(f32::from(offset));
+            }
+            area.show(ui, |ui| body(ui));
         } else {
             body(ui);
         }
@@ -1740,29 +1860,76 @@ fn workspace_popup(ui: &Ui, trigger: &egui::Response, align: egui::RectAlign, co
     }
 }
 
-fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 42.0));
-    let response = ui.interact(rect, ui.make_persistent_id((glyph, label)), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
+fn group_heading(ui: &mut Ui, label: &str, glyph: &str) -> egui::Response {
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 30.0));
+    let response = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let painter = ui.painter();
+    if response.has_focus() {
+        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+    }
+    painter.text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, label, display(12.0), pal::dim());
+    painter.text(rect.right_center() - Vec2::new(11.0, 0.0), Align2::RIGHT_CENTER, glyph, egui::FontId::proportional(12.0), pal::faint());
+    response
+}
+
+fn account_row(ui: &mut Ui, name: &str, selected: bool) -> egui::Response {
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 46.0));
+    let response = ui.interact(rect, ui.make_persistent_id("commander-account"), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, "Accounts & sync"));
+    let painter = ui.painter().with_clip_rect(rect);
+    if selected || response.hovered() { painter.rect_filled(rect, 8.0, pal::card_hi()); }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+    }
+    let at = rect.left_center() + Vec2::new(46.0, 0.0);
+    painter.text(at - Vec2::new(0.0, 9.0), Align2::LEFT_CENTER, name, display(14.0), pal::text());
+    painter.text(at + Vec2::new(0.0, 10.0), Align2::LEFT_CENTER, "Accounts & sync", egui::FontId::proportional(12.0), pal::faint());
+    response
+}
+
+fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) -> egui::Response {
+    sidebar_row(ui, glyph, label, selected, wide, false, false)
+}
+
+fn sidebar_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool, prominent: bool, compact: bool) -> egui::Response {
+    let height = if compact { 24.0 } else if wide || prominent { 42.0 } else { 38.0 };
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), height));
+    let response = ui.interact(rect, ui.make_persistent_id((glyph, label)), Sense::click());
+    response.widget_info(|| if prominent {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    } else {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label)
+    });
+    let painter = ui.painter();
+    if selected || prominent || response.hovered() {
+        painter.rect_filled(rect, 8.0, pal::card_hi());
+    }
+    if prominent {
+        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
+    }
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(8), pal::accent_bg());
         let marker = Rect::from_center_size(rect.left_center() + Vec2::new(2.0, 0.0), Vec2::new(3.0, 20.0));
-        painter.rect_filled(marker, CornerRadius::same(2), pal::accent());
-    } else if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(8), pal::card_hi());
+        painter.rect_filled(marker, 2.0, pal::accent());
     }
     if response.has_focus() {
-        painter.rect_stroke(rect, CornerRadius::same(9), Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
     }
-    if wide {
-        painter.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, glyph, egui::FontId::proportional(17.0), pal::accent());
-        let font = if selected { display(size::BODY) } else { egui::FontId::proportional(size::BODY) };
-        let galley = painter.layout(label.to_owned(), font, pal::text(), (rect.width() - 45.0).max(1.0));
-        let pos = rect.left_center() + Vec2::new(40.0, -galley.size().y / 2.0);
-        painter.with_clip_rect(rect).galley(pos, galley, pal::text());
+    let (position, alignment) = if wide {
+        (rect.left_center() + Vec2::new(if compact { 4.0 } else { 13.0 }, 0.0), Align2::LEFT_CENTER)
     } else {
-        painter.text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), if selected { pal::accent() } else { pal::dim() });
+        (rect.center(), Align2::CENTER_CENTER)
+    };
+    painter.text(position, alignment, glyph, egui::FontId::proportional(if compact { 14.0 } else { 17.0 }), if selected { pal::text() } else { pal::dim() });
+    if wide {
+        let size = if compact { 11.0 } else { 14.0 };
+        let font = if selected || prominent { display(size) } else { egui::FontId::proportional(size) };
+        let offset = if compact { 22.0 } else { 42.0 };
+        painter.with_clip_rect(rect).text(rect.left_center() + Vec2::new(offset, 0.0), Align2::LEFT_CENTER, label, font, pal::text());
+        if prominent {
+            painter.text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER,
+                icon::ARROW_RIGHT, egui::FontId::proportional(14.0), pal::dim());
+        }
     }
     response.on_hover_text(label)
 }
@@ -1987,8 +2154,10 @@ impl NexusApp {
         let narrow = width < 800.0;
         let expandable = width >= 1100.0;
         let wide = expandable && !self.appearance.collapsed.unwrap_or(width < 1440.0);
-        if !narrow {
+        if expandable {
             self.drawer_open = false;
+        }
+        if !narrow {
             egui::Panel::left("nav")
                 .exact_size(if wide { 254.0 } else { 76.0 })
                 .resizable(false)
@@ -1999,15 +2168,12 @@ impl NexusApp {
         let side = if width >= 1440.0 { 48 } else if width >= 1100.0 { 24 } else { 16 };
         let mut trigger = None;
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left: side, right: side, top: 16, bottom: 16 }))
+            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left: side, right: side, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 if narrow {
                     let button = widgets::button(ui, "Navigation");
                     if button.clicked() { self.drawer_open = true; }
                     trigger = Some(button);
-                }
-                if crate::launch::isolated() {
-                    widgets::footnote(ui, "ISOLATED TEST MODE · services and protected actions disabled; default test profile is temporary.");
                 }
                 self.content(ui);
             });

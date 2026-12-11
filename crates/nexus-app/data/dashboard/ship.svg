@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1376 328 360 124">
+  <defs>
+    <linearGradient id="ship-outer" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#9a96a3" />
+      <stop offset=".5" stop-color="#5d5967" />
+      <stop offset="1" stop-color="#34323c" />
+    </linearGradient>
+    <linearGradient id="ship-foil" x1=".3" x2=".65" y1="0" y2="1">
+      <stop stop-color="#9b97a6" />
+      <stop offset=".56" stop-color="#494653" />
+      <stop offset="1" stop-color="#605d6d" />
+    </linearGradient>
+    <linearGradient id="ship-body" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#8d8998" />
+      <stop offset=".53" stop-color="#5c5868" />
+      <stop offset="1" stop-color="#35323e" />
+    </linearGradient>
+    <linearGradient id="ship-core" x1=".2" x2=".6" y1="0" y2="1">
+      <stop stop-color="#a6a1ae" />
+      <stop offset=".51" stop-color="#716d7e" />
+      <stop offset="1" stop-color="#555060" />
+    </linearGradient>
+    <linearGradient id="glass" x1="0" x2=".8" y1="0" y2="1">
+      <stop stop-color="#87869a" />
+      <stop offset=".56" stop-color="#39374a" />
+      <stop offset="1" stop-color="#211f2c" />
+    </linearGradient>
+  </defs>
+  <g role="group" aria-label="Original schematic of the active ship" transform="translate(1370.5 319.2) scale(.9)">
+    <path d="M25 56 68 52 103 24 216 14 282 25 340 53 388 73 399 78 388 83 340 103 282 131 216 142 103 132 68 104 25 100 12 90 12 66Z" fill="#100f15" stroke="none" stroke-width="1" opacity=".35" transform="translate(3 5)" />
+    <path d="M25 56 68 52 103 24 216 14 282 25 340 53 388 73 399 78 388 83 340 103 282 131 216 142 103 132 68 104 25 100 12 90 12 66Z" fill="url(#ship-outer)" stroke="#a19cab" stroke-width="1.15" />
+    <path d="M103 24 216 14 282 25 340 53 388 73 347 66 286 43 207 36 105 44 68 52Z" fill="url(#ship-foil)" stroke="#858191" stroke-width="0.7" />
+    <path d="M103 132 216 142 282 131 340 103 388 83 347 90 286 113 207 120 105 112 68 104Z" fill="url(#ship-foil)" stroke="#858191" stroke-width="0.7" />
+    <path d="M12 66 25 56 68 52 105 44 210 36 280 43 347 66 388 73 399 78 388 83 347 90 280 113 210 120 105 112 68 104 25 100 12 90Z" fill="url(#ship-body)" stroke="#9892a8" stroke-width="0.95" />
+    <path d="M25 65 83 56 129 53 163 65 163 91 129 103 83 100 25 91Z" fill="#33323d" stroke="#8a839a" stroke-width="1" />
+    <path d="M29 70 82 62 109 63 130 69 143 78 130 87 109 93 82 94 29 86Z" fill="#47505e" stroke="#777486" stroke-width="0.9" />
+    <path d="M11 67 28 64 35 69 35 87 28 92 11 89Z" fill="#33313b" stroke="#7e7a8c" stroke-width="0.9" />
+    <path d="M14 72h16v4H14Z M14 80h16v4H14Z" fill="#afa1da" stroke="none" stroke-width="1" />
+    <path d="M147 52 207 45 273 54 308 68 343 72 361 78 343 84 308 88 273 102 207 111 147 104 163 91 163 65Z" fill="url(#ship-core)" stroke="#a39bae" stroke-width="0.9" />
+    <path d="M219 58 267 60 295 71 304 78 295 85 267 96 219 98 202 88 202 68Z" fill="#242636" stroke="#b1a8bc" stroke-width="1.1" />
+    <path d="M224 62 265 64 286 71 294 78 286 85 265 92 224 94 209 86 209 70Z" fill="url(#glass)" stroke="none" stroke-width="1" />
+    <path d="M248 64v28 M270 66l-4 24 M210 78h81" fill="none" stroke="#b5abc3" stroke-width="0.9" opacity=".7" />
+    <path d="M122 34 195 25l17 3m-90 94 73 9 17-3 M111 47l16 9m-16 53 16-9 M306 44l41 17m-41 51 41-17 M314 73l32 5-32 5" fill="none" stroke="#d1c9d8" stroke-width="0.95" opacity=".68" />
+    <path d="M171 54h18m-18 4h16m-16 40h16m-16 4h18 M48 68v20 M56 67v22 M64 66v24" fill="none" stroke="#bbb3c7" stroke-width="1" opacity=".57" />
+    <path d="M89 47 110 30l6-1m-27 80 21 17 6 1 M282 27l20 9m-20 93 20-9" fill="none" stroke="#c2adc8" stroke-width="1.8" />
+    <circle cx="211" cy="25" r="2" fill="#e4d7f3" stroke="none" stroke-width="1" />
+    <circle cx="211" cy="131" r="2" fill="#e4d7f3" stroke="none" stroke-width="1" />
+  </g>
+</svg>
