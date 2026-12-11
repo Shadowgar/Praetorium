@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1000" viewBox="0 0 1440 1000" role="img" aria-labelledby="title"><title id="title">Praetorium · Conversation and mission recovery states</title>
+<rect x="0" y="0" width="1440" height="1000" rx="0" fill="#111C22" stroke="none" stroke-width="1" opacity="1"/>
+<g transform="translate(35 26) scale(0.96875)">
+<path d="M4 26L15 5l5 11 M10 22l16-3-4 7" fill="none" stroke="#A9E7BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="25" cy="8" r="2" fill="#A9E7BD" stroke="none" opacity="1"/>
+</g>
+<text x="77" y="49" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="750" text-anchor="start" letter-spacing="2">PRAETORIUM</text>
+<text x="36" y="119" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="40" font-weight="700" text-anchor="start" letter-spacing="0">Conversation &amp; mission states</text>
+<text x="36" y="153" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Research status, recovery and observed progress.</text>
+<rect x="36" y="193" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="59" cy="220" r="3.5" fill="#A5D8F6" stroke="none" opacity="1"/>
+<text x="73" y="224" fill="#A5D8F6" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">RESEARCH IN PROGRESS</text>
+<text x="58" y="265" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Checking estimates around Colonia</text>
+<text x="58" y="297" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Local journal checked</text>
+<text x="58" y="320" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Checking market records and ship fit</text>
+<rect x="58" y="355" width="145" height="36" rx="8" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="130.5" y="378" fill="#10251A" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Stop</text>
+<rect x="500" y="193" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="523" cy="220" r="3.5" fill="#F2CC87" stroke="none" opacity="1"/>
+<text x="537" y="224" fill="#F2CC87" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">LOCAL ASSISTANCE</text>
+<text x="522" y="265" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Hosted provider unavailable</text>
+<text x="522" y="297" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Continue with local gameplay data.</text>
+<text x="522" y="320" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Provider settings can restore hosted reasoning.</text>
+<rect x="522" y="355" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="594.5" y="378" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Provider settings</text>
+<rect x="964" y="193" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="987" cy="220" r="3.5" fill="#FFABA2" stroke="none" opacity="1"/>
+<text x="1001" y="224" fill="#FFABA2" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">RESPONSE FAILED</text>
+<text x="986" y="265" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Couldn’t finish this response</text>
+<text x="986" y="297" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Your draft and earlier answers are still here.</text>
+<text x="986" y="320" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Check the connection and retry when ready.</text>
+<rect x="986" y="355" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1058.5" y="378" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Retry</text>
+<rect x="36" y="443" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="59" cy="470" r="3.5" fill="#A7BDBA" stroke="none" opacity="1"/>
+<text x="73" y="474" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">EMPTY RESULT</text>
+<text x="58" y="515" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">No bodies met these filters</text>
+<text x="58" y="547" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Within 12 ly · Landable only</text>
+<text x="58" y="570" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Expand the range or clear a filter.</text>
+<rect x="58" y="605" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="130.5" y="628" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Clear filters</text>
+<rect x="500" y="443" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="523" cy="470" r="3.5" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="537" y="474" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">COLLECTING</text>
+<text x="522" y="515" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Bacterium · sample 2 of 3</text>
+<text x="522" y="547" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Ratraii A 3 · Journal confirmed</text>
+<text x="522" y="570" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Move 500 m from the last sample location.</text>
+<rect x="522" y="605" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="594.5" y="628" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">View evidence</text>
+<rect x="964" y="443" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="987" cy="470" r="3.5" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="1001" y="474" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">READY FOR REDEMPTION</text>
+<text x="986" y="515" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Sell samples at Vista Genomics</text>
+<text x="986" y="547" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">42.1 M Cr estimated aboard</text>
+<text x="986" y="570" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Expected proceeds remain pending until sale.</text>
+<rect x="986" y="605" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1058.5" y="628" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">View destination</text>
+<rect x="36" y="693" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="59" cy="720" r="3.5" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="73" y="724" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">COMPLETED</text>
+<text x="58" y="765" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Biological sale recorded</text>
+<text x="58" y="797" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">42.1 M Cr received · 14:55 UTC</text>
+<text x="58" y="820" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Journal evidence linked to this expedition.</text>
+<rect x="58" y="855" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="130.5" y="878" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">View receipt</text>
+<rect x="500" y="693" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="523" cy="720" r="3.5" fill="#A5D8F6" stroke="none" opacity="1"/>
+<text x="537" y="724" fill="#A5D8F6" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">STOPPED</text>
+<text x="522" y="765" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Research cancelled</text>
+<text x="522" y="797" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Showing the verified information collected so far.</text>
+<text x="522" y="820" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Continue when you’re ready.</text>
+<rect x="522" y="855" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="594.5" y="878" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Resume research</text>
+<rect x="964" y="693" width="440" height="221" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<circle cx="987" cy="720" r="3.5" fill="#F2CC87" stroke="none" opacity="1"/>
+<text x="1001" y="724" fill="#F2CC87" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">NEEDS REVIEW</text>
+<text x="986" y="765" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Route evidence changed</text>
+<text x="986" y="797" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">A different body was selected in-game.</text>
+<text x="986" y="820" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Review this proposal against the current route.</text>
+<rect x="986" y="855" width="145" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1058.5" y="878" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Review option</text>
+</svg>

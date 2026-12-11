@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1000" viewBox="0 0 1440 1000" role="img" aria-labelledby="title"><title id="title">Praetorium · Market</title>
+<rect x="0" y="0" width="1440" height="1000" rx="0" fill="#111C22" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="0" y="0" width="224" height="1000" rx="0" fill="#0C171C" stroke="none" stroke-width="1" opacity="1"/>
+<line x1="223" y1="0" x2="223" y2="1000" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<g transform="translate(19 18) scale(0.90625)">
+<path d="M4 26L15 5l5 11 M10 22l16-3-4 7" fill="none" stroke="#A9E7BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="25" cy="8" r="2" fill="#A9E7BD" stroke="none" opacity="1"/>
+</g>
+<text x="55" y="39" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="750" text-anchor="start" letter-spacing="1.7">PRAETORIUM</text>
+<g transform="translate(188 24)">
+<path d="M2 4h14 M2 9h14 M2 14h14" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<line x1="18" y1="64" x2="205" y2="64" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="24" y="89" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">FLIGHT DESK</text>
+<g transform="translate(28 105)">
+<path d="M2 2h5v5H2z M10 2h5v5h-5z M2 10h5v5H2z M10 10h5v5h-5z" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="118" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Dashboard</text>
+<g transform="translate(28 137)">
+<path d="M2 3h14v10H6l-4 3z M5 7h8 M5 10h5" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="150" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Ask</text>
+<g transform="translate(28 169)">
+<path d="M9 2a7 7 0 1 0 7 7 M9 5a4 4 0 1 0 4 4 M9 9l7-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="182" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Objectives</text>
+<text x="24" y="212" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">EXPLORE</text>
+<g transform="translate(28 228)">
+<path d="M9 2l7 14-7-3-7 3z M9 2v11" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="241" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Navigation</text>
+<g transform="translate(28 260)">
+<path d="M2 3l5-1 4 2 5-2v13l-5 2-4-2-5 2z M7 2v13 M11 4v13" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="273" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Galaxy map</text>
+<g transform="translate(28 292)">
+<path d="M9 3a6 6 0 1 0 6 6 6 6 0 0 0-6-6z M1 13c3 2 12-3 16-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="305" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Exploration</text>
+<g transform="translate(28 324)">
+<path d="M3 16c1-7 5-12 13-14 0 8-4 12-10 11 M3 16l8-8" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="337" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Exobiology</text>
+<text x="24" y="367" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">ECONOMY</text>
+<rect x="15" y="376" width="193" height="30" rx="7" fill="#233F37" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="15" y="383" width="3" height="16" rx="2" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<g transform="translate(28 383)">
+<path d="M2 3v12h14 M4 11l4-4 3 2 5-6" fill="none" stroke="#A9E7BD" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="396" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Market</text>
+<g transform="translate(28 415)">
+<path d="M2 6l7-4 7 4-7 10z M2 6h14 M6 6l3 10 3-10" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="428" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Mining</text>
+<g transform="translate(28 447)">
+<path d="M2 8h14l-3 5H5z M7 8V4h4v4 M2 16c2 1 4-1 6 0s5 0 8 0" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="460" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Fleet carrier</text>
+<g transform="translate(28 479)">
+<path d="M2 16h14 M4 16V3h7v13 M11 7h4v9 M6 5h2 M6 8h2 M6 11h2" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="492" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Colonisation</text>
+<text x="24" y="522" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">COMMANDER</text>
+<g transform="translate(28 538)">
+<path d="M9 2l7 11h-5l-2 3-2-3H2z M9 6v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="551" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Fleet</text>
+<g transform="translate(28 570)">
+<path d="M11 2a4 4 0 0 0-4 6l-5 5 3 3 5-5a4 4 0 0 0 6-4l-3 1-2-2z" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="583" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Engineering</text>
+<g transform="translate(28 602)">
+<path d="M2 4h14 M2 9h14 M2 14h14 M5 2v4 M11 7v4 M7 12v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="615" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Missions</text>
+<g transform="translate(28 634)">
+<path d="M9 2l6 2v5c0 4-6 7-6 7S3 13 3 9V4z M6 8l2 2 4-4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="647" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Combat</text>
+<g transform="translate(28 666)">
+<path d="M3 16V2l12 2v7L3 9" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="679" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">BGS &amp; Powerplay</text>
+<text x="24" y="709" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">RECORDS</text>
+<g transform="translate(28 725)">
+<path d="M3 2h11v14H3z M6 2v14 M8 6h4 M8 9h3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="738" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Logbook</text>
+<g transform="translate(28 757)">
+<path d="M2 16V8h4v8 M7 16V3h4v13 M12 16v-6h4v6" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="770" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Statistics</text>
+<line x1="16" y1="824" x2="207" y2="824" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<g transform="translate(28 841)">
+<path d="M2 4h14 M2 9h14 M2 14h14 M5 2v4 M11 7v4 M7 12v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="854" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Bindings</text>
+<g transform="translate(28 874)">
+<path d="M9 3a6 6 0 1 0 6 6 6 6 0 0 0-6-6z M1 13c3 2 12-3 16-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="887" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">HUD &amp; cockpit</text>
+<g transform="translate(28 907)">
+<path d="M6 2v5 M12 2v5 M4 7h10v2a5 5 0 0 1-10 0z M9 14v3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="920" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Accounts &amp; Sync</text>
+<g transform="translate(28 941)">
+<path d="M9 2l2 2 3-1 2 3-2 3 2 3-2 3-3-1-2 2-2-2-3 1-2-3 2-3-2-3 2-3 3 1z M11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="954" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Settings</text>
+<line x1="224" y1="64" x2="1440" y2="64" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="260" y="39" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">Economy / Market</text>
+<g transform="translate(1044 24)">
+<path d="M9 16s5-6 5-9a5 5 0 0 0-10 0c0 3 5 9 5 9z M9 5v3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1067" y="38" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">Colonia</text>
+<line x1="1143" y1="21" x2="1143" y2="44" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<rect x="1160" y="20" width="103" height="24" rx="12" fill="#233F37" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="1171" cy="32" r="2.7" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="1180" y="36" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Live journal</text>
+<circle cx="1288" cy="32" r="14" fill="#233F37" stroke="none" opacity="1"/>
+<text x="1288" y="36" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" text-anchor="middle" letter-spacing="0">AV</text>
+<text x="1311" y="38" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">CMDR A. Vale</text>
+<text x="260" y="124" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="38" font-weight="700" text-anchor="start" letter-spacing="0">Market</text>
+<text x="260" y="155" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Colonia region · Sell my cargo · Python Foundry</text>
+<rect x="1243" y="105" width="155" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1320.5" y="128" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Refresh quotes</text>
+<text x="270" y="200" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Sell my cargo</text>
+<rect x="260" y="213" width="129" height="2" rx="1" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="404" y="200" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Buy &amp; sell</text>
+<text x="514" y="200" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Routes</text>
+<text x="611" y="200" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Watches</text>
+<text x="708" y="200" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Database &amp; feed</text>
+<line x1="260" y1="215" x2="1398" y2="215" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<rect x="260" y="237" width="457" height="40" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<g transform="translate(274 248)">
+<path d="M2 3v12h14 M4 11l4-4 3 2 5-6" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="302" y="262" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Platinum · 96 t aboard</text>
+<rect x="732" y="239" width="140" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="802.0" y="262" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Within 35 ly</text>
+<rect x="884" y="239" width="137" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="952.5" y="262" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Any pad size</text>
+<rect x="1033" y="239" width="144" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1105.0" y="262" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Any quote age</text>
+<text x="1398" y="262" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="end" letter-spacing="0">6 quotes</text>
+<rect x="260" y="301" width="1138" height="132" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="282" y="330" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">SELECTED STOP</text>
+<text x="282" y="368" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="start" letter-spacing="0">Jaques Station</text>
+<text x="282" y="400" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">0.0 ly · current station · Demand covers 96 t</text>
+<text x="1078" y="367" fill="#EEF4EA" font-family="Consolas, monospace" font-size="26" font-weight="700" text-anchor="end" letter-spacing="0">24.48 M Cr</text>
+<text x="1078" y="395" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">Estimated gross proceeds</text>
+<rect x="1197" y="349" width="177" height="36" rx="8" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="1285.5" y="372" fill="#10251A" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">View station</text>
+<rect x="260" y="465" width="1138" height="356" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<rect x="261" y="466" width="1136" height="42" rx="11" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<text x="278" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Station / system</text>
+<text x="641" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Distance</text>
+<text x="771" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Pad</text>
+<text x="942" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Sell Cr/t ↓</text>
+<text x="1067" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Demand t</text>
+<text x="1192" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Quote age</text>
+<text x="1374" y="493" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Est. gross Cr</text>
+<rect x="261" y="509" width="1136" height="52" rx="0" fill="#233F37" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="261" y="509" width="3" height="52" rx="0" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<line x1="261" y1="509" x2="1397" y2="509" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="540.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Jaques Station / Colonia</text>
+<text x="641" y="540.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">0.0 ly</text>
+<text x="771" y="540.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">L</text>
+<text x="942" y="540.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">255,000</text>
+<text x="1067" y="540.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">240</text>
+<text x="1192" y="540.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">14 min</text>
+<text x="1374" y="540.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">24,480,000</text>
+<line x1="261" y1="561" x2="1397" y2="561" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="592.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Foster Terminal / Coeus</text>
+<text x="641" y="592.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">8.7 ly</text>
+<text x="771" y="592.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">M</text>
+<text x="942" y="592.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">253,000</text>
+<text x="1067" y="592.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">162</text>
+<text x="1192" y="592.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">58 min</text>
+<text x="1374" y="592.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">24,288,000</text>
+<line x1="261" y1="613" x2="1397" y2="613" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="644.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Vitellius Dock / Ratraii</text>
+<text x="641" y="644.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">12.4 ly</text>
+<text x="771" y="644.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">L</text>
+<text x="942" y="644.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">250,100</text>
+<text x="1067" y="644.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">142</text>
+<text x="1192" y="644.0" fill="#F2CC87" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">19 h</text>
+<text x="1374" y="644.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">24,009,600</text>
+<line x1="261" y1="665" x2="1397" y2="665" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="696.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Conflux Port / Ogmar</text>
+<text x="641" y="696.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">28.1 ly</text>
+<text x="771" y="696.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">L</text>
+<text x="942" y="696.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">247,500</text>
+<text x="1067" y="696.0" fill="#F2CC87" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">Unknown</text>
+<text x="1192" y="696.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">2 h</text>
+<text x="1374" y="696.0" fill="#F2CC87" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">Unknown</text>
+<line x1="261" y1="717" x2="1397" y2="717" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="748.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Pendleton Landing / Eol Prou RS-T d3-94</text>
+<text x="641" y="748.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">19.6 ly</text>
+<text x="771" y="748.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">M</text>
+<text x="942" y="748.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">245,700</text>
+<text x="1067" y="748.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">44</text>
+<text x="1192" y="748.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">39 min</text>
+<text x="1374" y="748.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">10,810,800</text>
+<line x1="261" y1="769" x2="1397" y2="769" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="278" y="800.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Dervish Platform / Einheriar</text>
+<text x="641" y="800.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">24.7 ly</text>
+<text x="771" y="800.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">S</text>
+<text x="942" y="800.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">241,200</text>
+<text x="1067" y="800.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">0</text>
+<text x="1192" y="800.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">1 h</text>
+<text x="1374" y="800.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">0</text>
+<rect x="260" y="850" width="1138" height="99" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<g transform="translate(280 876)">
+<path d="M9 2l8 14H1z M9 6v4 M9 13v1" fill="none" stroke="#F2CC87" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="312" y="890" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="650" text-anchor="start" letter-spacing="0">Quote age and demand can affect the sale.</text>
+<text x="312" y="917" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" letter-spacing="0">Estimated proceeds use the quoted price and covered cargo. The station sets the actual price.</text>
+</svg>
