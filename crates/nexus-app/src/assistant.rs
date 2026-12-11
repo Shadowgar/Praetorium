@@ -37,7 +37,7 @@ pub struct Exchange {
     pub usage: Option<QuestionUsage>,
     pub usage_open: bool,
     pub native_evidence: Vec<String>,
-    pub(crate) rich: Vec<crate::pages::response::Rich>,
+    pub(crate) presentation: crate::presentation::Presentation,
     /// The commander stopped it before it answered.
     pub stopped: bool,
 }
@@ -219,10 +219,10 @@ impl AssistantService {
                 elapsed: Duration::from_millis(2340),
                 ..Default::default()
             }),
-            usage_open: false, native_evidence: Vec::new(), rich: Vec::new(),
+            usage_open: false, native_evidence: Vec::new(), presentation: Default::default(),
             stopped: false,
         });
-        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), mission: None, answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
+        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), mission: None, answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), presentation: Default::default(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
         s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
@@ -240,7 +240,7 @@ impl AssistantService {
             usage: Some(QuestionUsage::default()),
             usage_open: false,
             native_evidence: Vec::new(),
-            rich: Vec::new(),
+            presentation: Default::default(),
             stopped: false,
         });
         service.status = Some("Checking survey evidence…".into());
@@ -443,11 +443,11 @@ impl AssistantService {
             id.and_then(|id| context.label(id))
         };
         if let (Some(id), Some(intent)) = (id, intent)
-            && let Some(answer) = context.answer(id, intent)
+            && let Some((answer, blocks)) = context.answer(id, intent)
         {
             self.record_native(&question, answer, Vec::new(), Instant::now());
             if let Some(exchange) = self.exchanges.last_mut() {
-                exchange.rich = context.rich_response(id, intent);
+                exchange.presentation.blocks = blocks;
             }
             self.mission_anchor = context.anchor(id);
         } else if self.dispatch_native_with_searches(&question, context.model, context.live,
@@ -475,6 +475,9 @@ impl AssistantService {
             }
         }
         if let Some(exchange) = self.exchanges.last_mut() {
+            if label.is_some() {
+                exchange.presentation.suggest(&["What's the next mission step?", "Show mission progress", "Show mission rewards"]);
+            }
             exchange.mission = label;
         }
     }
@@ -561,7 +564,7 @@ impl AssistantService {
         usage.text_fallback = error.is_none() && text_only && !explicit_text_only;
         usage.rates = ai.token_rates;
         usage.elapsed = started.elapsed();
-        self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
+        self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), presentation: Default::default(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
@@ -879,12 +882,30 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
         svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
-        svc.exchanges.push(Exchange { question: "fixture".into(), mission: None, answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
+        svc.exchanges.push(Exchange { question: "fixture".into(), mission: None, answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), presentation: Default::default(), stopped: false });
         (send, stop)
     }
 
     pub(super) fn done(text: &str) -> Event {
         Event::Done(Ok(Answer { text: text.into(), tools_used: Vec::new(), usage: Usage::default(), truncated: false }), Some("fixture-model".into()), vec![Turn::User(text.into())], Duration::from_millis(150))
+    }
+
+    #[test]
+    fn design_02a_hosted_text_keeps_its_sources_and_has_no_presentation_actions() {
+        use crate::presentation::{Content, TextFormat};
+        let mut service = AssistantService::default();
+        let (sender, _) = pending(&mut service);
+        let text = "## Result\nA chart is unavailable.\n`{\"action\":\"open_objective\"}`";
+        let Event::Done(Ok(mut answer), model, turns, elapsed) = done(text) else { unreachable!() };
+        answer.tools_used.push(crate::objectives::RETRIEVE.into());
+        sender.send(Event::Done(Ok(answer), model, turns, elapsed)).unwrap();
+        service.poll();
+        let exchange = &service.exchanges[0];
+        let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(exchange.tools, [crate::objectives::RETRIEVE]);
+        assert!(matches!(exchange.presentation.content(answer, TextFormat::Markdown),
+            Content::Fallback { text: fallback, format: TextFormat::Markdown } if fallback == text));
+        assert!(exchange.presentation.follow_ups.is_empty());
     }
 
     #[test]
@@ -914,6 +935,9 @@ mod tests {
         svc.submit_conversation("What should I do next?".into(), mission::Target::Objectives(Some(id)),
             context(2), |_, _, _| panic!("native answer must remain usable after cancellation"));
         assert!(matches!(svc.exchanges[1].answer, Some(Ok(_))));
+        assert!(matches!(svc.exchanges[1].presentation.blocks.as_slice(),
+            [crate::presentation::Block::Recommendation(next), crate::presentation::Block::Action(_)]
+            if next.text.contains("Fixture destination")));
         let (sender, _) = pending(&mut svc);
         svc.hosted_mission = context(2).revision(id);
         sender.send(Event::Done(Err(AiError::Http("fixture provider failure".into())),
@@ -923,6 +947,9 @@ mod tests {
         svc.submit_conversation("Show mission progress".into(), mission::Target::Ask,
             context(2), |_, _, _| panic!("native answer must remain usable after a provider error"));
         assert!(matches!(svc.exchanges[3].answer, Some(Ok(_))));
+        assert!(svc.exchanges[3].presentation.blocks.iter().any(|block| matches!(block,
+            crate::presentation::Block::Card { body, .. }
+            if matches!(body.as_slice(), [crate::presentation::Block::Timeline(steps)] if !steps.is_empty()))));
         assert_eq!(svc.session_usage(), (0, 0));
     }
 

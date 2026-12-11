@@ -77,6 +77,47 @@ The screenshots use isolated synthetic input. Check live provider response varia
 long transcripts, Windows accessibility, panel resize and ordinary gameplay during
 their existing acceptance gates.
 
+## DESIGN-02A-R4 presentation and parity
+
+R4 starts from `13d5796dd9003938558317d60a76cbee013c94db`. The permanent standards are recorded in [AGENTS.md](../../../AGENTS.md#mandatory-design-and-visual-acceptance) and the [intelligent presentation contract](DESIGN_SYSTEM.md#intelligent-presentation).
+
+| R3 finding | R4 behavior and preserved information |
+| --- | --- |
+| Cartographic and biological rewards shared a sale row | Universal Cartographics and Vista Genomics show distinct observed receipts and attribution. A cartographic batch leaves the objective's attributed payout unknown. The existing outcome lines still show the original estimates, costs, elapsed time, receipts and evidence. |
+| The reward table omitted the single-species held estimate | The table uses the verified analysis and catalogue base value while the sample is verifiably held. Collection totals still use tracked specimens. Missing coverage or a settlement cannot establish a held amount. The existing payout and lifecycle rules continue to drive mission decisions. |
+| Rich alternatives generated a second plan | The mission answer builds prose and the ordered comparison from one generated proposal. Objectives uses the same comparison projection on its displayed proposal. Outcomes, prerequisites and underlying research evidence stay accessible. |
+| Balance chart lacked numeric and temporal labels | The supported series shows exact credit bounds and its first and last local timestamps. **Balance samples** lists every plotted value and timestamp, with UTC in the tooltip. The balance statement, evidence, freshness and Copy reply remain available. |
+| Composer started at two rows with a fixed scroll height | Ask and embedded conversation open at one line, expand with line breaks or wrapping and scroll at five lines. Both keep the existing focus, Shift+Enter, IME, Send, Stop, retry and expanded-budget paths. |
+| Repeated Objectives progress and headings | The selected objective shows exact progress, percentage and basis together once. **Objective details** keeps purpose, conditions, criterion and evidence disclosures at the prior placement and default disclosure state. Manual checklists stay visible. Journal missions show the recorded timeline and current next action without repeating the current mission headline. |
+
+The Ask conversation keeps the provider and setup controls, suggestions, model source and usage details, and the route and objective confirmation flows. The mission view keeps the selector, create/edit/report, checklist, preview/accept, replacement and lifecycle handlers, history, notes and tracked game mission shortcut. **Open objective** continues through the current scoped Objectives handler. Suggestions submit as ordinary questions. No widget can issue a mission command based on a reply.
+
+### Native captures and verification
+
+Windows Debug, Rust `1.100.0`, locked dependencies and isolated synthetic profiles. The native captures use the existing Colonia balance and commander checklist fixture. The researched-income test exercises an accepted journal mission and reconciled receipts in the test harness. The standalone screenshot run did not bind the copied accepted-mission fixture to the displayed commander. Native captures of accepted, blocked and settled journal missions remain open.
+
+| Changed state | Capture |
+| --- | --- |
+| Ask with recorded balance, labeled chart, location reply and compact composer | [Ask balance and location](design-02a-recovery-r4/ask-balance.png) |
+| Objectives with commander-reported progress, checklist and contextual conversation | [Objectives checklist](design-02a-recovery-r4/objectives-checklist.png) |
+| Objectives with detail disclosure, editor and lifecycle controls | [Objectives details and controls](design-02a-recovery-r4/objectives-rewards.png) |
+| Compact Objectives with Mission and Conversation tabs | [Objectives at narrow width](design-02a-recovery-r4/objectives-narrow.png) |
+
+All 21 focused tests passed using `cargo +1.100.0 test --locked --offline -p nexus-app --bin Praetorium` with filters `design_02a native_dispatch mission_conversation core0609 researched_income_mission core03d_matching core0307 collection_can_finish`. The fixtures exercise factual dispatch, exact chart samples, one-result balance and location composition, recommendation evidence, comparison, journal advancement, the blocked timeline and replacement, distinct held/observed/attributed rewards, and hosted prose plus sources.
+
+### Quality and acceptance
+
+| Dimension | Evidence and outstanding work |
+| --- | --- |
+| Visual quality | Native captures cover changed layouts at standard and compact widths. Independent visual and owner disposition remain open. |
+| Intelligence | Native narrative and blocks share the same journal or plan data. Hosted structured output, interactive maps, calculators, selectors and richer charts remain future capabilities. |
+| Functionality | Source parity and focused fixture tests cover the preserved workflows. Live provider and interactive pointer/keyboard checks remain open. |
+| Accuracy | Journal fixtures verify biological held, observed and attributed outcomes and uncertain cartographic attribution. Representative live gameplay remains open. |
+| Performance | Comparison projects an existing plan, and mission views reuse the same timeline for evidence. No performance benchmark or sustained-session measurement was run. |
+| Usability | Captures show the compact composer and responsive Objective controls. Multiline input, screen-reader behavior, scaling, pane resizing and long sessions need interactive checks. |
+
+Development evidence is available for independent oversight. The visual gate, exact-head hosted Windows compile and technical review, owner gameplay and existing public release gates remain open. This is an alpha.15 source correction. A distinct playable checkpoint and its version remain a separate owner decision.
+
 
 ## Ask
 

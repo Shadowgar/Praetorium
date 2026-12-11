@@ -3,12 +3,7 @@
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Subject {
-    Ship,
-    BodyClass,
-    StationClass,
-}
+pub use crate::presentation::MediaSubject as Subject;
 
 struct Asset {
     subject: Subject,

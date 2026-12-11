@@ -1,105 +1,108 @@
-use crate::game_media::{Catalogue, Subject};
-use crate::objectives::assessment::BalanceEvidence;
-use crate::objectives::mission::RewardRow;
-use crate::objectives::opportunities::Opportunity;
-use crate::objectives::Id;
+use crate::game_media::Catalogue;
+use crate::presentation::{Action, Block, Content, Evidence, Recommendation, StepState, Table, TextFormat, TimelineStep};
 use crate::theme::{display, pal};
 use crate::widgets;
 use egui::{Align, Color32, FontId, Frame, Label, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use nexus_journal::Timestamp;
 
-pub(crate) enum Rich {
-    Balance { evidence: BalanceEvidence, samples: Vec<(Timestamp, i64)> },
-    Ship { key: String, title: String, detail: String },
-    Station { name: String, system: String, at: Timestamp },
-    Biology { name: String, at: Timestamp },
-    Mission { id: Id, status: String, action: Option<String>, rewards: Vec<RewardRow> },
-    Comparison(Vec<Opportunity>),
+pub(crate) fn show(ui: &mut Ui, content: Content<'_>, media: &Catalogue, embedded: bool) -> Option<Action> {
+    match content {
+        Content::Fallback { text, format } => {
+            formatted_text(ui, text, format);
+            None
+        }
+        Content::Blocks(blocks) => show_blocks(ui, blocks, media, embedded),
+    }
 }
 
-pub(crate) fn show(ui: &mut Ui, content: &[Rich], media: &Catalogue, embedded: bool) -> Option<Id> {
-    let mut open = None;
-    for (index, item) in content.iter().enumerate() {
+fn show_blocks(ui: &mut Ui, blocks: &[Block], media: &Catalogue, embedded: bool) -> Option<Action> {
+    let mut action = None;
+    for (index, block) in blocks.iter().enumerate() {
         ui.push_id(index, |ui| {
-            ui.add_space(8.0);
-            match item {
-                Rich::Balance { evidence, samples } => {
-                    widgets::card(ui, "Credit balance", |ui| {
-                        ui.label(RichText::new(widgets::credits(evidence.confirmed)).font(display(26.0)));
-                        recorded(ui, "Game-confirmed balance", evidence.confirmed_at);
-                        if let Some(estimate) = evidence.tracked_text() {
-                            ui.label(estimate);
-                        }
-                        if let Some(freshness) = evidence.freshness_text() {
-                            widgets::footnote(ui, freshness);
-                        }
-                        if samples.len() >= 2 {
-                            balance_chart(ui, samples);
-                        }
-                    });
+            if index > 0 {
+                ui.add_space(4.0);
+            }
+            match block {
+                Block::Text { text, format } => formatted_text(ui, text, *format),
+                Block::Card { title, body } => {
+                    let clicked = widgets::card(ui, title, |ui| show_blocks(ui, body, media, embedded));
+                    action = action.or(clicked);
                 }
-                Rich::Ship { key, title, detail } => {
-                    widgets::card(ui, title, |ui| {
-                        ui.label(detail);
-                        if let Some(texture) = media.image(Subject::Ship, key) {
-                            let scale = (ui.available_width().min(220.0) / texture.size_vec2().x).min(1.0);
-                            ui.add(egui::Image::new((texture.id(), texture.size_vec2() * scale)).alt_text(title));
-                            widgets::footnote(ui, crate::game_media::ATTRIBUTION);
-                        }
-                    });
+                Block::Recommendation(next) => recommendation(ui, next),
+                Block::Table(data) => table(ui, data),
+                Block::CreditHistory(samples) => balance_chart(ui, samples),
+                Block::Image(image) => {
+                    if let Some(texture) = media.image(image.subject, &image.journal_key) {
+                        let scale = (ui.available_width().min(220.0) / texture.size_vec2().x).min(1.0);
+                        ui.add(egui::Image::new((texture.id(), texture.size_vec2() * scale)).alt_text(&image.alt));
+                        widgets::footnote(ui, crate::game_media::ATTRIBUTION);
+                    }
                 }
-                Rich::Station { name, system, at } => {
-                    widgets::card(ui, name, |ui| {
-                        ui.label(system);
-                        recorded(ui, "Journal location", *at);
-                    });
-                }
-                Rich::Biology { name, at } => {
-                    widgets::card(ui, name, |ui| recorded(ui, "Journal-confirmed analysis", *at));
-                }
-                Rich::Mission { id, status, action, rewards } => {
-                    widgets::card(ui, status, |ui| {
-                        if let Some(action) = action {
-                            widgets::recommendation(ui, "Recommended next", |ui| { ui.label(action); });
-                        }
-                        if !rewards.is_empty() {
-                            widgets::section(ui, "Rewards and evidence");
-                            reward_table(ui, rewards);
-                        }
-                        if !embedded && widgets::button(ui, "Open objective").clicked() {
-                            open = Some(*id);
-                        }
-                    });
-                }
-                Rich::Comparison(options) => comparison(ui, options.iter()),
+                Block::Timeline(steps) => timeline(ui, steps),
+                Block::Evidence(item) => evidence(ui, item),
+                Block::Action(descriptor) => match descriptor {
+                    Action::OpenObjective(_) if !embedded && widgets::button(ui, "Open objective").clicked() => {
+                        action = Some(*descriptor);
+                    }
+                    Action::OpenObjective(_) => {}
+                },
             }
         });
     }
-    open
+    action
 }
 
-fn recorded(ui: &mut Ui, source: &str, at: Timestamp) {
-    ui.label(RichText::new(format!("{source} · {}", at.to_local_string("%d %b %Y, %H:%M:%S")))
-        .size(12.0).color(pal::dim())).on_hover_text(at.to_iso());
+fn formatted_text(ui: &mut Ui, text: &str, format: TextFormat) {
+    match format {
+        TextFormat::Markdown => super::ask::markdown(ui, text),
+        TextFormat::Plain => { ui.add(Label::new(RichText::new(text).size(16.0)).wrap()); }
+        TextFormat::Metric => { ui.label(RichText::new(text).font(display(26.0))); }
+    }
 }
 
-pub(crate) fn reward_table(ui: &mut Ui, rows: &[RewardRow]) {
-    table(ui, ["State", "Credits", "Basis"], rows.iter().map(|row| [
-        row.label, row.value.as_str(), row.basis.as_str(),
-    ]));
+pub(crate) fn recommendation(ui: &mut Ui, next: &Recommendation) {
+    widgets::recommendation(ui, &next.title, |ui| {
+        if !next.text.is_empty() {
+            ui.add(Label::new(next.text.as_str()).wrap());
+        }
+    });
 }
 
-pub(crate) fn comparison<'a>(ui: &mut Ui, options: impl Iterator<Item = &'a Opportunity>) {
-    let rows: Vec<_> = options.collect();
-    table(ui, ["Destination", "Next action", "Outcome"], rows.iter().map(|row| [
-        row.destination.as_str(), row.action.as_str(),
-        if row.outcome.is_empty() { "Outcome unknown" } else { row.outcome.as_str() },
-    ]));
+pub(crate) fn evidence(ui: &mut Ui, item: &Evidence) {
+    if let Some(at) = item.observed_at {
+        ui.add(Label::new(RichText::new(format!("{} · {}", item.source, chart_time(at)))
+            .size(12.0).color(pal::dim())).wrap()).on_hover_text(at.to_iso());
+    } else {
+        widgets::footnote(ui, &item.source);
+    }
 }
 
-fn table<'a>(ui: &mut Ui, headings: [&'a str; 3], rows: impl Iterator<Item = [&'a str; 3]>) {
+pub(crate) fn timeline(ui: &mut Ui, steps: &[TimelineStep]) {
+    for step in steps {
+        let (symbol, status, ink) = match step.state {
+            StepState::Completed => ("✓", "Verified", pal::good()),
+            StepState::Current => ("→", "Current", pal::accent()),
+            StepState::Pending => ("·", "Pending", pal::dim()),
+            StepState::Blocked => ("!", "Blocked", pal::warn()),
+        };
+        ui.add_space(8.0);
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new(symbol).color(ink).size(18.0));
+            ui.vertical(|ui| {
+                let title = ui.label(RichText::new(step.title).font(display(17.0)));
+                if !step.evidence.is_empty() {
+                    title.on_hover_text(step.evidence.join("\n"));
+                }
+                widgets::footnote(ui, status);
+            });
+        });
+    }
+}
+
+pub(crate) fn table(ui: &mut Ui, data: &Table) {
     let width = ui.available_width();
-    for (index, row) in std::iter::once(headings).chain(rows).enumerate() {
+    let rows = data.rows.iter().map(|row| row.each_ref().map(String::as_str));
+    for (index, row) in std::iter::once(data.headings).chain(rows).enumerate() {
         let fill = if index == 0 { pal::field() } else { Color32::TRANSPARENT };
         Frame::new().fill(fill).corner_radius(6).inner_margin(8).show(ui, |ui| {
             let width = (width - 16.0 - ui.spacing().item_spacing.x * 2.0).max(0.0);
@@ -123,34 +126,50 @@ fn table<'a>(ui: &mut Ui, headings: [&'a str; 3], rows: impl Iterator<Item = [&'
 }
 
 fn balance_chart(ui: &mut Ui, samples: &[(Timestamp, i64)]) {
-    ui.add_space(8.0);
+    let Some(((first, _), (last, _))) = samples.first().zip(samples.last()) else { return };
     ui.strong("Recorded session balance");
     let min = samples.iter().map(|(_, value)| *value).min().unwrap_or_default();
     let max = samples.iter().map(|(_, value)| *value).max().unwrap_or_default();
-    let Some(((first, _), (last, _))) = samples.first().zip(samples.last()) else { return };
-    let (first, last) = (first.0, last.0);
-    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 86.0), Sense::hover());
-    if ui.is_rect_visible(area) {
-        let plot = area.shrink2(Vec2::new(6.0, 12.0));
+    widgets::footnote(ui, &format!("High · {}", widgets::credits(max)));
+    let (plot, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
+    let plot = plot.shrink2(Vec2::new(4.0, 0.0));
+    if ui.is_rect_visible(plot) {
         let painter = ui.painter();
         for y in [plot.top(), plot.center().y, plot.bottom()] {
             painter.hline(plot.x_range(), y, Stroke::new(1.0, pal::separator()));
         }
+        let duration = (last.0 as f64 - first.0 as f64).max(1.0);
+        let range = max as f64 - min as f64;
         let points: Vec<_> = samples.iter().map(|(at, value)| {
-            let x = (at.0 as f64 - first as f64) / (last as f64 - first as f64).max(1.0);
-            let y = (*value as f64 - min as f64) / (max as f64 - min as f64).max(1.0);
+            let x = (at.0 as f64 - first.0 as f64) / duration;
+            let y = if range == 0.0 { 0.5 } else { (*value as f64 - min as f64) / range };
             Pos2::new(egui::lerp(plot.x_range(), x as f32), egui::lerp(plot.bottom()..=plot.top(), y as f32))
         }).collect();
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(2.0, pal::accent())));
-        for point in points {
+        for &point in &points {
             painter.circle_filled(point, 3.0, pal::accent());
         }
+        if points.len() > 1 {
+            painter.add(egui::Shape::line(points, Stroke::new(2.0, pal::accent())));
+        }
     }
-    widgets::footnote(ui, &format!("{} to {} · {} journal samples", widgets::credits(min), widgets::credits(max), samples.len()));
+    widgets::footnote(ui, &format!("Low · {}", widgets::credits(min)));
+    let time_label = |ui: &mut Ui, label: &str, at: Timestamp| {
+        ui.add(Label::new(RichText::new(format!("{label} · {}", chart_time(at)))
+            .size(12.0).color(pal::dim())).wrap()).on_hover_text(at.to_iso());
+    };
+    ui.columns(2, |columns| {
+        time_label(&mut columns[0], "First", *first);
+        columns[1].with_layout(egui::Layout::right_to_left(Align::Min), |ui| time_label(ui, "Last", *last));
+    });
+    widgets::footnote(ui, &format!("{} journal samples · local time", samples.len()));
     ui.collapsing("Balance samples", |ui| {
         for (at, value) in samples {
-            ui.label(RichText::new(format!("{} · {}", at.to_local_string("%H:%M:%S"), widgets::credits(*value)))
-                .font(FontId::monospace(13.0)));
+            ui.add(Label::new(RichText::new(format!("{} · {}", chart_time(*at), widgets::credits(*value)))
+                .font(FontId::monospace(13.0))).wrap()).on_hover_text(at.to_iso());
         }
     });
+}
+
+fn chart_time(at: Timestamp) -> String {
+    at.to_local_string("%d %b %Y, %H:%M:%S")
 }

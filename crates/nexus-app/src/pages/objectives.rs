@@ -5,6 +5,7 @@ use crate::objectives::{
     Author, Command, Criterion, Draft, HistoryKind, Id, MAX_STEPS, MAX_TEXT, MAX_TITLE, Memory,
     Note, NoteKind, Objective, ObjectiveOffer, ObjectiveService, Status, Step,
 };
+use crate::presentation::{Recommendation, project};
 use crate::widgets;
 use egui::Ui;
 use nexus_data::names::group_unsigned;
@@ -482,7 +483,7 @@ pub fn show(
                 basis: if bio.unsold.is_empty() { "No held specimens in available records".into() }
                     else if bio.doubtful_sales().next().is_some() { "Commander inventory estimate · may include data already sold".into() }
                     else { "Commander inventory estimate".into() } },
-            RewardRow { label: "Observed sale", value: sale, basis },
+            RewardRow { label: "Observed Vista sale", value: sale, basis },
             RewardRow { label: "Objective-attributed Vista payout", value: "Unknown".into(),
                 basis: "No verified attribution in the selected objective".into() },
         ]
@@ -729,17 +730,13 @@ fn show_objective(
         Author::Commander => "Created by you",
         Author::Model => "Accepted Ask proposal",
     };
-    let status = if active {
-        "Active objective"
-    } else {
-        objective.status.label()
-    };
     let assessment = plan_input.map_or(AssessmentResult::Unavailable, |input| {
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
     let mission_view = memory.mission_view(id);
     let has_current_mission = memory.has_current_mission(id);
+    let current_mission = mission_view.as_ref().filter(|_| has_current_mission);
     let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
         let key = input.display_revision(id);
         if state.recommendation.as_ref().is_none_or(|(previous, _)| previous != &key) {
@@ -752,33 +749,37 @@ fn show_objective(
         None
     };
     let summary = |ui: &mut Ui| {
-        use crate::theme::{display, pal};
-        widgets::footnote(ui, status);
+        use crate::theme::display;
         ui.label(egui::RichText::new(&objective.draft.title).font(display(30.0)));
         widgets::footnote(ui, &format!("{} · {author}", objective.status.label()));
         ui.add_space(8.0);
         if let AssessmentResult::Assessed(assessment) = &assessment {
+            ui.label(assessment.progress_text());
             if let Some(progress) = &assessment.progress {
                 let target = objective.draft.criterion.target();
                 if target > 0 {
                     let confirmed = progress.recorded.confirmed;
-                    ui.label(egui::RichText::new(format!("{} of {}", group_unsigned(confirmed), group_unsigned(target)))
-                        .font(display(30.0)));
-                    widgets::bar(ui, confirmed as f32 / target as f32, pal::accent(), 7.0, None);
+                    if matches!(objective.draft.criterion, Criterion::CreditBalance(_) | Criterion::Destination(_)) {
+                        ui.strong(format!("{} of {}", group_unsigned(confirmed), group_unsigned(target)));
+                    }
+                    let fraction = confirmed.min(target) as f32 / target as f32;
+                    let basis = match progress.state {
+                        EvidenceState::Reported => "Commander report",
+                        EvidenceState::LastRecorded => "Last recorded progress",
+                        _ => "Journal evidence",
+                    };
+                    ui.add(egui::ProgressBar::new(fraction).text(format!("{:.0}% · {basis}", fraction * 100.0)));
                 }
             }
-            ui.label(assessment.progress_text());
         } else if let Some(message) = assessment.missing_message() {
             ui.label(message);
         }
     };
     let mut next = |ui: &mut Ui| {
         ui.label(egui::RichText::new("Next action").color(crate::theme::pal::accent()).strong());
-            if let Some(view) = mission_view.as_ref().filter(|_| has_current_mission) {
-                widgets::recommendation(ui, &view.status, |ui| {
-                    if let Some(action) = &view.action {
-                        ui.label(action);
-                    }
+            if let Some(view) = current_mission {
+                super::response::recommendation(ui, &Recommendation {
+                    title: view.status.clone(), text: view.action.clone().unwrap_or_default(),
                 });
                 if let Some(line) = plan_input.and_then(|input| input.recovery_line(id)) { ui.label(line); }
                 if editable
@@ -878,18 +879,22 @@ fn show_objective(
     };
     let mut checklist_command = None;
     let mut recommendation = |ui: &mut Ui| {
-        egui::Frame::new().fill(crate::theme::pal::accent_bg()).corner_radius(12)
-            .inner_margin(14).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                next(ui);
-            });
+        if current_mission.is_some() {
+            next(ui);
+        } else {
+            egui::Frame::new().fill(crate::theme::pal::accent_bg()).corner_radius(12)
+                .inner_margin(14).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    next(ui);
+                });
+        }
     };
     if ui.available_width() >= 860.0 {
         widgets::card(ui, "", |ui| widgets::split(ui, 0.58, 275.0, summary, recommendation));
-        mission_timeline(ui, objective, mission_view.as_ref(), editable, &mut checklist_command);
+        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
     } else {
         widgets::card(ui, "", summary);
-        mission_timeline(ui, objective, mission_view.as_ref(), editable, &mut checklist_command);
+        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
         ui.add_space(12.0);
         recommendation(ui);
     }
@@ -898,13 +903,13 @@ fn show_objective(
         widgets::card(ui, "Rewards and evidence", |ui| {
             if let Some(view) = &mission_view {
                 if !view.reward_rows.is_empty() {
-                    super::response::reward_table(ui, &view.reward_rows);
+                    super::response::table(ui, &project::rewards(&view.reward_rows));
                 }
                 for reward in &view.rewards {
                     ui.label(reward);
                 }
             } else {
-                super::response::reward_table(ui, &state.journal_rewards);
+                super::response::table(ui, &project::rewards(&state.journal_rewards));
             }
         });
     };
@@ -927,7 +932,7 @@ fn show_objective(
         rewards(ui);
     }
     ui.add_space(12.0);
-    egui::CollapsingHeader::new("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
+    egui::CollapsingHeader::new("Objective details").id_salt("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
         ui.strong(objective.draft.criterion.summary());
         if !objective.draft.constraints.trim().is_empty() {
             ui.strong("Conditions");
@@ -936,26 +941,7 @@ fn show_objective(
         if !objective.draft.description.trim().is_empty() {
             ui.label(&objective.draft.description);
         }
-        let AssessmentResult::Assessed(assessment) = &assessment else {
-            if let Some(message) = assessment.missing_message() {
-                ui.label(message);
-            }
-            return;
-        };
-        ui.label(assessment.progress_text());
-        if let Some(progress) = &assessment.progress {
-            let target = objective.draft.criterion.target();
-            let fraction = progress.recorded.confirmed.min(target) as f32 / target as f32;
-            let basis = match progress.state {
-                EvidenceState::Reported => "Commander report",
-                EvidenceState::LastRecorded => "Last recorded progress",
-                _ => "Journal evidence",
-            };
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .text(format!("{:.0}% · {basis}", fraction * 100.0)),
-            );
-        }
+        let AssessmentResult::Assessed(assessment) = &assessment else { return };
         if let Some(tracked) = assessment.tracked_balance_text() {
             ui.label(tracked);
         }
@@ -1017,7 +1003,7 @@ fn show_objective(
         let opportunities = mission.ranked_opportunities();
         if opportunities.len() > 1 {
             widgets::evidence_details(ui, "Alternatives", |ui| {
-                super::response::comparison(ui, opportunities.iter().copied());
+                super::response::table(ui, &project::comparison(opportunities.iter().copied()));
                 for (index, opportunity) in opportunities.iter().skip(1).enumerate() {
                     if index > 0 {
                         ui.separator();
@@ -1184,36 +1170,21 @@ fn show_objective(
 
 fn mission_timeline(
     ui: &mut Ui, objective: &Objective, mission: Option<&crate::objectives::mission::MissionView>,
-    editable: bool, checklist_command: &mut Option<Command>,
+    current: bool, editable: bool, checklist_command: &mut Option<Command>,
 ) {
-    use crate::objectives::mission::StepState;
-    use crate::theme::{display, pal};
     if mission.is_none() && objective.draft.steps.is_empty() {
         return;
     }
     ui.add_space(12.0);
-    widgets::card(ui, "Mission progress", |ui| {
+    widgets::card(ui, if mission.is_some() { "Mission progress" } else { "Checklist" }, |ui| {
         if let Some(view) = mission {
-            widgets::footnote(ui, &view.status);
+            if !current {
+                widgets::footnote(ui, &view.status);
+            }
             if let Some(summary) = &view.collection {
                 ui.label(summary);
             }
-            for step in &view.timeline {
-                let (symbol, status, ink) = match step.state {
-                    StepState::Completed => ("✓", "Verified", pal::good()),
-                    StepState::Current => ("→", "Current", pal::accent()),
-                    StepState::Pending => ("·", "Pending", pal::dim()),
-                    StepState::Blocked => ("!", "Blocked", pal::warn()),
-                };
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    ui.label(egui::RichText::new(symbol).color(ink).size(18.0));
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(step.title).font(display(17.0)));
-                        widgets::footnote(ui, status);
-                    });
-                });
-            }
+            super::response::timeline(ui, &view.timeline);
             ui.add_space(8.0);
             widgets::evidence_details(ui, "Activities and evidence", |ui| {
                 for line in &view.progress {
@@ -1222,7 +1193,9 @@ fn mission_timeline(
             });
         }
         if !objective.draft.steps.is_empty() {
-            ui.strong("Checklist");
+            if mission.is_some() {
+                ui.strong("Checklist");
+            }
             *checklist_command = show_checklist(ui, objective, editable);
         }
     });

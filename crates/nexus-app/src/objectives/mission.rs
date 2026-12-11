@@ -1,4 +1,5 @@
 use super::{Draft, Id, MAX_TEXT, Memory, Outcome, Status, validate_text};
+use crate::presentation::{StepState, TimelineStep};
 use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -223,20 +224,6 @@ pub(super) struct Accepted {
 const CARGO_ATTRIBUTION_INTERRUPTED: &str =
     "Cargo attribution is interrupted. Review the hold and journal before abandoning this mission and planning another.";
 
-#[derive(Clone, Copy)]
-pub(crate) enum StepState {
-    Completed,
-    Current,
-    Pending,
-    Blocked,
-}
-
-pub(crate) struct StepView {
-    pub title: &'static str,
-    pub state: StepState,
-    pub evidence: Vec<String>,
-}
-
 #[derive(Clone)]
 pub(crate) struct RewardRow {
     pub label: &'static str,
@@ -251,7 +238,7 @@ pub(crate) struct MissionView {
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
     pub reward_rows: Vec<RewardRow>,
-    pub timeline: Vec<StepView>,
+    pub timeline: Vec<TimelineStep>,
     pub analyses: Vec<(String, Timestamp)>,
     pub finish_early: bool,
     pub collection: Option<String>,
@@ -448,13 +435,15 @@ impl Memory {
             Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices.".into()),
             _ => None,
         };
+        let timeline = plan.timeline();
+        let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
         Some(MissionView {
             status: plan.headline(),
             completed: plan.state == Lifecycle::Completed,
             action,
-            progress: plan.progress_lines(),
+            progress,
             reward_rows: if route.is_none() { outcome::reward_rows(plan) } else { Vec::new() },
-            timeline: plan.timeline(),
+            timeline,
             analyses: plan.analyses().filter_map(|event| {
                 let species = event.observation.species.as_deref()?;
                 let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
@@ -817,7 +806,7 @@ impl Accepted {
         self.timeline().into_iter().flat_map(|step| step.evidence).collect()
     }
 
-    fn timeline(&self) -> Vec<StepView> {
+    fn timeline(&self) -> Vec<TimelineStep> {
         let mut timeline = Vec::new();
         let mut first_incomplete = true;
         for step in &self.steps {
@@ -870,7 +859,7 @@ impl Accepted {
             } else {
                 lines.push(format!("{} · {state}", self.step_label(step.task)));
             }
-            timeline.push(StepView { title: self.step_label(step.task), state: stage, evidence: lines });
+            timeline.push(TimelineStep { title: self.step_label(step.task), state: stage, evidence: lines });
         }
         timeline
     }

@@ -1,6 +1,7 @@
 //! Ask conversation, model setup, and usage controls.
 
 use crate::assistant::{AssistantService, Exchange};
+use crate::presentation::{Action, TextFormat as ReplyFormat};
 use crate::secrets;
 use crate::settings::AiSettings;
 use crate::theme::{display, pal, size};
@@ -37,7 +38,7 @@ impl AskUi {
 pub enum AskAction {
     None,
     Ask { question: String, allow_expanded: bool },
-    OpenObjective(crate::objectives::Id),
+    Presentation(Action),
     SettingsChanged,
     SetupDone,
 }
@@ -462,13 +463,13 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                             });
                         }
                         Some(Ok(text)) => {
-                            if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                ui.add(Label::new(RichText::new(text).size(16.0)).wrap());
+                            let format = if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
+                                ReplyFormat::Plain
                             } else {
-                                markdown(ui, text);
-                            }
-                            if let Some(id) = super::response::show(ui, &ex.rich, media, embedded) {
-                                action = AskAction::OpenObjective(id);
+                                ReplyFormat::Markdown
+                            };
+                            if let Some(selected) = super::response::show(ui, ex.presentation.content(text, format), media, embedded) {
+                                action = AskAction::Presentation(selected);
                             }
                             ui.add_space(6.0);
                             let copied = ui.id().with("copy-reply");
@@ -511,19 +512,10 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 if !svc.busy() && !svc.draining()
                     && let Some(ex) = svc.exchanges.last().filter(|ex| matches!(ex.answer, Some(Ok(_))))
                 {
-                    let suggestions: &[&str] = if ex.mission.is_some() {
-                        &["What's the next mission step?", "Show mission progress", "Show mission rewards"]
-                    } else if ex.rich.iter().any(|item| matches!(item, super::response::Rich::Ship { .. })) {
-                        &["Where is the first ship?"]
-                    } else if ex.rich.iter().any(|item| matches!(item, super::response::Rich::Balance { .. })) {
-                        &["What system am I in?", "What is my active objective?"]
-                    } else {
-                        &[]
-                    };
                     ui.horizontal_wrapped(|ui| {
-                        for &question in suggestions.iter().filter(|&&question| question != ex.question) {
+                        for question in ex.presentation.follow_ups.iter().filter(|question| *question != &ex.question) {
                             if widgets::button(ui, question).clicked() {
-                                action = AskAction::Ask { question: question.into(), allow_expanded: false };
+                                action = AskAction::Ask { question: question.clone(), allow_expanded: false };
                             }
                         }
                     });
@@ -543,7 +535,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         };
         let idle = !svc.busy() && !svc.draining();
         egui::Frame::new().fill(pal::field()).corner_radius(16)
-            .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
+            .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let id = ui.id().with("assistant-composer");
             if std::mem::take(&mut st.focus_composer) {
@@ -575,11 +567,13 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
             if !focused {
                 st.composing = false;
             }
-            let field = ScrollArea::vertical().id_salt("draft-scroll").max_height(42.0)
-                .auto_shrink([false, false]).show(ui, |ui| {
+            let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            let field = ScrollArea::vertical().id_salt("draft-scroll").max_height(line_height * 5.0 + 8.0)
+                .min_scrolled_height(line_height)
+                .auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(TextEdit::multiline(&mut st.input).id(id)
                         .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
-                        .desired_width(ui.available_width()).desired_rows(2)
+                        .desired_width(ui.available_width()).desired_rows(1)
                         .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
                         .hint_text(hint).frame(egui::Frame::new()))
                 }).inner;
@@ -796,7 +790,7 @@ fn question_bubble(ui: &mut Ui, text: &str, width: f32) {
 }
 
 /// Simple Markdown: headings, bullet and numbered lists (hanging indent), **bold**.
-fn markdown(ui: &mut Ui, text: &str) {
+pub(super) fn markdown(ui: &mut Ui, text: &str) {
     for line in text.lines() {
         let t = line.trim_end();
         if t.trim().is_empty() {

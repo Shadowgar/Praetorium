@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Share journal-backed cards, comparisons, timelines and evidence between Ask and Objectives. Label balance history with exact credits and dates, distinguish held biological estimates from observed and attributed sales, and expand the shared composer as you type.
+
 ## [0.1.0-alpha.15] - 2026-12-11
 
 - Introduce workspace navigation with expandable groups, rail flyouts, a narrow drawer, and a commander account menu. Appearance includes System, Dark and Light with seven accent choices and Orange as the default.

@@ -27,6 +27,7 @@ mod notices;
 mod objectives;
 mod overlay;
 mod pages;
+mod presentation;
 mod runplan;
 mod screenshots;
 mod secrets;

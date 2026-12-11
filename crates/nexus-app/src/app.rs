@@ -1293,7 +1293,7 @@ impl NexusApp {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }
-                    pages::ask::AskAction::OpenObjective(id) => {
+                    pages::ask::AskAction::Presentation(crate::presentation::Action::OpenObjective(id)) => {
                         if self.objectives.memory(&model).is_some_and(|memory| memory.objective(id).is_some()) {
                             self.objective_ui.select_for_review(id);
                             self.objective_ui.conversation_hidden = false;
