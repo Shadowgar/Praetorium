@@ -14,6 +14,7 @@ mod finder;
 mod folders;
 mod frontier;
 mod follow;
+mod game_media;
 mod game_process;
 mod gpu;
 mod icon;

@@ -55,7 +55,7 @@ The objective leads with a large progress count and a recommendation tied to the
 
 The objective-led layout, tall readiness card, compact destination split, session chart and full-width Ask composer establish a different information hierarchy from the inherited equal-column dashboard. Both neutral themes use Orange by default and support Neutral, Violet, Blue, Green, Gold and Rose. The objective composer carries visible context into Ask, and **Why this?** leads to the supporting evidence. Completed species analyses and individual samples are distinct measures. Text and quantities carry progress and status alongside color.
 
-The ship art is labeled **Illustrative schematic** and **Generic hull**. The repository review identified no ship artwork with documented clearance for this use. Any future class-accurate illustration needs a verified ship match, documented usage rights and attribution. The body portrait is illustrative and conveys no orbit, position, distance or scale. Its name, mapped state and objective relevance would come from attributed evidence in the application.
+The historical preview uses the schematic ship and body artwork to demonstrate layout. The [authentic imagery directive](DESIGN_SYSTEM.md#authentic-game-imagery) governs implementation. Native graphics use verified and authorized game images matched to the journal model or class. Accurate text carries recorded identity and context where no suitable image is available.
 
 ## Navigation and controls
 

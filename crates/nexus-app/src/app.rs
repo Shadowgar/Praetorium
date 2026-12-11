@@ -75,6 +75,7 @@ pub struct NexusApp {
     dashboard_question: String,
     narrow_conversation: bool,
     brand_icon: egui::TextureHandle,
+    game_media: crate::game_media::Catalogue,
     core: Core,
     settings: Settings,
     /// What the commander should know from the start (settings file, last run, …), above every page until closed.
@@ -166,7 +167,6 @@ impl NexusApp {
         crate::theme::install(&cc.egui_ctx);
         let appearance = ov.shot_appearance.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
         crate::theme::apply(&cc.egui_ctx, appearance);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         let wake = cc.egui_ctx.clone();
@@ -255,6 +255,7 @@ impl NexusApp {
         let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
         NexusApp {
             brand_icon,
+            game_media: crate::game_media::Catalogue::load(&cc.egui_ctx),
             core,
             appearance,
             workspace_search: String::new(),
@@ -554,11 +555,24 @@ impl NexusApp {
             ui.ctx().memory_mut(|memory| memory.request_focus(egui::Id::new("workspace-search")));
             ui.ctx().request_repaint();
         }
+        let search_id = egui::Id::new("workspace-search");
+        // Claim the arrows before TextEdit can use them to move its caret.
+        let (up, down, enter) = if wide && !self.workspace_search.trim().is_empty()
+            && ui.memory(|memory| memory.has_focus(search_id))
+        {
+            ui.input_mut(|input| (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            ))
+        } else {
+            (false, false, false)
+        };
         let search = wide.then(|| ui.horizontal(|ui| {
             ui.add_space(11.0);
             ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(16.0).color(pal::dim()));
             ui.add_sized([ui.available_width(), 32.0], egui::TextEdit::singleline(&mut self.workspace_search)
-                .id(egui::Id::new("workspace-search")).hint_text("Find a workspace").frame(Frame::new()))
+                .id(search_id).hint_text("Find a workspace").frame(Frame::new()))
         }).inner);
         self.update.sidebar_line(ui, &self.settings.updates);
         let query = if wide { self.workspace_search.trim().to_lowercase() } else { String::new() };
@@ -583,11 +597,6 @@ impl NexusApp {
                 self.workspace_match = 0;
             }
             if !results.is_empty() && (search.has_focus() || search.lost_focus()) {
-                let (up, down, enter) = ui.input_mut(|input| (
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                ));
                 let last = results.len() - 1;
                 self.workspace_match = self.workspace_match.min(last);
                 if up { self.workspace_match = self.workspace_match.checked_sub(1).unwrap_or(last); }
@@ -598,6 +607,7 @@ impl NexusApp {
             }
         }
         let highlighted = results.get(self.workspace_match).copied().filter(|_| search.as_ref().is_some_and(|r| r.has_focus()));
+        let reveal = highlighted.filter(|_| up || down || search.as_ref().is_some_and(egui::Response::changed));
         ui.add_space(5.0);
         let footer_h = if wide { 112.0 } else { 96.0 };
         let list_h = (ui.available_height() - footer_h - 8.0).max(16.0);
@@ -608,7 +618,7 @@ impl NexusApp {
             let mut jump_to_specialists = false;
             for (i, (group, items)) in groups.iter().enumerate() {
                 if !items.iter().any(|(page, label)| matching(*page, label)) { continue; }
-                if i > 0 { ui.add_space(if wide { 17.0 } else { 8.0 }); }
+                if i > 0 { ui.add_space(if wide { 13.0 } else { 8.0 }); }
                 if wide {
                     let open = !query.is_empty() || !self.closed_nav_groups.contains(group);
                     let text = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
@@ -642,7 +652,7 @@ impl NexusApp {
                     };
                     let row = nav_row(ui, glyph, label, self.page == page || highlighted == Some(page), wide);
                     if row.clicked() { destination = Some(page); }
-                    if highlighted == Some(page) && ui.input(|input| input.key_pressed(egui::Key::ArrowDown) || input.key_pressed(egui::Key::ArrowUp)) {
+                    if reveal == Some(page) {
                         row.scroll_to_me(Some(Align::Center));
                     }
                 }
@@ -658,10 +668,12 @@ impl NexusApp {
                 }
             }
             for (page, label) in [(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")] {
-                if !query.is_empty() && matching(page, label)
-                    && nav_row(ui, page.icon(), label, self.page == page || highlighted == Some(page), wide).clicked()
-                {
-                    destination = Some(page);
+                if !query.is_empty() && matching(page, label) {
+                    let row = nav_row(ui, page.icon(), label, self.page == page || highlighted == Some(page), wide);
+                    if reveal == Some(page) {
+                        row.scroll_to_me(Some(Align::Center));
+                    }
+                    if row.clicked() { destination = Some(page); }
                 }
             }
             if !query.is_empty() && results.is_empty() {
@@ -1107,6 +1119,7 @@ impl NexusApp {
                 if let Some(destination) = pages::dashboard::show(
                     ui, gs, &self.settings.colonisation.hidden, active, memory, live,
                     &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
+                    &self.game_media,
                 ) {
                     match destination {
                         pages::dashboard::Action::Open(destination) => self.page = destination,
@@ -1893,7 +1906,13 @@ fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) ->
 }
 
 fn sidebar_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool, prominent: bool, compact: bool) -> egui::Response {
-    let height = if compact { 24.0 } else if wide || prominent { 42.0 } else { 38.0 };
+    let compact_label = (compact && wide).then(|| {
+        let font = if selected { display(12.5) } else { egui::FontId::proportional(12.5) };
+        ui.painter().layout(label.to_owned(), font, pal::text(), (ui.available_width() - 22.0).max(1.0))
+    });
+    let height = if compact {
+        compact_label.as_ref().map_or(25.0, |label| (label.size().y + 4.0).max(25.0))
+    } else if wide || prominent { 42.0 } else { 38.0 };
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), height));
     let response = ui.interact(rect, ui.make_persistent_id((glyph, label)), Sense::click());
     response.widget_info(|| if prominent {
@@ -1921,11 +1940,12 @@ fn sidebar_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool
         (rect.center(), Align2::CENTER_CENTER)
     };
     painter.text(position, alignment, glyph, egui::FontId::proportional(if compact { 14.0 } else { 17.0 }), if selected { pal::text() } else { pal::dim() });
-    if wide {
-        let size = if compact { 11.0 } else { 14.0 };
-        let font = if selected || prominent { display(size) } else { egui::FontId::proportional(size) };
-        let offset = if compact { 22.0 } else { 42.0 };
-        painter.with_clip_rect(rect).text(rect.left_center() + Vec2::new(offset, 0.0), Align2::LEFT_CENTER, label, font, pal::text());
+    if let Some(galley) = compact_label {
+        let offset = Vec2::new(20.0, -galley.size().y / 2.0);
+        painter.with_clip_rect(rect).galley(rect.left_center() + offset, galley, pal::text());
+    } else if wide {
+        let font = if selected || prominent { display(14.0) } else { egui::FontId::proportional(14.0) };
+        painter.with_clip_rect(rect).text(rect.left_center() + Vec2::new(42.0, 0.0), Align2::LEFT_CENTER, label, font, pal::text());
         if prominent {
             painter.text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER,
                 icon::ARROW_RIGHT, egui::FontId::proportional(14.0), pal::dim());
