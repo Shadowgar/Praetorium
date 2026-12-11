@@ -1,5 +1,7 @@
 # Mission conversation and planned AI provider options
 
+See the [DESIGN-01S conversation specification](design/unified-command-workspace/CONVERSATION.md) for presentation. Existing provider policy and feature status below govern current capability and access.
+
 **Status: alpha.13 mission conversation integrated within scoped owner acceptance. Provider connection proposals remain in design.** Updated 2026-12-07. Praetorium is an independent community project.
 
 ## Mission conversation in Objectives

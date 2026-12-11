@@ -1,5 +1,9 @@
 # Elite Nexus design
 
+This file describes the alpha.14 implementation. The [permanent design package](design/unified-command-workspace/README.md) governs the DESIGN-01S review and the separately authorized DESIGN-02 migration after owner disposition.
+
+The [mandatory UI parity register](design/unified-command-workspace/UI_PARITY_REGISTER.md) governs preservation during every redesign. Maintain each page's complete existing information, interactions and default visibility. Moving details off the page, adding access steps or materially reducing visibility requires explicit owner approval.
+
 How the app looks and why. Every page, card, control and chart follows this, and so does every new feature. The
 colours are the app's own (`theme.rs`); what this document fixes is how they are used, the type scale, the components
 and the charts.

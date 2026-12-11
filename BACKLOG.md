@@ -1,10 +1,18 @@
 # Praetorium active backlog
 
-## Current next milestone — 181-requirement audit (2026-12-11)
+## Current checkpoint — DESIGN-01S
+
+- [x] AUDIT-181 complete and retained as the alpha.14 planning baseline.
+- [x] DESIGN-01R dashboard approved at `fc1011884d0d0ce39def7238f212614d52f87a7d`.
+- [ ] Review the final [DESIGN-01S corrections](docs/design/unified-command-workspace/README.md), including Orange and the [mandatory UI parity register](docs/design/unified-command-workspace/UI_PARITY_REGISTER.md), and obtain owner visual disposition.
+- [ ] Separately authorize DESIGN-02 after design disposition. Reuse the [native implementation plan](docs/design/unified-command-workspace/IMPLEMENTATION_PLAN.md).
+- [ ] Assistant routing defect: during alpha.14 ordinary gameplay, asking for a more profitable alternative inside an active ongoing-income objective was intercepted as a new objective proposal (local response, zero model requests). `crates/nexus-app/src/assistant/native.rs` invokes goal interpretation; `objectives/goal.rs` uses `nexus-ai/src/budget.rs` income matching, which conflates comparative questions and explicit goal requests. Distinguish analysis/reassessment from goal creation; retain native factual answers, current objective, consent, budget, commander and mission scoping. Use available evidence or authorized model fallback, report unavailable capabilities honestly. Schedule the targeted Core correction after DESIGN-02. Existing authority covers design review only.
+- [ ] P01–P12 in order with per-ID and package acceptance, then integrated product acceptance, release qualification and separately authorized public distribution.
+
+## Historical checkpoint — alpha.14 and audit authorization (2026-12-11)
 
 - [x] Alpha.14 version-only PR #57 integrated after exact-head hosted checks and scoped owner gameplay acceptance. Broader unencountered behavior remains unverified.
 - [ ] Audit every original research ID against current implementation and existing evidence; separate implementation status from gameplay acceptance. Preserve the 181 IDs and specialist order. No implementation or new build during audit.
-- [ ] Assistant routing defect: during alpha.14 ordinary gameplay, asking for a more profitable alternative inside an active ongoing-income objective was intercepted as a new objective proposal (local response, zero model requests). `crates/nexus-app/src/assistant/native.rs` invokes goal interpretation; `objectives/goal.rs` uses `nexus-ai/src/budget.rs` income matching, which conflates comparative questions and explicit goal requests. Distinguish analysis/reassessment from goal creation; retain native factual answers, current objective, consent, budget, commander and mission scoping. Use available evidence or authorized model fallback, report unavailable capabilities honestly. Track as targeted Core follow-up in audit, not a new specialist requirement or authorized code change.
 - [ ] Permanent design and application-wide interface rehabilitation after audit, followed by P01–P12. Reconcile older conflicting design sequencing wording before design work. No public release.
 
 ## ED-4500-B integration — 2026-12-11
@@ -84,7 +92,7 @@
 
 Frontier foundation is accepted in scope and integrated through PR #48, merge `c33805c`. The ordinary alpha.11 executable at `56ea19e` passed owner startup restoration and automatic synchronization; the subsequent `dfc7218` changes only the Frontier capability documentation. Windows CI and exact-head Codex review passed, with no unresolved review threads. The Windows callback normalization, protected credentials and scoped snapshot cache remain in place. See [Frontier guide](docs/FRONTIER.md). Long-running/docking refresh and live disconnect/cancel are not separately accepted.
 
-**Next authorized work: one coherent five-package Cognitive Core correction**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
+**Historical authorization: one coherent five-package Cognitive Core correction**, using existing agent/tool/storage infrastructure. No new engine, no repeat ecosystem research, no full specialist implementation. Preserve all 181 requirements, P01–P12 order, per-ID/package acceptance, deferred redesign and publication gates.
 
 1. Interpret broad natural objectives, hard constraints versus preferences, and adaptive bounded search geography rather than requiring manually selected professions or radii.
 2. Reuse the Ask agent loop and read-only validated research tools to investigate relevant income domains, compare feasible net returns/time/uncertainty, and generate a concrete mission after selection. The bounded cross-domain proof with existing trading, mining, exploration and exobiology services is authorized as part of this correction, not full P04/P05 implementation.
@@ -218,8 +226,8 @@ See the [01D-W verification matrix](docs/GEN2_IMPROVEMENTS.md#phase-01d-w--conso
 
 ## DIFF-04A — Original visual identity and interface design (isolated)
 
-- The owner rejected the previous concepts and isolated redesign work in `experiment/praetorium-command-environment`. The experimental branch may coexist with the single functional implementation branch from `main`. DIFF-02 is integrated. The experimental branch remains dormant until all 181 requirements and all-package functional acceptance; it stays outside functional checkouts, merges, changes and builds.
-- [ ] After all-package functional acceptance, review the redesign in a separately authorized assignment. Record the selected direction and its accessibility, interaction states and feature mappings before DIFF-04B. DIFF-04 remains open until implementation and owner verification.
+- The owner rejected the previous concepts and isolated redesign work in `experiment/praetorium-command-environment`. The experimental branch may coexist with the single functional implementation branch from `main`. DIFF-02 is integrated. The historical experiment remains dormant and outside functional checkouts, merges, changes and builds.
+- [ ] Review DESIGN-01S and record owner disposition before separately authorized DESIGN-02. DIFF-04 remains open until implementation and owner verification.
 
 ## 04+ — Advanced gameplay intelligence and specialist integrations
 
@@ -282,7 +290,7 @@ Public alpha distribution is deferred until all 181 requirements, full integrate
 
 ## Specialist package acceptance and development safeguards
 
-Before each specialist package, establish a per-ID matrix, baseline and measurable full-loop objectives. Verify each applicable ID using actual gameplay or actual-gameplay-driven evidence, with automated/fixture tests as supplements. Test native functionality with AI disabled/no key; compare against equivalent baseline conditions and actual outcomes, then validate authorized AI explanations and planning against those same services. Include preparation, execution, recovery and reconciled rewards/costs; retain uncertainty and confounders. Technical-only/unavailable conditional cases require explicit owner final disposition; unverified is not passed. Obtain owner signoff before the next package. After all 181 IDs and integrated functional acceptance, revisit the dormant redesign, then resolve release gates before separately authorized distribution.
+Before each specialist package, establish a per-ID matrix, baseline and measurable full-loop objectives. Verify each applicable ID using actual gameplay or actual-gameplay-driven evidence, with automated/fixture tests as supplements. Test native functionality with AI disabled/no key; compare against equivalent baseline conditions and actual outcomes, then validate authorized AI explanations and planning against those same services. Include preparation, execution, recovery and reconciled rewards/costs; retain uncertainty and confounders. Technical-only/unavailable conditional cases require explicit owner final disposition; unverified is not passed. Obtain owner signoff before the next package. Follow the current sequence from permanent interface rehabilitation through specialist acceptance, integrated product acceptance, release qualification and separate distribution approval.
 
 **User-facing acceptance.** Ordinary players should be able to understand changed workflows without developer assistance. Provide clear persistent labels and units, plain language, meaningful empty/unknown/error states, evidence and local timestamps (original available for inspection), concise contextual guidance and sensible defaults. Use progressive disclosure, accessible keyboard/focus behavior and readable existing components; separate destructive actions and explain consequences. Show useful answers rather than raw internal fields unless requested. Verify representative changed screens with the owner and record uninspected variants. This is incremental usability, not authorization to redesign the application.
 
@@ -290,7 +298,7 @@ Before each specialist package, establish a per-ID matrix, baseline and measurab
 
 ## Public alpha preparation — Windows distribution (deferred)
 
-- [ ] Only after all 181 requirements, integrated functional acceptance and redesign acceptance, establish a release-readiness matrix and prepare a separately authorized local Windows distribution candidate using existing packaging tooling. Verify exact corresponding source, GPL/third-party notices and independent identity; clean install, ordinary launch, profile isolation/preservation, rollback and package contents; exclude credentials, private data and unapproved trust roots. Keep production updater/signing disabled pending separate approval.
+- [ ] Only after all 181 requirements, integrated product acceptance and permanent interface acceptance, establish a release-readiness matrix and prepare a separately authorized local Windows distribution candidate using existing packaging tooling. Verify exact corresponding source, GPL/third-party notices and independent identity; clean install, ordinary launch, profile isolation/preservation, rollback and package contents; exclude credentials, private data and unapproved trust roots. Keep production updater/signing disabled pending separate approval.
 - [ ] Resolve or explicitly report outstanding release gates, including production-size schema-2 migration, sustained live market history growth, critical gameplay and security acceptance, map/accessibility checks and optional service holds. Do not silently waive them; disclose optional unavailable capabilities and ask owner for any release-scope disposition. No release, tag, signing or publication without separate approval.
 
 Keep original technical evidence in its existing research record. Record substantive implementation and actual checks in the [improvement register](docs/GEN2_IMPROVEMENTS.md). Do not import private research or logs into the public repository. Check licensing and service terms before adopting specialist code, data or integrations. Do not silently waive outstanding acceptance or publication gates.
