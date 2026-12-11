@@ -4,6 +4,28 @@ Pinned alpha.14 source inventory: fe76f6efac9a2bb06d1cc9a853518498a0929fdc. Inte
 
 See the [DESIGN-02A-R2 review](design-02a-recovery-r2/README.md) for the latest Dashboard and Shell reconciliation and native evidence. The [DESIGN-02A-R review](design-02a-recovery/README.md) records the preceding visual checkpoint.
 
+## Alpha.15 technical closure evidence
+
+The owner approved Dashboard, provisionally locked Sidebar, Ask and Objectives, and accepted Settings, Accounts & Sync and the shared presentation foundation for this checkpoint. The historical sections below record their original findings. The 6,249-entry inventory and prior captures remain the baseline.
+
+| Check | Evidence and current disposition |
+| --- | --- |
+| Navigation and focus | Reused the 22-destination render smoke and the two short-viewport search checks for wrap, reveal and Enter activation. The overseer resolved the keyboard-search P2. At the R5 Windows Debug build, typing Accounts and using Down and Enter opened Accounts & Sync from Settings. Full keyboard traversal and assistive technology remain open. |
+| Appearance and existing actions | Reused the 11 passed R5 checks for theme preferences, Settings section focus and jumps, credential persistence and mocked Frontier actions. A disposable-profile restart restored the Light theme chosen in the native UI. The Accounts route displayed the isolated Frontier guard. Provider requests, live synchronization and service-permission effects remain open. |
+| Ask and Objectives | A native Shift+Enter created a two-line draft. The same draft appeared from Ask in the compact Objectives Conversation tab and survived resizing to the wide split view. Reused the scope/Stop harness and the saved mission-scroll regression. IME, live cancellation, prolonged sessions and full independent scroll interaction remain open. |
+| Evidence, information and rewards | Reused the 21 passed R4 checks for native presentation, recommendations, observed and attributed rewards and preservation of the original controls and evidence. The accepted, blocked and settled cases below exercise the actual renderer with synthetic journal and objective data. Conditional Dashboard and specialist branches remain subject to their original acceptance gates. |
+| Local media staging | The playable staging path installs both approved PNGs and their unchanged attribution and provenance notice alongside the executable. A disposable fixture verified fresh install, identical repeat, and replacement of a stale file, with both catalogue SHA-256 values and the notice matching the source. Standalone Release execution remains a build acceptance check. |
+
+### Journal mission captures
+
+| State | Observable result |
+| --- | --- |
+| [Accepted and in progress](design-02a-closure/mission-accepted.png) | The existing collecting fixture binds to Replay Pilot and the original journal directory. Travel, scan and mapping are verified. Sampling is current. |
+| [Blocked by journal coverage](design-02a-closure/mission-blocked.png) | The copied collecting fixture binds to the copied journal directory. The replacement file identity breaks recorded coverage. The timeline marks sampling as blocked and advises checking coverage and recovery choices. |
+| [Settled and attributed](design-02a-closure/mission-settled.png) | The existing redeemed fixture binds to its original journal directory. The observed Vista receipt attributes 67,709,100 Cr to the objective. The observed cartographic batch has unknown objective attribution, and held value is unavailable. |
+
+The fixture uses the saved V3 objective store and its state marker, the corresponding commander FID and the correct canonical journal source. Captures use an isolated synthetic profile. The settled view uses reduced UI zoom to fit the reward table and reconciliation together. Broader accessibility, mixed-DPI, protected live service behavior and ordinary gameplay acceptance remain open.
+
 ## Shell
 
 [Baseline item inventory](parity/SHELL.md). All 6 indexed source files match the integrated base byte for byte.

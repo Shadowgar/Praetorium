@@ -153,6 +153,37 @@ function Publish-DevExecutable([string]$Source, [string]$Destination, [string]$R
     }
 }
 
+function Install-DevGameMedia([string]$Root, [string]$Destination) {
+    $source = Join-Path $Root 'assets\game-media'
+    $media = Join-Path $Destination 'game-media'
+    Assert-SeparateDevPaths @($media)
+    [IO.Directory]::CreateDirectory($media) | Out-Null
+    foreach ($name in @('README.md', 'explorer_nx.png', 'krait_light.png')) {
+        $original = Join-Path $source $name
+        $target = Join-Path $media $name
+        $hash = (Get-FileHash -LiteralPath $original).Hash
+        $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        if ($existing) {
+            if ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Expected a plain game-media file: $target"
+            }
+            if ((Get-FileHash -LiteralPath $target).Hash -eq $hash) { continue }
+        }
+        $staged = Join-Path $media ('.pending-' + [guid]::NewGuid().ToString('N'))
+        try {
+            [IO.File]::Copy($original, $staged)
+            if ((Get-FileHash -LiteralPath $staged).Hash -ne $hash) {
+                throw "Staged game-media hash mismatch: $name"
+            }
+            if ($existing) { [IO.File]::Replace($staged, $target, [NullString]::Value) }
+            else { [IO.File]::Move($staged, $target) }
+        } finally {
+            [IO.File]::Delete($staged)
+        }
+    }
+    Write-Host "Verified game media: $media"
+}
+
 function New-DevReleasePackage([string]$Root, [string]$Dist, [string]$Executable, [string]$Version) {
     $folder = Split-Path -Parent $Executable
     $docSources = @('LICENSE', 'LICENSE-ADDITIONAL-TERMS.md', 'NAME-POLICY.md', 'README.md', 'NOTICE.md', 'docs\USER_GUIDE.md', 'docs\LICENSING.md', 'docs\UPSTREAM-ACKNOWLEDGMENTS.md', 'docs\PROFILE_MIGRATION.md', 'docs\THIRD-PARTY-LICENSES.txt')

@@ -154,6 +154,7 @@ try {
     $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     $identity = Get-DevReleaseIdentity $artifact $version
     if ($playable) {
+        Install-DevGameMedia $root (Split-Path -Parent $playable)
         Publish-DevExecutable $artifact $playable (Join-Path $releaseRoot 'build-records') $identity $revision
     }
     if ($packageExe) {

@@ -6,6 +6,20 @@ The final design corrections establish Orange as the default accent and require 
 
 [AUDIT-181](AGENTS.md#current-owner-approved-sequence--2026-12-11) is complete on alpha.14. The owner approved the DESIGN-01R dashboard as the visual foundation. The [DESIGN-01S package](docs/design/unified-command-workspace/README.md) extends that foundation and is approved and integrated through PR #59. Owner-authorized DESIGN-02A covers the first two native implementation tranches. The sequence continues with the remaining DESIGN-02 work after its separate authorization, targeted Core routing correction, P01–P12, integrated product acceptance, release qualification, and separately authorized public distribution. All 181 requirements, remaining acceptance, provider restrictions, STR-14 and release gates remain in force.
 
+### DESIGN-02B implementation groupings
+
+These owner-approved groupings schedule interface work within the existing DESIGN-02B milestone. Implementation requires separate authorization. The original specialist packages and P01–P12 sequence, all 181 requirements, Cognitive Core obligations, authentic imagery standards, enhanced product-quality standards, information preservation and release gates continue to apply.
+
+| Group | Interface scope |
+| --- | --- |
+| 02B-01 | Navigation, Exploration, Exobiology and Galaxy Map |
+| 02B-02 | Market and Mining |
+| 02B-03 | Fleet, Engineering, Fleet Carrier and Colonisation |
+| 02B-04 | Missions, Combat and BGS & Powerplay |
+| 02B-05 | Logbook and Statistics |
+| 02B-06 | Bindings, HUD and gameplay overlays |
+| 02B-07 | Final sidebar refinement, subordinate views, interface consistency and complete information preservation |
+
 ## Historical checkpoint — 2026-12-11 — Alpha.14 integrated; audit authorization
 
 [PR #57](https://github.com/Shadowgar/Praetorium/pull/57) merged at `6087a7a386b64ce4ae306239589d4a658aabd280`. Version-only head `f9ae7ee8676b6b5c1096ea0791e0f774399837d5` passed hosted Windows compile and Codex review. Owner approved scoped ordinary gameplay acceptance; startup, commander context, persistent objectives, synchronization and responsiveness reported normal. Income-comparison question routing remains a known assistant defect (see BACKLOG), not full Core acceptance. Next: read-only all-181 requirement audit against integrated alpha.14, then permanent visual design, interface rehabilitation and P01–P12 in order. No new executable, version increment or public release authorized by the audit.
