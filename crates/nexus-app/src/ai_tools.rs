@@ -153,6 +153,7 @@ struct Me {
     pos: Option<[f64; 3]>,
     system: String,
     pad: Option<char>,
+    pad_note: Option<&'static str>,
     cargo_capacity: i64,
     free_cargo: Option<i64>,
     trade_capital: Option<i64>,
@@ -306,6 +307,9 @@ impl NexusTools {
     }
 
     pub(crate) fn validate_ask_args(&self, name: &str, args: &Value) -> Result<(), String> {
+        if name == "nearest_service" && args["service"].as_str().is_some_and(retired_factors) {
+            return Err(RETIRED_FACTORS.into());
+        }
         let tool = tool(name).filter(|tool| tool.available_to(self.caller)).ok_or("This tool is unavailable.")?;
         let args = args.as_object().ok_or("Expected a JSON object for tool arguments.")?;
         let schema = (tool.params)();
@@ -369,6 +373,7 @@ impl NexusTools {
             pos,
             system: system.clone(),
             pad: finder::ship_pad(gs),
+            pad_note: finder::ship_pad_note(gs),
             cargo_capacity: ship.map(|s| i64::from(s.cargo_capacity)).filter(|c| *c > 0).unwrap_or(0),
             free_cargo: ship.filter(|ship| {
                 ship.loadout_ts >= gs.cmdr.last_login
@@ -476,7 +481,8 @@ impl NexusTools {
                 "controlling_faction": loc.info.controlling_faction,
             },
             "ship": ship.map(|s| json!({
-                "type": s.type_name, "name": s.name, "landing_pad": finder::ship_pad(gs).map(String::from),
+                "type": s.type_name, "name": s.name, "landing_pad": nexus_data::ships::known_pad_size(&s.ship_type).map(String::from),
+                "station_search_pad": finder::ship_pad(gs).map(String::from), "station_search_pad_note": finder::ship_pad_note(gs),
                 "cargo_capacity_t": s.cargo_capacity, "cargo_used_t": cargo_known.then(|| gs.inventory.cargo.total()),
                 "max_jump_range_ly": r1(s.max_jump_range), "fuel_t": r1(gs.fleet.fuel_main), "fuel_capacity_t": s.fuel_main_capacity,
                 "rebuy": s.rebuy,
@@ -518,7 +524,7 @@ impl NexusTools {
         };
         let hits = self.db()?.search_commodity(&q).map_err(|e| e.to_string())?;
         Ok(json!({
-            "commodity": commodity, "near": near, "mode": if sell { "stations buying (you sell)" } else { "stations selling (you buy)" },
+            "commodity": commodity, "near": near, "station_search_pad_note": me.pad_note, "mode": if sell { "stations buying (you sell)" } else { "stations selling (you buy)" },
             "results": hits.iter().map(|h| json!({
                 "station": h.station, "system": h.system, "distance_ly": h.distance_ly.map(r1), "price": h.price,
                 "quantity": h.quantity, "pad": h.max_pad.map(String::from), "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()),
@@ -584,7 +590,7 @@ impl NexusTools {
         };
         let deals = self.db()?.price_deals(&q).map_err(|e| e.to_string())?;
         Ok(json!({
-            "near": near, "cargo_capacity_t": cargo,
+            "near": near, "cargo_capacity_t": cargo, "station_search_pad_note": me.pad_note,
             "mode": if buy { "stations selling far below the galactic average" } else { "stations paying far above the galactic average" },
             "deals": deals.iter().map(|d| json!({
                 "commodity": d.commodity_name, "station": d.station, "system": d.system, "distance_ly": d.distance_ly.map(r1),
@@ -615,7 +621,7 @@ impl NexusTools {
             "observed_unix": h.updated_unix, "age_hours": quote_age_hours(h.updated_unix),
         });
         Ok(json!({
-            "near": near,
+            "near": near, "station_search_pad_note": me.pad_note,
             "hold": hold.iter().map(|(_, n, t)| json!({ "name": n, "tonnes": t })).collect::<Vec<_>>(),
             "best_single_stops": plan.stops.iter().take(5).map(|s| json!({
                 "station": s.hit.station, "system": s.hit.system, "distance_ly": s.hit.distance_ly.map(r1), "total_credits": s.total,
@@ -653,15 +659,17 @@ impl NexusTools {
             let game = model.active().ok_or("No commander loaded.")?;
             let ship = game.fleet.ships.get(&id).filter(|ship| !ship.loadout_ts.is_zero() && ship.cargo_capacity > 0)
                 .ok_or("The owned ship has no verified cargo loadout.")?;
-            Some((i64::from(ship.cargo_capacity), nexus_data::ships::pad_size(&ship.ship_type), ship.max_jump_range))
+            let known = nexus_data::ships::known_pad_size(&ship.ship_type);
+            let note = known.is_none().then_some("Owned hull pad unknown. Searching confirmed large pads as a conservative bound.");
+            Some((i64::from(ship.cargo_capacity), nexus_data::ships::search_pad(&ship.ship_type), ship.max_jump_range, note))
         } else { None };
-        let pad = owned.as_ref().map_or(me.pad, |(_, pad, _)| Some(*pad));
+        let pad = owned.as_ref().map_or(me.pad, |(_, pad, _, _)| Some(*pad));
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
         let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
         if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
             cargo = free.clamp(1, 5_000);
         }
-        if let Some((capacity, _, _)) = owned {
+        if let Some((capacity, _, _, _)) = owned {
             cargo = capacity.clamp(1, 5_000);
         }
         let capital = match a.get("capital_cr") {
@@ -689,8 +697,10 @@ impl NexusTools {
         let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { None } else { me.free_cargo }, "capital_cr": q.capital, "landing_pad": pad.map(String::from),
-            "scenario_jump_ly": owned.map(|(_, _, jump)| jump),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { None } else { me.free_cargo }, "capital_cr": q.capital, "station_search_pad": pad.map(String::from),
+            "landing_pad": pad.filter(|_| owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note).is_none()).map(String::from),
+            "station_search_pad_note": owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note),
+            "scenario_jump_ly": owned.map(|(_, _, jump, _)| jump),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
                 "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
@@ -734,7 +744,7 @@ impl NexusTools {
         let f = finder::TripFilters { min_pad: me.pad, max_age_hours: Some(72.0), include_carriers: arg_bool(a, "include_carriers").unwrap_or(true), include_planetary: true };
         let trip = finder::shopping_trip(db, origin, &goods, &f)?;
         Ok(json!({
-            "near": near, "total_ly": r1(trip.total_ly),
+            "near": near, "total_ly": r1(trip.total_ly), "station_search_pad_note": me.pad_note,
             "stops": trip.stops.iter().map(|s| json!({
                 "station": s.hit.station, "system": s.hit.system, "ly_from_previous": r1(s.leg_ly), "pad": s.hit.max_pad.map(String::from),
                 "fleet_carrier": s.hit.is_carrier, "docking_access": docking_access(s.hit.is_carrier, s.hit.carrier_access.as_deref()), "arrival_distance_ls": s.hit.dist_ls.map(f64::round), "age_hours": quote_age_hours(s.hit.updated_unix),
@@ -743,7 +753,7 @@ impl NexusTools {
             "left_out": trip.missing.iter().map(|m| json!({ "name": m.name, "why": m.why })).collect::<Vec<_>>(),
             "unknown_commodities": unknown,
             "how_to_read": format!(
-                "Stops in order from near; ly_from_previous is a straight line (the first from near). A stop has the tonnes in stock as asked (1: any amount; cargo aboard isn't counted), for the ship's landing pad, with prices up to 72 h old. Only markets in Praetorium's database count, and only each good's {} sellers nearest near were weighed; {} Market › Shopping trip plans the same from a list the commander builds there, counts the cargo aboard, and can send the trip to Navigation.",
+                "Stops in order from near; ly_from_previous is a straight line (the first from near). A stop has the tonnes in stock as asked (1: any amount; cargo aboard isn't counted), under the station search pad filter, with prices up to 72 h old. Only markets in Praetorium's database count, and only each good's {} sellers nearest near were weighed; {} Market › Shopping trip plans the same from a list the commander builds there, counts the cargo aboard, and can send the trip to Navigation.",
                 finder::TRIP_SELLERS,
                 if trip.exact { "among them no trip is shorter." } else { "there were too many near enough to weigh them all, so a shorter trip may exist." }
             ),
@@ -751,9 +761,12 @@ impl NexusTools {
     }
 
     fn nearest_service(&self, a: &Value) -> Result<Value, String> {
+        let service = arg_str(a, "service").ok_or("service is required")?;
+        if retired_factors(&service) {
+            return Err(RETIRED_FACTORS.into());
+        }
         let me = self.me()?;
         let (origin, near) = self.origin(a, &me)?;
-        let service = arg_str(a, "service").ok_or("service is required")?;
         let mut q = StationQuery { origin, min_pad: me.pad, limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(5).clamp(1, 15), ..Default::default() };
         if let Some(radius) = arg_f64(a, "max_distance_ly") {
             q.max_distance_ly = Some(radius.clamp(0.0, 1_000.0));
@@ -767,7 +780,6 @@ impl NexusTools {
             "encoded_material_trader" => q.material_trader = Some(MaterialTrader::Encoded),
             "human_tech_broker" => q.tech_broker = Some(TechBroker::Human),
             "guardian_tech_broker" => q.tech_broker = Some(TechBroker::Guardian),
-            "interstellar_factors" => q.services = Services::INTERSTELLAR_FACTORS,
             "universal_cartographics" => q.services = Services::UNIVERSAL_CARTOGRAPHICS,
             "vista_genomics" => q.services = Services::VISTA_GENOMICS,
             "shipyard" => q.services = Services::SHIPYARD,
@@ -779,7 +791,7 @@ impl NexusTools {
         }
         let hits = self.db()?.stations_near(&q).map_err(|e| e.to_string())?;
         Ok(json!({
-            "service": service, "near": near,
+            "service": service, "near": near, "station_search_pad_note": me.pad_note,
             "stations": hits.iter().map(|h| json!({
                 "station": h.station.name, "system": h.station.system, "distance_ly": r1(h.distance_ly),
                 "arrival_distance_ls": h.station.dist_ls.map(|d| d.round()), "pad": h.station.max_pad.map(String::from),
@@ -829,7 +841,7 @@ impl NexusTools {
             })
             .map_err(|e| e.to_string())?;
         Ok(json!({
-            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near,
+            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near, "station_search_pad_note": me.pad_note,
             "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
             "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
@@ -2207,6 +2219,15 @@ impl NexusTools {
     }
 }
 
+pub(crate) const RETIRED_FACTORS: &str = "Interstellar Factors was removed in Law & Disorder. Redeem bounty vouchers at an Administrative Contact. For crime debt, use an Administrative Contact at tiers 1–2, surrender at tier 3, or find a Record Cleaner in the in-game Galaxy Map at tiers 4–5.";
+
+pub(crate) fn retired_factors(service: &str) -> bool {
+    matches!(
+        nexus_data::commodities::name_key(service).as_str(),
+        "factors" | "facilitator" | "interstellarfactors" | "interstellarfactorscontact"
+    )
+}
+
 impl ToolHost for NexusTools {
     fn tools(&self) -> Vec<ToolSpec> {
         specs(self.caller)
@@ -2316,7 +2337,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "find_commodity",
         title: "Where to buy or sell a commodity",
-        description: "Where to buy or sell one commodity near a system, from the live market database (EDDN, refreshed in real time). Results respect the ship's landing pad size. Only reported open carrier access is public.",
+        description: "Where to buy or sell one commodity near a system, from the live market database (EDDN, refreshed in real time). The automatic search uses a conservative large-pad bound for an observed hull with unknown size. Only reported open carrier access is public.",
         params: || {
             schema(
                 json!({
@@ -2431,11 +2452,11 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "nearest_service",
         title: "The nearest station with a service",
-        description: "Nearest stations with a service, for the commander's landing pad size.",
+        description: "Nearest stations with a current service. Uses a conservative large-pad search bound for an observed hull with unknown size.",
         params: || {
             schema(
                 json!({
-                    "service": { "type": "string", "enum": ["raw_material_trader", "manufactured_material_trader", "encoded_material_trader", "human_tech_broker", "guardian_tech_broker", "interstellar_factors", "universal_cartographics", "vista_genomics", "shipyard", "outfitting", "black_market", "refuel", "repair"] },
+                    "service": { "type": "string", "enum": ["raw_material_trader", "manufactured_material_trader", "encoded_material_trader", "human_tech_broker", "guardian_tech_broker", "universal_cartographics", "vista_genomics", "shipyard", "outfitting", "black_market", "refuel", "repair"] },
                     "near_system": { "type": "string", "description": NEAR },
                     "limit": { "type": "integer" }
                 }),
@@ -4983,6 +5004,23 @@ mod tests {
         assert!(first["station"].is_string() && first["cost_cr"].as_u64().unwrap() > 0, "{v}");
         assert_eq!(v["landing_pad"], "large", "the Anaconda being flown needs a large pad");
     }
+    #[test]
+    fn ed_4500_retired_service_is_explicit_for_native_and_mcp() {
+        let rt = runtime();
+        let mut tools = model_tools(commander(), &rt);
+        for caller in [Caller::Ask, Caller::LocalAsk, Caller::Mcp] {
+            tools.caller = caller;
+            for service in ["interstellar_factors", "Interstellar Factors Contact", "facilitator"] {
+                let args = json!({"service": service});
+                assert_eq!(tools.call("nearest_service", &args).unwrap_err(), RETIRED_FACTORS);
+                assert_eq!(tools.validate_ask_args("nearest_service", &args).unwrap_err(), RETIRED_FACTORS);
+            }
+        }
+        let schema = (tool("nearest_service").unwrap().params)();
+        assert!(!schema.to_string().contains("interstellar_factors"));
+        assert!(tools.validate_ask_args("nearest_service", &json!({"service":"refuel"})).is_ok());
+    }
+
     #[test]
     fn ask_validates_arguments_and_never_offers_route_confirmation() {
         let rt = runtime();

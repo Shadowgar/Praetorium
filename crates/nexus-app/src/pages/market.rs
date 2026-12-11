@@ -137,6 +137,7 @@ pub struct MarketPrefs {
     /// Services: fleet carriers and planetary ports among the stations listed.
     pub services_carriers: bool,
     pub services_planetary: bool,
+    pub service: String,
 }
 
 impl Default for MarketPrefs {
@@ -182,6 +183,7 @@ impl Default for MarketPrefs {
             seen_docked: (0, 0),
             services_carriers: false,
             services_planetary: true,
+            service: "raw".into(),
         }
     }
 }
@@ -519,7 +521,6 @@ pub struct MarketUi {
     pub autorun: bool,
     /// Find commodity: the search field's whole list opens on the next frame (screenshot runs: `--tab browse`).
     pub browse: bool,
-    service: usize,
     stations: Slot<Res<StationHit>>,
     /// What the Services list was searched for: (service, system, pad, carriers, planetary, how many). It searches again
     /// when that changes.
@@ -603,7 +604,6 @@ impl MarketUi {
             trip_key: None,
             autorun: false,
             browse: false,
-            service: 0,
             stations: Slot::default(),
             services_key: None,
             services_limit: SERVICES_STEP,
@@ -761,7 +761,7 @@ impl MarketUi {
                     nexus_data::materials::MaterialKind::Manufactured => "manufactured",
                     nexus_data::materials::MaterialKind::Encoded => "encoded",
                 };
-                self.service = SERVICES.iter().position(|(_, k)| *k == name).unwrap_or(0);
+                self.prefs.service = name.into();
                 self.services_key = None;
                 self.services_limit = SERVICES_STEP;
                 self.set_tab(Tab::Services);
@@ -792,7 +792,6 @@ const SERVICES: &[(&str, &str)] = &[
     ("Encoded material trader", "encoded"),
     ("Human technology broker", "human"),
     ("Guardian technology broker", "guardian"),
-    ("Interstellar Factors", "factors"),
     ("Universal Cartographics", "cartographics"),
     ("Vista Genomics", "vista"),
     ("Shipyard", "shipyard"),
@@ -989,7 +988,7 @@ const MAX_CARGO: i64 = 5_000;
 const HOLDS: &[f64] = &[8.0, 16.0, 32.0, 64.0, 100.0, 128.0, 192.0, 256.0, 320.0, 400.0, 500.0, 600.0, 700.0, 800.0, 1_000.0, 1_500.0, 2_000.0, 5_000.0];
 
 /// What the landing-pad choice means, for its tooltip.
-const PAD_TIP: &str = "The landing pad your ship needs. S fits every station, as Any does; M lists stations with medium or large pads, \
+const PAD_TIP: &str = "The minimum reported pad in this search. S includes the same results as Any. M lists medium or large pads, \
                        L only those with large ones. M and L leave out stations whose pads were never reported.";
 
 /// The landing pad a search needs: Any, S, M or L. Returns true when changed.
@@ -999,7 +998,7 @@ fn pad_picker(ui: &mut Ui, pad: &mut Option<char>) -> bool {
 
 /// The landing-pad field of a search that follows the ship you fly until you pick a pad (Find commodity, Shopping trip).
 fn pad_field(bar: &mut crate::widgets::SettingsBar<'_>, p: &mut MarketPrefs) {
-    let (caption, tip) = if p.pad_auto { ("Landing pad · your ship's", format!("{PAD_TIP}\n\nIt follows the ship you fly until you pick one.")) } else { ("Landing pad", PAD_TIP.to_string()) };
+    let (caption, tip) = if p.pad_auto { ("Landing pad · automatic", format!("{PAD_TIP}\n\nIt follows the ship you fly until you pick one. Unknown hulls use a conservative large-pad bound.")) } else { ("Landing pad", PAD_TIP.to_string()) };
     bar.field(caption, &tip, |ui| {
         if pad_picker(ui, &mut p.min_pad) {
             // Picked by hand: it no longer follows the ship.
@@ -1217,6 +1216,15 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
         empty(ui, icon::DATABASE, "Market database unavailable", svc.db_error.as_deref().unwrap_or("Starting…"));
         return false;
     };
+    if st.prefs.pad_auto {
+        st.prefs.min_pad = finder::ship_pad(gs);
+    }
+    if (st.prefs.pad_auto || matches!(st.tab, Tab::Sell | Tab::Plan))
+        && matches!(st.tab, Tab::Commodity | Tab::Trip | Tab::Abnormal | Tab::Sell | Tab::Plan | Tab::Routes | Tab::Services)
+        && let Some(note) = finder::ship_pad_note(gs)
+    {
+        crate::widgets::footnote(ui, note);
+    }
     let origin = gs.location.star_pos;
     let ctx = ui.ctx().clone();
     let mut changed = false;
@@ -1342,9 +1350,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
         Tab::Services => {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                for (i, (label, _)) in SERVICES.iter().enumerate() {
-                    if crate::widgets::pill(ui, st.service == i, label).clicked() && st.service != i {
-                        st.service = i;
+                for &(label, key) in SERVICES {
+                    let selected = st.prefs.service == key;
+                    if crate::widgets::pill(ui, selected, label).clicked() && !selected {
+                        st.prefs.service = key.into();
                         st.services_limit = SERVICES_STEP;
                     }
                 }
@@ -1368,24 +1377,34 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
             });
             ui.add_space(6.0);
             // Searches by itself: when the tab opens, when a service or filter is picked, and after every jump.
-            match origin {
-                None => {
+            match (origin, SERVICES.iter().position(|(_, key)| *key == st.prefs.service)) {
+                (_, None) => {
+                    st.stations = Slot::default();
+                    st.services_key = None;
+                    let detail = if crate::ai_tools::retired_factors(&st.prefs.service) {
+                        crate::ai_tools::RETIRED_FACTORS
+                    } else {
+                        "Choose a current station service to search."
+                    };
+                    empty(ui, icon::MAGNIFYING_GLASS, "Service unavailable", detail);
+                }
+                (None, Some(_)) => {
                     st.stations = Slot::default();
                     st.services_key = None;
                     empty(ui, icon::MAP_PIN, "Position unknown", "Jump or relog once so Praetorium knows where you are.");
                 }
-                Some(o) => {
+                (Some(o), Some(service)) => {
                     let p = &st.prefs;
-                    let key = (st.service, o, p.min_pad, p.services_carriers, p.services_planetary, st.services_limit);
+                    let key = (service, o, p.min_pad, p.services_carriers, p.services_planetary, st.services_limit);
                     let retry = st.services_key == Some(key) && retry_failed(ui, &st.stations);
                     if st.services_key != Some(key) || retry {
                         st.stations = Slot::default();
                         st.services_key = Some(key);
-                        let q = StationQuery { include_carriers: p.services_carriers, include_planetary: p.services_planetary, limit: st.services_limit, ..service_query(SERVICES[st.service].1, o, p.min_pad) };
+                        let q = StationQuery { include_carriers: p.services_carriers, include_planetary: p.services_planetary, limit: st.services_limit, ..service_query(SERVICES[service].1, o, p.min_pad).expect("listed service") };
                         let db = db.clone();
                         st.stations.run(&ctx, move || db.stations_near(&q).map_err(|e| e.to_string()));
                     }
-                    let name = SERVICES[st.service].0;
+                    let name = SERVICES[service].0;
                     services_reach(ui, name, known_stations, st.services_limit);
                     if !st.stations.busy() && matches!(&st.stations.last, Some(Ok(v)) if v.is_empty()) {
                         let p = &st.prefs;
@@ -2867,12 +2886,14 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                 });
             },
         );
-        bar.field("For your ship", "The run fits this hold and these credits, at stations with this pad, with prices up to Find commodity's age limit.", |ui| {
-            let text = format!("{} pad · {} t, {} t free · {}", pad.unwrap_or('L'), capacity, (capacity - cargo_used).max(0), short_credits(gs.cmdr.credits));
+        bar.field("Run limits", "The run uses this hold and these credits. The automatic pad and price-age filters apply to newly found stops. Check the pads at manually pinned stops.", |ui| {
+            let pad = pad.map_or_else(|| "Any pad".into(), |p| format!("{p} pad search"));
+            let text = format!("{pad} · {} t, {} t free · {}", capacity, (capacity - cargo_used).max(0), short_credits(gs.cmdr.credits));
             ui.label(RichText::new(text).font(display(size::CALLOUT)).color(pal::TEXT));
         });
         bar.field("", "", |ui| again = crate::widgets::button(ui, &format!("{} Plan again", icon::ARROWS_CLOCKWISE)).clicked());
     });
+    crate::widgets::footnote(ui, "Check landing-pad compatibility at manually pinned stops.");
     let orders: Vec<Order> =
         p.pins.iter().filter(|x| x.in_plan).map(|x| Order { market_id: x.market_id, symbol: x.symbol.clone(), name: x.name.clone(), sell_here: x.sell_here }).collect();
     if orders.is_empty() {
@@ -3304,7 +3325,7 @@ fn trip_coverage(ui: &mut Ui, markets: Option<u64>, exact: bool) {
     );
 }
 
-fn service_query(kind: &str, origin: [f64; 3], pad: Option<char>) -> StationQuery {
+fn service_query(kind: &str, origin: [f64; 3], pad: Option<char>) -> Option<StationQuery> {
     let mut q = StationQuery { origin, min_pad: pad, limit: 25, ..Default::default() };
     match kind {
         "raw" => q.material_trader = Some(MaterialTrader::Raw),
@@ -3312,15 +3333,14 @@ fn service_query(kind: &str, origin: [f64; 3], pad: Option<char>) -> StationQuer
         "encoded" => q.material_trader = Some(MaterialTrader::Encoded),
         "human" => q.tech_broker = Some(TechBroker::Human),
         "guardian" => q.tech_broker = Some(TechBroker::Guardian),
-        "factors" => q.services = Services::INTERSTELLAR_FACTORS,
         "cartographics" => q.services = Services::UNIVERSAL_CARTOGRAPHICS,
         "vista" => q.services = Services::VISTA_GENOMICS,
         "shipyard" => q.services = Services::SHIPYARD,
         "outfitting" => q.services = Services::OUTFITTING,
         "blackmarket" => q.services = Services::BLACK_MARKET,
-        _ => {}
+        _ => return None,
     }
-    q
+    Some(q)
 }
 
 /// Height of the Market page's status bar.
@@ -4871,9 +4891,9 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         bar.field("Prices no older than", "The same setting as Find commodity's: prices reported longer ago are left out.", |ui| {
             search |= crate::widgets::number(ui, &mut p.max_age_h, 1.0..=720.0, Steps::Through(HOURS), 0, " h").changed();
         });
-        bar.field("Landing pad", "The pad the ship you fly needs: buyers without one are left out.", |ui| {
+        bar.field("Landing pad", "Automatic minimum pad filter for candidate buyers.", |ui| {
             let text = match pad {
-                Some(p) => format!("{p} · your ship's"),
+                Some(p) => format!("{p} · automatic"),
                 None => "Any".to_string(),
             };
             ui.label(RichText::new(text).font(display(size::CALLOUT)).color(pal::TEXT));
@@ -5866,5 +5886,24 @@ mod tests {
         assert_eq!(st.prefs.tiles, vec![11, 4, 5, 6, 7, 8, 9, 10]);
         st.open_tile(0, false);
         assert_eq!(st.prefs.tiles.len(), 8, "no market id, nothing to open");
+    }
+}
+
+#[cfg(test)]
+mod ed_4500_tests {
+    use super::*;
+
+    #[test]
+    fn ed_4500_saved_service_and_current_queries() {
+        let old: MarketPrefs = serde_json::from_str(r#"{"service":"factors"}"#).unwrap();
+        assert!(crate::ai_tools::retired_factors(&old.service));
+        assert!(SERVICES.iter().all(|(_, key)| *key != old.service));
+        assert!(service_query(&old.service, [0.0; 3], None).is_none());
+        assert!(service_query("record_cleaner", [0.0; 3], None).is_none());
+        let q = service_query("vista", [0.0; 3], Some('L')).unwrap();
+        assert_eq!(q.min_pad, Some('L'));
+        assert_eq!(q.services, Services::VISTA_GENOMICS);
+        let current: MarketPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(current.service, "raw");
     }
 }

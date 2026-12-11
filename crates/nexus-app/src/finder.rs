@@ -624,9 +624,19 @@ pub fn trip_route(trip: &Trip) -> PlannedRoute {
     PlannedRoute::new("Shopping trip", summary, String::new(), points)
 }
 
-/// The ship's landing pad requirement ('S', 'M' or 'L').
+/// The automatic station search bound. An observed unknown hull searches large pads.
 pub fn ship_pad(gs: &nexus_model::GameState) -> Option<char> {
-    gs.fleet.current().map(|s| nexus_data::ships::pad_size(&s.ship_type))
+    gs.fleet.current().map(|s| nexus_data::ships::search_pad(&s.ship_type))
+}
+
+/// Explains the automatic search for an unknown hull or absent current ship.
+pub fn ship_pad_note(gs: &nexus_model::GameState) -> Option<&'static str> {
+    match gs.fleet.current() {
+        Some(ship) if nexus_data::ships::known_pad_size(&ship.ship_type).is_none() =>
+            Some("Ship pad unknown. Searching confirmed large pads as a conservative bound."),
+        None => Some("No current ship observed. Check landing-pad compatibility before travelling."),
+        _ => None,
+    }
 }
 
 /// Sellable cargo (not mission cargo, not stolen, no limpets).

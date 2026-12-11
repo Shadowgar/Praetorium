@@ -304,9 +304,10 @@ fn career_tab(ui: &mut Ui, gs: &GameState) {
         });
     });
     let when = as_of(gs);
-    footnote(ui, &format!("From the game's own statistics{}: your whole career, as the game counts it.", if when.is_empty() { String::new() } else { format!(", written when you last logged in ({when})") }));
+    footnote(ui, &format!("From the game's statistics{}. Totals cover the categories reported in that snapshot.", if when.is_empty() { String::new() } else { format!(", written when you last logged in ({when})") }));
     ui.add_space(GAP);
     career_money(ui, &c);
+    historical_smuggling(ui, gs);
     section(ui, "Activities");
     career_activities(ui, gs, &c);
     section(ui, "Records and milestones");
@@ -323,13 +324,13 @@ fn career_money(ui: &mut Ui, c: &Career) {
             card_tinted(ui, icon::HAND_COINS, "Where your credits came from", pal::GOOD, |ui| {
                 let total: i64 = earned.iter().map(|p| p.amount).sum();
                 if total <= 0 {
-                    ui.label(RichText::new("The game hasn't counted any earnings yet.").color(pal::DIM));
+                    ui.label(RichText::new("This snapshot supplies no supported earnings figures.").color(pal::DIM));
                     return;
                 }
-                headline(ui, &short_credits(total), "earned in your career, by the game's totals");
+                headline(ui, &short_credits(total), "earnings in the reported categories");
                 ui.add_space(8.0);
                 breakdown(ui, &earned, 6);
-                footnote(ui, "The game doesn't total mission rewards or what ships and modules sold for, so they aren't here.");
+                footnote(ui, "Coverage excludes mission rewards, ship and module sales, retained black-market history and unverified new smuggling totals.");
             });
         });
         cs.add(|ui| {
@@ -549,7 +550,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Crime", "Fines");
     pair(&mut a, "Bounties put on you", get("Crime", "Bounties_Received"), get("Crime", "Total_Bounties"));
     fig(&mut a, "Crime", "Highest_Bounty");
-    fig(&mut a, "Crime", "Notoriety");
+    // Legacy commander notoriety is listed in All statistics as a historical field.
     fig(&mut a, "Crime", "Total_Murders");
     fig(&mut a, "Crime", "Total_Stolen");
     list.push(a);
@@ -737,6 +738,20 @@ fn pick_period(ui: &mut Ui, gs: &GameState, now: Timestamp) -> (u32, Window) {
     (days, Window { start: range_start(days, now, gs.history.first()), end: Timestamp(now.0 + 1) })
 }
 
+fn historical_smuggling(ui: &mut Ui, gs: &GameState) {
+    let mut figures = gs.cmdr.historical_smuggling().peekable();
+    if figures.peek().is_none() {
+        return;
+    }
+    card_tinted(ui, icon::SCALES, "Historical black-market statistics", pal::GRAY, |ui| {
+        footnote(ui, "Last reported values from earlier game snapshots. Current smuggling totals have separate coverage.");
+        for (key, value, at) in figures {
+            let (label, unit) = career::describe("Smuggling", key);
+            fact(ui, &label, &format!("{} · last reported {}", career::show(value, unit), at.to_local_string("%d %b %Y, %H:%M")));
+        }
+    });
+}
+
 fn activity_tab(ui: &mut Ui, gs: &GameState) {
     let h = &gs.history;
     let now = Timestamp::now();
@@ -809,6 +824,7 @@ fn activity_tab(ui: &mut Ui, gs: &GameState) {
     by_day(ui, gs, &p, days);
     section(ui, "What you did");
     period_activities(ui, gs, &p, &span);
+    historical_smuggling(ui, gs);
 }
 
 fn credits_chart(ui: &mut Ui, gs: &GameState, days: u32, start: i64, now: i64) {
@@ -1528,6 +1544,7 @@ fn all_tab(ui: &mut Ui, gs: &GameState) {
         ),
     );
     ui.add_space(6.0);
+    historical_smuggling(ui, gs);
     let needle = search.trim().to_lowercase();
     let mut quiet: Vec<&str> = Vec::new();
     let mut groups: Vec<(&str, Vec<career::Figure>, usize)> = Vec::new();

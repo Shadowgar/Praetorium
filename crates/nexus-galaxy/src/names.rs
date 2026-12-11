@@ -75,17 +75,33 @@ pub(crate) fn government(raw: &str) -> Option<String> {
 /// Security: `$SYSTEM_SECURITY_high;` -> `High`, `$GAlAXY_MAP_INFO_state_anarchy;` -> `Anarchy`.
 pub(crate) fn security(raw: &str) -> Option<String> {
     let raw = non_empty(raw)?;
+    let lower = raw.to_ascii_lowercase();
+    let current = match lower.as_str() {
+        "$galaxy_map_security_low_criminal;" | "low criminal" | "low criminal security" => "Low Criminal",
+        "$galaxy_map_security_medium_criminal;" | "medium criminal" | "medium criminal security" => "Medium Criminal",
+        "$galaxy_map_security_high_criminal;" | "high criminal" | "high criminal security" => "High Criminal",
+        "un-policed" | "unpoliced" => "Un-Policed",
+        "low security" => "Low",
+        "medium security" => "Medium",
+        "high security" => "High",
+        _ => "",
+    };
+    if !current.is_empty() {
+        return Some(current.to_string());
+    }
     if raw.starts_with('$') {
-        let l = raw.to_ascii_lowercase();
-        let out = if l.contains("anarchy") {
+        let out = if lower.contains("criminal") {
+            // Keep unrecognized criminal symbols out of the lawful fallback.
+            return Some(raw.to_string());
+        } else if lower.contains("anarchy") {
             "Anarchy"
-        } else if l.contains("lawless") {
+        } else if lower.contains("lawless") {
             "Lawless"
-        } else if l.contains("_high") {
+        } else if lower.contains("_high") {
             "High"
-        } else if l.contains("_medium") {
+        } else if lower.contains("_medium") {
             "Medium"
-        } else if l.contains("_low") {
+        } else if lower.contains("_low") {
             "Low"
         } else {
             return Some(split_camel(after_prefix(raw)));
@@ -180,6 +196,24 @@ mod tests {
             Some("Anarchy")
         );
         assert_eq!(security("Medium").as_deref(), Some("Medium"));
+    }
+
+    #[test]
+    fn ed_4500_security_classes() {
+        for (raw, expected) in [
+            ("$GALAXY_MAP_SECURITY_low_criminal;", "Low Criminal"),
+            ("$GALAXY_MAP_SECURITY_medium_criminal;", "Medium Criminal"),
+            ("$GALAXY_MAP_SECURITY_high_criminal;", "High Criminal"),
+            ("High Criminal Security", "High Criminal"),
+            ("Medium Security", "Medium"),
+            ("$SYSTEM_SECURITY_high;", "High"),
+            ("$GALAXY_MAP_INFO_state_lawless;", "Lawless"),
+            ("$GALAXY_MAP_INFO_state_anarchy;", "Anarchy"),
+            ("Un-Policed", "Un-Policed"),
+        ] {
+            assert_eq!(security(raw).as_deref(), Some(expected), "{raw}");
+        }
+        assert_eq!(government("$government_Criminal;").as_deref(), Some("Criminal"));
     }
 
     #[test]

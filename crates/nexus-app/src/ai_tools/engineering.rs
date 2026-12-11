@@ -50,6 +50,9 @@ fn filed(t: &str) -> &str {
 /// The module type asked for: a type ("Frame Shift Drive", "FSD", "shield boosters"), an item symbol, or words only one
 /// type's name has ("wake scanner").
 fn module_type(asked: &str) -> Result<&'static str, String> {
+    if nexus_data::outfitting::is_retired(asked) {
+        return Err("The Kill Warrant Scanner was removed in Law & Disorder.".into());
+    }
     let k = name_key(asked);
     let alias = match k.as_str() {
         "armor" | "bulkhead" | "bulkheads" => Some("Armour"),
@@ -57,6 +60,9 @@ fn module_type(asked: &str) -> Result<&'static str, String> {
         _ => None,
     };
     if let Some(t) = eng::module_type(asked).or(alias).or_else(|| k.strip_suffix('s').and_then(eng::module_type)) {
+        if nexus_data::outfitting::is_retired(t) {
+            return Err("The Kill Warrant Scanner was removed in Law & Disorder.".into());
+        }
         return Ok(t);
     }
     let w = words(asked);
@@ -91,7 +97,7 @@ fn names(list: &[&Blueprint]) -> String {
 fn find_blueprint(module: Option<&'static str>, asked: &str) -> Result<&'static Blueprint, String> {
     let pool: Vec<&'static Blueprint> = match module {
         Some(t) => eng::blueprints_for_module(t),
-        None => eng::blueprints().iter().collect(),
+        None => eng::blueprints().iter().filter(|b| !nexus_data::outfitting::is_retired(&b.module)).collect(),
     };
     let exact: Vec<&'static Blueprint> = pool.iter().copied().filter(|b| is_blueprint(b, asked, true)).collect();
     let loose: Vec<&'static Blueprint> = pool.iter().copied().filter(|b| is_blueprint(b, asked, false)).collect();
@@ -566,7 +572,7 @@ fn engineer_detail(gs: &GameState, e: &Engineer) -> Value {
     if e.kind == EngineerKind::OnFoot {
         v["modifications"] = e.mods.iter().map(|s| json!(eng::odyssey_mod(s).map_or_else(|| s.clone(), |m| m.name.clone()))).collect();
     } else {
-        v["modules"] = e.modules.iter().map(|m| json!(format!("{} up to G{}", m.module, m.max_grade))).collect();
+        v["modules"] = e.modules.iter().filter(|m| !nexus_data::outfitting::is_retired(&m.module)).map(|m| json!(format!("{} up to G{}", m.module, m.max_grade))).collect();
     }
     strip_nulls(&mut v);
     if status.is_none() {

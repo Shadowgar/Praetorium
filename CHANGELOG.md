@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Combat and Ask explain Law & Disorder crime tiers, jurisdiction, bounty vouchers, debt clearance and ship notoriety. Current service searches retire Interstellar Factors, and current equipment recommendations retire the Kill Warrant Scanner.
+- Galaxy reports distinguish criminal from lawful security. Fleet recognizes the medium-pad Copperhead. Automatic station searches disclose a conservative large-pad bound for an observed hull with unknown size.
+- Career and Activity show the last reported legacy Smuggling figures separately when a newer snapshot omits them. Reported earnings use only supported categories from the current snapshot.
+
 - Travel history keeps named visits from older journals that omit system addresses. Exploration files historical scans only when the journal identifies the system and body.
 - Taxi, dropship and multicrew guest readings leave your own ship's measurements and cargo snapshots alone. Ride deaths are recorded separately from destruction of your own ship.
 - Docking notices and the current station display prefer the game's localized text for station symbols.

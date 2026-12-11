@@ -733,7 +733,10 @@ pub fn module_type(module_symbol_or_type: &str) -> Option<&'static str> {
 
 /// All canonical module types.
 pub fn module_types() -> &'static [&'static str] {
-    MODULE_TYPES
+    static CURRENT: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        MODULE_TYPES.iter().copied().filter(|t| !crate::outfitting::is_retired(t)).collect()
+    });
+    &CURRENT
 }
 
 /// The module type blueprints are filed under (seeker racks share the missile-rack blueprints).
@@ -870,6 +873,9 @@ fn suffix_of(symbol: &str) -> &str {
 
 /// All blueprints applicable to a module (journal item symbol or module type name).
 pub fn blueprints_for_module(module_symbol_or_type: &str) -> Vec<&'static Blueprint> {
+    if crate::outfitting::is_retired(module_symbol_or_type) {
+        return Vec::new();
+    }
     let Some(t) = module_type(module_symbol_or_type) else { return Vec::new() };
     let t = blueprint_module(t);
     blueprints().iter().filter(|b| b.module == t).collect()
@@ -923,6 +929,9 @@ pub fn experimental(symbol: &str) -> Option<&'static Experimental> {
 /// A seeker rack symbol (`hpt_basicmissilerack_*`) gets the seeker-only effects, dumbfire racks the
 /// dumbfire-only ones.
 pub fn experimentals_for(module_symbol_or_type: &str) -> Vec<&'static Experimental> {
+    if crate::outfitting::is_retired(module_symbol_or_type) {
+        return Vec::new();
+    }
     let Some(t) = module_type(module_symbol_or_type) else { return Vec::new() };
     experimentals().iter().filter(|e| e.applies_to(t)).collect()
 }
@@ -951,6 +960,9 @@ pub fn engineer_by_name(name: &str) -> Option<&'static Engineer> {
 
 /// Engineers offering a module (item symbol or type) with their max grade, best first.
 pub fn engineers_for(module_symbol_or_type: &str) -> Vec<(&'static Engineer, u8)> {
+    if crate::outfitting::is_retired(module_symbol_or_type) {
+        return Vec::new();
+    }
     let Some(t) = module_type(module_symbol_or_type) else { return Vec::new() };
     let t = blueprint_module(t);
     let mut v: Vec<(&'static Engineer, u8)> =

@@ -4,6 +4,14 @@ Praetorium is an independently maintained modified version of [Elite Nexus](http
 
 The [changelog](../CHANGELOG.md) describes user-facing changes. The [architecture notes](ARCHITECTURE.md) describe the current design. This register preserves implementation history, evidence and upstream applicability as the design evolves.
 
+## ED-4500-B Law & Disorder compatibility
+
+Frontier's official 4.5.0.0 release notes establish the gameplay rules and the Copperhead's size. Credit CMDR Alka Uruskan and the Elite Nexus contributors for the reference guidance, security ordering, module alias and hull work. Praetorium retains source-specific historical labels and uses a separately disclosed pad bound. [Frontier release notes](https://www.elitedangerous.com/news/updates/4-5-0-0) · [Guidance](https://github.com/uruskan/EliteNexus/commit/47ce00f2e141e6d2d9b4cb3bda0293d3bd13bf7a) · [Security](https://github.com/uruskan/EliteNexus/commit/81f4232025d100601b992b1cb8582962953d2b43) · [Module names and pads](https://github.com/uruskan/EliteNexus/commit/379249fc318585c57597bcf1b496a695cef2084c) · [Copperhead alias](https://github.com/uruskan/EliteNexus/commit/8c221c47d1c42941a339e3dfa9171e8f4e82207f)
+
+EliteNexus's statistics and crime patches use provisional community evidence. Praetorium retains dated, commander-scoped legacy observations outside the raw snapshot. New crime accounting, target telemetry, service discovery and cross-generation smuggling aggregation remain evidence-gated. EDDiscovery corroborates event names and a Record Cleaner display label. Its parent diff supplies no raw service contract. [Statistics](https://github.com/uruskan/EliteNexus/commit/605e7877257c0282cfd055b18c531bc03dad2e27) · [Crime candidates](https://github.com/uruskan/EliteNexus/commit/2b70a3e65454be9e1c5ed34ab536cb5a5df5ac56) · [Upstream qualification](https://github.com/uruskan/EliteNexus/commit/061b8bdd807f941fc5ebf7a9decbbcacbe85a0e3) · [Community schema comparison](https://github.com/jixxed/ed-journal-schemas/compare/63af85e...3fba298) · [EDDiscovery](https://github.com/EDDiscovery/EDDiscovery/commit/17a0e43808251c65ca7789ddfb06a268c5eaf8e2)
+
+The focused synthetic regressions are selected by the ed_4500 filter in Dev.ps1 with locked Rust 1.100.0. They cover source behavior with reproducible fixtures. Rendered and live gameplay validation remain for the alpha.14 checkpoint.
+
 ## CORE-11 hybrid mission advice
 
 Praetorium reuses the inherited journal, exploration, exobiology, overlay, galaxy catalog and provider infrastructure to compare scoped opportunities for the active objective. The executive can propose a sequence of evidence-backed actions under explicit destination-scoped consent. Journal observers retain sole authority over mission progression and earnings. See the [implementation checkpoint](CORE-11.md) for verification and remaining acceptance gates.

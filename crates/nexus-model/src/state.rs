@@ -1302,8 +1302,7 @@ impl GameState {
                 self.bgs.on_crime(c, ts, &here);
             }
             Event::Statistics(s) => {
-                self.cmdr.statistics = Some(Arc::new((**s).clone()));
-                self.cmdr.statistics_at = ts;
+                self.cmdr.observe_statistics(s, ts);
             }
             Event::ReceiveText(_) | Event::Friends(_) => {}
             _ => {}
@@ -1970,6 +1969,9 @@ impl Model {
             gs.cmdr.progress_fields = 0;
             gs.cmdr.reputation_fields = 0;
             gs.cmdr.engineers.clear();
+            gs.cmdr.statistics = None;
+            gs.cmdr.statistics_at = Timestamp::default();
+            gs.cmdr.legacy_smuggling = Default::default();
             gs.cmdr.powerplay = None;
             gs.cmdr.powerplay_observed = false;
             gs.cmdr.squadron = None;
@@ -2240,5 +2242,60 @@ mod dashboard_fuel_tests {
         journal(&mut model, 40, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":8}"#);
         status(&mut model, 39, main, 0, zero);
         assert_eq!(reading(&model), (None, false));
+    }
+}
+
+#[cfg(test)]
+mod ed_4500_tests {
+    use super::*;
+
+    fn apply(model: &mut Model, line: &str) {
+        let (ts, name) = nexus_journal::raw::scan_line(line).expect("event header");
+        let event = Event::parse(name, line).expect("event");
+        model.apply(&EventCtx { ts, name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn ed_4500_smuggling_observations_are_scoped_and_keep_raw_snapshots() {
+        let mut model = Model::default();
+        let provisional = r#"{"timestamp":"2026-12-09T00:00:00Z","event":"Commander","Name":"Alpha"}"#;
+        let identify = r#"{"timestamp":"2026-12-09T00:00:02Z","event":"Commander","Name":"Alpha","FID":"F1"}"#;
+        let observed = r#"{"timestamp":"2026-12-09T00:00:01Z","event":"Statistics","Smuggling":{"Black_Markets_Profits":1200,"Resources_Smuggled":8,"Average_Profit":150,"Highest_Single_Transaction":400}}"#;
+        let partial = r#"{"timestamp":"2026-12-09T00:00:03Z","event":"Statistics","Smuggling":{"Black_Markets_Profits":0,"Average_Profit":"invalid","stolenGoods_Profits":2000}}"#;
+        let absent = r#"{"timestamp":"2026-12-09T00:00:04Z","event":"Statistics"}"#;
+        apply(&mut model, provisional);
+        apply(&mut model, observed);
+        assert!(model.active().unwrap().cmdr.statistics.is_some());
+        apply(&mut model, identify);
+        assert!(model.active().unwrap().cmdr.statistics.is_none());
+        apply(&mut model, absent);
+        assert_eq!(model.active().unwrap().cmdr.historical_smuggling().count(), 0);
+
+        let mut model = Model::default();
+        apply(&mut model, identify);
+        apply(&mut model, observed);
+        apply(&mut model, partial);
+        let cmdr = &model.active().unwrap().cmdr;
+        assert_eq!(cmdr.statistics.as_ref().unwrap().smuggling["Black_Markets_Profits"], 0);
+        assert_eq!(cmdr.historical_smuggling().map(|(k, v, _)| (k, v)).collect::<Vec<_>>(),
+            [("Resources_Smuggled", 8.0), ("Average_Profit", 150.0), ("Highest_Single_Transaction", 400.0)]);
+
+        apply(&mut model, absent);
+        apply(&mut model, absent);
+        apply(&mut model, observed);
+        let cmdr = &model.active().unwrap().cmdr;
+        assert!(cmdr.statistics.as_ref().unwrap().smuggling.is_null());
+        let retained = cmdr.historical_smuggling().collect::<Vec<_>>();
+        assert_eq!(retained.len(), 4);
+        assert_eq!((retained[0].0, retained[0].1), ("Black_Markets_Profits", 0.0));
+        assert!(retained[0].2 > retained[1].2);
+        let totals = crate::career::Career::new(cmdr.statistics.as_ref().unwrap()).earnings();
+        assert!(totals.is_empty());
+
+        apply(&mut model, r#"{"timestamp":"2026-12-09T00:00:05Z","event":"Commander","Name":"Alpha","FID":"F2"}"#);
+        apply(&mut model, absent);
+        assert_eq!(model.active().unwrap().cmdr.historical_smuggling().count(), 0);
+        apply(&mut model, identify);
+        assert_eq!(model.active().unwrap().cmdr.historical_smuggling().count(), 4);
     }
 }

@@ -368,10 +368,10 @@ pub(super) fn redemption(
         return Vec::new();
     }
     let mut quotes = std::collections::BTreeMap::new();
-    let ship_pad = game
-        .fleet
-        .current()
-        .and_then(|s| nexus_data::ships::known_pad_size(&s.ship_type));
+    let ship_pad = crate::finder::ship_pad(game);
+    let unknown_hull = game.fleet.current().is_some_and(|ship| {
+        nexus_data::ships::known_pad_size(&ship.ship_type).is_none()
+    });
     let pad = |p| match p {
         'L' => Some(3),
         'M' => Some(2),
@@ -417,7 +417,10 @@ pub(super) fn redemption(
             continue;
         }
         let pads = ship_pad.and_then(pad).zip(st.max_pad.and_then(pad));
-        if !docked && pads.is_some_and(|(need, have)| have < need) {
+        if !docked
+            && (pads.is_some_and(|(need, have)| have < need)
+                || unknown_hull && st.max_pad != Some('L'))
+        {
             continue;
         }
         // Docked journal services supersede catalog flags for this station.
@@ -514,6 +517,8 @@ pub(super) fn redemption(
             .collect();
         let access = if docked {
             "Docking confirmed"
+        } else if unknown_hull {
+            "Large pad reported as a conservative bound; ship pad and docking permission unverified"
         } else if pads.is_some() {
             "Catalog pad fits the recorded ship; verify docking permission"
         } else {
@@ -611,6 +616,64 @@ mod tests {
         tests::{Fixture, event},
     };
     use crate::pages::exobio::evidence::SearchEvidence;
+
+    #[test]
+    fn ed_4500_review_unknown_hull_outlets_require_large_pad_unless_docked() {
+        let fixture = Fixture::new("ed-4500-outlet-pads");
+        let db = GalaxyDb::open(fixture.db()).unwrap();
+        let (mut model, _) = mapping_fixture();
+        event(&mut model, 7, "FSDJump",
+            r#"{"StarSystem":"Colonia","SystemAddress":12345,"StarPos":[100,0,0]}"#);
+        event(&mut model, 8, "Docked",
+            r#"{"StarSystem":"Colonia","SystemAddress":12345,"MarketID":44,"StationName":"Docked","StationType":"Coriolis","StationServices":["refuel"]}"#);
+        for (market, name, pad) in [
+            (41, "Unknown", None), (42, "Medium", Some('M')),
+            (43, "Large", Some('L')), (44, "Docked", None),
+        ] {
+            let mut station = serde_json::json!({
+                "timestamp": "2026-01-02T00:00:00Z", "event": "Docked", "StarSystem": "Colonia",
+                "SystemAddress": 12345, "MarketID": market, "StationName": name,
+                "StationServices": ["refuel"],
+            });
+            // A Coriolis type implies large pads even without counts. Leave the type
+            // absent for genuinely unknown pads; use consistent types for known pads.
+            if let Some(pad) = pad {
+                station["StationType"] = serde_json::json!(if pad == 'L' { "Coriolis" } else { "Outpost" });
+                station["LandingPads"] = serde_json::json!({
+                    "Small": 1, "Medium": 1, "Large": u8::from(pad == 'L')
+                });
+            }
+            assert!(db.ingest_journal("Docked", &station) > 0);
+        }
+        db.flush().unwrap();
+        let rows = db.stations_in_system(12345).unwrap();
+        for (market, expected) in [(41, None), (42, Some('M')), (43, Some('L')), (44, None)] {
+            assert_eq!(rows.iter().find(|row| row.market_id == market).unwrap().max_pad, expected,
+                "fixture pad for market {market}");
+        }
+        let game = model.active_mut().unwrap();
+        let outlets = |game: &GameState| redemption(game, &rows, false, false, |_, _| true, Services::REFUEL);
+        game.fleet.ships.insert(91, nexus_model::fleet::Ship {
+            id: 91, ship_type: "future_hull".into(), ..Default::default()
+        });
+        game.fleet.current_ship_id = Some(91);
+        let found = outlets(game);
+        assert_eq!(found.iter().map(|o| o.offer.destination.as_str()).collect::<Vec<_>>(), ["Docked", "Large"]);
+        assert!(found[0].offer.requires.contains("Docking confirmed"));
+        assert!(found[1].offer.requires.contains("conservative bound"));
+
+        game.location.docked = false;
+        let found = outlets(game);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].offer.destination, "Large");
+        game.fleet.ships.get_mut(&91).unwrap().ship_type = "python".into();
+        assert!(outlets(game).iter().any(|o| o.offer.destination == "Medium"));
+        game.fleet.current_ship_id = None;
+        let unknown = rows.iter().find(|row| row.market_id == 41).unwrap();
+        let unobserved = redemption(game, std::slice::from_ref(unknown), false, false, |_, _| true, Services::REFUEL);
+        assert_eq!(unobserved.len(), 1);
+        assert!(unobserved[0].offer.requires.contains("Pad compatibility and docking permission unverified"));
+    }
 
     #[test]
     fn core11_station_catalog_recommends_colonia_outlet_before_docking_and_rechecks_on_arrival() {
