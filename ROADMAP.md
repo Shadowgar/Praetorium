@@ -1,5 +1,9 @@
 # Praetorium roadmap
 
+## Current checkpoint — 2026-12-11 — ED-4500-B integrated
+
+[PR #56](https://github.com/Shadowgar/Praetorium/pull/56) merged at `1299ef5ef822baa2a45e4557817b6d5ad26422ab`, final head `4eec083414d7b4c6ea15f88c858440b26746ae07`. Both focused regressions passed on hosted Windows; exact final-head compilation passed. Codex review covered preceding head containing all production/workflow changes; final delta was independently reviewed test-fixture only. Existing strict lint debt and rendered/live verification remain outstanding. Compatibility scope integrated, alpha.13 unchanged. Next separately authorized consolidated alpha.14 checkpoint subject to storage preflight, then all 181 requirements audit, permanent design, interface rehabilitation and P01–P12. No public release.
+
 ## Current checkpoint — 2026-12-10 — UPSTREAM-M02D integrated
 
 [PR #55](https://github.com/Shadowgar/Praetorium/pull/55) merged at `f4b82ac00b0a67fcb28f4035e33eba38f9c4b8bb` from reviewed head `4cb550120eedf4e0a17c9befbb8ca8814f2bae5c`. Exact-head Windows compile and Codex code review passed; zero unresolved threads, integrated source matches reviewed head. M02A–D scoped implementation packages integrated. Historical identity reconciliation, pre-marker passenger uncertainty, experimental database indexing/routing and consolidated rendered/gameplay acceptance remain deferred or pending as documented. Alpha.13 unchanged; no release or new executable. Next proposed consolidated alpha.14 checkpoint and 181 audit require milestone direction. All 181 retained.
