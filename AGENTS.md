@@ -12,7 +12,7 @@
 8. **Release qualification.**
 9. **Public distribution** — separately authorized.
 
-See the [unified command workspace](docs/design/unified-command-workspace/README.md). Earlier checkpoint instructions are historical where they differ. Preserve all 181 requirements, prior evidence, remaining Core and gameplay acceptance, existing provider restrictions, STR-14 deferral, DIFF-01–07 and all release gates. The historical experiment branch remains dormant, and PR #58 remains rejected visual evidence. This design checkpoint grants no implementation, executable, version, migration, device or distribution authority.
+See the [unified command workspace](docs/design/unified-command-workspace/README.md). Earlier checkpoint instructions are historical where they differ. Preserve all 181 requirements, prior evidence, remaining Core and gameplay acceptance, existing provider restrictions, STR-14 deferral, DIFF-01–07 and all release gates. The historical experiment branch remains dormant, and PR #58 remains rejected visual evidence. DESIGN-02A authorizes the scoped interface changes and one alpha.15 Windows Release candidate after focused verification. Migration, device work and distribution require separate authorization.
 
 ## Historical development checkpoint — 2026-12-07
 

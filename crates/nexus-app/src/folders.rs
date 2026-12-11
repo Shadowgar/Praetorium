@@ -133,7 +133,7 @@ impl FolderField {
     pub fn browse(&mut self, ui: &mut Ui, title: &str, value: &Option<PathBuf>) -> Option<Option<PathBuf>> {
         if self.picker.busy() {
             ui.spinner();
-            ui.label(RichText::new("Pick the folder in the window that opened…").size(size::FOOTNOTE).color(pal::DIM));
+            ui.label(RichText::new("Pick the folder in the window that opened…").size(size::FOOTNOTE).color(pal::dim()));
         } else if widgets::button(ui, &format!("{} Browse…", icon::FOLDER_OPEN)).clicked() {
             let start = parse_folder(&self.text).or_else(|| value.clone());
             self.picker.open(ui.ctx(), title, start);
@@ -161,13 +161,13 @@ pub fn choose_game_folder(ui: &mut Ui, picker: &mut Picker, game_dir: &mut Optio
     let mut changed = false;
     if let Some(dir) = game_dir.as_ref() {
         let text = format!("{} The game folder chosen in Settings, {}, doesn't hold the game: no EliteDangerous64.exe in it or under it.", icon::WARNING, dir.display());
-        ui.add(egui::Label::new(RichText::new(text).color(pal::WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).color(pal::warn())).wrap());
     }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if picker.busy() {
             ui.spinner();
-            ui.label(RichText::new("Pick the folder in the window that opened…").color(pal::DIM));
+            ui.label(RichText::new("Pick the folder in the window that opened…").color(pal::dim()));
         } else if widgets::primary_button(ui, &format!("{} Choose the game folder…", icon::FOLDER_OPEN)).clicked() {
             picker.open(ui.ctx(), GAME_PICKER_TITLE, game_dir.clone());
         }

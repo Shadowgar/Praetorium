@@ -115,7 +115,7 @@ impl Card {
         let mut closed = None;
         // The modal's own close requests (Esc, a click outside) are ignored: only Close closes it.
         let _ = egui::Modal::new(egui::Id::new("support"))
-            .frame(egui::Frame::new().fill(pal::SIDEBAR).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28)))
+            .frame(egui::Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui: &mut Ui| {
                 // Clearly smaller than the window, also at 1000 px wide.
                 ui.set_width(460.0);
@@ -124,13 +124,13 @@ impl Card {
                     ui.painter().rect_filled(rect, CornerRadius::same(16), SPONSOR_PINK);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, egui_phosphor::fill::HEART, icon_fill(32.0), Color32::WHITE);
                     ui.add_space(14.0);
-                    ui.label(RichText::new("Support the original Elite Nexus").font(bold(size::TITLE3)).color(pal::TEXT));
+                    ui.label(RichText::new("Support the original Elite Nexus").font(bold(size::TITLE3)).color(pal::text()));
                     ui.add_space(8.0);
                     for line in [
                         "Praetorium builds on the work of CMDR Alka Uruskan and the Elite Nexus contributors.",
                         "These links support the original developer and the continued development of Elite Nexus.",
                     ] {
-                        ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::DIM)).wrap().halign(Align::Center));
+                        ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap().halign(Align::Center));
                         ui.add_space(6.0);
                     }
                 });
@@ -141,14 +141,14 @@ impl Card {
                 ui.add_space(20.0);
                 ui.separator();
                 ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::FAINT)).wrap());
+                ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::faint())).wrap());
                 ui.add_space(6.0);
                 ui.add_enabled_ui(can_save, |ui| {
                     ui.checkbox(&mut self.dismiss, "I supported");
                     widgets::footnote(ui, "Do not show this support reminder again.");
                 });
                 if self.save_failed {
-                    ui.colored_label(pal::WARN, "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
+                    ui.colored_label(pal::warn(), "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
                 }
                 ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
                     if done {
@@ -157,7 +157,7 @@ impl Card {
                         }
                     } else {
                         ring(ui, &countdown);
-                        ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::DIM));
+                        ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::dim()));
                     }
                 });
             });
@@ -247,8 +247,8 @@ fn github_logins(line: &str) -> Vec<&str> {
 
 /// "Elite Nexus is possible because of its supporters", with their names, and the other commanders under it.
 fn thanks_lines(ui: &mut Ui, t: &Thanks) {
-    let dim = egui::TextFormat { font_id: egui::FontId::proportional(size::FOOTNOTE), color: pal::DIM, ..Default::default() };
-    let name_fmt = egui::TextFormat { font_id: display(size::FOOTNOTE), color: pal::TEXT, ..Default::default() };
+    let dim = egui::TextFormat { font_id: egui::FontId::proportional(size::FOOTNOTE), color: pal::dim(), ..Default::default() };
+    let name_fmt = egui::TextFormat { font_id: display(size::FOOTNOTE), color: pal::text(), ..Default::default() };
     ui.vertical_centered(|ui| {
         let mut job = egui::text::LayoutJob { halign: Align::Center, ..Default::default() };
         if t.supporters.is_empty() {
@@ -266,7 +266,7 @@ fn thanks_lines(ui: &mut Ui, t: &Thanks) {
         if !t.others.is_empty() {
             ui.add_space(4.0);
             let line = format!("Thanks also to {} for code, bug reports and ideas, and to many more on the Frontier Forums.", t.others.join(", "));
-            ui.add(egui::Label::new(RichText::new(line).size(size::FOOTNOTE).color(pal::FAINT)).wrap().halign(Align::Center));
+            ui.add(egui::Label::new(RichText::new(line).size(size::FOOTNOTE).color(pal::faint())).wrap().halign(Align::Center));
         }
     });
 }
@@ -296,7 +296,7 @@ fn ring(ui: &mut Ui, countdown: &Countdown) {
     let p = ui.painter();
     let c = rect.center();
     let r = 12.5;
-    p.circle_stroke(c, r, Stroke::new(3.0, pal::SEPARATOR));
+    p.circle_stroke(c, r, Stroke::new(3.0, pal::separator()));
     let left = countdown.fraction_left();
     if left > 0.0 {
         // Clockwise from the top, as a clock's hand runs.
@@ -307,9 +307,9 @@ fn ring(ui: &mut Ui, countdown: &Countdown) {
             let a = start + sweep * i as f32 / steps as f32;
             c + r * Vec2::new(a.cos(), a.sin())
         });
-        p.add(Shape::line(points.collect(), Stroke::new(3.0, pal::ACCENT)));
+        p.add(Shape::line(points.collect(), Stroke::new(3.0, pal::accent())));
     }
-    p.text(c, Align2::CENTER_CENTER, countdown.seconds().to_string(), display(size::CAPTION), pal::TEXT);
+    p.text(c, Align2::CENTER_CENTER, countdown.seconds().to_string(), display(size::CAPTION), pal::text());
 }
 
 #[cfg(test)]

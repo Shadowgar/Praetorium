@@ -1,6 +1,6 @@
 # DESIGN-01S — Permanent application design system
 
-Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is at independent oversight and owner visual review. The [governing sequence](../../../AGENTS.md#current-owner-approved-sequence--2026-12-11) holds DESIGN-02 for a separate assignment.
+Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is approved and integrated through PR #59 at `8e5433a09ef8f7217aff6ab4ef0889ed898bc5ae`. The owner authorized [DESIGN-02A](DESIGN-02A_PARITY.md) for the first two native tranches and the alpha.15 checkpoint.
 
 The final correction sets Orange as the default accent and captures the alpha.14 same-page functionality baseline. The representative mockups show how to present information. All existing detail, controls and interactions stay on their original page and keep their baseline visibility and access, subject to explicit owner approval for material changes.
 

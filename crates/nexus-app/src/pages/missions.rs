@@ -89,29 +89,29 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         for s in &stacks {
             card(ui, &format!("Massacre stack — {}", s.target_faction), |ui| {
                 ui.horizontal(|ui| {
-                    crate::widgets::stat(ui, "kills remaining", format!("{} / {}", s.kills_remaining, s.kills_total), pal::ACCENT);
+                    crate::widgets::stat(ui, "kills remaining", format!("{} / {}", s.kills_remaining, s.kills_total), pal::accent());
                     ui.add_space(16.0);
-                    crate::widgets::stat(ui, "missions", s.missions.to_string(), pal::TEXT);
+                    crate::widgets::stat(ui, "missions", s.missions.to_string(), pal::text());
                     ui.add_space(16.0);
-                    crate::widgets::stat(ui, "total reward", short_credits(s.total_reward), pal::GOLD);
+                    crate::widgets::stat(ui, "total reward", short_credits(s.total_reward), pal::gold());
                     if let Some(sys) = &s.target_system {
                         ui.add_space(16.0);
-                        crate::widgets::stat(ui, "target system", sys.clone(), pal::CYAN);
+                        crate::widgets::stat(ui, "target system", sys.clone(), pal::cyan());
                     }
                 });
                 let done = (s.kills_total - s.kills_remaining) as f32 / s.kills_total.max(1) as f32;
-                bar(ui, done, pal::ACCENT, 10.0, None);
+                bar(ui, done, pal::accent(), 10.0, None);
                 ui.add_space(4.0);
                 Grid::new(("stack", &s.target_faction)).num_columns(4).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
                     for g in &s.givers {
                         ui.label(&g.faction);
-                        ui.label(RichText::new(format!("{} missions", g.missions)).color(pal::DIM));
-                        ui.label(RichText::new(format!("{}/{} kills", g.kills_done, g.kills_needed)).color(if g.kills_done >= g.kills_needed { pal::GOOD } else { pal::TEXT }));
-                        ui.label(RichText::new(short_credits(g.reward)).color(pal::GOLD));
+                        ui.label(RichText::new(format!("{} missions", g.missions)).color(pal::dim()));
+                        ui.label(RichText::new(format!("{}/{} kills", g.kills_done, g.kills_needed)).color(if g.kills_done >= g.kills_needed { pal::good() } else { pal::text() }));
+                        ui.label(RichText::new(short_credits(g.reward)).color(pal::gold()));
                         ui.end_row();
                     }
                 });
-                ui.label(RichText::new("Each kill counts once for every issuing faction (its oldest open mission). The stack is done after the largest per-faction requirement.").small().color(pal::DIM));
+                ui.label(RichText::new("Each kill counts once for every issuing faction (its oldest open mission). The stack is done after the largest per-faction requirement.").small().color(pal::dim()));
             });
             ui.add_space(8.0);
         }
@@ -133,7 +133,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         let reward = |m: &Mission| m.reward.map(short_credits).unwrap_or_default();
         let expires = |m: &Mission| {
             m.seconds_left(now).map(|left| {
-                let col = if left < 3600 { pal::BAD } else if left < 6 * 3600 { pal::WARN } else { pal::DIM };
+                let col = if left < 3600 { pal::bad() } else if left < 6 * 3600 { pal::warn() } else { pal::dim() };
                 (if left > 0 { duration(left) } else { "expired".into() }, col)
             })
         };
@@ -146,9 +146,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
             } else if m.cargo_total > 0 {
                 Some((format!("{}/{} delivered", m.cargo_delivered, m.cargo_total), None))
             } else if let Some(c) = &m.commodity {
-                Some((format!("{} {}", m.count.unwrap_or(0), c), Some(pal::DIM)))
+                Some((format!("{} {}", m.count.unwrap_or(0), c), Some(pal::dim())))
             } else {
-                m.passenger_count.map(|p| (format!("{p} passengers"), Some(pal::DIM)))
+                m.passenger_count.map(|p| (format!("{p} passengers"), Some(pal::dim())))
             }
         };
         // Every column measured, so the table fits the card at any window size: Reward, Expires and Progress as wide
@@ -157,9 +157,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         let heads = ["Mission", "Faction", "Destination", "Reward", "Expires", "Progress"];
         let gap = ui.spacing().item_spacing.x;
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let text_w = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), pal::TEXT).size().x + 8.0;
+        let text_w = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), pal::text()).size().x + 8.0;
         let wing_w = badge_size(ui, "wing").x;
-        let mut want = heads.map(|t| ui.painter().layout_no_wrap(t.to_owned(), display(size::FOOTNOTE), pal::DIM).size().x + 8.0);
+        let mut want = heads.map(|t| ui.painter().layout_no_wrap(t.to_owned(), display(size::FOOTNOTE), pal::dim()).size().x + 8.0);
         let floor = want;
         for m in &list {
             let progress_w = match progress(m) {
@@ -208,17 +208,17 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                             ui.add(egui::Label::new(&m.title).truncate());
                         });
                         if m.wing {
-                            badge(ui, "wing", pal::CYAN);
+                            badge(ui, "wing", pal::cyan());
                         }
                     });
                     row.col(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&m.faction).color(pal::DIM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&m.faction).color(pal::dim())).truncate());
                     });
                     row.col(|ui| {
                         ui.add(egui::Label::new(destination(m)).truncate());
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(reward(m)).color(pal::GOLD));
+                        ui.label(RichText::new(reward(m)).color(pal::gold()));
                     });
                     row.col(|ui| {
                         if let Some((t, col)) = expires(m) {
@@ -227,7 +227,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     });
                     row.col(|ui| match progress(m) {
                         Some((t, _)) if m.redirected => {
-                            badge(ui, &t, pal::GOOD);
+                            badge(ui, &t, pal::good());
                         }
                         Some((t, Some(col))) => {
                             ui.label(RichText::new(t).color(col));
@@ -274,7 +274,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Mission
         // MissionCompleted line, the others get none (docs/research/journal.md §5.6).
         let shared = "A mission a wingmate shared and handed in isn't counted: the game writes nothing about it in your journal.";
         if all.is_empty() {
-            ui.label(RichText::new("None recorded.").color(pal::DIM));
+            ui.label(RichText::new("None recorded.").color(pal::dim()));
             footnote(ui, shared);
             return;
         }
@@ -301,11 +301,11 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Mission
         // widening the card past the window.
         Grid::new("mhist").num_columns(4).striped(true).spacing([12.0, 3.0]).max_col_width(ui.available_width()).show(ui, |ui| {
             for r in list.iter().rev().take(HISTORY_ROWS) {
-                ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M")).color(pal::FAINT));
+                ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M")).color(pal::faint()));
                 let (t, c) = match r.outcome {
-                    MissionOutcome::Completed => ("completed", pal::GOOD),
-                    MissionOutcome::Failed => ("failed", pal::BAD),
-                    MissionOutcome::Abandoned => ("abandoned", pal::WARN),
+                    MissionOutcome::Completed => ("completed", pal::good()),
+                    MissionOutcome::Failed => ("failed", pal::bad()),
+                    MissionOutcome::Abandoned => ("abandoned", pal::warn()),
                 };
                 badge(ui, t, c);
                 let (paid, col) = paid(r);
@@ -320,7 +320,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Mission
         if hidden > 0 {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&note).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new(&note).size(size::FOOTNOTE).color(pal::dim()));
                 show_all = button(ui, "Show them again").on_hover_text(SHOW_AGAIN_TIP).clicked();
             });
         }
@@ -357,9 +357,9 @@ fn hidden_note(hidden: usize) -> String {
 /// than a reward of "0 Cr".
 fn paid(r: &MissionRecord) -> (String, Color32) {
     match r.outcome {
-        MissionOutcome::Completed => (short_credits(r.reward), pal::GOLD),
-        _ if r.reward < 0 => (format!("fined {}", short_credits(-r.reward)), pal::BAD),
-        _ => ("no reward".into(), pal::DIM),
+        MissionOutcome::Completed => (short_credits(r.reward), pal::gold()),
+        _ if r.reward < 0 => (format!("fined {}", short_credits(-r.reward)), pal::bad()),
+        _ => ("no reward".into(), pal::dim()),
     }
 }
 
@@ -419,7 +419,7 @@ fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources) -> Opt
             for w in &list {
                 g.row(&w.name, &w.missions.join(" · "), |ui| {
                     st.get.button(ui, w.symbol);
-                    ui.label(RichText::new(format!("{} t", nexus_data::names::group_digits(w.tonnes))).color(pal::WARN));
+                    ui.label(RichText::new(format!("{} t", nexus_data::names::group_digits(w.tonnes))).color(pal::warn()));
                 });
                 if st.get.is_open(w.symbol) {
                     g.content(|ui| goto = st.get.panel(ui, gs, src, w.symbol));
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(paid(&record(MissionOutcome::Failed, 0)).0, "no reward");
         assert_eq!(paid(&record(MissionOutcome::Abandoned, 0)).0, "no reward");
         // The model keeps MissionFailed's Fine as a negative reward.
-        assert_eq!(paid(&record(MissionOutcome::Failed, -50_000)), ("fined 50 k Cr".to_string(), pal::BAD));
+        assert_eq!(paid(&record(MissionOutcome::Failed, -50_000)), ("fined 50 k Cr".to_string(), pal::bad()));
     }
 
     /// A German client's missions: the goods go by the journal's symbol (two missions for one good are one entry),

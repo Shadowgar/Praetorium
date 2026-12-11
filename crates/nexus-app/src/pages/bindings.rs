@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                 }
             }
         if let Some(p) = &st.last_export {
-            ui.label(RichText::new(p).small().color(pal::DIM));
+            ui.label(RichText::new(p).small().color(pal::dim()));
         }
     });
     ui.add_space(6.0);
@@ -135,12 +135,12 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
     let r = &loaded.report;
     if let Some(f) = &loaded.fallback {
         let mut dir = game_dir.clone();
-        let picked = widgets::card_tinted(ui, icon::WARNING, "These aren't the bindings your game uses", pal::WARN, |ui| {
+        let picked = widgets::card_tinted(ui, icon::WARNING, "These aren't the bindings your game uses", pal::warn(), |ui| {
             let start = loaded.dir.start_preset_path.as_ref().and_then(|p| p.file_name()).map_or("its start file".into(), |n| n.to_string_lossy());
             let text = format!("The game uses {} (from {start}). {}", active_list(&loaded.dir), f.why);
-            ui.add(egui::Label::new(RichText::new(text).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).color(pal::text())).wrap());
             let shown = format!("Shown instead: {}. The conflicts and missing essentials below are that preset's. {READ_ONLY}", f.shown);
-            ui.add(egui::Label::new(RichText::new(shown).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(shown).size(size::FOOTNOTE).color(pal::dim())).wrap());
             st.needs_game_folder && crate::folders::choose_game_folder(ui, &mut st.picker, &mut dir)
         });
         if picked {
@@ -155,23 +155,23 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             card(ui, "Active presets", |ui| {
             for cat in [PresetCategory::General, PresetCategory::Ship, PresetCategory::Srv, PresetCategory::OnFoot] {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(cat.label()).color(pal::DIM));
-                    ui.label(RichText::new(loaded.dir.active_name(cat).unwrap_or("?")).color(pal::TEXT));
+                    ui.label(RichText::new(cat.label()).color(pal::dim()));
+                    ui.label(RichText::new(loaded.dir.active_name(cat).unwrap_or("?")).color(pal::text()));
                 });
             }
-            ui.label(RichText::new(format!("{} actions bound · {} bindings", r.totals.bound_actions, r.totals.bindings)).small().color(pal::DIM));
-            ui.add(egui::Label::new(RichText::new(READ_ONLY).size(size::FOOTNOTE).color(pal::DIM)).wrap()).on_hover_text(loaded.dir.dir.display().to_string());
+            ui.label(RichText::new(format!("{} actions bound · {} bindings", r.totals.bound_actions, r.totals.bindings)).small().color(pal::dim()));
+            ui.add(egui::Label::new(RichText::new(READ_ONLY).size(size::FOOTNOTE).color(pal::dim())).wrap()).on_hover_text(loaded.dir.dir.display().to_string());
         });
         });
         c.add(|ui| {
             card(ui, "Health", |ui| {
             let essentials = r.missing_essentials().count();
             ui.horizontal(|ui| {
-                crate::widgets::stat(ui, "conflicts", r.conflicts.len().to_string(), if r.conflicts.is_empty() { pal::GOOD } else { pal::BAD });
+                crate::widgets::stat(ui, "conflicts", r.conflicts.len().to_string(), if r.conflicts.is_empty() { pal::good() } else { pal::bad() });
                 ui.add_space(14.0);
-                crate::widgets::stat(ui, "missing essentials", essentials.to_string(), if essentials == 0 { pal::GOOD } else { pal::WARN });
+                crate::widgets::stat(ui, "missing essentials", essentials.to_string(), if essentials == 0 { pal::good() } else { pal::warn() });
                 ui.add_space(14.0);
-                crate::widgets::stat(ui, "recommended", (r.missing.len() - essentials).to_string(), pal::DIM);
+                crate::widgets::stat(ui, "recommended", (r.missing.len() - essentials).to_string(), pal::dim());
             });
         });
         });
@@ -179,7 +179,7 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             card(ui, "Devices", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for d in &r.devices {
-                    let col = if d.conflicts > 0 { pal::WARN } else { pal::CYAN };
+                    let col = if d.conflicts > 0 { pal::warn() } else { pal::cyan() };
                     badge(ui, &format!("{} · {} btn · {} axes", d.name, d.buttons, d.axes), col);
                 }
             });
@@ -192,12 +192,12 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             c.add(|ui| {
                 card(ui, "Conflicts", |ui| {
                 if r.conflicts.is_empty() {
-                    ui.label(RichText::new("None — nice.").color(pal::GOOD));
+                    ui.label(RichText::new("None — nice.").color(pal::good()));
                 }
                 for cf in &r.conflicts {
                     ui.horizontal_wrapped(|ui| {
-                        badge(ui, &cf.input.display(), pal::BAD);
-                        ui.label(RichText::new(cf.actions.iter().map(|a| format!("{} ({})", a.name, a.context.label())).collect::<Vec<_>>().join("  ·  ")).color(pal::TEXT));
+                        badge(ui, &cf.input.display(), pal::bad());
+                        ui.label(RichText::new(cf.actions.iter().map(|a| format!("{} ({})", a.name, a.context.label())).collect::<Vec<_>>().join("  ·  ")).color(pal::text()));
                     });
                 }
             });
@@ -208,12 +208,12 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                 for m in r.missing_essentials() {
                     any = true;
                     ui.horizontal_wrapped(|ui| {
-                        badge(ui, m.context.label(), pal::WARN);
-                        ui.label(RichText::new(m.label).color(pal::TEXT));
+                        badge(ui, m.context.label(), pal::warn());
+                        ui.label(RichText::new(m.label).color(pal::text()));
                     });
                 }
                 if !any {
-                    ui.label(RichText::new("All essentials bound.").color(pal::GOOD));
+                    ui.label(RichText::new("All essentials bound.").color(pal::good()));
                 }
             });
             });
@@ -270,26 +270,26 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             body.rows(32.0, rows.len(), |mut row| {
                 let (a, info) = &rows[row.index()];
                 row.col(|ui| {
-                    ui.label(RichText::new(info.context.label()).color(pal::DIM));
+                    ui.label(RichText::new(info.context.label()).color(pal::dim()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(info.category.label()).color(pal::DIM));
+                    ui.label(RichText::new(info.category.label()).color(pal::dim()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(info.name.as_ref()).color(pal::TEXT));
+                    ui.label(RichText::new(info.name.as_ref()).color(pal::text()));
                 });
                 for slot in [Slot::Primary, Slot::Secondary] {
                     row.col(|ui| {
                         if let Some(inp) = a.input(slot) {
                             let bad = r.is_conflicted(&a.action, slot);
-                            ui.label(RichText::new(inp.display()).font(display(13.0)).color(if bad { pal::BAD } else { pal::ACCENT_SOFT }));
+                            ui.label(RichText::new(inp.display()).font(display(13.0)).color(if bad { pal::bad() } else { pal::accent_soft() }));
                         }
                     });
                 }
                 row.col(|ui| {
                     if let Some(ax) = &a.axis {
                         let bad = r.is_conflicted(&a.action, Slot::Axis);
-                        ui.label(RichText::new(format!("{}{}", ax.input.display(), if ax.inverted { " (inverted)" } else { "" })).color(if bad { pal::BAD } else { pal::CYAN }));
+                        ui.label(RichText::new(format!("{}{}", ax.input.display(), if ax.inverted { " (inverted)" } else { "" })).color(if bad { pal::bad() } else { pal::cyan() }));
                     }
                 });
             });

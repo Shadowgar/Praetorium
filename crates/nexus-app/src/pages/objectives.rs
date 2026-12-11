@@ -211,7 +211,7 @@ impl Editor {
                     .desired_width(f32::INFINITY),
             );
             if let Some(error) = &self.error {
-                ui.colored_label(crate::theme::pal::WARN, error);
+                ui.colored_label(crate::theme::pal::warn(), error);
             }
             let choice = ui
                 .horizontal_wrapped(|ui| {
@@ -305,7 +305,7 @@ impl Editor {
         ui.collapsing("Checklist (optional)", |ui| self.checklist(ui));
 
         if let Some(error) = &self.error {
-            ui.colored_label(crate::theme::pal::WARN, error);
+            ui.colored_label(crate::theme::pal::warn(), error);
         }
         if !current_draft {
             ui.label("This objective changed while you were editing. Close the editor and reopen the latest version.");
@@ -489,7 +489,7 @@ pub fn show(
         && service.memory(model).is_some_and(|memory| memory.active.is_some())
     {
         widgets::card(ui, "Active objective planning", |ui| {
-            ui.label(egui::RichText::new(status).color(crate::theme::pal::WARN));
+            ui.label(egui::RichText::new(status).color(crate::theme::pal::warn()));
             ui.label(detail);
         });
     }

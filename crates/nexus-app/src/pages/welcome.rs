@@ -17,15 +17,15 @@ pub enum WelcomeResult {
 
 pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>, journal_files: usize) -> WelcomeResult {
     let mut result = WelcomeResult::Open;
-    egui::Modal::new(egui::Id::new("welcome")).frame(egui::Frame::new().fill(pal::SIDEBAR).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28))).show(ctx, |ui: &mut Ui| {
+    egui::Modal::new(egui::Id::new("welcome")).frame(egui::Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28))).show(ctx, |ui: &mut Ui| {
         ui.set_width(540.0);
         ui.vertical_centered(|ui| {
             // The app icon, large.
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(18), pal::ACCENT);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::DIAMOND, egui::FontId::proportional(42.0), pal::ON_ACCENT);
+            ui.painter().rect_filled(rect, CornerRadius::same(18), pal::accent());
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::DIAMOND, egui::FontId::proportional(42.0), pal::on_accent());
             ui.add_space(12.0);
-            ui.label(RichText::new("Welcome to Praetorium").font(bold(size::TITLE)).color(pal::TEXT));
+            ui.label(RichText::new("Welcome to Praetorium").font(bold(size::TITLE)).color(pal::text()));
             ui.add_space(4.0);
             let line = match gs {
                 Some(gs) => format!(
@@ -39,7 +39,7 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                 ),
                 None => "No commander found in the journal folder yet. Start the game and Praetorium picks everything up live.".to_string(),
             };
-            ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::DIM)).wrap().halign(egui::Align::Center));
+            ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap().halign(egui::Align::Center));
         });
         ui.add_space(18.0);
         group(ui, |g| {

@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.15] - 2026-12-11
+
+- Introduce the native command workspace sidebar and toolbar, with System, Dark and Light appearance and seven accent choices.
+- Lead Dashboard with the active objective and journal-backed session evidence alongside commander, ship, location, system, holdings and activity details.
+- Add an appearance and section index to Settings, and update the Accounts & Sync, Ask and Objectives presentation. Objectives uses Mission and Conversation views at narrow widths.
+
 ## [0.1.0-alpha.14] - 2026-12-11
 
 - Combat and Ask explain Law & Disorder crime tiers, jurisdiction, bounty vouchers, debt clearance and ship notoriety. Current service searches retire Interstellar Factors, and current equipment recommendations retire the Kill Warrant Scanner.

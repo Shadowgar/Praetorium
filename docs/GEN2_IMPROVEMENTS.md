@@ -4,6 +4,10 @@ Praetorium is an independently maintained modified version of [Elite Nexus](http
 
 The [changelog](../CHANGELOG.md) describes user-facing changes. The [architecture notes](ARCHITECTURE.md) describe the current design. This register preserves implementation history, evidence and upstream applicability as the design evolves.
 
+## DESIGN-02A native command workspace
+
+The first two native tranches apply the approved DESIGN-01S presentation through the inherited egui theme, widgets and page routing. Appearance preferences use the existing window-state storage. The [page parity record](design/unified-command-workspace/DESIGN-02A_PARITY.md) tracks source continuity and the outstanding interaction checks.
+
 ## ED-4500-B Law & Disorder compatibility
 
 Frontier's official 4.5.0.0 release notes establish the gameplay rules and the Copperhead's size. Credit CMDR Alka Uruskan and the Elite Nexus contributors for the reference guidance, security ordering, module alias and hull work. Praetorium retains source-specific historical labels and uses a separately disclosed pad bound. [Frontier release notes](https://www.elitedangerous.com/news/updates/4-5-0-0) · [Guidance](https://github.com/uruskan/EliteNexus/commit/47ce00f2e141e6d2d9b4cb3bda0293d3bd13bf7a) · [Security](https://github.com/uruskan/EliteNexus/commit/81f4232025d100601b992b1cb8582962953d2b43) · [Module names and pads](https://github.com/uruskan/EliteNexus/commit/379249fc318585c57597bcf1b496a695cef2084c) · [Copperhead alias](https://github.com/uruskan/EliteNexus/commit/8c221c47d1c42941a339e3dfa9171e8f4e82207f)

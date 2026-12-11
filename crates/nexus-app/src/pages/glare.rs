@@ -84,7 +84,7 @@ fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile
             let detail = format!("The game uses {}; lower means less glare around bright lights.", trim(d.glare));
             g.row("Glare from lights", &detail, |ui| {
                 let mut v = eff.glare;
-                ui.add_sized([44.0, 20.0], egui::Label::new(RichText::new(trim(v)).color(pal::DIM)));
+                ui.add_sized([44.0, 20.0], egui::Label::new(RichText::new(trim(v)).color(pal::dim())));
                 if ui.add(egui::Slider::new(&mut v, 0.0..=2.0).show_value(false)).on_hover_text("Frontier publishes no range for this value; players use 1.0.").changed() {
                     st.edit.glare = Some((v * 100.0).round() / 100.0);
                 }
@@ -98,7 +98,7 @@ fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile
         });
         widgets::disclosure(ui, &mut st.more, "Auto-exposure targets");
         if st.more {
-            ui.add(egui::Label::new(RichText::new(format!("The three points of the picture's brightness the auto-exposure is set from. What each one means isn't documented; the game uses {}.", list(&d.percentiles))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("The three points of the picture's brightness the auto-exposure is set from. What each one means isn't documented; the game uses {}.", list(&d.percentiles))).size(size::FOOTNOTE).color(pal::dim())).wrap());
             ui.horizontal(|ui| {
                 let mut p = eff.percentiles;
                 let mut touched = false;
@@ -122,10 +122,10 @@ fn apply_bar(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFil
     match &st.current {
         Ok(cur) => {
             let text = if cur.is_default() { "In the game: its own values.".to_string() } else { format!("In the game: {}.", describe(cur, &d)) };
-            ui.label(RichText::new(text).font(display(size::BODY)).color(pal::TEXT));
+            ui.label(RichText::new(text).font(display(size::BODY)).color(pal::text()));
         }
         Err(e) => {
-            ui.add(egui::Label::new(RichText::new(format!("{}  {e}", icon::WARNING)).color(pal::BAD)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{}  {e}", icon::WARNING)).color(pal::bad())).wrap());
             return;
         }
     }
@@ -143,12 +143,12 @@ fn apply_bar(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFil
         });
     }
     if let Some((ok, msg)) = &st.status {
-        ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::GOOD } else { pal::BAD })).wrap());
+        ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::good() } else { pal::bad() })).wrap());
     } else if unsaved && can_save {
-        ui.label(RichText::new("Not applied yet.").size(size::FOOTNOTE).color(pal::WARN));
+        ui.label(RichText::new("Not applied yet.").size(size::FOOTNOTE).color(pal::warn()));
     }
     let restart = if playing { "The game is running: it reads these values only when it starts, so quit to the desktop and start it again." } else { "The game reads these values when it starts." };
-    ui.add(egui::Label::new(RichText::new(restart).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(restart).size(size::FOOTNOTE).color(pal::dim())).wrap());
 }
 
 /// `defaults_from`: the game file its own values were read from, if found.
@@ -162,7 +162,7 @@ fn explain(ui: &mut Ui, defaults_from: Option<&str>) {
             "These are the game's own tone-mapping values (HDRNode_Reference). Frontier doesn't document them, so treat them as an experiment: if you don't like the result, pick Game default and apply.",
         ];
         for l in lines {
-            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::text())).wrap());
         }
         section(ui, "Not here");
         let not = [
@@ -170,7 +170,7 @@ fn explain(ui: &mut Ui, defaults_from: Option<&str>) {
             "Bloom, in the game's Graphics options, sets how much bright lights glow; Off removes that glow altogether.",
         ];
         for l in not {
-            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::dim())).wrap());
         }
     });
     let from = match defaults_from {

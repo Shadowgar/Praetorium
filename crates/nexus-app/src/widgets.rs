@@ -9,12 +9,13 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 
 /// The card surface: a flat rounded panel one step lighter than the window.
 pub fn card_frame() -> Frame {
-    Frame::new().fill(pal::CARD).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(18))
+    Frame::new().fill(pal::card()).corner_radius(CornerRadius::same(16))
+        .stroke(Stroke::new(1.0, pal::separator())).inner_margin(Margin::same(22))
 }
 
 /// A popover's surface (the alert history): a card that floats, with the theme's window rim and popup shadow.
 pub fn popover_frame(style: &egui::Style) -> Frame {
-    Frame::popup(style).fill(pal::CARD).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(16))
+    Frame::popup(style).fill(pal::card()).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(16))
 }
 
 /// A titled panel ("card").
@@ -27,7 +28,7 @@ pub fn card_with<R>(ui: &mut Ui, title: &str, title_right: impl FnOnce(&mut Ui),
     card_impl(ui, |ui| {
         if !title.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(title).font(display(size::HEADLINE)).color(pal::TEXT));
+                ui.label(RichText::new(title).font(display(size::HEADLINE)).color(pal::text()));
                 ui.with_layout(Layout::right_to_left(Align::Center), title_right);
             });
             ui.add_space(4.0);
@@ -78,7 +79,7 @@ fn card_impl<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 const ROW_FILL: &str = "card-row-fill";
 const ROW_NATURAL: &str = "card-row-natural";
 /// Space between cards.
-pub const GAP: f32 = 14.0;
+pub const GAP: f32 = 18.0;
 
 /// Cards in a responsive grid: up to `max_cols` per row, each at least `min_width` wide, wrapping to
 /// fewer columns as the window narrows. Cards in a row share the height of the tallest.
@@ -188,7 +189,7 @@ pub fn split(ui: &mut Ui, left_frac: f32, min_width: f32, left: impl FnOnce(&mut
         right(ui);
         return;
     }
-    let lw = ((avail - GAP) * left_frac).max(min_width);
+    let lw = ((avail - GAP) * left_frac).clamp(min_width, avail - GAP - min_width);
     let rw = avail - GAP - lw;
     let origin = ui.cursor().min;
     // Panes get the parent's height, so a pane can fill it (lists with their own scroll area).
@@ -204,25 +205,13 @@ pub fn split(ui: &mut Ui, left_frac: f32, min_width: f32, left: impl FnOnce(&mut
     ui.advance_cursor_after_rect(Rect::from_min_max(origin, Pos2::new(origin.x + avail, bottom)));
 }
 
-/// Paints a floating "glass" surface: a lifted tint with a soft shadow and a light rim, brighter at
-/// the top edge (sidebar, toolbar capsules, banners).
-pub fn glass(p: &egui::Painter, rect: Rect, radius: u8, fill: Color32) {
-    let r = CornerRadius::same(radius);
-    p.add(Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(rect, r));
-    p.rect_filled(rect, r, fill);
-    p.rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
-    // Specular rim along the top edge.
-    let top = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + f32::from(radius).max(8.0)));
-    p.with_clip_rect(top).rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Grouped lists (System Settings style): rows in one rounded box, separated by hairlines.
 
 /// A grouped list. Add rows through the `Group`; hairlines go between them.
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Group) -> R) -> R {
     Frame::new()
-        .fill(pal::CARD)
+        .fill(pal::card())
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(16, 4))
         .show(ui, |ui| {
@@ -247,7 +236,7 @@ impl Group<'_> {
         if self.rows > 0 {
             let rect = self.ui.available_rect_before_wrap();
             let y = rect.top();
-            self.ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, pal::SEPARATOR));
+            self.ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, pal::separator()));
         }
         self.rows += 1;
     }
@@ -263,7 +252,7 @@ impl Group<'_> {
                 let full = ui.available_width();
                 // Keep room for the title (up to half the row), so a long value such as a path
                 // truncates instead of squeezing the title into one letter per line.
-                let title_w = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(size::BODY), pal::TEXT).size().x;
+                let title_w = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(size::BODY), pal::text()).size().x;
                 let reserve = (title_w + 16.0).min(full * 0.5);
                 // Trailing control first (right-to-left), then the text in the remaining width.
                 let r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -278,9 +267,9 @@ impl Group<'_> {
                         ui.set_max_width(rest);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(egui::Label::new(RichText::new(title).size(size::BODY).color(pal::TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(title).size(size::BODY).color(pal::text())).wrap());
                             if !detail.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                                ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::dim())).wrap());
                             }
                         });
                     });
@@ -297,7 +286,7 @@ impl Group<'_> {
     pub fn value(&mut self, title: &str, value: impl Into<RichText>) {
         let v = value.into();
         self.row(title, "", |ui| {
-            ui.add(egui::Label::new(v.color_if_default(pal::DIM)).truncate());
+            ui.add(egui::Label::new(v.color_if_default(pal::dim())).truncate());
         });
     }
 
@@ -331,14 +320,14 @@ impl ColorIfDefault for RichText {
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(10.0);
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
-    ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, title, display(size::FOOTNOTE), pal::DIM);
+    ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, title, display(size::FOOTNOTE), pal::dim());
     ui.add_space(2.0);
 }
 
 /// Explanatory text under a group.
 pub fn footnote(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
-    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -348,20 +337,20 @@ pub fn footnote(ui: &mut Ui, text: &str) {
 /// wrapping row the whole figure moves to the next line.
 pub fn stat(ui: &mut Ui, caption: &str, value: impl Into<String>, color: Color32) -> Response {
     let v = ui.painter().layout_no_wrap(value.into(), display(24.0), color);
-    let c = ui.painter().layout_no_wrap(caption.to_owned(), FontId::proportional(size::FOOTNOTE), pal::DIM);
+    let c = ui.painter().layout_no_wrap(caption.to_owned(), FontId::proportional(size::FOOTNOTE), pal::dim());
     let size = Vec2::new(v.size().x.max(c.size().x), v.size().y + c.size().y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let vh = v.size().y;
         ui.painter().galley(rect.min, v, color);
-        ui.painter().galley(rect.min + Vec2::new(0.0, vh), c, pal::DIM);
+        ui.painter().galley(rect.min + Vec2::new(0.0, vh), c, pal::dim());
     }
     resp
 }
 
 /// Key/value line for inside a `Grid`.
 pub fn kv(ui: &mut Ui, key: &str, value: impl Into<RichText>) {
-    ui.label(RichText::new(key).color(pal::DIM));
+    ui.label(RichText::new(key).color(pal::dim()));
     ui.label(value.into());
     ui.end_row();
 }
@@ -370,13 +359,13 @@ pub fn kv(ui: &mut Ui, key: &str, value: impl Into<RichText>) {
 pub fn empty(ui: &mut Ui, icon: &str, title: &str, hint: &str) {
     ui.add_space(48.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(icon).size(44.0).color(pal::FAINT));
+        ui.label(RichText::new(icon).size(44.0).color(pal::faint()));
         ui.add_space(8.0);
-        ui.label(RichText::new(title).font(display(size::TITLE3)).color(pal::TEXT));
+        ui.label(RichText::new(title).font(display(size::TITLE3)).color(pal::text()));
         ui.add_space(2.0);
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(460.0));
-            ui.add(egui::Label::new(RichText::new(hint).size(size::CALLOUT).color(pal::DIM)).wrap().halign(Align::Center));
+            ui.add(egui::Label::new(RichText::new(hint).size(size::CALLOUT).color(pal::dim())).wrap().halign(Align::Center));
         });
     });
     ui.add_space(24.0);
@@ -384,7 +373,7 @@ pub fn empty(ui: &mut Ui, icon: &str, title: &str, hint: &str) {
 
 /// A table column heading.
 pub fn th(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(display(size::FOOTNOTE)).color(pal::DIM));
+    ui.label(RichText::new(text).font(display(size::FOOTNOTE)).color(pal::dim()));
 }
 
 /// A table: striped rows, cells centred, the columns as wide as the page sets them. `id` keeps its scroll position
@@ -460,7 +449,7 @@ pub fn th_sort(ui: &mut Ui, text: &str, column: u8, sort: &mut TableSort, table:
         _ => String::new(),
     };
     let r = ui
-        .add(egui::Label::new(RichText::new(format!("{text}{arrow}")).font(display(size::FOOTNOTE)).color(if on { pal::TEXT } else { pal::DIM })).sense(Sense::click()))
+        .add(egui::Label::new(RichText::new(format!("{text}{arrow}")).font(display(size::FOOTNOTE)).color(if on { pal::text() } else { pal::dim() })).sense(Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if on { "Click to reverse; a third click goes back to the usual order" } else { "Click to sort by this column" });
     if r.clicked() {
@@ -511,9 +500,9 @@ pub fn step_dots(ui: &mut Ui, steps: usize, done: usize, now: Color32) -> Respon
         for i in 0..steps {
             let c = Pos2::new(rect.left() + GAP * (i as f32 + 0.5), rect.center().y);
             match i.cmp(&done) {
-                std::cmp::Ordering::Less => p.circle_filled(c, 4.0, pal::GOOD),
+                std::cmp::Ordering::Less => p.circle_filled(c, 4.0, pal::good()),
                 std::cmp::Ordering::Equal => p.circle_filled(c, 4.0, now),
-                std::cmp::Ordering::Greater => p.circle_stroke(c, 3.5, Stroke::new(1.2, pal::FAINT)),
+                std::cmp::Ordering::Greater => p.circle_stroke(c, 3.5, Stroke::new(1.2, pal::faint())),
             };
         }
     }
@@ -586,7 +575,7 @@ const BADGE_PAD: Vec2 = Vec2::new(8.0, 3.0);
 
 /// The size [`badge`] takes for `text`, for sizing a table column before its rows are drawn.
 pub fn badge_size(ui: &Ui, text: &str) -> Vec2 {
-    ui.painter().layout_no_wrap(text.to_owned(), display(size::CAPTION), pal::TEXT).size() + BADGE_PAD * 2.0
+    ui.painter().layout_no_wrap(text.to_owned(), display(size::CAPTION), pal::text()).size() + BADGE_PAD * 2.0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -611,7 +600,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
     let sel_font = display(size::CALLOUT);
     let font = FontId::proportional(size::CALLOUT);
     // Width from the semibold face, so segments don't shift as the selection moves.
-    let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap((*l).to_owned(), sel_font.clone(), pal::TEXT).size().x).collect();
+    let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap((*l).to_owned(), sel_font.clone(), pal::text()).size().x).collect();
     let n = options.len().max(1) as f32;
     let room = ui.available_width() - 2.0 * INSET - text_w.iter().sum::<f32>();
     if room < 2.0 * n * 6.0 {
@@ -646,7 +635,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
         return clicked;
     }
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(9), Color32::from_white_alpha(14));
+    p.rect_filled(rect, CornerRadius::same(9), pal::field());
     let sel = options.iter().position(|(v, _)| *v == value);
     if let Some(i) = sel {
         let target = segs[i].0;
@@ -655,7 +644,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
         let x1 = ctx.animate_value_with_time(resp.id.with("x1"), target.right(), 0.16);
         let pill = Rect::from_x_y_ranges(x0..=x1, target.y_range());
         p.add(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(80) }.as_shape(pill, CornerRadius::same(7)));
-        p.rect_filled(pill, CornerRadius::same(7), Color32::from_rgb(99, 99, 102));
+        p.rect_filled(pill, CornerRadius::same(7), pal::accent_bg());
     }
     for (i, ((v, label), (seg, hovered))) in options.iter().zip(&segs).enumerate() {
         let selected = *v == value;
@@ -663,7 +652,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -
         if i > 0 && !selected && sel != Some(i - 1) {
             p.vline(seg.left(), seg.y_range().shrink(7.0), Stroke::new(1.0, Color32::from_white_alpha(22)));
         }
-        let col = if selected || *hovered { pal::TEXT } else { Color32::from_rgb(206, 206, 210) };
+        let col = if selected { pal::accent() } else if *hovered { pal::text() } else { pal::dim() };
         p.text(seg.center(), Align2::CENTER_CENTER, *label, if selected { sel_font.clone() } else { font.clone() }, col);
     }
     clicked
@@ -687,15 +676,15 @@ fn named_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 
 fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
     let t = ui.ctx().animate_bool_responsive(id, on);
-    let bg = lerp_color(Color32::from_rgb(72, 72, 76), pal::GOOD, t);
+    let bg = lerp_color(pal::control(), pal::accent(), t);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(11), bg);
     if ui.memory(|memory| memory.has_focus(id)) {
-        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(2.0, pal::accent()), egui::StrokeKind::Inside);
     }
     let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
     p.circle_filled(Pos2::new(x, rect.center().y + 1.0), 9.5, Color32::from_black_alpha(50));
-    p.circle_filled(Pos2::new(x, rect.center().y), 9.0, Color32::WHITE);
+    p.circle_filled(Pos2::new(x, rect.center().y), 9.0, if on { pal::on_accent() } else { pal::text() });
 }
 
 /// A switch with its label to the right (inline use). The response reports `changed()` when flipped.
@@ -703,7 +692,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
-        let text = ui.add(egui::Label::new(RichText::new(label).color(pal::TEXT)).sense(Sense::click()));
+        let text = ui.add(egui::Label::new(RichText::new(label).color(pal::text())).sense(Sense::click()));
         if resp.clicked() || text.clicked() {
             *on = !*on;
             resp.mark_changed();
@@ -742,12 +731,12 @@ pub fn stepper(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32
                 let wash = if sense.is_pointer_button_down_on() { 30 } else { 14 };
                 painter.with_clip_rect(half).rect_filled(rect, r, Color32::from_white_alpha(wash));
             }
-            painter.text(half.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size::CALLOUT), if enabled { pal::TEXT } else { pal::FAINT });
+            painter.text(half.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size::CALLOUT), if enabled { pal::text() } else { pal::faint() });
         }
         for x in [minus.right(), plus.left()] {
             painter.vline(x, rect.y_range().shrink(7.0), Stroke::new(1.0, Color32::from_white_alpha(22)));
         }
-        painter.text(rect.center(), Align2::CENTER_CENTER, value.to_string(), display(size::CALLOUT), pal::TEXT);
+        painter.text(rect.center(), Align2::CENTER_CENTER, value.to_string(), display(size::CALLOUT), pal::text());
     }
     *value != before
 }
@@ -771,10 +760,10 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// The main action of a view: a filled accent capsule.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     ui.add(
-        egui::Button::new(RichText::new(text).font(display(size::CALLOUT)).color(pal::ON_ACCENT))
-            .fill(pal::ACCENT)
-            .corner_radius(CornerRadius::same(255))
-            .min_size(Vec2::new(64.0, 30.0)),
+        egui::Button::new(RichText::new(text).font(display(size::CALLOUT)).color(pal::on_accent()))
+            .fill(pal::accent())
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(64.0, 36.0)),
     )
 }
 
@@ -786,30 +775,34 @@ pub fn tinted_button(ui: &mut Ui, text: &str, fill: Color32, ink: Color32, min_s
 
 /// A secondary action: a grey capsule.
 pub fn button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).size(size::CALLOUT).color(pal::TEXT)).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 30.0)))
+    ui.add(egui::Button::new(RichText::new(text).size(size::CALLOUT).color(pal::text())).corner_radius(CornerRadius::same(8)).min_size(Vec2::new(0.0, 32.0)))
 }
 
 /// A frameless icon button with a tooltip.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), tip));
     if resp.hovered() {
-        ui.painter().circle_filled(rect.center(), 15.0, Color32::from_white_alpha(14));
+        ui.painter().rect_filled(rect, 8, pal::card_hi());
     }
-    let col = if resp.hovered() { pal::TEXT } else { pal::DIM };
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, 8, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+    }
+    let col = if resp.hovered() { pal::text() } else { pal::dim() };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(17.0), col);
     resp.on_hover_text(tip)
 }
 
 /// A selectable pill (filters): accent when selected.
 pub fn pill(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    let (fill, col) = if selected { (pal::ACCENT, pal::ON_ACCENT) } else { (pal::CARD_HI, pal::TEXT) };
+    let (fill, col) = if selected { (pal::accent(), pal::on_accent()) } else { (pal::card_hi(), pal::text()) };
     let font = if selected { display(size::CALLOUT) } else { FontId::proportional(size::CALLOUT) };
     ui.add(egui::Button::new(RichText::new(text).font(font).color(col)).fill(fill).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 30.0)))
 }
 
 /// A rounded suggestion chip.
 pub fn chip(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).size(size::CALLOUT).color(pal::TEXT)).fill(pal::CARD).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 32.0)))
+    ui.add(egui::Button::new(RichText::new(text).size(size::CALLOUT).color(pal::text())).fill(pal::card()).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 32.0)))
 }
 
 /// A count on a capsule after its caption ("G3 4": the caption dim, the count bright), for a set of numbers that open
@@ -817,9 +810,9 @@ pub fn chip(ui: &mut Ui, text: &str) -> Response {
 pub fn count_chip(ui: &mut Ui, caption: &str, count: &str) -> Response {
     let mut job = egui::text::LayoutJob::default();
     let format = |font_id: FontId, color: Color32| egui::TextFormat { font_id, color, valign: Align::Center, ..Default::default() };
-    job.append(caption, 0.0, format(FontId::proportional(size::FOOTNOTE), pal::DIM));
-    job.append(count, 6.0, format(display(size::CALLOUT), pal::TEXT));
-    ui.add(egui::Button::new(job).fill(pal::CARD_HI).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 28.0)))
+    job.append(caption, 0.0, format(FontId::proportional(size::FOOTNOTE), pal::dim()));
+    job.append(count, 6.0, format(display(size::CALLOUT), pal::text()));
+    ui.add(egui::Button::new(job).fill(pal::card_hi()).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 28.0)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -829,9 +822,9 @@ pub fn count_chip(ui: &mut Ui, caption: &str, count: &str) -> Response {
 /// on grey when off. The response reports `changed()` when flipped.
 pub fn chip_toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let (glyph, fill, col) = if *on {
-        (egui_phosphor::regular::CHECK, pal::ACCENT_BG, pal::ACCENT_SOFT)
+        (egui_phosphor::regular::CHECK, pal::accent_bg(), pal::accent_soft())
     } else {
-        (egui_phosphor::regular::PLUS, Color32::from_white_alpha(16), pal::TEXT)
+        (egui_phosphor::regular::PLUS, Color32::from_white_alpha(16), pal::text())
     };
     let mut r = ui.add(
         egui::Button::new(RichText::new(format!("{glyph}  {label}")).size(size::CALLOUT).color(col)).fill(fill).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 30.0)),
@@ -847,7 +840,7 @@ pub fn chip_toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// Collapsible "› Options" disclosure; returns true while open.
 pub fn disclosure(ui: &mut Ui, open: &mut bool, label: &str) -> bool {
     let caret = if *open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
-    if ui.add(egui::Button::new(RichText::new(format!("{caret}  {label}")).size(size::CALLOUT).color(pal::DIM)).frame(false)).clicked() {
+    if ui.add(egui::Button::new(RichText::new(format!("{caret}  {label}")).size(size::CALLOUT).color(pal::dim())).frame(false)).clicked() {
         *open = !*open;
     }
     *open
@@ -908,7 +901,7 @@ impl SettingsBar<'_> {
         let room = Rect::from_min_size(ui.cursor().min, Vec2::new(self.width, f32::INFINITY));
         let r = ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(Layout::top_down(Align::Min)), |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            let c = ui.add(egui::Label::new(RichText::new(caption).size(size::FOOTNOTE).color(pal::DIM)).selectable(false));
+            let c = ui.add(egui::Label::new(RichText::new(caption).size(size::FOOTNOTE).color(pal::dim())).selectable(false));
             if !tip.is_empty() {
                 c.on_hover_text(tip);
             }
@@ -963,7 +956,7 @@ pub fn number(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
     // Room for the widest value, so the capsule keeps its size as the value changes.
-    let widest = [lo, hi].map(|v| ui.painter().layout_no_wrap(format!("{}{suffix}", grouped(v, decimals)), FontId::proportional(size::CALLOUT), pal::TEXT).size().x);
+    let widest = [lo, hi].map(|v| ui.painter().layout_no_wrap(format!("{}{suffix}", grouped(v, decimals)), FontId::proportional(size::CALLOUT), pal::text()).size().x);
     let mid = widest[0].max(widest[1]) + 18.0;
     // The glass goes under the controls, so its place is kept before they're drawn.
     let under = ui.painter().add(egui::Shape::Noop);
@@ -1053,7 +1046,7 @@ fn step_half(ui: &mut Ui, glyph: &str, enabled: bool, left: bool) -> Response {
             let round = if left { CornerRadius { nw: 14, sw: 14, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 14, se: 14 } };
             p.rect_filled(rect, round, Color32::from_white_alpha(if resp.is_pointer_button_down_on() { 30 } else { 14 }));
         }
-        p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size::CALLOUT), if enabled { pal::TEXT } else { pal::FAINT });
+        p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size::CALLOUT), if enabled { pal::text() } else { pal::faint() });
     }
     resp
 }
@@ -1137,8 +1130,8 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[Choice<'_,
     let text: Vec<_> = options
         .iter()
         .map(|o| {
-            let title = ui.painter().layout(o.title.to_owned(), display(size::HEADLINE), pal::TEXT, w - 2.0 * PAD - ICON);
-            let detail = ui.painter().layout(o.detail.to_owned(), FontId::proportional(size::FOOTNOTE), pal::DIM, w - 2.0 * PAD);
+            let title = ui.painter().layout(o.title.to_owned(), display(size::HEADLINE), pal::text(), w - 2.0 * PAD - ICON);
+            let detail = ui.painter().layout(o.detail.to_owned(), FontId::proportional(size::FOOTNOTE), pal::dim(), w - 2.0 * PAD);
             (title, detail)
         })
         .collect();
@@ -1161,15 +1154,15 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[Choice<'_,
             }
             let p = ui.painter();
             let round = CornerRadius::same(12);
-            p.rect_filled(rect, round, if resp.hovered() && !picked { Color32::from_rgb(52, 52, 55) } else { pal::CARD });
+            p.rect_filled(rect, round, if resp.hovered() && !picked { Color32::from_rgb(52, 52, 55) } else { pal::card() });
             if picked {
-                p.rect_filled(rect, round, pal::ACCENT.gamma_multiply(0.08));
-                p.rect_stroke(rect, round, Stroke::new(1.5, pal::ACCENT), egui::StrokeKind::Inside);
+                p.rect_filled(rect, round, pal::accent().gamma_multiply(0.08));
+                p.rect_stroke(rect, round, Stroke::new(1.5, pal::accent()), egui::StrokeKind::Inside);
             }
             let top = rect.min + Vec2::splat(PAD);
-            p.text(Pos2::new(top.x, top.y + title.size().y / 2.0), Align2::LEFT_CENTER, o.icon, FontId::proportional(17.0), if picked { pal::ACCENT } else { pal::DIM });
-            p.galley(Pos2::new(top.x + ICON, top.y), title.clone(), pal::TEXT);
-            p.galley(Pos2::new(top.x, top.y + title.size().y + 5.0), detail.clone(), pal::DIM);
+            p.text(Pos2::new(top.x, top.y + title.size().y / 2.0), Align2::LEFT_CENTER, o.icon, FontId::proportional(17.0), if picked { pal::accent() } else { pal::dim() });
+            p.galley(Pos2::new(top.x + ICON, top.y), title.clone(), pal::text());
+            p.galley(Pos2::new(top.x, top.y + title.size().y + 5.0), detail.clone(), pal::dim());
         }
         if row + 1 < text.len().div_ceil(cols) {
             ui.add_space(GAP - ui.spacing().item_spacing.y);
@@ -1186,14 +1179,14 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
 /// The search capsule: the text field's response inside the capsule's.
 fn search_capsule(ui: &mut Ui, text: &mut String, hint: &str, width: f32, id: Option<egui::Id>) -> egui::InnerResponse<Response> {
     Frame::new()
-        .fill(pal::FIELD)
-        .stroke(Stroke::new(1.0, pal::SEPARATOR))
+        .fill(pal::field())
+        .stroke(Stroke::new(1.0, pal::separator()))
         .corner_radius(CornerRadius::same(255))
         .inner_margin(Margin { left: 12, right: 10, top: 0, bottom: 0 })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(egui_phosphor::regular::MAGNIFYING_GLASS).size(14.0).color(pal::DIM));
+                ui.label(RichText::new(egui_phosphor::regular::MAGNIFYING_GLASS).size(14.0).color(pal::dim()));
                 let mut edit = egui::TextEdit::singleline(text).frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).hint_text(hint).vertical_align(Align::Center);
                 if let Some(id) = id {
                     edit = edit.id(id);
@@ -1335,7 +1328,7 @@ fn completion(ui: &mut Ui, id_salt: &str, text: &mut String, hint: &str, width: 
         s.sel = if dropdown && !resp.changed() { current_entry(&items, text) } else { first_entry(&items) };
     }
     let arrow = dropdown.then(|| {
-        ui.add(egui::Button::new(RichText::new(egui_phosphor::regular::CARET_DOWN).size(15.0).color(pal::DIM)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the list")
+        ui.add(egui::Button::new(RichText::new(egui_phosphor::regular::CARET_DOWN).size(15.0).color(pal::dim())).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the list")
     });
     s.sel = s.sel.min(items.len().saturating_sub(1));
     // The highlight never rests on a heading.
@@ -1450,8 +1443,8 @@ fn heading_row(ui: &mut Ui, text: &str, after_entries: bool) -> Response {
         if after_entries {
             p.hline(rect.x_range().shrink(8.0), rect.top() + 3.0, Stroke::new(1.0, Color32::from_white_alpha(18)));
         }
-        let g = p.layout_no_wrap(text.to_owned(), display(size::FOOTNOTE), pal::DIM);
-        p.galley(Pos2::new(rect.left() + 8.0, rect.bottom() - 5.0 - g.size().y), g, pal::DIM);
+        let g = p.layout_no_wrap(text.to_owned(), display(size::FOOTNOTE), pal::dim());
+        p.galley(Pos2::new(rect.left() + 8.0, rect.bottom() - 5.0 - g.size().y), g, pal::dim());
     }
     resp
 }
@@ -1461,16 +1454,16 @@ fn suggestion_row(ui: &mut Ui, it: &Suggestion, selected: bool) -> Response {
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if selected || resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(6), if selected { pal::ACCENT_BG } else { Color32::from_white_alpha(14) });
+            p.rect_filled(rect, CornerRadius::same(6), if selected { pal::accent_bg() } else { Color32::from_white_alpha(14) });
         }
-        let detail = p.layout_no_wrap(it.detail.clone(), FontId::proportional(size::CAPTION), pal::DIM);
+        let detail = p.layout_no_wrap(it.detail.clone(), FontId::proportional(size::CAPTION), pal::dim());
         let room = (rect.width() - detail.size().x - 28.0).max(40.0);
-        let (label, col) = if it.starred { (format!("★ {}", it.text), pal::GOLD) } else { (it.text.clone(), if selected { pal::ACCENT_SOFT } else { pal::TEXT }) };
+        let (label, col) = if it.starred { (format!("★ {}", it.text), pal::gold()) } else { (it.text.clone(), if selected { pal::accent_soft() } else { pal::text() }) };
         let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(size::CALLOUT), col);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let main = p.layout_job(job);
-        p.galley(Pos2::new(rect.left() + 8.0, rect.center().y - main.size().y / 2.0), main, pal::TEXT);
-        p.galley(Pos2::new(rect.right() - 8.0 - detail.size().x, rect.center().y - detail.size().y / 2.0), detail, pal::DIM);
+        p.galley(Pos2::new(rect.left() + 8.0, rect.center().y - main.size().y / 2.0), main, pal::text());
+        p.galley(Pos2::new(rect.right() - 8.0 - detail.size().x, rect.center().y - detail.size().y / 2.0), detail, pal::dim());
     }
     resp
 }

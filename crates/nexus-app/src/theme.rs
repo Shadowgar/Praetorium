@@ -1,8 +1,4 @@
-//! Visual identity: palette, type scale and egui style, modelled on macOS 26 in dark mode.
-//!
-//! Charcoal layers rather than pure black, Apple's system colours for meaning, one accent (Elite
-//! orange, which is also Apple's system orange), hairline separators instead of boxes, and a clear
-//! type scale set in Inter (bundled; the open typeface closest to Apple's SF Pro).
+//! Native workspace appearance, typography and egui styles.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle};
 use std::sync::Arc;
@@ -10,49 +6,21 @@ use std::sync::Arc;
 pub mod pal {
     use egui::Color32;
 
-    // Surfaces, back to front.
-    /// Window background (content area).
-    pub const WINDOW: Color32 = Color32::from_rgb(28, 28, 30);
-    /// The floating sidebar.
-    pub const SIDEBAR: Color32 = Color32::from_rgb(40, 40, 43);
-    /// Cards, grouped lists, popovers.
-    pub const CARD: Color32 = Color32::from_rgb(44, 44, 46);
-    /// Controls on a card (buttons, segmented control track), hover.
-    pub const CARD_HI: Color32 = Color32::from_rgb(58, 58, 60);
-    /// Pressed controls, the selected segment.
-    pub const CONTROL: Color32 = Color32::from_rgb(78, 78, 82);
-    /// Text fields and wells.
-    pub const FIELD: Color32 = Color32::from_rgb(33, 33, 36);
-    /// Hairlines between rows and around fields.
-    pub const SEPARATOR: Color32 = Color32::from_rgb(60, 60, 63);
-
-    // Older names, kept so every page shares one palette.
-    pub const BORDER: Color32 = SEPARATOR;
-
-    // Labels: primary, secondary, tertiary.
+    // Fixed colors for the separately drawn gameplay overlay.
     pub const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
     pub const DIM: Color32 = Color32::from_rgb(152, 152, 157);
-    pub const FAINT: Color32 = Color32::from_rgb(110, 110, 115);
 
     // Accent: Apple's system orange, close to Elite's HUD orange.
     pub const ACCENT: Color32 = Color32::from_rgb(255, 159, 10);
-    pub const ACCENT_SOFT: Color32 = Color32::from_rgb(255, 179, 64);
-    pub const ACCENT_BG: Color32 = Color32::from_rgb(74, 52, 20);
-    /// Text on an accent fill.
-    pub const ON_ACCENT: Color32 = Color32::from_rgb(32, 20, 2);
 
     // Apple system colours (dark appearance).
     pub const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
     pub const CYAN: Color32 = Color32::from_rgb(100, 210, 255);
-    pub const TEAL: Color32 = Color32::from_rgb(64, 200, 224);
     pub const MINT: Color32 = Color32::from_rgb(102, 212, 207);
     pub const GOOD: Color32 = Color32::from_rgb(48, 209, 88);
     pub const WARN: Color32 = Color32::from_rgb(255, 214, 10);
     pub const BAD: Color32 = Color32::from_rgb(255, 69, 58);
-    pub const PINK: Color32 = Color32::from_rgb(255, 55, 95);
-    pub const PURPLE: Color32 = Color32::from_rgb(191, 90, 242);
     pub const GOLD: Color32 = Color32::from_rgb(255, 204, 0);
-    pub const GRAY: Color32 = Color32::from_rgb(142, 142, 147);
     /// Apple's indigo, in its lighter accessible tone: fleet carriers.
     pub const INDIGO: Color32 = Color32::from_rgb(125, 122, 255);
 
@@ -66,6 +34,180 @@ pub mod pal {
     pub const ISLAND_DIAL: Color32 = Color32::from_rgb(28, 28, 30);
     pub const ISLAND_LINE: Color32 = Color32::from_rgb(58, 58, 60);
     pub const ISLAND_TRACK: Color32 = Color32::from_rgb(41, 41, 42);
+    // Workspace roles use the palette of the current native draw. Cockpit painters retain their own colors.
+    pub fn window() -> Color32 {
+        super::color(Color32::from_rgb(29, 29, 31), Color32::from_rgb(249, 249, 250))
+    }
+    pub fn sidebar() -> Color32 {
+        super::color(Color32::from_rgb(21, 21, 23), Color32::from_rgb(240, 240, 242))
+    }
+    pub fn card() -> Color32 {
+        super::color(Color32::from_rgb(37, 37, 39), Color32::from_rgb(255, 255, 255))
+    }
+    pub fn card_hi() -> Color32 {
+        super::color(Color32::from_rgb(41, 41, 44), Color32::from_rgb(229, 228, 233))
+    }
+    pub fn control() -> Color32 {
+        super::color(Color32::from_rgb(65, 64, 71), Color32::from_rgb(227, 224, 232))
+    }
+    pub fn field() -> Color32 {
+        super::color(Color32::from_rgb(30, 30, 33), Color32::from_rgb(247, 247, 249))
+    }
+    pub fn separator() -> Color32 {
+        super::color(Color32::from_rgb(58, 58, 61), Color32::from_rgb(222, 222, 227))
+    }
+    pub fn text() -> Color32 {
+        super::color(Color32::from_rgb(246, 245, 247), Color32::from_rgb(32, 32, 36))
+    }
+    pub fn dim() -> Color32 {
+        super::color(Color32::from_rgb(195, 192, 199), Color32::from_rgb(68, 66, 75))
+    }
+    pub fn faint() -> Color32 {
+        super::color(Color32::from_rgb(165, 162, 173), Color32::from_rgb(94, 91, 104))
+    }
+    pub fn on_accent() -> Color32 {
+        super::color(Color32::from_rgb(21, 21, 23), Color32::from_rgb(255, 255, 255))
+    }
+    pub fn good() -> Color32 {
+        super::color(Color32::from_rgb(160, 210, 151), Color32::from_rgb(49, 107, 54))
+    }
+    pub fn warn() -> Color32 {
+        super::color(Color32::from_rgb(240, 202, 129), Color32::from_rgb(121, 82, 16))
+    }
+    pub fn bad() -> Color32 {
+        super::color(Color32::from_rgb(255, 170, 162), Color32::from_rgb(157, 53, 47))
+    }
+    pub fn blue() -> Color32 {
+        super::color(Color32::from_rgb(168, 212, 245), Color32::from_rgb(40, 87, 122))
+    }
+    pub fn cyan() -> Color32 {
+        super::color(Color32::from_rgb(168, 212, 245), Color32::from_rgb(40, 87, 122))
+    }
+    pub fn gold() -> Color32 {
+        super::color(Color32::from_rgb(230, 197, 121), Color32::from_rgb(117, 84, 22))
+    }
+    pub fn teal() -> Color32 {
+        super::color(Color32::from_rgb(131, 213, 223), Color32::from_rgb(23, 98, 114))
+    }
+    pub fn mint() -> Color32 {
+        super::color(Color32::from_rgb(166, 220, 192), Color32::from_rgb(23, 96, 68))
+    }
+    pub fn pink() -> Color32 {
+        super::color(Color32::from_rgb(243, 169, 190), Color32::from_rgb(139, 53, 85))
+    }
+    pub fn purple() -> Color32 {
+        super::color(Color32::from_rgb(198, 184, 255), Color32::from_rgb(91, 65, 156))
+    }
+    pub fn gray() -> Color32 {
+        super::color(Color32::from_rgb(165, 162, 173), Color32::from_rgb(94, 91, 104))
+    }
+    pub fn indigo() -> Color32 {
+        super::color(Color32::from_rgb(189, 183, 255), Color32::from_rgb(73, 57, 144))
+    }
+
+    pub fn border() -> Color32 { separator() }
+    pub fn accent() -> Color32 { super::current().accent_colors().0 }
+    pub fn accent_bg() -> Color32 { super::current().accent_colors().1 }
+    pub fn accent_soft() -> Color32 { accent() }
+    pub fn boundary() -> Color32 { super::color(Color32::from_rgb(133, 129, 141), Color32::from_rgb(121, 117, 128)) }
+    pub fn focus() -> Color32 { super::color(Color32::from_rgb(236, 233, 244), Color32::from_rgb(52, 45, 66)) }
+
+}
+
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Accent {
+    #[default]
+    Orange,
+    Neutral,
+    Violet,
+    Blue,
+    Green,
+    Gold,
+    Rose,
+}
+
+impl Accent {
+    pub const OPTIONS: [(Self, &str); 7] = [
+        (Self::Orange, "Orange"), (Self::Neutral, "Neutral"), (Self::Violet, "Violet"),
+        (Self::Blue, "Blue"), (Self::Green, "Green"), (Self::Gold, "Gold"), (Self::Rose, "Rose"),
+    ];
+
+    pub fn colors(self, theme: egui::Theme) -> (Color32, Color32) {
+        let (dark, dark_tint, light, light_tint) = match self {
+            Self::Orange => (Color32::from_rgb(255, 157, 36), Color32::from_rgb(56, 42, 29), Color32::from_rgb(166, 75, 0), Color32::from_rgb(255, 240, 224)),
+            Self::Neutral => (Color32::from_rgb(221, 217, 227), Color32::from_rgb(45, 45, 50), Color32::from_rgb(81, 77, 88), Color32::from_rgb(238, 238, 240)),
+            Self::Violet => (Color32::from_rgb(198, 184, 255), Color32::from_rgb(44, 40, 56), Color32::from_rgb(91, 65, 156), Color32::from_rgb(243, 239, 251)),
+            Self::Blue => (Color32::from_rgb(175, 207, 255), Color32::from_rgb(36, 48, 65), Color32::from_rgb(35, 79, 145), Color32::from_rgb(237, 243, 252)),
+            Self::Green => (Color32::from_rgb(166, 220, 192), Color32::from_rgb(36, 52, 45), Color32::from_rgb(23, 96, 68), Color32::from_rgb(234, 245, 239)),
+            Self::Gold => (Color32::from_rgb(230, 197, 121), Color32::from_rgb(55, 47, 34), Color32::from_rgb(117, 84, 22), Color32::from_rgb(248, 242, 229)),
+            Self::Rose => (Color32::from_rgb(243, 169, 190), Color32::from_rgb(56, 41, 50), Color32::from_rgb(139, 53, 85), Color32::from_rgb(249, 237, 242)),
+
+        };
+        match theme {
+            egui::Theme::Dark => (dark, dark_tint),
+            egui::Theme::Light => (light, light_tint),
+        }
+    }
+}
+
+/// Stored alongside the existing native window and route preferences.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: egui::ThemePreference,
+    pub accent: Accent,
+    pub collapsed: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    theme: egui::Theme,
+    accent: Accent,
+}
+
+impl Palette {
+    fn accent_colors(self) -> (Color32, Color32) {
+        self.accent.colors(self.theme)
+    }
+}
+
+thread_local! {
+    static PALETTE: std::cell::Cell<Palette> = const {
+        std::cell::Cell::new(Palette { theme: egui::Theme::Dark, accent: Accent::Orange })
+    };
+}
+
+fn current() -> Palette {
+    PALETTE.get()
+}
+
+fn color(dark: Color32, light: Color32) -> Color32 {
+    match current().theme {
+        egui::Theme::Dark => dark,
+        egui::Theme::Light => light,
+    }
+}
+
+pub struct DrawPalette(Palette);
+
+impl Drop for DrawPalette {
+    fn drop(&mut self) {
+        PALETTE.set(self.0);
+    }
+}
+
+/// Custom native painters share the active egui style for the duration of this draw.
+pub fn for_draw(theme: egui::Theme, accent: Accent) -> DrawPalette {
+    DrawPalette(PALETTE.replace(Palette { theme, accent }))
+}
+
+pub fn apply(ctx: &egui::Context, appearance: Appearance) {
+    ctx.set_theme(appearance.theme);
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let _palette = for_draw(theme, appearance.accent);
+        ctx.style_mut_of(theme, |style| workspace_style(style, theme));
+    }
 }
 
 /// Semibold: headings, numbers, emphasis.
@@ -99,7 +241,7 @@ const ICON_FILL: &str = "phosphor-fill";
 /// Type scale (points), after Apple's text styles, sized for reading at arm's length on a desktop
 /// monitor. Nothing in the app is smaller than `CAPTION`.
 pub mod size {
-    pub const LARGE_TITLE: f32 = 30.0;
+    pub const LARGE_TITLE: f32 = 40.0;
     pub const TITLE: f32 = 24.0;
     pub const TITLE3: f32 = 19.0;
     pub const HEADLINE: f32 = 15.5;
@@ -171,95 +313,130 @@ pub fn install(ctx: &egui::Context) {
     // text's fallbacks (Inter first: it answers for letters, the icons fall through to Phosphor).
     egui_phosphor::add_font_bytes_as_family(&mut fonts, ICON_FILL, egui_phosphor::Variant::Fill.font_bytes());
     ctx.set_fonts(fonts);
-    // A dark native title bar, so the window frame matches the app.
-    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
 
-    ctx.all_styles_mut(|style| {
-        style.text_styles = [
-            (TextStyle::Heading, display(size::TITLE3)),
-            (TextStyle::Body, FontId::proportional(size::BODY)),
-            (TextStyle::Button, FontId::proportional(size::CALLOUT)),
-            (TextStyle::Small, FontId::proportional(size::FOOTNOTE)),
-            (TextStyle::Monospace, FontId::monospace(13.0)),
-        ]
-        .into();
-        let sp = &mut style.spacing;
-        sp.item_spacing = egui::vec2(8.0, 8.0);
-        sp.button_padding = egui::vec2(12.0, 5.0);
-        sp.interact_size = egui::vec2(40.0, 28.0);
-        sp.window_margin = Margin::same(16);
-        sp.menu_margin = Margin::same(6);
-        sp.indent = 18.0;
-        sp.icon_width = 16.0;
-        sp.icon_width_inner = 10.0;
-        sp.icon_spacing = 8.0;
-        sp.combo_height = 340.0;
-        sp.slider_width = 160.0;
-        sp.slider_rail_height = 4.0;
-        sp.text_edit_width = 240.0;
-        sp.scroll = egui::style::ScrollStyle::floating();
-        sp.scroll.bar_width = 7.0;
-        sp.scroll.floating_allocated_width = 0.0;
+    apply(ctx, Appearance::default());
+}
 
-        let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
-        v.dark_mode = true;
-        v.panel_fill = pal::WINDOW;
-        v.window_fill = Color32::from_rgb(40, 40, 43);
-        v.extreme_bg_color = pal::FIELD;
-        v.text_edit_bg_color = Some(pal::FIELD);
-        v.faint_bg_color = Color32::from_white_alpha(5);
-        v.code_bg_color = pal::FIELD;
-        v.hyperlink_color = pal::BLUE;
-        v.warn_fg_color = pal::WARN;
-        v.error_fg_color = pal::BAD;
-        v.window_corner_radius = CornerRadius::same(14);
-        v.menu_corner_radius = CornerRadius::same(10);
-        v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(18));
-        v.window_shadow = Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(140) };
-        v.popup_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(130) };
-        v.selection.bg_fill = Color32::from_rgb(110, 72, 16);
-        v.selection.stroke = Stroke::new(1.5, pal::ACCENT);
-        v.text_cursor.stroke = Stroke::new(2.0, pal::ACCENT);
-        v.override_text_color = None;
-        v.striped = false;
-        v.slider_trailing_fill = true;
-        v.handle_shape = egui::style::HandleShape::Circle;
-        v.collapsing_header_frame = false;
-        v.indent_has_left_vline = false;
-        v.interact_cursor = None;
+fn workspace_style(style: &mut egui::Style, theme: egui::Theme) {
+    style.text_styles = [
+        (TextStyle::Heading, display(size::TITLE3)),
+        (TextStyle::Body, FontId::proportional(size::BODY)),
+        (TextStyle::Button, FontId::proportional(size::CALLOUT)),
+        (TextStyle::Small, FontId::proportional(size::FOOTNOTE)),
+        (TextStyle::Monospace, FontId::monospace(13.0)),
+    ]
+    .into();
+    let sp = &mut style.spacing;
+    sp.item_spacing = egui::vec2(8.0, 8.0);
+    sp.button_padding = egui::vec2(12.0, 5.0);
+    sp.interact_size = egui::vec2(40.0, 28.0);
+    sp.window_margin = Margin::same(16);
+    sp.menu_margin = Margin::same(6);
+    sp.indent = 18.0;
+    sp.icon_width = 16.0;
+    sp.icon_width_inner = 10.0;
+    sp.icon_spacing = 8.0;
+    sp.combo_height = 340.0;
+    sp.slider_width = 160.0;
+    sp.slider_rail_height = 4.0;
+    sp.text_edit_width = 240.0;
+    sp.scroll = egui::style::ScrollStyle::floating();
+    sp.scroll.bar_width = 7.0;
+    sp.scroll.floating_allocated_width = 0.0;
 
-        let w = &mut v.widgets;
-        let r = CornerRadius::same(8);
-        // Static surfaces: separators and frames use this stroke, labels this text colour.
-        w.noninteractive.bg_fill = pal::CARD;
-        w.noninteractive.weak_bg_fill = pal::CARD;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, pal::SEPARATOR);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, pal::TEXT);
-        w.noninteractive.corner_radius = r;
-        // Buttons, combo boxes, slider rails, checkboxes.
-        w.inactive.bg_fill = Color32::from_rgb(72, 72, 76);
-        w.inactive.weak_bg_fill = pal::CARD_HI;
-        w.inactive.bg_stroke = Stroke::NONE;
-        w.inactive.fg_stroke = Stroke::new(1.0, pal::TEXT);
-        w.inactive.corner_radius = r;
-        w.inactive.expansion = 0.0;
-        w.hovered.bg_fill = Color32::from_rgb(86, 86, 90);
-        w.hovered.weak_bg_fill = Color32::from_rgb(68, 68, 71);
-        w.hovered.bg_stroke = Stroke::NONE;
-        w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-        w.hovered.corner_radius = r;
-        w.hovered.expansion = 0.0;
-        w.active.bg_fill = Color32::from_rgb(96, 96, 100);
-        w.active.weak_bg_fill = pal::CONTROL;
-        w.active.bg_stroke = Stroke::NONE;
-        w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-        w.active.corner_radius = r;
-        w.active.expansion = 0.0;
-        w.open.bg_fill = pal::CARD_HI;
-        w.open.weak_bg_fill = pal::CARD_HI;
-        w.open.bg_stroke = Stroke::NONE;
-        w.open.fg_stroke = Stroke::new(1.0, pal::TEXT);
-        w.open.corner_radius = r;
-    });
+    let v = &mut style.visuals;
+    *v = match theme { egui::Theme::Dark => egui::Visuals::dark(), egui::Theme::Light => egui::Visuals::light() };
+    v.panel_fill = pal::window();
+    v.window_fill = pal::card();
+    v.extreme_bg_color = pal::field();
+    v.text_edit_bg_color = Some(pal::field());
+    v.faint_bg_color = pal::sidebar();
+    v.code_bg_color = pal::field();
+    v.hyperlink_color = pal::accent();
+    v.warn_fg_color = pal::warn();
+    v.error_fg_color = pal::bad();
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
+    v.window_stroke = Stroke::new(1.0, pal::separator());
+    v.window_shadow = Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(140) };
+    v.popup_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(130) };
+    v.selection.bg_fill = pal::accent_bg();
+    v.selection.stroke = Stroke::new(1.5, pal::accent());
+    v.text_cursor.stroke = Stroke::new(2.0, pal::accent());
+    v.override_text_color = None;
+    v.striped = false;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.collapsing_header_frame = false;
+    v.indent_has_left_vline = false;
+    v.interact_cursor = None;
+
+    let w = &mut v.widgets;
+    let r = CornerRadius::same(8);
+    // Static surfaces: separators and frames use this stroke, labels this text colour.
+    w.noninteractive.bg_fill = pal::card();
+    w.noninteractive.weak_bg_fill = pal::card();
+    w.noninteractive.bg_stroke = Stroke::new(1.0, pal::separator());
+    w.noninteractive.fg_stroke = Stroke::new(1.0, pal::text());
+    w.noninteractive.corner_radius = r;
+    // Buttons, combo boxes, slider rails, checkboxes.
+    w.inactive.bg_fill = pal::control();
+    w.inactive.weak_bg_fill = pal::card_hi();
+    w.inactive.bg_stroke = Stroke::new(1.0, pal::boundary());
+    w.inactive.fg_stroke = Stroke::new(1.0, pal::text());
+    w.inactive.corner_radius = r;
+    w.inactive.expansion = 0.0;
+    w.hovered.bg_fill = pal::control();
+    w.hovered.weak_bg_fill = pal::card_hi();
+    w.hovered.bg_stroke = Stroke::new(1.0, pal::boundary());
+    w.hovered.fg_stroke = Stroke::new(1.0, pal::text());
+    w.hovered.corner_radius = r;
+    w.hovered.expansion = 0.0;
+    w.active.bg_fill = pal::control();
+    w.active.weak_bg_fill = pal::control();
+    w.active.bg_stroke = Stroke::new(2.0, pal::focus());
+    w.active.fg_stroke = Stroke::new(1.0, pal::text());
+    w.active.corner_radius = r;
+    w.active.expansion = 0.0;
+    w.open.bg_fill = pal::card_hi();
+    w.open.weak_bg_fill = pal::card_hi();
+    w.open.bg_stroke = Stroke::NONE;
+    w.open.fg_stroke = Stroke::new(1.0, pal::text());
+    w.open.corner_radius = r;
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_uses_system_theme_and_preserves_explicit_prefs() {
+        let ctx = egui::Context::default();
+        let defaults: Appearance = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.theme, egui::ThemePreference::System);
+        assert_eq!(defaults.accent, Accent::Orange);
+        assert_eq!(defaults.collapsed, None);
+        apply(&ctx, defaults);
+        for (theme, accent) in [
+            (egui::Theme::Dark, Color32::from_rgb(255, 157, 36)),
+            (egui::Theme::Light, Color32::from_rgb(166, 75, 0)),
+        ] {
+            ctx.run_ui(egui::RawInput { system_theme: Some(theme), ..Default::default() }, |ui| {
+                assert_eq!(ui.ctx().theme(), theme);
+                assert_eq!(ui.visuals().hyperlink_color, accent);
+            });
+        }
+        let explicit = Appearance { theme: egui::ThemePreference::Dark, accent: Accent::Violet, collapsed: Some(true) };
+        let stored = serde_json::to_string(&explicit).unwrap();
+        let restored = serde_json::from_str::<Appearance>(&stored).unwrap();
+        assert_eq!(restored.theme, explicit.theme);
+        assert_eq!(restored.accent, explicit.accent);
+        assert_eq!(restored.collapsed, explicit.collapsed);
+        apply(&ctx, restored);
+        ctx.run_ui(egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() }, |ui| {
+            assert_eq!(ui.ctx().theme(), egui::Theme::Dark);
+            assert_eq!(ui.visuals().hyperlink_color, Accent::Violet.colors(egui::Theme::Dark).0);
+        });
+    }
 }

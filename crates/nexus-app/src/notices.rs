@@ -27,8 +27,8 @@ pub enum Action {
 pub fn show(ui: &mut Ui, notices: &mut Vec<Notice>, data_dir: &Path) -> Option<Action> {
     let (mut close, mut followed) = (None, None);
     for (i, n) in notices.iter().enumerate() {
-        widgets::card_tinted(ui, icon::WARNING, n.title, pal::WARN, |ui| {
-            ui.add(egui::Label::new(RichText::new(&n.text).color(pal::TEXT)).wrap());
+        widgets::card_tinted(ui, icon::WARNING, n.title, pal::warn(), |ui| {
+            ui.add(egui::Label::new(RichText::new(&n.text).color(pal::text())).wrap());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if n.action == Some(Action::DataFolder) && widgets::button(ui, "Open data folder").on_hover_text(data_dir.display().to_string()).clicked() {

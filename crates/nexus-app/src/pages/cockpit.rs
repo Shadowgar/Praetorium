@@ -258,7 +258,7 @@ fn controls(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
         let Some(folder) = st.folder.clone() else {
             let mut dir = nexus_hud::install::game_dir();
             let why = if dir.is_some() { "The dimmer goes into Elite Dangerous's folder.".to_string() } else { format!("The dimmer goes into Elite Dangerous's folder. {}", crate::folders::game_not_found()) };
-            ui.add(egui::Label::new(RichText::new(why).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(why).color(pal::dim())).wrap());
             if crate::folders::choose_game_folder(ui, &mut st.picker, &mut dir) {
                 st.game_dir_picked = Some(dir);
             }
@@ -269,18 +269,18 @@ fn controls(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
             Some(Status::Unmanaged { .. }) => installed(ui, st, &folder, installs, playing, game, true),
             Some(Status::Foreign { edhm }) => {
                 let what = if edhm { "EDHM is installed in the game folder." } else { "Another 3Dmigoto mod is installed in the game folder." };
-                ui.label(RichText::new(what).font(display(size::BODY)).color(pal::TEXT));
-                ui.add(egui::Label::new(RichText::new("Praetorium leaves it alone: two mods can't share the game's d3d11.dll. To use Praetorium's dimmer instead, remove that mod first.").color(pal::DIM)).wrap());
+                ui.label(RichText::new(what).font(display(size::BODY)).color(pal::text()));
+                ui.add(egui::Label::new(RichText::new("Praetorium leaves it alone: two mods can't share the game's d3d11.dll. To use Praetorium's dimmer instead, remove that mod first.").color(pal::dim())).wrap());
             }
             Some(Status::None) | None => not_installed(ui, st, playing, rt),
         }
         if let Some((ok, msg)) = &st.message {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::GOOD } else { pal::BAD })).wrap());
+            ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::good() } else { pal::bad() })).wrap());
         }
         ui.add_space(4.0);
         let path = folder.display().to_string();
-        ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::DIM)).truncate()).on_hover_text(path);
+        ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::dim())).truncate()).on_hover_text(path);
     });
 }
 
@@ -293,7 +293,7 @@ const PROTON_NOTE: &str = if cfg!(target_os = "macos") {
 };
 
 fn not_installed(ui: &mut Ui, st: &mut CockpitUi, playing: bool, rt: &tokio::runtime::Handle) {
-    ui.add(egui::Label::new(RichText::new("Dims your cockpit's own lights (lamps, panel glow, indicator lights) and nothing else: stations, carriers, planets and the HUD stay as they are.").color(pal::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new("Dims your cockpit's own lights (lamps, panel glow, indicator lights) and nothing else: stations, carriers, planets and the HUD stay as they are.").color(pal::text())).wrap());
     ui.add_space(6.0);
     if !st.confirm_install {
         if widgets::primary_button(ui, &format!("{} Install the dimmer", icon::DOWNLOAD_SIMPLE)).clicked() {
@@ -317,16 +317,16 @@ fn not_installed(ui: &mut Ui, st: &mut CockpitUi, playing: bool, rt: &tokio::run
         points.push(PROTON_NOTE.to_string());
     }
     for p in points {
-        ui.add(egui::Label::new(RichText::new(format!("•  {p}")).color(pal::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("•  {p}")).color(pal::text())).wrap());
     }
     if playing {
-        ui.label(RichText::new("The game is running: calibrating starts with its next start, so quit it after installing.").size(size::FOOTNOTE).color(pal::WARN));
+        ui.label(RichText::new("The game is running: calibrating starts with its next start, so quit it after installing.").size(size::FOOTNOTE).color(pal::warn()));
     }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if st.download.busy() {
             ui.spinner();
-            ui.label(RichText::new("Downloading and checking 3Dmigoto…").color(pal::DIM));
+            ui.label(RichText::new("Downloading and checking 3Dmigoto…").color(pal::dim()));
         } else {
             if widgets::primary_button(ui, &format!("{} Download and install", icon::CHECK)).clicked() {
                 let target = st.folder.as_deref().ok_or(dimmer::DimmerError::TargetChanged).and_then(dimmer::InstallTarget::capture);
@@ -359,13 +359,13 @@ fn repairs(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameInsta
                     "{} This install still uses the patterns of Praetorium 0.3.0, which the game runs on every shader it loads. They crash the game when it loads the newer fleet carriers. The update replaces them with fixes for exactly the shaders the dimmer needs, found in one calibration.",
                     icon::WARNING
                 ))
-                .color(pal::BAD),
+                .color(pal::bad()),
             )
             .wrap(),
         );
     }
     if st.hook_missing {
-        ui.add(egui::Label::new(RichText::new("3Dmigoto's d3d11.dll isn't in the game folder (renamed or deleted), so the game runs without the hook: no dimmer.").color(pal::WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new("3Dmigoto's d3d11.dll isn't in the game folder (renamed or deleted), so the game runs without the hook: no dimmer.").color(pal::warn())).wrap());
     }
     let label = match (st.old_patterns, st.hook_missing) {
         (true, true) => "Update, put the hook back and calibrate",
@@ -403,9 +403,9 @@ fn calibration(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameI
             "Quit to the desktop. Praetorium finishes the calibration when the game closes (or click Finish).",
         ];
         for (i, s) in steps.iter().enumerate() {
-            ui.add(egui::Label::new(RichText::new(format!("{}.  {s}", i + 1)).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{}.  {s}", i + 1)).color(pal::text())).wrap());
         }
-        ui.label(RichText::new(format!("The dimmer is off while calibrating. Shaders recorded so far: {}.", st.recorded)).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(format!("The dimmer is off while calibrating. Shaders recorded so far: {}.", st.recorded)).size(size::FOOTNOTE).color(pal::dim()));
         ui.horizontal_wrapped(|ui| {
             let finish_button = ui.add_enabled_ui(st.recorded > 0, |ui| widgets::primary_button(ui, &format!("{} Finish calibration", icon::CHECK))).inner;
             let tip = if playing { "Works while the game runs too, once you have been in your cockpit; the fix takes effect from the next game start." } else { "Uses the shaders the game recorded." };
@@ -432,16 +432,16 @@ fn calibration(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameI
                 1 => ", 1 HUD shader".to_string(),
                 n => format!(", {n} HUD shaders"),
             };
-            ui.label(RichText::new(format!("Calibrated on {when} for game {} ({}): light shader found{}{hud}.", c.game_version, c.game_build, if c.lights.len() > 1 { format!(" ({} versions)", c.lights.len()) } else { String::new() })).color(pal::DIM));
+            ui.label(RichText::new(format!("Calibrated on {when} for game {} ({}): light shader found{}{hud}.", c.game_version, c.game_build, if c.lights.len() > 1 { format!(" ({} versions)", c.lights.len()) } else { String::new() })).color(pal::dim()));
             if outdated {
                 ui.add(
-                    egui::Label::new(RichText::new(format!("{} The game has been updated since ({version}, {}). If the update changed the light shader, the dimmer is off until you calibrate again; the game itself is fine either way.", icon::WARNING, build.trim())).color(pal::WARN))
+                    egui::Label::new(RichText::new(format!("{} The game has been updated since ({version}, {}). If the update changed the light shader, the dimmer is off until you calibrate again; the game itself is fine either way.", icon::WARNING, build.trim())).color(pal::warn()))
                         .wrap(),
                 );
             }
         }
         None => {
-            ui.add(egui::Label::new(RichText::new("Not calibrated yet: the dimmer (and the HUD colour protection) stay off until Praetorium has found your game's shaders.").color(pal::WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new("Not calibrated yet: the dimmer (and the HUD colour protection) stay off until Praetorium has found your game's shaders.").color(pal::warn())).wrap());
         }
     }
     let label = if st.calibration.is_some() { "Calibrate again" } else { "Calibrate" };
@@ -459,11 +459,11 @@ fn calibration(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameI
 
 fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameInstall], playing: bool, game: GameBuild, unmanaged: bool) {
     if unmanaged {
-        ui.label(RichText::new("The test version you put in by hand is installed.").font(display(size::BODY)).color(pal::TEXT));
+        ui.label(RichText::new("The test version you put in by hand is installed.").font(display(size::BODY)).color(pal::text()));
         ui.add(
             egui::Label::new(
                 RichText::new("Let Praetorium manage the recognized hook with your settings. Existing unmanaged shader files stay in place. An overlapping shader must be moved aside before calibration can write its fix.")
-                    .color(pal::DIM),
+                    .color(pal::dim()),
             )
             .wrap(),
         );
@@ -482,8 +482,8 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
     }
     let on = st.edit.on;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(if on { icon::LIGHTBULB_FILAMENT } else { icon::LIGHTBULB }).size(18.0).color(if on { pal::ACCENT } else { pal::DIM }));
-        ui.label(RichText::new("Installed").font(display(size::BODY)).color(pal::TEXT));
+        ui.label(RichText::new(if on { icon::LIGHTBULB_FILAMENT } else { icon::LIGHTBULB }).size(18.0).color(if on { pal::accent() } else { pal::dim() }));
+        ui.label(RichText::new("Installed").font(display(size::BODY)).color(pal::text()));
     });
     ui.add_space(4.0);
     if repairs(ui, st, folder, installs) {
@@ -537,7 +537,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
             } else {
                 "Remove 3Dmigoto and the dimmer from the game folder?"
             };
-            ui.add(egui::Label::new(RichText::new(question).color(pal::WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new(question).color(pal::warn())).wrap());
             if widgets::button(ui, "Remove").clicked() {
                 st.message = Some(match dimmer::uninstall(folder) {
                     Ok(done) if done.kept.is_empty() && protecting => (true, "Removed. From the next game start the cockpit lights are back to normal and your HUD theme colours every HUD colour again.".into()),
@@ -555,7 +555,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
         }
     });
     if !saved {
-        ui.label(RichText::new("Not saved yet.").size(size::FOOTNOTE).color(pal::WARN));
+        ui.label(RichText::new("Not saved yet.").size(size::FOOTNOTE).color(pal::warn()));
     }
     if !urgent {
         calibration(ui, st, folder, installs, playing, game);
@@ -564,7 +564,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
     if leftover > 0 && !st.cleanup.busy() && !st.recording() {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Capture files from the setup are still in the game folder ({}).", megabytes(leftover))).color(pal::DIM));
+            ui.label(RichText::new(format!("Capture files from the setup are still in the game folder ({}).", megabytes(leftover))).color(pal::dim()));
             let tip = "Frame captures (FrameAnalysis-…) and the game's shaders as 3Dmigoto exported them (ShaderCache), written while the dimmer was being worked out. The dimmer doesn't use them.";
             if widgets::button(ui, &format!("{} Delete them", icon::TRASH)).on_hover_text(tip).clicked() {
                 let folder = folder.to_path_buf();
@@ -575,18 +575,18 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
     } else if st.cleanup.busy() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Deleting the capture files…").color(pal::DIM));
+            ui.label(RichText::new("Deleting the capture files…").color(pal::dim()));
         });
     }
     section(ui, "Keys in the game");
     for (key, what) in &st.keys {
         let clash = st.clashes.iter().find(|c| c.key == *key);
         ui.horizontal(|ui| {
-            widgets::badge(ui, key, if clash.is_some() { pal::WARN } else { pal::ACCENT });
-            ui.label(RichText::new(*what).color(pal::DIM));
+            widgets::badge(ui, key, if clash.is_some() { pal::warn() } else { pal::accent() });
+            ui.label(RichText::new(*what).color(pal::dim()));
         });
         let warn = |ui: &mut Ui, text: String| {
-            ui.add(egui::Label::new(RichText::new(format!("{}  {text}", icon::WARNING)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{}  {text}", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
         };
         if let Some(game) = clash.and_then(|c| c.game) {
             warn(ui, format!("{key} is also {game}, which isn't among its controls: pressing it does both."));
@@ -604,13 +604,13 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
                     key_names()
                 ))
                 .size(size::FOOTNOTE)
-                .color(pal::WARN),
+                .color(pal::warn()),
             )
             .wrap(),
         );
     }
     if let Some(e) = &st.clash_error {
-        ui.add(egui::Label::new(RichText::new(format!("{}  Couldn't check these keys against the control presets the game uses ({e}).", icon::WARNING)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("{}  Couldn't check these keys against the control presets the game uses ({e}).", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
     }
     footnote(ui, "The keys work while the game window is in front, without Shift, Ctrl or Alt held; what they set lasts until the game closes. Praetorium can't keep a key from the game: the game gets every press too. It never changes your controls.");
 }
@@ -632,7 +632,7 @@ fn explain(ui: &mut Ui) {
             lines.push(PROTON_NOTE);
         }
         for l in lines {
-            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::text())).wrap());
         }
         ui.add_space(4.0);
         ui.hyperlink_to(format!("{} 3Dmigoto on GitHub", icon::ARROW_SQUARE_OUT), dimmer::MIGOTO_SOURCE);
@@ -641,7 +641,7 @@ fn explain(ui: &mut Ui) {
 
 // A settings-row slider with its value on the left.
 fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize, suffix: &str) -> bool {
-    ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.*}{suffix}", decimals, *value)).color(pal::DIM)));
+    ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.*}{suffix}", decimals, *value)).color(pal::dim())));
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
 

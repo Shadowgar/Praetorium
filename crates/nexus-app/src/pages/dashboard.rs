@@ -8,22 +8,76 @@ use nexus_model::carrier::CarrierKind;
 use nexus_model::GameState;
 
 /// `hidden_depots`: construction depots hidden on the Colonisation page.
-pub fn show(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
+pub fn show(
+    ui: &mut Ui,
+    gs: &GameState,
+    hidden_depots: &[u64],
+    memory: Option<&crate::objectives::Memory>,
+    live: bool,
+) -> Option<super::Page> {
+    let mut destination = None;
+    crate::widgets::split(ui, 0.58, 330.0, |ui| {
+        crate::widgets::card(ui, "Active objective", |ui| {
+            let objective = memory.and_then(|memory| {
+                memory.objectives.iter().find(|objective| Some(objective.id) == memory.active)
+            });
+            if let Some(objective) = objective {
+                hero(ui, &objective.draft.title);
+                ui.label(objective.draft.criterion.summary());
+                if let Some(progress) = objective.current_progress(live.then_some(gs)) {
+                    let target = objective.draft.criterion.target();
+                    if target > 0 {
+                        let fraction = progress.confirmed.min(target) as f32 / target as f32;
+                        let amount = format!("{} / {}", nexus_data::names::group_unsigned(progress.confirmed), nexus_data::names::group_unsigned(target));
+                        ui.label(amount);
+                        bar(ui, fraction, pal::accent(), 7.0, None);
+                    }
+                    crate::widgets::footnote(ui, progress.source.label());
+                    if let Some(at) = progress.observed_at {
+                        crate::widgets::footnote(ui, &at.to_local_string("%d %b %Y, %H:%M:%S"));
+                    }
+                } else {
+                    crate::widgets::footnote(ui, "Current progress unavailable.");
+                }
+                if let Some(mission) = memory.and_then(|memory| memory.mission_view(objective.id)) {
+                    ui.strong(mission.status);
+                    if let Some(action) = mission.action {
+                        egui::Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(12).show(ui, |ui| {
+                            ui.label(action);
+                        });
+                    }
+                }
+            } else {
+                ui.label(if memory.is_some() { "No active objective" } else { "Objective records unavailable" });
+            }
+            if !live {
+                crate::widgets::footnote(ui, "Journal offline ? showing available recorded data");
+            }
+            if crate::widgets::button(ui, "Open Objectives").clicked() {
+                destination = Some(super::Page::Objectives);
+            }
+        });
+        ui.add_space(GAP);
+        session(ui, gs);
+    }, |ui| {
+        ship(ui, gs);
+        ui.add_space(GAP);
+        location(ui, gs);
+    });
+    ui.add_space(GAP);
     cards(ui, 3, 300.0, |c| {
         c.add(|ui| commander(ui, gs));
-        c.add(|ui| ship(ui, gs));
-        c.add(|ui| location(ui, gs));
-        c.add(|ui| session(ui, gs));
         c.add(|ui| system(ui, gs));
         c.add(|ui| holdings(ui, gs, hidden_depots));
     });
     ui.add_space(GAP);
     feed(ui, gs);
+    destination
 }
 
 /// Headline figure of a card.
 fn hero(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE)).color(pal::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE)).color(pal::text())).wrap());
 }
 
 fn sub(ui: &mut Ui, text: impl Into<String>, color: egui::Color32) {
@@ -32,29 +86,29 @@ fn sub(ui: &mut Ui, text: impl Into<String>, color: egui::Color32) {
 
 fn commander(ui: &mut Ui, gs: &GameState) {
     let c = &gs.cmdr;
-    card_tinted(ui, icon::USER_CIRCLE, "Commander", pal::ACCENT, |ui| {
+    card_tinted(ui, icon::USER_CIRCLE, "Commander", pal::accent(), |ui| {
         hero(ui, &format!("CMDR {}", c.name));
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(credits(c.credits)).font(display(size::HEADLINE)).color(pal::GOLD));
+            ui.label(RichText::new(credits(c.credits)).font(display(size::HEADLINE)).color(pal::gold()));
             if let Some(l) = &gs.legal_state {
-                badge(ui, l, if l == "Clean" { pal::GOOD } else { pal::BAD });
+                badge(ui, l, if l == "Clean" { pal::good() } else { pal::bad() });
             }
             if !c.game_mode.is_empty() {
-                badge(ui, &c.game_mode, pal::CYAN);
+                badge(ui, &c.game_mode, pal::cyan());
             }
         });
         ui.add_space(8.0);
         Grid::new("ranks").max_col_width(ui.available_width()).num_columns(3).spacing([12.0, 7.0]).show(ui, |ui| {
             for k in [RankKind::Combat, RankKind::Trade, RankKind::Explore, RankKind::Soldier, RankKind::Exobiologist, RankKind::Empire, RankKind::Federation] {
-                ui.label(RichText::new(k.label()).color(pal::DIM));
-                ui.label(RichText::new(c.rank_name(k)).color(pal::TEXT));
+                ui.label(RichText::new(k.label()).color(pal::dim()));
+                ui.label(RichText::new(c.rank_name(k)).color(pal::text()));
                 ui.scope(|ui| {
                     ui.set_width(72.0);
                     ui.add_space(6.0);
                     match c.rank_progress(k) {
-                        Some(p) => bar(ui, p as f32 / 100.0, pal::ACCENT, 5.0, None).on_hover_text(format!("{p}% to the next rank")),
+                        Some(p) => bar(ui, p as f32 / 100.0, pal::accent(), 5.0, None).on_hover_text(format!("{p}% to the next rank")),
                         // Promoted this session: the game reports progress again at the next login.
-                        None => bar(ui, 0.0, pal::FAINT, 5.0, None).on_hover_text("Promoted since the game last reported your progress: it does again when you next log in."),
+                        None => bar(ui, 0.0, pal::faint(), 5.0, None).on_hover_text("Promoted since the game last reported your progress: it does again when you next log in."),
                     };
                 });
                 ui.end_row();
@@ -62,27 +116,27 @@ fn commander(ui: &mut Ui, gs: &GameState) {
         });
         ui.add_space(6.0);
         let unlocked = c.unlocked_engineers().count();
-        sub(ui, format!("{} {} engineers unlocked", icon::WRENCH, unlocked), pal::DIM);
+        sub(ui, format!("{} {} engineers unlocked", icon::WRENCH, unlocked), pal::dim());
         if let Some(sq) = &c.squadron {
-            sub(ui, format!("{} Squadron: {}", icon::USERS_THREE, sq.name), pal::DIM);
+            sub(ui, format!("{} Squadron: {}", icon::USERS_THREE, sq.name), pal::dim());
         } else if !c.squadron_applications.is_empty() {
-            sub(ui, format!("{} Applied to {}", icon::USERS_THREE, c.squadron_applications.join(", ")), pal::DIM);
+            sub(ui, format!("{} Applied to {}", icon::USERS_THREE, c.squadron_applications.join(", ")), pal::dim());
         }
         if let Some(pp) = &c.powerplay {
-            sub(ui, format!("{} {} · rank {} · {} merits", icon::CROWN, pp.power, pp.rank, pp.merits), pal::PURPLE);
+            sub(ui, format!("{} {} · rank {} · {} merits", icon::CROWN, pp.power, pp.rank, pp.merits), pal::purple());
         }
     });
 }
 
 fn ship(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::ROCKET_LAUNCH, "Ship", pal::BLUE, |ui| {
+    card_tinted(ui, icon::ROCKET_LAUNCH, "Ship", pal::blue(), |ui| {
         let Some(s) = gs.fleet.current() else {
-            sub(ui, "No ship information yet", pal::DIM);
+            sub(ui, "No ship information yet", pal::dim());
             return;
         };
         let name = if s.name.trim().is_empty() { s.type_name.clone() } else { s.name.clone() };
         hero(ui, &name);
-        sub(ui, format!("{} · {}", s.type_name, s.ident), pal::DIM);
+        sub(ui, format!("{} · {}", s.type_name, s.ident), pal::dim());
         ui.add_space(8.0);
         let evidence = &gs.fleet.measurements;
         let unknown = || ("Not known yet".to_owned(), None);
@@ -90,7 +144,7 @@ fn ship(ui: &mut Ui, gs: &GameState) {
             (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
             (Some(cap), Some(level), true) => {
                 let fraction = (level / cap) as f32;
-                let color = if fraction < 0.25 { pal::BAD } else if fraction < 0.5 { pal::WARN } else { pal::CYAN };
+                let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
                 (format!("{level:.1} / {cap:.0} t"), Some((fraction, color)))
             }
             (Some(cap), Some(level), false) => (format!("Last known {level:.1} / {cap:.0} t"), None),
@@ -98,7 +152,7 @@ fn ship(ui: &mut Ui, gs: &GameState) {
             (None, _, _) => unknown(),
         };
         let hull = evidence.hull_health.map_or_else(unknown, |health| {
-            let color = if health < 0.5 { pal::BAD } else { pal::GOOD };
+            let color = if health < 0.5 { pal::bad() } else { pal::good() };
             (format!("{:.0}%", health * 100.0), Some((health as f32, color)))
         });
         let hold = &gs.inventory.cargo;
@@ -106,16 +160,16 @@ fn ship(ui: &mut Ui, gs: &GameState) {
             Some(0) => ("No cargo racks".to_owned(), None),
             Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since => {
                 let used = hold.total();
-                (format!("{used} / {cap} t"), Some((used as f32 / cap as f32, pal::ACCENT)))
+                (format!("{used} / {cap} t"), Some((used as f32 / cap as f32, pal::accent())))
             }
             Some(cap) => (format!("{cap} t capacity"), None),
             None => unknown(),
         };
         for (label, (text, meter)) in [("Fuel", fuel), ("Hull", hull), ("Cargo", cargo)] {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label).color(pal::DIM));
+                ui.label(RichText::new(label).color(pal::dim()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(text).size(size::FOOTNOTE).color(pal::TEXT));
+                    ui.label(RichText::new(text).size(size::FOOTNOTE).color(pal::text()));
                 });
             });
             if let Some((fraction, color)) = meter {
@@ -127,24 +181,24 @@ fn ship(ui: &mut Ui, gs: &GameState) {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
-            crate::widgets::stat(ui, "max jump", format!("{:.1} ly", s.max_jump_range), pal::ACCENT);
-            crate::widgets::stat(ui, "rebuy", short_credits(s.rebuy), pal::TEXT);
-            crate::widgets::stat(ui, "value", short_credits(s.total_value()), pal::TEXT);
+            crate::widgets::stat(ui, "max jump", format!("{:.1} ly", s.max_jump_range), pal::accent());
+            crate::widgets::stat(ui, "rebuy", short_credits(s.rebuy), pal::text());
+            crate::widgets::stat(ui, "value", short_credits(s.total_value()), pal::text());
         });
-        sub(ui, format!("{} engineered modules", s.engineered_modules()), pal::DIM);
+        sub(ui, format!("{} engineered modules", s.engineered_modules()), pal::dim());
     });
 }
 
 fn location(ui: &mut Ui, gs: &GameState) {
     let l = &gs.location;
-    card_tinted(ui, icon::MAP_PIN, "Location", pal::TEAL, |ui| {
+    card_tinted(ui, icon::MAP_PIN, "Location", pal::teal(), |ui| {
         hero(ui, if l.system.is_empty() { "Unknown" } else { &l.system });
-        sub(ui, l.situation(), pal::ACCENT_SOFT);
+        sub(ui, l.situation(), pal::accent_soft());
         if let Some(b) = &l.body
             && !b.is_empty()
             && l.station.as_ref().is_none_or(|s| !l.docked || (s.name != *b && s.journal_name != *b))
         {
-            sub(ui, format!("{} {}", icon::PLANET, b), pal::DIM);
+            sub(ui, format!("{} {}", icon::PLANET, b), pal::dim());
         }
         ui.add_space(8.0);
         let i = &l.info;
@@ -172,75 +226,76 @@ fn location(ui: &mut Ui, gs: &GameState) {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                badge(ui, &st.station_type, pal::CYAN);
+                badge(ui, &st.station_type, pal::cyan());
                 if let Some(p) = &st.pads {
-                    badge(ui, &format!("Pads L{} M{} S{}", p.large, p.medium, p.small), pal::GRAY);
+                    badge(ui, &format!("Pads L{} M{} S{}", p.large, p.medium, p.small), pal::gray());
                 }
                 for (svc, label) in [("shipyard", "Shipyard"), ("outfitting", "Outfitting"), ("commodities", "Market"), ("engineer", "Engineer"), ("vistagenomics", "Vista Genomics"), ("exploration", "Cartographics")] {
                     if st.has_service(svc) {
-                        badge(ui, label, pal::GOOD);
+                        badge(ui, label, pal::good());
                     }
                 }
             });
         }
         if let Some(t) = &l.fsd_target {
             ui.add_space(6.0);
-            sub(ui, format!("{} Target: {} ({}){}", icon::CROSSHAIR, t.name, t.star_class, t.remaining_jumps.map(|j| format!(" · {j} jumps left")).unwrap_or_default()), pal::CYAN);
+            sub(ui, format!("{} Target: {} ({}){}", icon::CROSSHAIR, t.name, t.star_class, t.remaining_jumps.map(|j| format!(" · {j} jumps left")).unwrap_or_default()), pal::cyan());
         }
         let route = gs.route_remaining();
         if let Some(dest) = route.last() {
             let jumps = if route.len() == 1 { "1 jump".to_string() } else { format!("{} jumps", route.len()) };
-            sub(ui, format!("{} Route: {jumps} to {}", icon::PATH, dest.star_system), pal::DIM);
+            sub(ui, format!("{} Route: {jumps} to {}", icon::PATH, dest.star_system), pal::dim());
         }
     });
 }
 
 fn session(ui: &mut Ui, gs: &GameState) {
     let s = &gs.session;
-    card_tinted(ui, icon::TIMER, "This session", pal::PURPLE, |ui| {
+    card_tinted(ui, icon::TIMER, "This session", pal::purple(), |ui| {
         let now = Timestamp::now();
         let dur = if s.active() { s.duration_secs(now) } else { s.duration_secs(s.end.unwrap_or(gs.last_event)) };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
-            crate::widgets::stat(ui, "time", duration(dur), pal::TEXT);
-            crate::widgets::stat(ui, "jumps", s.jumps.to_string(), pal::TEXT);
-            crate::widgets::stat(ui, "light years", format!("{:.0}", s.distance_ly), pal::TEXT);
+            crate::widgets::stat(ui, "time", duration(dur), pal::text());
+            crate::widgets::stat(ui, "jumps", s.jumps.to_string(), pal::text());
+            crate::widgets::stat(ui, "light years", format!("{:.0}", s.distance_ly), pal::text());
         });
         ui.add_space(8.0);
         Grid::new("sessgrid").max_col_width(ui.available_width()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
             kv(ui, "Bodies scanned / mapped", format!("{} / {}", s.bodies_scanned, s.bodies_mapped));
             kv(ui, "Organics analysed", s.organics_analysed.to_string());
             kv(ui, "Missions completed", s.missions_completed.to_string());
-            kv(ui, "Income", RichText::new(short_credits(s.income)).color(pal::GOOD));
-            kv(ui, "Spent", RichText::new(short_credits(-s.expenses)).color(pal::BAD));
+            kv(ui, "Income", RichText::new(short_credits(s.income)).color(pal::good()));
+            kv(ui, "Spent", RichText::new(short_credits(-s.expenses)).color(pal::bad()));
             let delta = gs.cmdr.credits - s.start_credits;
-            kv(ui, "Balance change", RichText::new(short_credits(delta)).color(if delta >= 0 { pal::GOOD } else { pal::BAD }));
+            kv(ui, "Balance change", RichText::new(short_credits(delta)).color(if delta >= 0 { pal::good() } else { pal::bad() }));
         });
+        session_balance(ui, gs);
     });
 }
 
 fn system(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::PLANET, "Current system", pal::MINT, |ui| {
+    card_tinted(ui, icon::PLANET, "Current system", pal::mint(), |ui| {
         let Some(sys) = gs.exploration.current_system() else {
-            sub(ui, "No scan data for this system yet.", pal::DIM);
+            sub(ui, "No scan data for this system yet.", pal::dim());
             return;
         };
         let scanned = sys.scanned_bodies();
         let total = sys.fss_body_count.unwrap_or(0) as usize;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
-            crate::widgets::stat(ui, "bodies scanned", if total > 0 { format!("{scanned}/{total}") } else { scanned.to_string() }, pal::TEXT);
-            crate::widgets::stat(ui, "value now", short_credits(sys.value()), pal::GOLD);
-            crate::widgets::stat(ui, "if mapped", short_credits(sys.potential_value()), pal::ACCENT);
+            crate::widgets::stat(ui, "bodies scanned", if total > 0 { format!("{scanned}/{total}") } else { scanned.to_string() }, pal::text());
+            crate::widgets::stat(ui, "value now", short_credits(sys.value()), pal::gold());
+            crate::widgets::stat(ui, "if mapped", short_credits(sys.potential_value()), pal::accent());
         });
         if total > 0 {
             ui.add_space(4.0);
-            bar(ui, scanned as f32 / total as f32, pal::MINT, 6.0, None);
+            bar(ui, scanned as f32 / total as f32, pal::mint(), 6.0, None);
         }
         let bio = sys.bio_signal_total();
         if bio > 0 {
             ui.add_space(4.0);
-            sub(ui, format!("{} {} biological signals", icon::PLANT, bio), pal::GOOD);
+            sub(ui, format!("{} {} biological signals", icon::PLANT, bio), pal::good());
         }
         let mut notable: Vec<_> = sys.bodies.values().filter(|b| b.has_scan).collect();
         notable.sort_by_key(|b| std::cmp::Reverse(b.value.mapped));
@@ -250,21 +305,21 @@ fn system(ui: &mut Ui, gs: &GameState) {
                 continue;
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(b.short_name(&sys.name)).color(pal::TEXT));
-                ui.label(RichText::new(short_credits(b.value.mapped)).color(pal::GOLD));
+                ui.label(RichText::new(b.short_name(&sys.name)).color(pal::text()));
+                ui.label(RichText::new(short_credits(b.value.mapped)).color(pal::gold()));
                 for t in tags.iter().take(2) {
-                    badge(ui, t.label(), pal::ACCENT);
+                    badge(ui, t.label(), pal::accent());
                 }
             });
         }
         ui.add_space(6.0);
-        sub(ui, format!("Unsold cartographic data: {}", short_credits(gs.exploration.unsold_value())), pal::DIM);
-        sub(ui, format!("Unsold exobiology: {}", short_credits(gs.exobio.unsold_value())), pal::DIM);
+        sub(ui, format!("Unsold cartographic data: {}", short_credits(gs.exploration.unsold_value())), pal::dim());
+        sub(ui, format!("Unsold exobiology: {}", short_credits(gs.exobio.unsold_value())), pal::dim());
     });
 }
 
 fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
-    card_tinted(ui, icon::VAULT, "Holdings", pal::GOLD, |ui| {
+    card_tinted(ui, icon::VAULT, "Holdings", pal::gold(), |ui| {
         Grid::new("holdgrid").max_col_width(ui.available_width()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
             kv(ui, "Ships owned", format!("{} ({})", gs.fleet.ships.len(), short_credits(gs.fleet.total_value())));
             let m = &gs.inventory.materials;
@@ -286,11 +341,11 @@ fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
         for (kind, c) in gs.carriers(now) {
             ui.add_space(10.0);
             let glyph = if kind == CarrierKind::Squadron { icon::USERS_THREE } else { icon::ANCHOR };
-            ui.label(RichText::new(format!("{glyph} {}", crate::pages::carrier::carrier_name(kind, c))).font(display(size::HEADLINE)).color(pal::TEXT));
+            ui.label(RichText::new(format!("{glyph} {}", crate::pages::carrier::carrier_name(kind, c))).font(display(size::HEADLINE)).color(pal::text()));
             let what = if kind == CarrierKind::Squadron { "Squadron carrier · " } else { "" };
-            sub(ui, format!("{what}{} · Last confirmed: {} · {} t tritium · {}", c.callsign, c.system.as_deref().unwrap_or("unknown"), c.fuel, short_credits(c.finance.carrier_balance)), pal::DIM);
+            sub(ui, format!("{what}{} · Last confirmed: {} · {} t tritium · {}", c.callsign, c.system.as_deref().unwrap_or("unknown"), c.fuel, short_credits(c.finance.carrier_balance)), pal::dim());
             if let Some(line) = crate::pages::carrier::decommission_line(c) {
-                sub(ui, line, pal::BAD);
+                sub(ui, line, pal::bad());
             }
             if let Some((line, colr)) = crate::pages::carrier::jump_timer_line(c, now) {
                 sub(ui, line, colr);
@@ -299,30 +354,64 @@ fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
         }
         for d in gs.colonisation.active_depots(nexus_journal::Timestamp::now()).filter(|d| !hidden_depots.contains(&d.market_id)).take(2) {
             ui.add_space(6.0);
-            sub(ui, format!("{} {} · {:.0}%", icon::BUILDINGS, d.station.clone().unwrap_or_else(|| d.system.clone()), d.progress * 100.0), pal::TEXT);
-            bar(ui, d.progress as f32, pal::GOOD, 6.0, None);
+            sub(ui, format!("{} {} · {:.0}%", icon::BUILDINGS, d.station.clone().unwrap_or_else(|| d.system.clone()), d.progress * 100.0), pal::text());
+            bar(ui, d.progress as f32, pal::good(), 6.0, None);
         }
     });
 }
 
 fn feed(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::PULSE, "Activity", pal::PINK, |ui| {
+    card_tinted(ui, icon::PULSE, "Activity", pal::pink(), |ui| {
         if gs.feed.is_empty() {
-            sub(ui, "Nothing yet. Events appear here as you play.", pal::DIM);
+            sub(ui, "Nothing yet. Events appear here as you play.", pal::dim());
             return;
         }
         ui.add_space(4.0);
         for (i, f) in gs.feed.iter().rev().take(40).enumerate() {
             if i > 0 {
                 let r = ui.available_rect_before_wrap();
-                ui.painter().hline(r.x_range(), r.top() - 3.0, egui::Stroke::new(1.0, pal::SEPARATOR));
+                ui.painter().hline(r.x_range(), r.top() - 3.0, egui::Stroke::new(1.0, pal::separator()));
             }
             ui.horizontal(|ui| {
                 ui.set_min_height(24.0);
-                ui.add_sized([104.0, 20.0], egui::Label::new(RichText::new(f.ts.to_local_string("%d %b %H:%M")).size(size::FOOTNOTE).color(pal::DIM)));
-                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(&f.event).size(size::CALLOUT).color(pal::ACCENT_SOFT)).truncate());
-                ui.add(egui::Label::new(RichText::new(&f.text).color(pal::TEXT)).wrap());
+                ui.add_sized([104.0, 20.0], egui::Label::new(RichText::new(f.ts.to_local_string("%d %b %H:%M")).size(size::FOOTNOTE).color(pal::dim())));
+                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(&f.event).size(size::CALLOUT).color(pal::accent_soft())).truncate());
+                ui.add(egui::Label::new(RichText::new(&f.text).color(pal::text())).wrap());
             });
         }
     });
+}
+
+
+fn session_balance(ui: &mut Ui, gs: &GameState) {
+    use egui_plot::{Plot, Points};
+    let start = gs.session.start;
+    let end = gs.session.end.unwrap_or(gs.last_event);
+    let samples: Vec<_> = gs.history.credit_samples.iter()
+        .filter(|(at, _)| !start.is_zero() && (start..=end).contains(at))
+        .map(|(at, balance)| [((at.0 - start.0) as f64) / 60.0, *balance as f64])
+        .collect();
+    ui.strong("Recorded session balance");
+    if samples.is_empty() {
+        crate::widgets::footnote(ui, "No balance observations recorded in this session.");
+        return;
+    }
+    let first = samples[0][1] as i64;
+    let last = samples.last().map_or(first, |point| point[1] as i64);
+    crate::widgets::footnote(ui, &format!("First {} ? Latest {}", credits(first), credits(last)));
+    Plot::new("dashboard-session-balance")
+        .height(118.0)
+        .show_background(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .allow_zoom(false)
+        .x_axis_formatter(|mark, _| format!("{:.0} min", mark.value))
+        .y_axis_formatter(|mark, _| short_credits(mark.value as i64))
+        .label_formatter(|hover| {
+            let (minutes, value) = crate::widgets::hover_xy(hover);
+            Some(format!("{minutes:.1} min ? {}", credits(value as i64)))
+        })
+        .show(ui, |plot| {
+            plot.points(Points::new("Recorded balances", samples).color(pal::accent()).radius(3.5));
+        });
 }

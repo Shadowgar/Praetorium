@@ -37,25 +37,25 @@ fn has_status(s: &ServiceStatus) -> bool {
 
 fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
     if !status.commander_ready && !crate::launch::isolated() {
-        g.content(|ui| { badge(ui, "Waiting for a commander", pal::GRAY); });
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
         return;
     }
     let transport = service.transport(&status.uplink);
     let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
-        UploadState::Isolated => ("Isolated", pal::GRAY),
-        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::GRAY),
-        UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::WARN),
-        UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::WARN),
-        UploadState::Disabled => ("Disabled", pal::GRAY),
-        UploadState::MissingCommander => ("Enter your EDSM commander name", pal::WARN),
-        UploadState::MissingKey => ("Missing API key", pal::WARN),
-        UploadState::UnreadableKey => ("API key unreadable. Replace or remove the stored key.", pal::BAD),
-        UploadState::AwaitingConsent => ("Awaiting your consent for this run", pal::WARN),
-        UploadState::Paused => ("Paused", pal::WARN),
-        UploadState::Ready => ("Ready. Waiting for eligible live game activity.", pal::DIM),
-        UploadState::Connecting => ("Connecting to verify the Inara key", pal::DIM),
-        UploadState::Active => ("Active", pal::GOOD),
-        UploadState::Failed => ("Failed. Review the service message below.", pal::BAD),
+        UploadState::Isolated => ("Isolated", pal::gray()),
+        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
+        UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
+        UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
+        UploadState::Disabled => ("Disabled", pal::gray()),
+        UploadState::MissingCommander => ("Enter your EDSM commander name", pal::warn()),
+        UploadState::MissingKey => ("Missing API key", pal::warn()),
+        UploadState::UnreadableKey => ("API key unreadable. Replace or remove the stored key.", pal::bad()),
+        UploadState::AwaitingConsent => ("Awaiting your consent for this run", pal::warn()),
+        UploadState::Paused => ("Paused", pal::warn()),
+        UploadState::Ready => ("Ready. Waiting for eligible live game activity.", pal::dim()),
+        UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
+        UploadState::Active => ("Active", pal::good()),
+        UploadState::Failed => ("Failed. Review the service message below.", pal::bad()),
     };
     g.content(|ui| { badge(ui, label, color); });
     status_row(g, transport, service);
@@ -83,24 +83,24 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
             } else {
                 format!("{} sent", s.sent)
             };
-            badge(ui, &sent, pal::GOOD);
+            badge(ui, &sent, pal::good());
             if s.queued > 0 {
-                badge(ui, &format!("{} queued", s.queued), pal::CYAN);
+                badge(ui, &format!("{} queued", s.queued), pal::cyan());
             }
             if s.failed > 0 {
-                badge(ui, &format!("{} failed", s.failed), pal::BAD);
+                badge(ui, &format!("{} failed", s.failed), pal::bad());
             }
             if let Some(t) = s.last_success {
-                ui.label(RichText::new(format!("Last accepted {}", ago(t))).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new(format!("Last accepted {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
             }
         });
         if let Some(p) = &s.paused {
-            ui.add(egui::Label::new(RichText::new(format!("{} Paused: {p}", icon::PAUSE_CIRCLE)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} Paused: {p}", icon::PAUSE_CIRCLE)).size(size::FOOTNOTE).color(pal::warn())).wrap());
         }
         if let Some(e) = &s.last_error {
             // An error the service has recovered from since is history: shown dimmed, with its age.
             let when = s.last_error_at.map(|t| format!(" ({})", ago(t))).unwrap_or_default();
-            let (text, col) = if s.recovered { (format!("Earlier{when}, since recovered: {e}"), pal::DIM) } else { (format!("{e}{when}"), pal::BAD) };
+            let (text, col) = if s.recovered { (format!("Earlier{when}, since recovered: {e}"), pal::dim()) } else { (format!("{e}{when}"), pal::bad()) };
             ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(col)).wrap());
         }
     });
@@ -164,8 +164,9 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         acc.edsm_commander = cmdr_name.to_string();
         changed = true;
     }
-    frontier(ui);
+    widgets::card(ui, "Frontier", frontier);
     ui.add_space(widgets::GAP);
+    widgets::section(ui, "Connected services");
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
             ui.collapsing("EDDN · Elite Dangerous Data Network", |ui| {
@@ -176,7 +177,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     }
                     if let Some(f) = &status.eddn_feed {
                         g.content(|ui| {
-                            ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::CYAN));
+                            ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::cyan()));
                         });
                     }
                     changed |= g.switch(
@@ -290,17 +291,17 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             ui.horizontal_wrapped(|ui| {
                                 match (&s.account, s.checking) {
                                     (Some(a), _) => {
-                                        ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::GOOD));
+                                        ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::good()));
                                         if let Some(url) = &a.url {
                                             ui.hyperlink_to(format!("View your Inara profile {}", icon::ARROW_SQUARE_OUT), url);
                                         }
                                     }
                                     (None, true) => {
                                         ui.spinner();
-                                        ui.label(RichText::new("Checking the key with Inara…").color(pal::DIM));
+                                        ui.label(RichText::new("Checking the key with Inara…").color(pal::dim()));
                                     }
                                     (None, false) => {
-                                        ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::DIM));
+                                        ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::dim()));
                                     }
                                 }
                                 if !s.checking
@@ -322,7 +323,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                                         "{} Inara answered \"no access allowed\": it is not accepting requests from this application identity.",
                                         icon::WARNING
                                     ))
-                                    .color(pal::WARN),
+                                    .color(pal::warn()),
                                 )
                                 .wrap(),
                             );

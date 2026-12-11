@@ -231,7 +231,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
 fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, db: Option<&nexus_galaxy::GalaxyDb>) -> Option<ExoAction> {
     let targets = untouched::targets();
     let mut action = None;
-    card_tinted(ui, icon::SPARKLE, "Bonus hunt", pal::ACCENT, |ui| {
+    card_tinted(ui, icon::SPARKLE, "Bonus hunt", pal::accent(), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             let cur = targets.get(st.target).or(targets.first()).copied();
@@ -245,7 +245,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                         }
                     });
             }
-            ui.label(RichText::new("within").color(pal::DIM));
+            ui.label(RichText::new("within").color(pal::dim()));
             widgets::segmented(ui, &mut st.radius, &[(250, "250 ly"), (500, "500 ly"), (1000, "1,000 ly"), (2000, "2,000 ly")]);
             let origin = gs.location.star_pos;
             let cur = targets.get(st.target).or(targets.first()).copied();
@@ -289,7 +289,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             }
             None => {}
             Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             }
             Some(Ok((list, stats))) => {
                 let Some((name, radius, _)) = st.searched else { return };
@@ -309,7 +309,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                     return;
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{} planet{} to try", shown.len(), if shown.len() == 1 { "" } else { "s" })).font(display(size::HEADLINE)).color(pal::TEXT));
+                    ui.label(RichText::new(format!("{} planet{} to try", shown.len(), if shown.len() == 1 { "" } else { "s" })).font(display(size::HEADLINE)).color(pal::text()));
                     let n = shown.len().min(TOUR_PLANETS);
                     if widgets::primary_button(ui, &format!("{} Tour the best {n}", icon::PATH))
                         .on_hover_text("A route through the best of these, nearest first, on the Navigation page")
@@ -344,7 +344,7 @@ fn funnel(ui: &mut Ui, list: &[Candidate], s: &Stats, name: &str, genus: &str, r
                 nexus_data::names::group_digits(s.examined as i64),
                 s.reach_ly
             ))
-            .color(pal::TEXT),
+            .color(pal::text()),
         )
         .wrap(),
     );
@@ -353,19 +353,19 @@ fn funnel(ui: &mut Ui, list: &[Candidate], s: &Stats, name: &str, genus: &str, r
         ui.horizontal(|ui| {
             ui.label(RichText::new(mark).color(color));
             ui.add_sized([48.0, 18.0], egui::Label::new(RichText::new(nexus_data::names::group_digits(n as i64)).font(display(size::CALLOUT)).color(color)));
-            ui.add(egui::Label::new(RichText::new(text).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).color(pal::dim())).wrap());
         });
     };
-    line(ui, icon::QUESTION, pal::DIM, no_record, "have no mapping genera or sample landmarks in Spansh".into());
-    line(ui, icon::QUESTION, pal::CYAN, mapped, format!("have mapped {genus} signals and no sample landmarks in Spansh"));
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.sampled, "have reported biological landmarks and are excluded from this search".into());
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.mapped_without, format!("have reported genera that omit {genus}"));
-    line(ui, icon::X_CIRCLE, pal::FAINT, s.populated, "are in reported populated systems and are excluded from this search".into());
+    line(ui, icon::QUESTION, pal::dim(), no_record, "have no mapping genera or sample landmarks in Spansh".into());
+    line(ui, icon::QUESTION, pal::cyan(), mapped, format!("have mapped {genus} signals and no sample landmarks in Spansh"));
+    line(ui, icon::X_CIRCLE, pal::faint(), s.sampled, "have reported biological landmarks and are excluded from this search".into());
+    line(ui, icon::X_CIRCLE, pal::faint(), s.mapped_without, format!("have reported genera that omit {genus}"));
+    line(ui, icon::X_CIRCLE, pal::faint(), s.populated, "are in reported populated systems and are excluded from this search".into());
     if s.footfalled > 0 {
-        line(ui, icon::X_CIRCLE, pal::FAINT, s.footfalled, "were landed on, according to your journal or EDDN".into());
+        line(ui, icon::X_CIRCLE, pal::faint(), s.footfalled, "were landed on, according to your journal or EDDN".into());
     }
     if s.ruled_out > 0 {
-        line(ui, icon::X_CIRCLE, pal::FAINT, s.ruled_out, format!("don't suit {name} after all"));
+        line(ui, icon::X_CIRCLE, pal::faint(), s.ruled_out, format!("don't suit {name} after all"));
     }
     ui.add_space(4.0);
     footnote(
@@ -380,21 +380,21 @@ fn bonus_filters(ui: &mut Ui, f: &mut Filters, list: &[Candidate]) {
     let mapped = list.len() - no_record;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Show").color(pal::DIM));
+        ui.label(RichText::new("Show").color(pal::dim()));
         widgets::toggle(ui, &mut f.no_record, &format!("No record ({no_record})")).on_hover_text(Evidence::NoTrace.explain());
         widgets::toggle(ui, &mut f.mapped, &format!("Mapped, no samples ({mapped})")).on_hover_text(Evidence::GenusConfirmed.explain());
     });
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Species score").color(pal::DIM));
+        ui.label(RichText::new("Species score").color(pal::dim()));
         let mut pct = (f.min_chance * 100.0).round() as u32;
         if widgets::segmented(ui, &mut pct, &[(0, "Any"), (50, "50+"), (80, "80+")]) {
             f.min_chance = pct as f32 / 100.0;
         }
-        ui.label(RichText::new("From the star").color(pal::DIM));
+        ui.label(RichText::new("From the star").color(pal::dim()));
         widgets::segmented(ui, &mut f.max_ls, &[(0, "Any"), (25_000, "≤ 25,000 ls"), (5_000, "≤ 5,000 ls")]);
-        ui.label(RichText::new("Gravity").color(pal::DIM));
+        ui.label(RichText::new("Gravity").color(pal::dim()));
         let mut g10 = (f.max_g * 10.0).round() as u32;
         if widgets::segmented(ui, &mut g10, &[(0, "Any"), (10, "≤ 1 g"), (5, "≤ 0.5 g")]) {
             f.max_g = g10 as f32 / 10.0;
@@ -412,8 +412,8 @@ fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAct
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let short = c.body.strip_prefix(&c.system).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&c.body);
-                ui.label(RichText::new(short).font(display(size::CALLOUT)).color(pal::TEXT));
-                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::DIM));
+                ui.label(RichText::new(short).font(display(size::CALLOUT)).color(pal::text()));
+                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
             })
             .response
             .on_hover_text(format!(
@@ -423,20 +423,20 @@ fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAct
                 c.bio_signals,
                 if c.bio_signals == 1 { "" } else { "s" },
             ));
-            ui.label(RichText::new(format!("{:.0} ly", c.distance_ly)).color(pal::TEXT));
-            ui.label(RichText::new(c.distance_ls.map(|d| format!("{} ls", nexus_data::names::group_digits(d.round() as i64))).unwrap_or_else(|| "?".into())).color(pal::DIM));
-            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::DIM));
+            ui.label(RichText::new(format!("{:.0} ly", c.distance_ly)).color(pal::text()));
+            ui.label(RichText::new(c.distance_ls.map(|d| format!("{} ls", nexus_data::names::group_digits(d.round() as i64))).unwrap_or_else(|| "?".into())).color(pal::dim()));
+            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
             ui.vertical(|ui| {
-                badge(ui, c.evidence.label(), pal::CYAN).on_hover_text(c.evidence.explain());
-                ui.label(RichText::new(c.footfall.label()).size(size::FOOTNOTE).color(pal::DIM));
+                badge(ui, c.evidence.label(), pal::cyan()).on_hover_text(c.evidence.explain());
+                ui.label(RichText::new(c.footfall.label()).size(size::FOOTNOTE).color(pal::dim()));
                 if !c.population_known {
-                    ui.label(RichText::new("Population unverified").size(size::FOOTNOTE).color(pal::DIM));
+                    ui.label(RichText::new("Population unverified").size(size::FOOTNOTE).color(pal::dim()));
                 }
             });
-            ui.label(RichText::new(format!("{:.0}/100", c.chance * 100.0)).color(pal::TEXT)).on_hover_text("Rule-based species likelihood");
-            ui.label(RichText::new(short_credits(c.value_base)).color(pal::DIM));
-            ui.label(RichText::new(short_credits(c.value_first_logged)).font(display(size::CALLOUT)).color(pal::GOLD));
-            ui.label(RichText::new(c.last_data.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::DIM))
+            ui.label(RichText::new(format!("{:.0}/100", c.chance * 100.0)).color(pal::text())).on_hover_text("Rule-based species likelihood");
+            ui.label(RichText::new(short_credits(c.value_base)).color(pal::dim()));
+            ui.label(RichText::new(short_credits(c.value_first_logged)).font(display(size::CALLOUT)).color(pal::gold()));
+            ui.label(RichText::new(c.last_data.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
                 .on_hover_text("Newest data Spansh has about this planet");
             ui.horizontal(|ui| {
                 if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
@@ -476,15 +476,15 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
 fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<ExoAction> {
     let k = &mut st.known;
     let mut action = None;
-    card_tinted(ui, icon::PLANT, "Sure value", pal::GOOD, |ui| {
+    card_tinted(ui, icon::PLANT, "Sure value", pal::good(), |ui| {
         let mut clicked = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-            ui.label(RichText::new("Within").color(pal::DIM));
+            ui.label(RichText::new("Within").color(pal::dim()));
             widgets::segmented(ui, &mut k.radius, &[(25, "25 ly"), (50, "50 ly"), (100, "100 ly"), (250, "250 ly"), (500, "500 ly"), (1000, "1,000 ly")]);
-            ui.label(RichText::new("Stops").color(pal::DIM));
+            ui.label(RichText::new("Stops").color(pal::dim()));
             widgets::segmented(ui, &mut k.systems, &[(10, "10"), (25, "25"), (50, "50"), (100, "100")]);
-            ui.label(RichText::new("Planets worth").color(pal::DIM));
+            ui.label(RichText::new("Planets worth").color(pal::dim()));
             widgets::segmented(ui, &mut k.min_value, &[(1_000_000, "1 M+"), (5_000_000, "5 M+"), (10_000_000, "10 M+"), (20_000_000, "20 M+")]);
             let busy = k.job.busy();
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
@@ -530,7 +530,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
         match &k.job.last {
             None => {}
             Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             }
             Some(Ok(t)) if t.is_empty() => {
                 empty(ui, icon::PLANT, &format!("No species on record within {} ly", t.radius), "Spansh found no planets with logged species worth this much, even with the search widened. Lower the value, or search from somewhere else.");
@@ -541,7 +541,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                     ui.label(
                         RichText::new(format!("{} systems · {} planets · ~{} at base value", stops.len(), t.route.body_count(), short_credits(t.route.total_value() as i64)))
                             .font(display(size::HEADLINE))
-                            .color(pal::GOLD),
+                            .color(pal::gold()),
                     );
                     if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Shows it on the Navigation page and copies the next system after every jump").clicked() {
                         action = Some(ExoAction::Follow(t.planned("Exobiology")));
@@ -549,7 +549,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                     ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &t.web_url);
                 });
                 if let Some(asked) = t.widened_from {
-                    ui.add(egui::Label::new(RichText::new(format!("{} Nothing within {asked} ly, so the search was widened to {} ly.", icon::INFO, t.radius)).color(pal::WARN)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} Nothing within {asked} ly, so the search was widened to {} ly.", icon::INFO, t.radius)).color(pal::warn())).wrap());
                 }
                 ui.add_space(6.0);
                 // The wrapping column goes last: a grid gives the last column the width that's left.
@@ -559,18 +559,18 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                     }
                     ui.end_row();
                     for (i, s) in stops.iter().enumerate() {
-                        ui.label(RichText::new((i + 1).to_string()).color(pal::FAINT));
-                        if ui.link(RichText::new(&s.name).color(pal::TEXT)).on_hover_text("Click to copy").clicked() {
+                        ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
+                        if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
                             ui.ctx().copy_text(s.name.clone());
                         }
-                        ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::GOLD));
+                        ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             for b in &s.bodies {
                                 let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
                                 let species: Vec<String> = b.species().iter().map(|x| format!("{} {}", x.species, short_credits(x.value as i64))).collect();
-                                ui.label(RichText::new(format!("{short} · {:.0} ls", b.distance_to_arrival)).color(pal::TEXT));
-                                ui.add(egui::Label::new(RichText::new(species.join(" · ")).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                                ui.label(RichText::new(format!("{short} · {:.0} ls", b.distance_to_arrival)).color(pal::text()));
+                                ui.add(egui::Label::new(RichText::new(species.join(" · ")).size(size::FOOTNOTE).color(pal::dim())).wrap());
                             }
                         });
                         ui.end_row();
@@ -579,7 +579,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
             }
         }
         ui.add_space(2.0);
-        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
     action
 }
@@ -593,11 +593,11 @@ fn show_page(ui: &mut Ui, gs: &GameState, confirm_clear: &mut bool) -> Option<Ti
 
     cards(ui, 2, 340.0, |c| {
         c.add(|ui| {
-            card_tinted(ui, icon::PLANT, "Sampling", pal::GOOD, |ui| match &gs.exobio.current {
+            card_tinted(ui, icon::PLANT, "Sampling", pal::good(), |ui| match &gs.exobio.current {
                 Some(cur) => sampling(ui, cur, pos, radius, heading),
                 None => {
-                    ui.label(RichText::new("No sample in progress").font(display(size::TITLE3)).color(pal::TEXT));
-                    ui.add(egui::Label::new(RichText::new("Use the genetic sampler on a plant: progress, the distance to the next valid sample and the colony range appear here live.").color(pal::DIM)).wrap());
+                    ui.label(RichText::new("No sample in progress").font(display(size::TITLE3)).color(pal::text()));
+                    ui.add(egui::Label::new(RichText::new("Use the genetic sampler on a plant: progress, the distance to the next valid sample and the colony range appear here live.").color(pal::dim())).wrap());
                 }
             });
         });
@@ -637,34 +637,34 @@ fn clear_question(n: usize) -> String {
 /// time to clear the list up to, once the commander confirms.
 fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
         let mut clear = None;
-        card_tinted(ui, icon::FLASK, "Unsold Vista Genomics data", pal::GOLD, |ui| {
+        card_tinted(ui, icon::FLASK, "Unsold Vista Genomics data", pal::gold(), |ui| {
             let base: i64 = bio.unsold.iter().map(|r| r.value).sum();
             let conditional = bio.unsold_value();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 22.0;
-                crate::widgets::stat(ui, "estimated base payout", short_credits(base), pal::GOLD);
+                crate::widgets::stat(ui, "estimated base payout", short_credits(base), pal::gold());
                 if conditional > base {
-                    crate::widgets::stat(ui, "if indicated bonuses pay", short_credits(conditional), pal::WARN);
+                    crate::widgets::stat(ui, "if indicated bonuses pay", short_credits(conditional), pal::warn());
                 }
-                crate::widgets::stat(ui, "samples", bio.unsold.len().to_string(), pal::TEXT);
-                crate::widgets::stat(ui, "recorded sale proceeds", short_credits(bio.sold_total), pal::DIM);
+                crate::widgets::stat(ui, "samples", bio.unsold.len().to_string(), pal::text());
+                crate::widgets::stat(ui, "recorded sale proceeds", short_credits(bio.sold_total), pal::dim());
             });
             ui.add_space(4.0);
             if bio.unsold.is_empty() {
                 *confirm = false;
                 let text = if bio.cleared.is_some() { "No samples listed since you cleared this list." } else { "No unsold samples in your journals." };
-                ui.label(RichText::new(text).color(pal::DIM));
+                ui.label(RichText::new(text).color(pal::dim()));
             } else {
                 let doubtful: Vec<Timestamp> = bio.doubtful_sales().collect();
                 if !doubtful.is_empty() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(icon::WARNING).color(pal::WARN));
-                        ui.add(egui::Label::new(RichText::new(unlisted_note(&doubtful)).color(pal::TEXT)).wrap());
+                        ui.label(RichText::new(icon::WARNING).color(pal::warn()));
+                        ui.add(egui::Label::new(RichText::new(unlisted_note(&doubtful)).color(pal::text())).wrap());
                     });
                     ui.add_space(6.0);
                 }
                 if *confirm {
-                    ui.label(RichText::new(clear_question(bio.unsold.len())).color(pal::TEXT));
+                    ui.label(RichText::new(clear_question(bio.unsold.len())).color(pal::text()));
                     footnote(ui, CLEAR_TIP);
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -684,20 +684,20 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
                 egui::ScrollArea::vertical().id_salt("unsoldbio-scroll").max_height(UNSOLD_LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                     Grid::new("unsoldbio").max_col_width(ui.available_width()).num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
                         for r in bio.unsold.iter().rev() {
-                            ui.label(RichText::new(&r.species).color(pal::TEXT));
-                            ui.label(RichText::new(&r.body_name).color(pal::DIM));
+                            ui.label(RichText::new(&r.species).color(pal::text()));
+                            ui.label(RichText::new(&r.body_name).color(pal::dim()));
                             ui.label(RichText::new(
                                 if r.value == 0 { "Base value unknown".into() }
                                 else if r.bonus_expected { format!("{} base · {} if first logged", short_credits(r.value), short_credits(r.expected_payout())) }
                                 else { format!("{} base", short_credits(r.value)) }
-                            ).color(pal::GOLD));
+                            ).color(pal::gold()));
                             ui.end_row();
                         }
                     });
                 });
             }
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("Organic data is lost if you die. Sell it at Vista Genomics.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("Organic data is lost if you die. Sell it at Vista Genomics.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         });
         clear
 }
@@ -706,44 +706,44 @@ pub fn sampling(ui: &mut Ui, cur: &SampleInProgress, pos: Option<(f64, f64)>, ra
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(&cur.species).font(display(size::TITLE))).wrap());
         if let Some(v) = cur.value {
-            badge(ui, &short_credits(v), pal::GOLD);
+            badge(ui, &short_credits(v), pal::gold());
         }
     });
     if let Some(var) = &cur.variant {
-        ui.label(RichText::new(var).color(pal::DIM));
+        ui.label(RichText::new(var).color(pal::dim()));
     }
-    ui.label(RichText::new(format!("{} {}", icon::PLANET, cur.body_name)).color(pal::DIM));
+    ui.label(RichText::new(format!("{} {}", icon::PLANET, cur.body_name)).color(pal::dim()));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         for i in 1..=3u8 {
             let done = cur.stage >= i;
-            let col = if done { pal::GOOD } else { pal::FAINT };
+            let col = if done { pal::good() } else { pal::faint() };
             ui.label(RichText::new(if done { icon::CHECK_CIRCLE } else { icon::CIRCLE }).size(22.0).color(col));
         }
         ui.label(RichText::new(format!("Sample {} of 3", cur.stage)).font(display(size::HEADLINE)));
     });
     let range = cur.colony_range_m.map(f64::from);
     if let Some(r) = range {
-        ui.add(egui::Label::new(RichText::new(format!("Colony range {r:.0} m: samples must be at least this far apart.")).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("Colony range {r:.0} m: samples must be at least this far apart.")).color(pal::dim())).wrap());
     }
     let (Some(p), Some(rad)) = (pos, radius) else {
-        ui.add(egui::Label::new(RichText::new("Position appears once you're on the surface.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new("Position appears once you're on the surface.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         return;
     };
     if cur.points.is_empty() {
-        ui.add(egui::Label::new(RichText::new("Sample positions are only recorded while Praetorium is running.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new("Sample positions are only recorded while Praetorium is running.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         return;
     }
     let nearest = cur.nearest_sample_m(p, rad).unwrap_or(0.0);
     let ok = range.is_none_or(|r| nearest >= r);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let (txt, col) = if ok { (format!("{} {:.0} m · OK to sample", icon::CHECK_CIRCLE, nearest), pal::GOOD) } else { (format!("{} {:.0} m · too close", icon::WARNING, nearest), pal::BAD) };
+        let (txt, col) = if ok { (format!("{} {:.0} m · OK to sample", icon::CHECK_CIRCLE, nearest), pal::good()) } else { (format!("{} {:.0} m · too close", icon::WARNING, nearest), pal::bad()) };
         ui.label(RichText::new(txt).font(display(size::TITLE)).color(col));
     });
     if let Some(r) = range
         && !ok {
-            ui.label(RichText::new(format!("Move another {:.0} m away from the nearest sample", (r - nearest).max(0.0))).color(pal::WARN));
+            ui.label(RichText::new(format!("Move another {:.0} m away from the nearest sample", (r - nearest).max(0.0))).color(pal::warn()));
         }
     radar(ui, cur, p, rad, heading.unwrap_or(0.0), range.unwrap_or(100.0));
 }
@@ -756,8 +756,8 @@ fn radar(ui: &mut Ui, cur: &SampleInProgress, me: (f64, f64), radius_m: f64, hea
     let p = ui.painter_at(rect);
     let c = rect.center();
     let r_px = size / 2.0 - 8.0;
-    p.circle_filled(c, r_px, pal::FIELD);
-    p.circle_stroke(c, r_px, Stroke::new(1.0, pal::SEPARATOR));
+    p.circle_filled(c, r_px, pal::field());
+    p.circle_stroke(c, r_px, Stroke::new(1.0, pal::separator()));
     // Offsets of previous samples in metres (local tangent plane: x east, y north).
     let pts: Vec<(f64, f64)> = cur
         .points
@@ -775,7 +775,7 @@ fn radar(ui: &mut Ui, cur: &SampleInProgress, me: (f64, f64), radius_m: f64, hea
     // rings every colony range
     let mut ring = range;
     while ring < max_d {
-        p.circle_stroke(c, (ring * scale) as f32, Stroke::new(1.0, pal::BORDER.gamma_multiply(0.6)));
+        p.circle_stroke(c, (ring * scale) as f32, Stroke::new(1.0, pal::border().gamma_multiply(0.6)));
         ring += range;
     }
     let h = heading_deg.to_radians();
@@ -789,23 +789,23 @@ fn radar(ui: &mut Ui, cur: &SampleInProgress, me: (f64, f64), radius_m: f64, hea
         let sp = to_screen(*pt);
         let d = (pt.0 * pt.0 + pt.1 * pt.1).sqrt();
         let inside = d < range;
-        let col = if inside { pal::BAD } else { pal::GOOD };
+        let col = if inside { pal::bad() } else { pal::good() };
         p.circle_filled(sp, (range * scale) as f32, col.gamma_multiply(0.12));
         p.circle_stroke(sp, (range * scale) as f32, Stroke::new(1.0, col.gamma_multiply(0.7)));
         p.circle_filled(sp, 5.0, col);
-        p.text(sp + Vec2::new(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("#{}", i + 1), display(size::CAPTION), pal::TEXT);
+        p.text(sp + Vec2::new(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("#{}", i + 1), display(size::CAPTION), pal::text());
     }
     // me
     let tri = [c + Vec2::new(0.0, -9.0), c + Vec2::new(6.0, 7.0), c + Vec2::new(-6.0, 7.0)];
-    p.add(egui::Shape::convex_polygon(tri.to_vec(), pal::ACCENT, Stroke::NONE));
-    p.text(rect.left_top() + Vec2::new(6.0, 4.0), egui::Align2::LEFT_TOP, format!("{:.0} m", max_d), egui::FontId::proportional(size::CAPTION), pal::DIM);
+    p.add(egui::Shape::convex_polygon(tri.to_vec(), pal::accent(), Stroke::NONE));
+    p.text(rect.left_top() + Vec2::new(6.0, 4.0), egui::Align2::LEFT_TOP, format!("{:.0} m", max_d), egui::FontId::proportional(size::CAPTION), pal::dim());
     let _ = Color32::TRANSPARENT;
 }
 
 fn bio_bodies(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::PLANET, "Biological signals in this system", pal::MINT, |ui| {
+    card_tinted(ui, icon::PLANET, "Biological signals in this system", pal::mint(), |ui| {
         let Some(sys) = gs.exploration.current_system() else {
-            ui.label(RichText::new("No system data.").color(pal::DIM));
+            ui.label(RichText::new("No system data.").color(pal::dim()));
             return;
         };
         let mut bodies: Vec<_> = sys.bodies.values().filter(|b| b.bio_signals > 0 || !b.organics.is_empty()).collect();
@@ -836,7 +836,7 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
                         ui.label(b.short_name(&sys.name));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(b.bio_signals.to_string()).color(pal::GOOD));
+                        ui.label(RichText::new(b.bio_signals.to_string()).color(pal::good()));
                     });
                     row.col(|ui| {
                         if let Some(g) = b.gravity_g() {
@@ -849,26 +849,26 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
                         }
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(b.atmosphere.clone().unwrap_or_else(|| "—".into())).color(pal::DIM));
+                        ui.label(RichText::new(b.atmosphere.clone().unwrap_or_else(|| "—".into())).color(pal::dim()));
                     });
                     row.col(|ui| {
                         ui.horizontal(|ui| {
                             if b.genuses.is_empty() && b.organics.is_empty() {
                                 let likely = b.likely_species();
                                 if likely.is_empty() {
-                                    ui.label(RichText::new("Map with the DSS to reveal the genera").color(pal::DIM));
+                                    ui.label(RichText::new("Map with the DSS to reveal the genera").color(pal::dim()));
                                 }
                                 for p in likely.iter().take(4) {
-                                    badge(ui, &format!("{} {:.0}/100", p.species, p.likelihood * 100.0), pal::FAINT).on_hover_text(format!("Species score · {} Cr base · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
+                                    badge(ui, &format!("{} {:.0}/100", p.species, p.likelihood * 100.0), pal::faint()).on_hover_text(format!("Species score · {} Cr base · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
                                 }
                             }
                             for (i, g) in b.genuses.iter().enumerate() {
                                 match b.organics.iter().find(|o| o.genus.eq_ignore_ascii_case(g)) {
                                     Some(o) if o.analysed => {
-                                        badge(ui, &format!("{} {}", icon::CHECK, o.species), pal::GOOD);
+                                        badge(ui, &format!("{} {}", icon::CHECK, o.species), pal::good());
                                     }
                                     Some(o) => {
-                                        badge(ui, &format!("{} {}/3", o.species, o.samples), pal::WARN);
+                                        badge(ui, &format!("{} {}/3", o.species, o.samples), pal::warn());
                                     }
                                     None => {
                                         // Not sampled yet: show the most likely species of this genus. Predictions name genera
@@ -878,8 +878,8 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
                                         let guess = b.predictions.iter().find(|p| p.genus.eq_ignore_ascii_case(key));
                                         let range = known.map(|x| x.colony_range_m).or_else(|| nexus_data::exobio::colony_range_m(g)).map(|r| format!(" · {r} m")).unwrap_or_default();
                                         match guess {
-                                            Some(p) => badge(ui, &format!("{}? {}{range}", p.species, short_credits(p.value)), pal::CYAN),
-                                            None => badge(ui, &format!("{g}{range}"), pal::CYAN),
+                                            Some(p) => badge(ui, &format!("{}? {}{range}", p.species, short_credits(p.value)), pal::cyan()),
+                                            None => badge(ui, &format!("{g}{range}"), pal::cyan()),
                                         };
                                     }
                                 }
@@ -890,7 +890,7 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
             });
     });
     ui.add_space(GAP);
-    card_tinted(ui, icon::CHART_BAR, "Totals", pal::BLUE, |ui| {
+    card_tinted(ui, icon::CHART_BAR, "Totals", pal::blue(), |ui| {
         Grid::new("biototals").max_col_width(ui.available_width()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
             kv(ui, "Species analysed", gs.exobio.analysed_total.to_string());
             kv(ui, "Sold to Vista Genomics", credits(gs.exobio.sold_total));

@@ -157,7 +157,7 @@ fn search(
     own: &[sf::GroundYield],
     action: &mut Option<Action>,
 ) {
-    card_tinted(ui, icon::MAGNIFYING_GLASS, "Bodies to mine", pal::ACCENT, |ui| {
+    card_tinted(ui, icon::MAGNIFYING_GLASS, "Bodies to mine", pal::accent(), |ui| {
         widgets::segmented(ui, &mut st.mode, &[(Mode::Near, "Near you"), (Mode::Route, "Along a route")]);
         ui.add_space(4.0);
         footnote(
@@ -179,7 +179,7 @@ fn search(
         );
         footnote(ui, &odds_note());
         footnote(ui, NO_PROMISE);
-        ui.label(RichText::new("Body data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Body data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
 }
 
@@ -193,7 +193,7 @@ fn controls_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn label(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(pal::DIM));
+    ui.label(RichText::new(text).color(pal::dim()));
 }
 
 /// "Rocky ice · you worked 3": an option, with how many locations you worked on such ground.
@@ -294,17 +294,17 @@ fn odds_cell(ui: &mut Ui, c: &Candidate, material: &str) {
         match c.odds(material) {
             Some(s) if s.listed > 0 => {
                 let likely = likely_text(s.expected(c.locations));
-                ui.label(RichText::new(format!("{:.0}%", s.pct())).font(display(size::CALLOUT)).color(pal::GOLD)).on_hover_text(format!(
+                ui.label(RichText::new(format!("{:.0}%", s.pct())).font(display(size::CALLOUT)).color(pal::gold())).on_hover_text(format!(
                     "{} of the {} locations read on its ground listed {material}; of this body's {}, {likely} would if they're like those",
                     s.listed, s.of, c.locations
                 ));
-                ui.label(RichText::new(format!("{likely} of {}", c.locations)).size(size::CAPTION).color(pal::DIM));
+                ui.label(RichText::new(format!("{likely} of {}", c.locations)).size(size::CAPTION).color(pal::dim()));
             }
             Some(s) => {
-                ui.label(RichText::new("0%").color(pal::FAINT)).on_hover_text(format!("None of the {} locations read on its ground listed {material}", s.of));
+                ui.label(RichText::new("0%").color(pal::faint())).on_hover_text(format!("None of the {} locations read on its ground listed {material}", s.of));
             }
             None => {
-                ui.label(RichText::new("?").color(pal::FAINT)).on_hover_text("The survey read no locations on its ground");
+                ui.label(RichText::new("?").color(pal::faint())).on_hover_text("The survey read no locations on its ground");
             }
         }
     });
@@ -398,7 +398,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     let Some(result) = &st.near.last else { return };
     let found = match result {
         Err(e) => {
-            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             return;
         }
         Ok(f) => f,
@@ -408,7 +408,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
         widgets::empty(ui, icon::PLANET, &format!("Nothing within {:.0} ly", q.radius_ly), "No landable body there has as many mining locations on record. Search further, or ask for fewer locations or any class, volcanism or material.");
         return;
     }
-    ui.add(egui::Label::new(RichText::new(found_line(found, q)).color(pal::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(found_line(found, q)).color(pal::text())).wrap());
     ui.add_space(6.0);
     // Best odds needs a material: a search without one sorts nearest first.
     if q.material.is_none() && st.order == Order::BestOdds {
@@ -422,7 +422,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Sort").color(pal::DIM));
+        ui.label(RichText::new("Sort").color(pal::dim()));
         match q.material {
             Some(_) => widgets::segmented(ui, &mut st.order, &[(Order::Nearest, "Nearest"), (Order::MostLocations, "Most locations"), (Order::BestOdds, "Best odds")]),
             None => widgets::segmented(ui, &mut st.order, &[(Order::Nearest, "Nearest"), (Order::MostLocations, "Most locations")]),
@@ -508,13 +508,13 @@ fn ground_cell(ui: &mut Ui, g: Option<Ground>, locations: u32) {
         ui.spacing_mut().item_spacing.y = 0.0;
         match g {
             Some(g) => {
-                ui.label(RichText::new(g.class.label()).color(pal::TEXT));
+                ui.label(RichText::new(g.class.label()).color(pal::text()));
                 if g.volcanism != Volcanism::Inactive {
-                    ui.label(RichText::new(g.volcanism.label()).size(size::CAPTION).color(pal::DIM));
+                    ui.label(RichText::new(g.volcanism.label()).size(size::CAPTION).color(pal::dim()));
                 }
             }
             None => {
-                ui.label(RichText::new("?").color(pal::DIM));
+                ui.label(RichText::new("?").color(pal::dim()));
             }
         }
     });
@@ -527,8 +527,8 @@ fn ground_cell(ui: &mut Ui, g: Option<Ground>, locations: u32) {
 fn distance_cell(ui: &mut Ui, ly: f64, ls: Option<f64>) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(format!("{ly:.0} ly")).color(pal::TEXT));
-        ui.label(RichText::new(ls.map(|d| format!("{} ls", group_digits(d.round() as i64))).unwrap_or_else(|| "? ls".into())).size(size::CAPTION).color(pal::DIM));
+        ui.label(RichText::new(format!("{ly:.0} ly")).color(pal::text()));
+        ui.label(RichText::new(ls.map(|d| format!("{} ls", group_digits(d.round() as i64))).unwrap_or_else(|| "? ls".into())).size(size::CAPTION).color(pal::dim()));
     });
 }
 
@@ -549,16 +549,16 @@ fn bodies_table(ui: &mut Ui, gs: &GameState, list: &[&Candidate], material: Opti
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(c.short_body()).font(display(size::CALLOUT)).color(pal::TEXT));
+                    ui.label(RichText::new(c.short_body()).font(display(size::CALLOUT)).color(pal::text()));
                     let worked = match (c.system_address, c.body_id) {
                         (Some(a), Some(b)) => sf::worked(gs, a, b),
                         _ => 0,
                     };
                     if worked > 0 {
-                        badge(ui, "Mined", pal::GOOD).on_hover_text(format!("You've worked {worked} mining location{} here: see Sessions and sites.", if worked == 1 { "" } else { "s" }));
+                        badge(ui, "Mined", pal::good()).on_hover_text(format!("You've worked {worked} mining location{} here: see Sessions and sites.", if worked == 1 { "" } else { "s" }));
                     }
                 });
-                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::DIM));
+                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
             })
             .response
             .on_hover_text(format!(
@@ -568,13 +568,13 @@ fn bodies_table(ui: &mut Ui, gs: &GameState, list: &[&Candidate], material: Opti
                 c.atmosphere.as_deref().unwrap_or("atmosphere not on record"),
             ));
             ground_cell(ui, c.ground, c.locations);
-            ui.label(RichText::new(c.locations.to_string()).font(display(size::CALLOUT)).color(pal::ACCENT));
+            ui.label(RichText::new(c.locations.to_string()).font(display(size::CALLOUT)).color(pal::accent()));
             if let Some(m) = material {
                 odds_cell(ui, c, m);
             }
             distance_cell(ui, c.distance_ly, c.distance_ls);
-            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::DIM));
-            ui.label(RichText::new(c.reported.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::DIM))
+            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
+            ui.label(RichText::new(c.reported.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
                 .on_hover_text("When a commander's scan last reported this body's signals to Spansh");
             ui.horizontal(|ui| {
                 if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
@@ -659,7 +659,7 @@ fn along_route(
     let Some(result) = &st.route.last else { return };
     let found = match result {
         Err(e) => {
-            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             return;
         }
         Ok(f) => f,
@@ -692,7 +692,7 @@ fn along_route(
     if empty > 0 {
         line.push_str(&format!(" {empty} stretch{} had none.", if empty == 1 { "" } else { "es" }));
     }
-    ui.add(egui::Label::new(RichText::new(line).color(pal::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(line).color(pal::text())).wrap());
     ui.add_space(6.0);
     if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW))
         .on_hover_text("The stops in order, then your destination, on the Navigation page; the next system goes to the clipboard after every jump")
@@ -718,17 +718,17 @@ fn stops_table(ui: &mut Ui, gs: &GameState, stops: &[RouteStop], material: Optio
         }
         ui.end_row();
         for (i, s) in stops.iter().enumerate() {
-            ui.label(RichText::new((i + 1).to_string()).color(pal::FAINT));
+            ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
             ui.horizontal(|ui| {
-                if ui.link(RichText::new(&s.system).color(pal::TEXT)).on_hover_text("Click to copy").clicked() {
+                if ui.link(RichText::new(&s.system).color(pal::text())).on_hover_text("Click to copy").clicked() {
                     ui.ctx().copy_text(s.system.clone());
                 }
                 if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
                     *action = Some(Action::PlotTo(s.system.clone()));
                 }
             });
-            ui.label(RichText::new(format!("{} ly", group_digits(s.along_ly.round() as i64))).color(pal::DIM));
-            ui.label(RichText::new(format!("{:.0} ly", s.off_line_ly)).color(pal::DIM));
+            ui.label(RichText::new(format!("{} ly", group_digits(s.along_ly.round() as i64))).color(pal::dim()));
+            ui.label(RichText::new(format!("{:.0} ly", s.off_line_ly)).color(pal::dim()));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for c in s.bodies.iter().take(4) {
@@ -740,12 +740,12 @@ fn stops_table(ui: &mut Ui, gs: &GameState, stops: &[RouteStop], material: Optio
                     let ls = c.distance_ls.map(|d| format!(" · {} ls", group_digits(d.round() as i64))).unwrap_or_default();
                     let odds = material.and_then(|m| c.odds(m).map(|s| format!(" · {m} {:.0}%", s.pct()))).unwrap_or_default();
                     ui.add(
-                        egui::Label::new(RichText::new(format!("{} · {} · {} locations{odds}{ls}{mined}", c.short_body(), ground_text(c.ground), c.locations)).color(pal::TEXT))
+                        egui::Label::new(RichText::new(format!("{} · {} · {} locations{odds}{ls}{mined}", c.short_body(), ground_text(c.ground), c.locations)).color(pal::text()))
                             .wrap(),
                     );
                 }
                 if s.bodies.len() > 4 {
-                    ui.label(RichText::new(format!("and {} more", s.bodies.len() - 4)).size(size::FOOTNOTE).color(pal::DIM));
+                    ui.label(RichText::new(format!("and {} more", s.bodies.len() - 4)).size(size::FOOTNOTE).color(pal::dim()));
                 }
             });
             ui.end_row();
@@ -756,7 +756,7 @@ fn stops_table(ui: &mut Ui, gs: &GameState, stops: &[RouteStop], material: Optio
 /// The landable planets of this system, from your own scans, each with what its ground's surveyed locations listed most
 /// (or the odds of the material looked for).
 fn this_system(ui: &mut Ui, gs: &GameState, material: Option<&str>) {
-    card_tinted(ui, icon::PLANET, "In this system", pal::CYAN, |ui| {
+    card_tinted(ui, icon::PLANET, "In this system", pal::cyan(), |ui| {
         let list = sf::this_system(gs);
         if list.is_empty() {
             footnote(ui, "Scan this system with the FSS: its landable planets show here with their ground and mining locations.");
@@ -768,21 +768,21 @@ fn this_system(ui: &mut Ui, gs: &GameState, material: Option<&str>) {
                 ui.add_space(6.0);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&b.name).font(display(size::CALLOUT)).color(pal::TEXT));
+                ui.label(RichText::new(&b.name).font(display(size::CALLOUT)).color(pal::text()));
                 if b.worked > 0 {
-                    badge(ui, "Mined", pal::GOOD).on_hover_text(format!("You've worked {} mining location{} here", b.worked, if b.worked == 1 { "" } else { "s" }));
+                    badge(ui, "Mined", pal::good()).on_hover_text(format!("You've worked {} mining location{} here", b.worked, if b.worked == 1 { "" } else { "s" }));
                 }
                 if b.locations > 0 {
-                    ui.label(RichText::new(format!("{} location{}", b.locations, if b.locations == 1 { "" } else { "s" })).size(size::CAPTION).color(pal::ACCENT));
+                    ui.label(RichText::new(format!("{} location{}", b.locations, if b.locations == 1 { "" } else { "s" })).size(size::CAPTION).color(pal::accent()));
                 } else {
-                    ui.label(RichText::new("no locations in your scans").size(size::CAPTION).color(pal::FAINT))
+                    ui.label(RichText::new("no locations in your scans").size(size::CAPTION).color(pal::faint()))
                         .on_hover_text("The FSS and the DSS report them, and scans from before September 2026 don't.");
                 }
             });
             let gravity = b.gravity_g.map(|g| format!(" · {g:.2} g")).unwrap_or_default();
-            ui.label(RichText::new(format!("{} · {} ls{gravity}", ground_text(b.ground), group_digits(b.distance_ls.round() as i64))).size(size::CAPTION).color(pal::DIM));
+            ui.label(RichText::new(format!("{} · {} ls{gravity}", ground_text(b.ground), group_digits(b.distance_ls.round() as i64))).size(size::CAPTION).color(pal::dim()));
             if let Some(line) = odds_line(b.ground, b.locations, material) {
-                ui.add(egui::Label::new(RichText::new(line).size(size::CAPTION).color(pal::TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(line).size(size::CAPTION).color(pal::text())).wrap());
             }
         }
         ui.add_space(4.0);
@@ -795,7 +795,7 @@ fn this_system(ui: &mut Ui, gs: &GameState, material: Option<&str>) {
 
 /// What your own Rhino runs gave on each ground.
 fn your_grounds(ui: &mut Ui, own: &[sf::GroundYield]) {
-    card_tinted(ui, icon::DIAMONDS_FOUR, "Your grounds", pal::GOLD, |ui| {
+    card_tinted(ui, icon::DIAMONDS_FOUR, "Your grounds", pal::gold(), |ui| {
         if own.is_empty() {
             footnote(ui, "Refine with the Rhino and the grounds you mined show here, with what came out on each.");
             return;
@@ -806,7 +806,7 @@ fn your_grounds(ui: &mut Ui, own: &[sf::GroundYield]) {
                 ui.add_space(6.0);
             }
             ui.horizontal_wrapped(|ui| {
-                let name = ui.label(RichText::new(y.ground.map_or_else(|| "Not scanned".to_string(), Ground::label)).color(pal::TEXT));
+                let name = ui.label(RichText::new(y.ground.map_or_else(|| "Not scanned".to_string(), Ground::label)).color(pal::text()));
                 if y.ground.is_none() {
                     name.on_hover_text("Bodies with no class on record: your journal has no scan of them");
                 }
@@ -818,10 +818,10 @@ fn your_grounds(ui: &mut Ui, own: &[sf::GroundYield]) {
                     if y.bodies == 1 { "y" } else { "ies" },
                     group_digits(i64::from(y.total()))
                 );
-                ui.label(RichText::new(places).size(size::CAPTION).color(pal::ACCENT));
+                ui.label(RichText::new(places).size(size::CAPTION).color(pal::accent()));
             });
             let parts: Vec<String> = y.by_tonnes().iter().take(5).map(|(c, t, n)| format!("{c} {t} t ({n} of {})", y.locations)).collect();
-            ui.add(egui::Label::new(RichText::new(parts.join(" · ")).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(parts.join(" · ")).color(pal::dim())).wrap());
         }
         ui.add_space(4.0);
         footnote(

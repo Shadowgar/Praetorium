@@ -70,11 +70,71 @@ pub struct SettingsUi {
 
 /// A slider with its value shown on the right, sized for a settings row.
 fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize, suffix: &str) -> bool {
-    ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(format!("{:.*}{suffix}", decimals, *value)).color(pal::DIM)));
+    ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(format!("{:.*}{suffix}", decimals, *value)).color(pal::dim())));
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
 
 const UI_SCALES: [(f32, &str); 6] = [(0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %"), (1.75, "175 %")];
+
+pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) -> Option<super::Page> {
+    use crate::theme::Accent;
+    use egui::ThemePreference;
+
+    let mut destination = None;
+    widgets::card(ui, "Appearance & personalization", |ui| {
+        ui.label("Theme");
+        ui.horizontal_wrapped(|ui| {
+            for (theme, label) in [(ThemePreference::System, "System"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")] {
+                ui.selectable_value(&mut appearance.theme, theme, label);
+            }
+        });
+        footnote(ui, "System follows your operating system appearance.");
+        ui.separator();
+        ui.label("Accent");
+        ui.horizontal_wrapped(|ui| {
+            for (accent, label) in Accent::OPTIONS {
+                let (color, _) = accent.colors(ui.ctx().theme());
+                ui.selectable_value(&mut appearance.accent, accent, RichText::new(format!("?  {label}")).color(color));
+            }
+        });
+        ui.separator();
+        ui.label("Sidebar");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut appearance.collapsed, None, "Automatic");
+            ui.selectable_value(&mut appearance.collapsed, Some(false), "Expanded");
+            ui.selectable_value(&mut appearance.collapsed, Some(true), "Collapsed");
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        for page in [super::Page::Accounts, super::Page::Ask, super::Page::Bindings, super::Page::Hud] {
+            if widgets::button(ui, page.label()).clicked() {
+                destination = Some(page);
+            }
+        }
+        for title in ["Cognitive Core", "Voice and alerts", "Exploration", "Display", "Overlay", "Journal", "Game", "About"] {
+            if widgets::button(ui, title).clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), title));
+            }
+        }
+    });
+    destination
+}
+
+fn settings_section(ui: &mut Ui, title: &str) {
+    let jump = ui.ctx().data_mut(|data| {
+        let id = egui::Id::new("settings-section-jump");
+        if data.get_temp::<&'static str>(id) == Some(title) {
+            data.remove::<&'static str>(id);
+            true
+        } else {
+            false
+        }
+    });
+    if jump {
+        ui.scroll_to_cursor(Some(egui::Align::Min));
+    }
+    section(ui, title);
+}
 
 pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     // Opened just now: the voices are listed again, so one installed meanwhile is offered.
@@ -85,7 +145,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     cx.ui.shown_pass = Some(pass);
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
-            section(ui, "Cognitive Core");
+            settings_section(ui, "Cognitive Core");
             group(ui, |g| {
                 let ai = &mut cx.settings.ai;
                 if let Some((fid, source)) = cx.memory_scope {
@@ -111,7 +171,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         });
         c.add(|ui| {
             let s = &mut *cx.settings;
-            section(ui, "Voice and alerts");
+            settings_section(ui, "Voice and alerts");
             group(ui, |g| {
                 cx.changed |= g.switch(&mut s.tts_enabled, "Speak alerts", "Text-to-speech for jumps, scans, missions and price alerts.");
                 g.row("Speak from priority", "", |ui| {
@@ -137,7 +197,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                         // As wide as the voice's name, but no wider than the row leaves beside its title: a long SAPI
                         // name ("Microsoft Zira Desktop - English (United States)") ends in "…" and shows whole on hover.
                         let name = voice_name(&s.tts_voice, &cx.voices);
-                        let text_w = ui.painter().layout_no_wrap(name.clone(), egui::TextStyle::Button.resolve(ui.style()), pal::TEXT).size().x;
+                        let text_w = ui.painter().layout_no_wrap(name.clone(), egui::TextStyle::Button.resolve(ui.style()), pal::text()).size().x;
                         let combo = egui::ComboBox::from_id_salt("ttsvoice").width((text_w + 40.0).min(ui.available_width())).truncate().selected_text(name.clone()).show_ui(ui, |ui| {
                             cx.changed |= ui.selectable_value(&mut s.tts_voice, String::new(), "Default").changed();
                             for v in &cx.voices {
@@ -169,11 +229,11 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     }
                     if cfg!(windows) && !s.tts_voice.is_empty() && !cx.voices.is_empty() && !cx.voices.iter().any(|v| v.id == s.tts_voice) {
                         let text = format!("The chosen voice isn't installed for {}: the default voice speaks instead.", s.tts_engine.label());
-                        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::warn())).wrap());
                     }
                 });
             });
-            section(ui, "Exploration");
+            settings_section(ui, "Exploration");
             group(ui, |g| {
                 g.row("High-value body", "Bodies worth at least this much are highlighted and announced.", |ui| {
                     let mut hv = s.high_value_threshold as f32 / 1e6;
@@ -187,12 +247,12 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     cx.changed |= slider(ui, &mut s.auto_page_altitude_km, 10.0..=500.0, 0, " km");
                 });
             });
-            section(ui, "Display");
+            settings_section(ui, "Display");
             group(ui, |g| {
                 // Fixed steps, not a slider: zooming while dragging rescales the slider under the
                 // pointer, which runs the value off to either end.
                 g.content(|ui| {
-                    ui.label(RichText::new("Text and controls size").color(pal::TEXT));
+                    ui.label(RichText::new("Text and controls size").color(pal::text()));
                     let mut scale = s.ui_scale;
                     if widgets::segmented(ui, &mut scale, &UI_SCALES) {
                         s.ui_scale = scale;
@@ -205,7 +265,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         });
         c.add(|ui| {
             let st = cx.status;
-            section(ui, "Journal");
+            settings_section(ui, "Journal");
             group(ui, |g| {
                 let phase = match &st.phase {
                     Phase::Starting => "Starting".to_string(),
@@ -216,24 +276,24 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 g.value("State", phase);
                 g.row("Folder", "", |ui| {
                     let folder = st.journal_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Not found".into());
-                    ui.add(egui::Label::new(RichText::new(folder.clone()).color(pal::DIM)).truncate()).on_hover_text(folder);
+                    ui.add(egui::Label::new(RichText::new(folder.clone()).color(pal::dim())).truncate()).on_hover_text(folder);
                 });
                 g.value("Journal files", format!("{} · {:.1} MB", st.files, st.bytes as f64 / 1e6));
                 g.value("History load time", format!("{:.0} ms", st.load_ms));
                 g.row("Following", "", |ui| {
-                    ui.add(egui::Label::new(RichText::new(st.current_file.clone().unwrap_or_default()).color(pal::DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(st.current_file.clone().unwrap_or_default()).color(pal::dim())).truncate());
                 });
                 g.value("Live events this run", st.live_events.to_string());
                 g.content(|ui| journal_setup(ui, cx));
                 if !st.errors.is_empty() {
                     g.content(|ui| {
                         for e in st.errors.iter().rev().take(5) {
-                            ui.add(egui::Label::new(RichText::new(e).size(size::FOOTNOTE).color(pal::BAD)).wrap());
+                            ui.add(egui::Label::new(RichText::new(e).size(size::FOOTNOTE).color(pal::bad())).wrap());
                         }
                     });
                 }
             });
-            section(ui, "Game");
+            settings_section(ui, "Game");
             if crate::launch::isolated() {
                 footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in an isolated run.");
             } else {
@@ -241,7 +301,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 screenshots(ui, cx);
                 agents(ui, cx);
             }
-            section(ui, "About");
+            settings_section(ui, "About");
             group(ui, |g| {
                 g.value("Version", format!("{} {}", crate::identity::NAME, env!("CARGO_PKG_VERSION")));
                 g.content(|ui| footnote(ui, crate::identity::ATTRIBUTION));
@@ -258,7 +318,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                         folders::reveal(cx.data_dir);
                     }
                     let d = cx.data_dir.display().to_string();
-                    ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::DIM)).truncate()).on_hover_text(d);
+                    ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::dim())).truncate()).on_hover_text(d);
                 });
                 #[cfg(target_os = "linux")]
                 if !crate::launch::isolated() { app_menu(g); }
@@ -279,7 +339,7 @@ fn support_reminder_row(g: &mut widgets::Group<'_>, dismissed: bool, can_save: b
     });
     if failed {
         g.content(|ui| {
-            ui.colored_label(pal::WARN, "Could not restore the reminder. Check that the profile is writable and try again.");
+            ui.colored_label(pal::warn(), "Could not restore the reminder. Check that the profile is writable and try again.");
         });
     }
     restore
@@ -331,13 +391,13 @@ fn agents(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
 /// The agents' state in a line, and its colour.
 fn agents_state(s: &crate::mcp::Status) -> (Color32, String) {
     if let Some(e) = &s.error {
-        return (pal::BAD, e.clone());
+        return (pal::bad(), e.clone());
     }
     if !s.started {
-        return (pal::DIM, "Not in a screenshot run: agents are answered only when Praetorium runs normally.".into());
+        return (pal::dim(), "Not in a screenshot run: agents are answered only when Praetorium runs normally.".into());
     }
     if !s.listening {
-        return (pal::DIM, "Starting…".into());
+        return (pal::dim(), "Starting…".into());
     }
     let calls = match s.last {
         Some((tool, at)) if s.answered > 0 => {
@@ -348,7 +408,7 @@ fn agents_state(s: &crate::mcp::Status) -> (Color32, String) {
         _ => "no calls yet this run".into(),
     };
     let refused = if s.refused > 0 { format!(", {} refused over the limits", s.refused) } else { String::new() };
-    (pal::GOOD, format!("Waiting for agents · {calls}{refused}"))
+    (pal::good(), format!("Waiting for agents · {calls}{refused}"))
 }
 
 /// Claude Code's command that adds Praetorium for every project of this user.
@@ -379,7 +439,7 @@ fn copy_button(ui: &mut Ui, id: &str, label: &str, text: &str) {
 
 /// Settings › Overlay: the island at the top of the game's screen.
 fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
-    section(ui, "Overlay");
+    settings_section(ui, "Overlay");
     let running = cx.overlay_see_through;
     let o = &mut cx.settings.overlay;
     let mut changed = false;
@@ -387,7 +447,7 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         changed |= g.switch(&mut o.enabled, "Show the overlay", "A small black island at the top of the game's screen: it says what's going on in a word or two, opens up for the moments that need you and fades away when nothing does.");
         changed |= g.switch(&mut o.locked, "Locked", "Clicks go through to the game, which keeps the focus. Unlock it to drag it elsewhere; a click on it then opens its page here.");
         g.content(|ui| {
-            ui.label(RichText::new("Where").color(pal::TEXT));
+            ui.label(RichText::new("Where").color(pal::text()));
             let mut anchor = o.anchor;
             if widgets::segmented(ui, &mut anchor, &[(Anchor::Left, "Top left"), (Anchor::Centre, "Top centre"), (Anchor::Right, "Top right")]) {
                 o.anchor = anchor;
@@ -400,7 +460,7 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             }
         });
         g.content(|ui| {
-            ui.label(RichText::new("Size").color(pal::TEXT));
+            ui.label(RichText::new("Size").color(pal::text()));
             let mut scale = o.scale;
             if widgets::segmented(ui, &mut scale, &crate::overlay::window::SCALES) {
                 o.scale = scale;
@@ -418,11 +478,11 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         // Found at start: some computers can't draw a see-through window at all.
         if let Some(why) = crate::overlay::window::NoSeeThrough::found().filter(|_| o.see_through) {
             g.content(|ui| {
-                ui.add(egui::Label::new(RichText::new(why.words()).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                ui.add(egui::Label::new(RichText::new(why.words()).size(size::FOOTNOTE).color(pal::warn())).wrap());
             });
         } else if o.see_through != running {
             g.content(|ui| {
-                ui.add(egui::Label::new(RichText::new("Restart Praetorium for this to take effect.").size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                ui.add(egui::Label::new(RichText::new("Restart Praetorium for this to take effect.").size(size::FOOTNOTE).color(pal::warn())).wrap());
             });
         }
         changed |= g.switch(&mut o.vr, "VR mode", "An opaque panel of fixed size that never hides, with larger text, to mirror into a headset (the user guide says how).");
@@ -437,14 +497,14 @@ fn voice_line(status: &crate::tts::VoiceStatus) -> Option<(Color32, String)> {
     use crate::tts::VoiceStatus;
     match status {
         VoiceStatus::Untried => None,
-        VoiceStatus::Spoke(engine) => Some((pal::DIM, format!("Speaking through {}. Nothing heard? Check the volume of the sound device it uses.", program_name(engine)))),
-        VoiceStatus::Missing if cfg!(target_os = "macos") => Some((pal::WARN, "Voice uses macOS's own say (/usr/bin/say), which isn't there.".into())),
+        VoiceStatus::Spoke(engine) => Some((pal::dim(), format!("Speaking through {}. Nothing heard? Check the volume of the sound device it uses.", program_name(engine)))),
+        VoiceStatus::Missing if cfg!(target_os = "macos") => Some((pal::warn(), "Voice uses macOS's own say (/usr/bin/say), which isn't there.".into())),
         VoiceStatus::Missing => Some((
-            pal::WARN,
+            pal::warn(),
             "Voice needs speech-dispatcher (spd-say) or espeak-ng, and neither is installed: install the speech-dispatcher package with its espeak-ng module, then restart Praetorium.".into(),
         )),
         VoiceStatus::Failed(engine, why) => Some((
-            pal::BAD,
+            pal::bad(),
             if *engine == "spd-say" {
                 format!("spd-say couldn't speak: {why}. speech-dispatcher needs an output module too, for example speech-dispatcher-espeak-ng on Fedora and Nobara.")
             } else {
@@ -487,7 +547,7 @@ pub fn journal_setup(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         } else {
             "Linux: Praetorium looks in the game's Proton prefix in every Steam library (steamapps/compatdata/359320/pfx/drive_c/users/steamuser/Saved Games/Frontier Developments/Elite Dangerous), then in Lutris's and Heroic's usual folders. For any other Wine prefix, enter its folder here: Bindings and HUD colours then use the Options folder in that same prefix."
         };
-        ui.add(egui::Label::new(RichText::new(hint).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(hint).size(size::FOOTNOTE).color(pal::dim())).wrap());
     }
 }
 
@@ -495,7 +555,7 @@ pub fn journal_setup(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
 /// when it holds them.
 fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     let st = &mut *cx.ui;
-    ui.label(RichText::new("Custom journal folder").size(size::FOOTNOTE).color(pal::DIM));
+    ui.label(RichText::new("Custom journal folder").size(size::FOOTNOTE).color(pal::dim()));
     let current = cx.settings.journal_dir.clone();
     let mut entered = st.journal.field(ui, "journal", &current, "Empty: found automatically");
     ui.add_space(6.0);
@@ -518,7 +578,7 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             None => {
                 cx.restart_core = true;
                 st.journal_check = None;
-                st.journal_msg = Some((pal::GOOD, "Back to the folder Praetorium finds by itself.".into()));
+                st.journal_msg = Some((pal::good(), "Back to the folder Praetorium finds by itself.".into()));
             }
             Some(dir) => st.journal_check = Some(Job::spawn(ui.ctx(), move || (dir.clone(), nexus_journal::paths::check_journal_folder(&dir)))),
         }
@@ -528,7 +588,7 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         let (dir, check) = match outcome {
             Ok(result) => result,
             Err(e) => {
-                st.journal_msg = Some((pal::BAD, format!("Could not check the journal folder: {e} Select the folder again to retry.")));
+                st.journal_msg = Some((pal::bad(), format!("Could not check the journal folder: {e} Select the folder again to retry.")));
                 return;
             }
         };
@@ -540,16 +600,16 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     cx.restart_core = true;
                     let files = if files == 1 { "1 journal file".to_string() } else { format!("{files} journal files") };
                     if found == dir {
-                        (pal::GOOD, format!("Reading {files} from this folder."))
+                        (pal::good(), format!("Reading {files} from this folder."))
                     } else {
                         let msg = format!("The journals are in {}, inside that folder: reading {files} from there.", found.display());
                         cx.settings.journal_dir = Some(found);
-                        (pal::GOOD, msg)
+                        (pal::good(), msg)
                     }
                 }
-                JournalFolderCheck::Empty => (pal::WARN, format!("No journal files (Journal.….log) in this folder, so Praetorium keeps reading {reading} for now. The folder is saved: Reload journals, or the next start, switches to it.")),
+                JournalFolderCheck::Empty => (pal::warn(), format!("No journal files (Journal.….log) in this folder, so Praetorium keeps reading {reading} for now. The folder is saved: Reload journals, or the next start, switches to it.")),
                 JournalFolderCheck::Unreadable(e) => (
-                    pal::BAD,
+                    pal::bad(),
                     format!("Praetorium can't open this folder ({e}), so it keeps reading {reading} for now. The folder is saved: Reload journals, or the next start, tries it again. A folder on another computer needs that computer on and the folder shared."),
                 ),
             });
@@ -558,7 +618,7 @@ fn journal_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     if st.journal_check.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Looking for journals in that folder…").size(size::FOOTNOTE).color(pal::DIM));
+            ui.label(RichText::new("Looking for journals in that folder…").size(size::FOOTNOTE).color(pal::dim()));
         });
     }
     if let Some((color, msg)) = &st.journal_msg {
@@ -579,10 +639,10 @@ fn game_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     group(ui, |g| {
         g.row("Game folder", "", |ui| {
             let text = in_use.clone().unwrap_or_else(|| "Not found".into());
-            ui.add(egui::Label::new(RichText::new(text.clone()).color(if in_use.is_some() { pal::DIM } else { pal::WARN })).truncate()).on_hover_text(text);
+            ui.add(egui::Label::new(RichText::new(text.clone()).color(if in_use.is_some() { pal::dim() } else { pal::warn() })).truncate()).on_hover_text(text);
         });
         g.content(|ui| {
-            ui.label(RichText::new("Custom game folder").size(size::FOOTNOTE).color(pal::DIM));
+            ui.label(RichText::new("Custom game folder").size(size::FOOTNOTE).color(pal::dim()));
             let current = cx.settings.game_dir.clone();
             entered = st.game.field(ui, "game", &current, "Empty: found automatically");
             ui.add_space(6.0);
@@ -594,7 +654,7 @@ fn game_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             if let Some((color, msg)) = &st.game_msg {
                 ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(*color)).wrap());
             } else if current.is_some() && in_use.is_none() {
-                ui.add(egui::Label::new(RichText::new("No EliteDangerous64.exe in that folder or under it.").size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                ui.add(egui::Label::new(RichText::new("No EliteDangerous64.exe in that folder or under it.").size(size::FOOTNOTE).color(pal::warn())).wrap());
             }
         });
     });
@@ -604,10 +664,10 @@ fn game_folder(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         cx.changed = true;
         let found = nexus_hud::install::installs();
         st.game_msg = Some(match (folders::game_folder_text(&found), &cx.settings.game_dir) {
-            (Some(f), Some(_)) => (pal::GOOD, format!("Found the game: {f}.")),
-            (Some(f), None) => (pal::GOOD, format!("Back to the folder found automatically: {f}.")),
-            (None, Some(_)) => (pal::WARN, "No EliteDangerous64.exe in that folder or under it, so HUD & cockpit and Bindings have no game folder.".into()),
-            (None, None) => (pal::WARN, "Praetorium doesn't find the game by itself on this computer: choose its folder here.".into()),
+            (Some(f), Some(_)) => (pal::good(), format!("Found the game: {f}.")),
+            (Some(f), None) => (pal::good(), format!("Back to the folder found automatically: {f}.")),
+            (None, Some(_)) => (pal::warn(), "No EliteDangerous64.exe in that folder or under it, so HUD & cockpit and Bindings have no game folder.".into()),
+            (None, None) => (pal::warn(), "Praetorium doesn't find the game by itself on this computer: choose its folder here.".into()),
         });
         st.game_found = Some((cx.settings.game_dir.clone(), found));
     }
@@ -645,18 +705,18 @@ fn screenshots(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     };
                 }
                 let d = dir.display().to_string();
-                ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::DIM)).truncate()).on_hover_text(d);
+                ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::dim())).truncate()).on_hover_text(d);
             }
             None => {
-                ui.label(RichText::new("Not known").color(pal::WARN)).on_hover_text("The journal folder in use isn't inside a Windows user folder, so the game's Pictures folder can't be told from it.");
+                ui.label(RichText::new("Not known").color(pal::warn())).on_hover_text("The journal folder in use isn't inside a Windows user folder, so the game's Pictures folder can't be told from it.");
             }
         });
         if let Some(msg) = &st.shots_msg {
-            g.content(|ui| ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(pal::DIM)).wrap()));
+            g.content(|ui| ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(pal::dim())).wrap()));
         }
         if p.convert {
             g.content(|ui| {
-                ui.label(RichText::new("Save the PNGs in").size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new("Save the PNGs in").size(size::FOOTNOTE).color(pal::dim()));
                 let mut entered = st.shots_folder.field(ui, "screenshots", &p.folder, "Empty: next to the game's BMPs");
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -669,10 +729,10 @@ fn screenshots(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     changed = true;
                 }
                 let (color, text) = match &cx.last_screenshot {
-                    None => (pal::DIM, "Take a screenshot in the game: it's saved as PNG within a few seconds.".to_string()),
-                    Some(crate::screenshots::Outcome::Working(bmp)) => (pal::DIM, format!("Saving {bmp} as PNG…")),
-                    Some(crate::screenshots::Outcome::Saved(_, text)) => (pal::GOOD, text.clone()),
-                    Some(crate::screenshots::Outcome::Failed(why)) => (pal::WARN, why.clone()),
+                    None => (pal::dim(), "Take a screenshot in the game: it's saved as PNG within a few seconds.".to_string()),
+                    Some(crate::screenshots::Outcome::Working(bmp)) => (pal::dim(), format!("Saving {bmp} as PNG…")),
+                    Some(crate::screenshots::Outcome::Saved(_, text)) => (pal::good(), text.clone()),
+                    Some(crate::screenshots::Outcome::Failed(why)) => (pal::warn(), why.clone()),
                 };
                 ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(color)).wrap());
                 if let Some(crate::screenshots::Outcome::Saved(png, _)) = &cx.last_screenshot
@@ -730,6 +790,6 @@ fn app_menu(g: &mut widgets::Group) {
         });
     }
     if let Some(Some(msg)) = ctx.data(|d| d.get_temp::<Option<String>>(msg_id)) {
-        g.content(|ui| ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(pal::BAD)).wrap()));
+        g.content(|ui| ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(pal::bad())).wrap()));
     }
 }

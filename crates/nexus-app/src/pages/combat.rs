@@ -194,7 +194,7 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
         None => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Looking for wars near you…").color(pal::DIM));
+                ui.label(RichText::new("Looking for wars near you…").color(pal::dim()));
             });
         }
         Some(Err(e)) => empty(ui, icon::WARNING, "Couldn't look for wars", e),
@@ -211,10 +211,10 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
 fn filters(ui: &mut Ui, prefs: &mut CombatPrefs) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Within").color(pal::DIM));
+        ui.label(RichText::new("Within").color(pal::dim()));
         widgets::segmented(ui, &mut prefs.range, &[(Range::Ly25, "25 ly"), (Range::Ly50, "50 ly"), (Range::Ly100, "100 ly"), (Range::Ly250, "250 ly"), (Range::Anywhere, "Anywhere")]);
         ui.add_space(8.0);
-        ui.label(RichText::new("Reported in").color(pal::DIM));
+        ui.label(RichText::new("Reported in").color(pal::dim()));
         widgets::segmented(ui, &mut prefs.fresh, &[(Fresh::Day, "24 h"), (Fresh::ThreeDays, "3 days"), (Fresh::Week, "7 days")]);
         ui.add_space(8.0);
         widgets::toggle(ui, &mut prefs.elections, "Elections")
@@ -301,22 +301,22 @@ fn kind_tip(k: ConflictKind) -> &'static str {
 /// The colour of a kind of conflict.
 fn kind_color(k: ConflictKind) -> Color32 {
     match k {
-        ConflictKind::War => pal::BAD,
-        ConflictKind::CivilWar => pal::ACCENT,
-        ConflictKind::Election => pal::BLUE,
+        ConflictKind::War => pal::bad(),
+        ConflictKind::CivilWar => pal::accent(),
+        ConflictKind::Election => pal::blue(),
     }
 }
 
 /// A conflict's status badge: words, colour and what it means.
 fn status_badge(status: ConflictStatus) -> (&'static str, Color32, &'static str) {
     match status {
-        ConflictStatus::Active => ("Active", pal::GOOD, "Being fought now: each day goes to the side that did more for itself."),
+        ConflictStatus::Active => ("Active", pal::good(), "Being fought now: each day goes to the side that did more for itself."),
         ConflictStatus::Pending => (
             "Pending",
-            pal::WARN,
+            pal::warn(),
             "Declared, not started: the fighting begins after a short wait. Frontier doesn't say how long; players report one to three days.",
         ),
-        ConflictStatus::Ended => ("Ended", pal::FAINT, "Over: the factions are recovering from it, and its conflict zones are gone."),
+        ConflictStatus::Ended => ("Ended", pal::faint(), "Over: the factions are recovering from it, and its conflict zones are gone."),
     }
 }
 
@@ -335,16 +335,16 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             badge(ui, text, color).on_hover_text(tip);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if here {
-                    ui.label(RichText::new("You're here").font(display(size::CALLOUT)).color(pal::ACCENT));
+                    ui.label(RichText::new("You're here").font(display(size::CALLOUT)).color(pal::accent()));
                 } else {
-                    ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::TEXT));
+                    ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::text()));
                 }
             });
         });
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(&hit.system).font(display(size::TITLE3)).color(pal::TEXT));
+            ui.label(RichText::new(&hit.system).font(display(size::TITLE3)).color(pal::text()));
             if icon_button(ui, icon::COPY, "Copy the system's name").clicked() {
                 ui.ctx().copy_text(hit.system.clone());
             }
@@ -361,7 +361,7 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
         }
         let when = widgets::ago(Timestamp(hit.updated_unix));
         about.push(if here { format!("as of your arrival, {when}") } else { format!("reported {when}") });
-        ui.label(RichText::new(about.join(" · ")).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(about.join(" · ")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(6.0);
         sides(ui, hit);
         if !here {
@@ -386,8 +386,8 @@ fn sides(ui: &mut Ui, hit: &ConflictHit) {
             [a, b] => format!("{a}  vs  {b}"),
             many => format!("{} (who fights whom wasn't reported)", many.join(", ")),
         };
-        ui.add(egui::Label::new(RichText::new(who).size(size::BODY).color(pal::TEXT)).wrap());
-        ui.label(RichText::new("Score not reported").size(size::FOOTNOTE).color(pal::FAINT)).on_hover_text(
+        ui.add(egui::Label::new(RichText::new(who).size(size::BODY).color(pal::text())).wrap());
+        ui.label(RichText::new("Score not reported").size(size::FOOTNOTE).color(pal::faint())).on_hover_text(
             "Praetorium has only the factions' states for this system (a report stored by an earlier version, a Spansh dump, or a sender that left \
              the game's list of conflicts out): which factions are at war is known, not the days each has won or what's at stake. The next report \
              from someone there fills it in.",
@@ -416,23 +416,23 @@ fn side(ui: &mut Ui, kind: ConflictKind, s: &ConflictSide, lead: u32) {
     let won = s.won_days.unwrap_or(0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let tint = if won > 0 && won == lead { kind_color(kind) } else { pal::DIM };
+        let tint = if won > 0 && won == lead { kind_color(kind) } else { pal::dim() };
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(DOTS, 14.0), egui::Sense::hover());
         for d in 0..4u32 {
             let c = egui::pos2(rect.left() + 5.0 + d as f32 * 13.0, rect.center().y);
             if d < won {
                 ui.painter().circle_filled(c, 4.5, tint);
             } else {
-                ui.painter().circle_stroke(c, 4.0, egui::Stroke::new(1.0, pal::FAINT));
+                ui.painter().circle_stroke(c, 4.0, egui::Stroke::new(1.0, pal::faint()));
             }
         }
         resp.on_hover_text(format!("{won} {} won. {DAYS_TIP}", if won == 1 { "day" } else { "days" }));
-        ui.add(egui::Label::new(RichText::new(&s.faction).size(size::BODY).color(pal::TEXT)).truncate()).on_hover_text(faction_tip(s));
+        ui.add(egui::Label::new(RichText::new(&s.faction).size(size::BODY).color(pal::text())).truncate()).on_hover_text(faction_tip(s));
     });
     if let Some(stake) = &s.stake {
         ui.horizontal(|ui| {
             ui.add_space(INDENT);
-            ui.add(egui::Label::new(RichText::new(format!("stands to lose {stake}")).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+            ui.add(egui::Label::new(RichText::new(format!("stands to lose {stake}")).size(size::FOOTNOTE).color(pal::dim())).truncate());
         });
     }
 }
@@ -508,13 +508,13 @@ fn here(ui: &mut Ui, gs: &GameState) {
     let fighting = conflicts.iter().any(|c| c.kind.is_fight() && c.status == ConflictStatus::Active);
     let coming = !fighting && conflicts.iter().any(|c| c.kind.is_fight() && c.status == ConflictStatus::Pending);
     let (tint, glyph, title) = if fighting {
-        (pal::BAD, icon::SWORD, format!("{} is at war", loc.system))
+        (pal::bad(), icon::SWORD, format!("{} is at war", loc.system))
     } else if coming {
-        (pal::WARN, icon::SWORD, format!("War is coming to {}", loc.system))
+        (pal::warn(), icon::SWORD, format!("War is coming to {}", loc.system))
     } else if criminal {
-        (pal::WARN, icon::SKULL, format!("Criminal government in {}", loc.system))
+        (pal::warn(), icon::SKULL, format!("Criminal government in {}", loc.system))
     } else {
-        (pal::ACCENT, icon::MAP_PIN, format!("Here: {}", loc.system))
+        (pal::accent(), icon::MAP_PIN, format!("Here: {}", loc.system))
     };
     card_tinted(ui, glyph, &title, tint, |ui| {
         if let Some(l) = gs.legal_state.as_deref().filter(|l| *l != "Clean") {
@@ -522,25 +522,25 @@ fn here(ui: &mut Ui, gs: &GameState) {
             ui.add_space(4.0);
         }
         if criminal {
-            ui.add(egui::Label::new(RichText::new(CRIMINAL_HERE).size(size::CALLOUT).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(CRIMINAL_HERE).size(size::CALLOUT).color(pal::text())).wrap());
             ui.add_space(4.0);
         }
         if !signals.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                ui.label(RichText::new("Seen in your scans here:").size(size::CALLOUT).color(pal::DIM));
+                ui.label(RichText::new("Seen in your scans here:").size(size::CALLOUT).color(pal::dim()));
                 for label in &signals {
-                    badge(ui, label, pal::ACCENT);
+                    badge(ui, label, pal::accent());
                 }
             });
             ui.add_space(4.0);
         }
         let say = if fighting {
-            Some((CONFLICT_HERE, pal::TEXT))
+            Some((CONFLICT_HERE, pal::text()))
         } else if coming {
-            Some((COMING_HERE, pal::TEXT))
+            Some((COMING_HERE, pal::text()))
         } else if !conflicts.is_empty() {
-            Some(("No fighting here now: see below.", pal::DIM))
+            Some(("No fighting here now: see below.", pal::dim()))
         } else {
             None
         };
@@ -652,11 +652,11 @@ fn legal_state_label(l: &str) -> String {
 
 fn last_reported_legal_status(ui: &mut Ui, state: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Last legal status reported by the game").size(size::CALLOUT).color(pal::DIM));
-        badge(ui, &legal_state_label(state), if state == "Clean" { pal::GOOD } else { pal::BAD });
+        ui.label(RichText::new("Last legal status reported by the game").size(size::CALLOUT).color(pal::dim()));
+        badge(ui, &legal_state_label(state), if state == "Clean" { pal::good() } else { pal::bad() });
         let meaning = legal_state_meaning(state);
         if !meaning.is_empty() {
-            ui.label(RichText::new(meaning).size(size::CALLOUT).color(pal::DIM));
+            ui.label(RichText::new(meaning).size(size::CALLOUT).color(pal::dim()));
         }
     });
 }
@@ -676,7 +676,7 @@ fn legal_state_meaning(l: &str) -> &'static str {
 /// One topic of the guide: a tinted heading, what it comes down to, and the points that matter.
 struct Topic {
     icon: &'static str,
-    tint: Color32,
+    tint: fn() -> Color32,
     title: &'static str,
     lead: &'static str,
     points: &'static [&'static str],
@@ -691,7 +691,7 @@ const SHORT: &[&str] = &[
 const WHERE: &[Topic] = &[
     Topic {
         icon: icon::SWORD,
-        tint: pal::BAD,
+        tint: pal::bad,
         title: "Conflict zones",
         lead: "Wars and civil wars are fought in them: Fights near you lists the nearest. Join a side, and the other side's ships are fair game.",
         points: &[
@@ -704,7 +704,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::CROSSHAIR,
-        tint: pal::ACCENT,
+        tint: pal::accent,
         title: "Wanted ships",
         lead: "Pirates gather at resource extraction sites and nav beacons. Check the target's legal status before engaging.",
         points: &[
@@ -715,7 +715,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::SKULL,
-        tint: pal::WARN,
+        tint: pal::warn,
         title: "Criminal governments and security",
         lead: "Inhabited systems formerly governed by Anarchy factions can be Criminal. Their factions issue fines and bounties and deploy enforcers.",
         points: &[
@@ -725,7 +725,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::ALIEN,
-        tint: pal::TEAL,
+        tint: pal::teal,
         title: "Thargoids",
         lead: "Thargoids belong to no faction: each kill pays a combat bond.",
         points: &[
@@ -735,7 +735,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::CROWN,
-        tint: pal::PURPLE,
+        tint: pal::purple,
         title: "Powerplay",
         lead: "The faction involved and the system's controlling Power both matter.",
         points: &[
@@ -745,7 +745,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::TARGET,
-        tint: pal::BLUE,
+        tint: pal::blue,
         title: "Combat missions",
         lead: "Massacre and assassination missions name your targets. Read the details before you accept.",
         points: &[
@@ -756,7 +756,7 @@ const WHERE: &[Topic] = &[
     },
     Topic {
         icon: icon::USERS_THREE,
-        tint: pal::INDIGO,
+        tint: pal::indigo,
         title: "Operations",
         lead: "Squad fights for up to four, started from your ship's panel while docked: Mercenary or Powerplay operations.",
         points: &[
@@ -776,7 +776,7 @@ const FIRST: &[&str] = &[
 const TROUBLE: &[Topic] = &[
     Topic {
         icon: icon::GAVEL,
-        tint: pal::BAD,
+        tint: pal::bad,
         title: "Crime tiers and confirmation",
         lead: "An unconfirmed bounty can bring a response immediately. Escaping without a confirming scan can clear it.",
         points: &[
@@ -787,7 +787,7 @@ const TROUBLE: &[Topic] = &[
     },
     Topic {
         icon: icon::SIREN,
-        tint: pal::WARN,
+        tint: pal::warn,
         title: "Ship notoriety",
         lead: "Confirmed crimes can add notoriety to the ship.",
         points: &[
@@ -797,7 +797,7 @@ const TROUBLE: &[Topic] = &[
     },
     Topic {
         icon: icon::LOCK,
-        tint: pal::BAD,
+        tint: pal::bad,
         title: "Paying criminal debt",
         lead: "Interstellar Factors was removed. Administrative Contacts handle tiers 1–2 and tier 3 surrender leads to prison.",
         points: &[
@@ -807,7 +807,7 @@ const TROUBLE: &[Topic] = &[
     },
     Topic {
         icon: icon::USERS,
-        tint: pal::PINK,
+        tint: pal::pink,
         title: "Other players",
         lead: "PvP crime normally creates an immediate Pilots' Federation bounty.",
         points: &[
@@ -820,24 +820,24 @@ fn bullets(ui: &mut Ui, points: &[&str], color: Color32) {
     for p in points {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new("•").size(size::CALLOUT).color(pal::FAINT));
+            ui.label(RichText::new("•").size(size::CALLOUT).color(pal::faint()));
             ui.add(egui::Label::new(RichText::new(*p).size(size::CALLOUT).color(color)).wrap());
         });
     }
 }
 
 fn topic(ui: &mut Ui, t: &Topic) {
-    card_tinted(ui, t.icon, t.title, t.tint, |ui| {
-        ui.add(egui::Label::new(RichText::new(t.lead).font(display(size::BODY)).color(pal::TEXT)).wrap());
+    card_tinted(ui, t.icon, t.title, (t.tint)(), |ui| {
+        ui.add(egui::Label::new(RichText::new(t.lead).font(display(size::BODY)).color(pal::text())).wrap());
         ui.add_space(4.0);
-        bullets(ui, t.points, pal::DIM);
+        bullets(ui, t.points, pal::dim());
     });
 }
 
 fn guide(ui: &mut Ui, gs: &GameState) {
     footnote(ui, "Law & Disorder (4.5). The in-game cockpit and Galaxy Map show your current crime tiers, jurisdictions and ship notoriety.");
     ui.add_space(widgets::GAP);
-    card_tinted(ui, icon::SHIELD_CHECK, "The short version", pal::GOOD, |ui| bullets(ui, SHORT, pal::TEXT));
+    card_tinted(ui, icon::SHIELD_CHECK, "The short version", pal::good(), |ui| bullets(ui, SHORT, pal::text()));
     if let Some(l) = gs.legal_state.as_deref() {
         ui.add_space(6.0);
         last_reported_legal_status(ui, l);
@@ -856,9 +856,9 @@ fn guide(ui: &mut Ui, gs: &GameState) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 11.0, pal::ACCENT_BG);
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), display(size::FOOTNOTE), pal::ACCENT);
-                ui.add(egui::Label::new(RichText::new(*step).size(size::CALLOUT).color(pal::TEXT)).wrap());
+                ui.painter().circle_filled(rect.center(), 11.0, pal::accent_bg());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), display(size::FOOTNOTE), pal::accent());
+                ui.add(egui::Label::new(RichText::new(*step).size(size::CALLOUT).color(pal::text())).wrap());
             });
             ui.add_space(2.0);
         }

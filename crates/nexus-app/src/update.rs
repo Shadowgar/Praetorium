@@ -467,7 +467,7 @@ impl Updater {
             let detail = format!("{} of {}. It's checked against the release's signed manifest before anything changes.", megabytes(got), megabytes(total));
             let mut cancel = false;
             banner(ui, Tone::Info, &format!("Downloading Praetorium {}…", d.version), &detail, |ui| cancel = widgets::button(ui, "Cancel").clicked(), |ui| {
-                widgets::bar(ui, (got as f32 / total as f32).clamp(0.0, 1.0), pal::BLUE, 4.0, None);
+                widgets::bar(ui, (got as f32 / total as f32).clamp(0.0, 1.0), pal::blue(), 4.0, None);
             });
             if cancel && let Some(d) = &self.download {
                 d.cancel.store(true, Ordering::Relaxed);
@@ -612,27 +612,27 @@ impl Updater {
         let page = offered.as_ref().or(self.found.as_ref()).map_or_else(|| nexus_update::release_page(&format!("v{}", self.current)), Found::page);
         let (mut close, mut skip) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("whats-new"))
-            .frame(Frame::new().fill(pal::SIDEBAR).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
+            .frame(Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 120.0).clamp(360.0, 680.0));
-                ui.label(RichText::new(&title).font(display(size::TITLE3)).color(pal::TEXT));
+                ui.label(RichText::new(&title).font(display(size::TITLE3)).color(pal::text()));
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("From the changelog, for every version since {}.", self.updated_from.clone().filter(|_| offered.is_none()).unwrap_or_else(|| self.current.to_string()))).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new(format!("From the changelog, for every version since {}.", self.updated_from.clone().filter(|_| offered.is_none()).unwrap_or_else(|| self.current.to_string()))).size(size::FOOTNOTE).color(pal::dim()));
                 ui.add_space(10.0);
                 let max_h = (ctx.content_rect().height() * 0.62).max(200.0);
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match &self.notes {
                     Notes::Ready(sections) if sections.is_empty() => {
-                        ui.label(RichText::new("The changelog has nothing for these versions: the release page says what changed.").color(pal::DIM));
+                        ui.label(RichText::new("The changelog has nothing for these versions: the release page says what changed.").color(pal::dim()));
                     }
                     Notes::Ready(sections) => draw_sections(ui, sections),
                     Notes::Loading(_) => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Reading the changelog from GitHub…").color(pal::DIM));
+                            ui.label(RichText::new("Reading the changelog from GitHub…").color(pal::dim()));
                         });
                     }
                     Notes::Failed(e) => {
-                        ui.add(egui::Label::new(RichText::new(format!("The changelog couldn't be read: {e}. The release page has the notes.")).color(pal::DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(format!("The changelog couldn't be read: {e}. The release page has the notes.")).color(pal::dim())).wrap());
                     }
                     Notes::None => {}
                 });
@@ -676,7 +676,7 @@ impl Updater {
         } else {
             return;
         };
-        let r = ui.add(egui::Label::new(RichText::new(text).size(size::CAPTION).color(pal::ACCENT)).sense(egui::Sense::click()));
+        let r = ui.add(egui::Label::new(RichText::new(text).size(size::CAPTION).color(pal::accent())).sense(egui::Sense::click()));
         if r.on_hover_text("Show the update banner").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.banner_closed = false;
         }
@@ -723,7 +723,7 @@ impl Updater {
                 }
             } else {
                 let busy = self.check.is_some();
-                if ui.add_enabled(!busy, egui::Button::new(RichText::new(if busy { "Checking…" } else { "Check now" }).size(size::CALLOUT).color(pal::TEXT)).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(RichText::new(if busy { "Checking…" } else { "Check now" }).size(size::CALLOUT).color(pal::text())).corner_radius(CornerRadius::same(255)).min_size(Vec2::new(0.0, 30.0))).clicked() {
                     action = Some("check");
                 }
             }
@@ -885,8 +885,8 @@ enum Tone {
 /// lands.
 fn banner(ui: &mut Ui, tone: Tone, title: &str, detail: &str, buttons: impl FnOnce(&mut Ui), below: impl FnOnce(&mut Ui)) {
     let (colour, glyph) = match tone {
-        Tone::Info => (pal::BLUE, icon::ARROW_CIRCLE_UP),
-        Tone::Warn => (pal::WARN, icon::WARNING),
+        Tone::Info => (pal::blue(), icon::ARROW_CIRCLE_UP),
+        Tone::Warn => (pal::warn(), icon::WARNING),
     };
     Frame::new().fill(colour.gamma_multiply(0.13)).corner_radius(CornerRadius::same(10)).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -899,9 +899,9 @@ fn banner(ui: &mut Ui, tone: Tone, title: &str, detail: &str, buttons: impl FnOn
                 ui.add_space(4.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     let mut job = egui::text::LayoutJob::default();
-                    job.append(title, 0.0, egui::TextFormat { font_id: display(size::BODY), color: pal::TEXT, ..Default::default() });
-                    job.append(" ", 0.0, egui::TextFormat { font_id: egui::FontId::proportional(size::BODY), color: pal::TEXT, ..Default::default() });
-                    job.append(detail, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(size::BODY), color: pal::DIM, ..Default::default() });
+                    job.append(title, 0.0, egui::TextFormat { font_id: display(size::BODY), color: pal::text(), ..Default::default() });
+                    job.append(" ", 0.0, egui::TextFormat { font_id: egui::FontId::proportional(size::BODY), color: pal::text(), ..Default::default() });
+                    job.append(detail, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(size::BODY), color: pal::dim(), ..Default::default() });
                     ui.add_space(5.0);
                     ui.add(egui::Label::new(job).wrap());
                     below(ui);
@@ -923,20 +923,20 @@ fn draw_sections(ui: &mut Ui, sections: &[notes::Section]) {
             ui.add_space(14.0);
         }
         let when = if s.date.is_empty() { String::new() } else { format!("  ·  {}", s.date) };
-        ui.label(RichText::new(format!("{}{when}", s.version)).font(display(size::HEADLINE)).color(pal::TEXT));
+        ui.label(RichText::new(format!("{}{when}", s.version)).font(display(size::HEADLINE)).color(pal::text()));
         ui.add_space(4.0);
         for b in &s.blocks {
             match b {
                 notes::Block::Heading(h) => {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(h).font(display(size::FOOTNOTE)).color(pal::DIM));
+                    ui.label(RichText::new(h).font(display(size::FOOTNOTE)).color(pal::dim()));
                 }
                 notes::Block::Text { indent, marker, text } => {
                     ui.horizontal_top(|ui| {
                         ui.add_space(f32::from(*indent) * 18.0);
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if let Some(m) = marker {
-                            ui.label(RichText::new(m).size(size::CALLOUT).color(pal::DIM));
+                            ui.label(RichText::new(m).size(size::CALLOUT).color(pal::dim()));
                         }
                         ui.add(egui::Label::new(rich(text)).wrap());
                     });
@@ -958,7 +958,7 @@ fn rich(text: &str) -> egui::text::LayoutJob {
         } else {
             egui::FontId::proportional(size::CALLOUT)
         };
-        job.append(&s.text, 0.0, egui::TextFormat { font_id: font, color: if s.bold { pal::TEXT } else { pal::DIM }, ..Default::default() });
+        job.append(&s.text, 0.0, egui::TextFormat { font_id: font, color: if s.bold { pal::text() } else { pal::dim() }, ..Default::default() });
     }
     job
 }

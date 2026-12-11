@@ -368,29 +368,29 @@ fn place(ui: &mut Ui, name: &str, system: &str, figures: &str, carrier: Option<O
         ui.spacing_mut().item_spacing.x = 6.0;
         match carrier {
             Some(access) => {
-                ui.label(RichText::new(format!("{} {name}", icon::ANCHOR)).color(pal::TEXT)).on_hover_text("Fleet carrier: its owner sets the prices and who may dock");
+                ui.label(RichText::new(format!("{} {name}", icon::ANCHOR)).color(pal::text())).on_hover_text("Fleet carrier: its owner sets the prices and who may dock");
                 crate::pages::market::access_badge(ui, access);
             }
             None => {
-                ui.label(RichText::new(name).color(pal::TEXT));
+                ui.label(RichText::new(name).color(pal::text()));
             }
         }
-        if ui.add(egui::Label::new(RichText::new(system).color(pal::ACCENT_SOFT)).sense(egui::Sense::click())).on_hover_text("Click to copy the system").clicked() {
+        if ui.add(egui::Label::new(RichText::new(system).color(pal::accent_soft())).sense(egui::Sense::click())).on_hover_text("Click to copy the system").clicked() {
             ui.ctx().copy_text(system.to_string());
         }
-        ui.label(RichText::new(figures).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(figures).size(size::FOOTNOTE).color(pal::dim()));
     });
 }
 
 fn searching(ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spinner();
-        ui.label(RichText::new("Looking…").color(pal::DIM));
+        ui.label(RichText::new("Looking…").color(pal::dim()));
     });
 }
 
 fn quiet(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).color(pal::dim())).wrap());
 }
 
 fn group(n: u64) -> String {

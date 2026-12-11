@@ -224,7 +224,7 @@ fn start_search(ui: &Ui, slot: &mut Slot<Found>, spansh: &Spansh, rt: &tokio::ru
 fn found(ui: &mut Ui, slot: &Slot<Found>, request: Option<&(Search, String)>) -> Option<FleetAction> {
     match (&slot.last, request) {
         (Some(Err(e)), _) => {
-            ui.add(Label::new(RichText::new(format!("{} {e} Select Find stations to retry.", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {e} Select Find stations to retry.", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             None
         }
         (Some(Ok(out)), Some((q, from))) => outcome(ui, out, q, from),
@@ -333,7 +333,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi) -> Option<u64> {
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(330.0);
-            ui.label(RichText::new(format!("{} ships · {}", ships.len(), short_credits(gs.fleet.total_value()))).font(display(16.0)).color(pal::GOLD));
+            ui.label(RichText::new(format!("{} ships · {}", ships.len(), short_credits(gs.fleet.total_value()))).font(display(16.0)).color(pal::gold()));
             egui::ScrollArea::vertical().id_salt("shiplist").show(ui, |ui| {
                 for s in &ships {
                     ship_tile(ui, gs, s, selected == Some(s.id), st);
@@ -355,8 +355,8 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi) -> Option<u64> {
 
 fn ship_tile(ui: &mut Ui, gs: &GameState, s: &Ship, selected: bool, st: &mut FleetUi) {
     let current = Some(s.id) == gs.fleet.current_ship_id;
-    let fill = if selected { pal::CARD_HI } else { pal::CARD };
-    let stroke = if selected { egui::Stroke::new(1.5, pal::ACCENT) } else { egui::Stroke::NONE };
+    let fill = if selected { pal::card_hi() } else { pal::card() };
+    let stroke = if selected { egui::Stroke::new(1.5, pal::accent()) } else { egui::Stroke::NONE };
     let resp = egui::Frame::new()
         .fill(fill)
         .stroke(stroke)
@@ -365,12 +365,12 @@ fn ship_tile(ui: &mut Ui, gs: &GameState, s: &Ship, selected: bool, st: &mut Fle
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(if s.name.trim().is_empty() { &s.type_name } else { &s.name }).font(display(16.0)).color(pal::TEXT));
+                ui.label(RichText::new(if s.name.trim().is_empty() { &s.type_name } else { &s.name }).font(display(16.0)).color(pal::text()));
                 if current {
-                    badge(ui, "Active", pal::GOOD);
+                    badge(ui, "Active", pal::good());
                 }
                 if s.hot {
-                    badge(ui, "Hot", pal::BAD);
+                    badge(ui, "Hot", pal::bad());
                 }
             });
             // A hull newer than this build's ship list has no pad to show, rather than a wrong one.
@@ -378,14 +378,14 @@ fn ship_tile(ui: &mut Ui, gs: &GameState, s: &Ship, selected: bool, st: &mut Fle
                 Some(pad) => format!("{} · {pad} pad", s.type_name),
                 None => s.type_name.clone(),
             };
-            ui.label(RichText::new(kind).color(pal::DIM));
+            ui.label(RichText::new(kind).color(pal::dim()));
             ui.horizontal(|ui| {
                 if s.max_jump_range > 0.0 {
-                    ui.label(RichText::new(format!("{} {:.1} ly", icon::ARROW_FAT_RIGHT, s.max_jump_range)).color(pal::ACCENT_SOFT));
+                    ui.label(RichText::new(format!("{} {:.1} ly", icon::ARROW_FAT_RIGHT, s.max_jump_range)).color(pal::accent_soft()));
                 }
-                ui.label(RichText::new(short_credits(s.total_value())).color(pal::GOLD));
+                ui.label(RichText::new(short_credits(s.total_value())).color(pal::gold()));
                 if s.engineered_modules() > 0 {
-                    ui.label(RichText::new(format!("{} {}", icon::WRENCH, s.engineered_modules())).color(pal::PURPLE));
+                    ui.label(RichText::new(format!("{} {}", icon::WRENCH, s.engineered_modules())).color(pal::purple()));
                 }
             });
             let loc = match gs.ship_place(s) {
@@ -396,7 +396,7 @@ fn ship_tile(ui: &mut Ui, gs: &GameState, s: &Ship, selected: bool, st: &mut Fle
                 ShipPlace::Stored(l) => format!("{} {}", icon::MAP_PIN, l.text().unwrap_or_default()),
                 ShipPlace::Unknown => "Location unknown".into(),
             };
-            ui.add(Label::new(RichText::new(loc).small().color(pal::DIM)).wrap());
+            ui.add(Label::new(RichText::new(loc).small().color(pal::dim())).wrap());
         })
         .response
         .interact(Sense::click());
@@ -490,8 +490,8 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
                 let gap = ui.spacing().item_spacing.x;
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let pad = 2.0 * ui.spacing().button_padding.x;
-                let buttons_w: f32 = BuildButton::ALL.iter().map(|b| ui.painter().layout_no_wrap(b.label(), font.clone(), pal::TEXT).size().x + pad + gap).sum();
-                let name_w = ui.painter().layout_no_wrap(s.display_name(), display(22.0), pal::TEXT).size().x;
+                let buttons_w: f32 = BuildButton::ALL.iter().map(|b| ui.painter().layout_no_wrap(b.label(), font.clone(), pal::text()).size().x + pad + gap).sum();
+                let name_w = ui.painter().layout_no_wrap(s.display_name(), display(22.0), pal::text()).size().x;
                 let clicked = if name_w + gap + buttons_w <= ui.available_width() {
                     ui.horizontal(|ui| {
                         ui.label(name);
@@ -545,7 +545,7 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
     ui.add_space(8.0);
     if s.modules.is_empty() {
         card(ui, "Modules", |ui| {
-            ui.label(RichText::new("No loadout recorded for this ship yet — fly it once and Praetorium captures the full build.").color(pal::DIM));
+            ui.label(RichText::new("No loadout recorded for this ship yet — fly it once and Praetorium captures the full build.").color(pal::dim()));
         });
         return plan;
     }
@@ -563,7 +563,7 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
     // The game's names for blueprints ("G5 Increased FSD Range", not `FSD_LongRange`), as the Engineering page has them.
     let blueprints: Vec<Option<String>> = modules.iter().map(|m| m.engineering.as_ref().map(|e| format!("G{} {}", e.level, nexus_data::engineering::blueprint_name(&m.item, &e.blueprint)))).collect();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let widest = |texts: &[String]| texts.iter().map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), pal::TEXT).size().x + 8.0).fold(0.0, f32::max);
+    let widest = |texts: &[String]| texts.iter().map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), pal::text()).size().x + 8.0).fold(0.0, f32::max);
     let gap = ui.spacing().item_spacing.x;
     // Each row's blueprint and experimental badge widths (0: none), and the column they need side by side or stacked.
     let badge_w: Vec<[f32; 2]> = modules
@@ -604,23 +604,23 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
                 let i = row.index();
                 let m = modules[i];
                 row.col(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&slots[i]).color(pal::DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&slots[i]).color(pal::dim())).truncate());
                 });
                 row.col(|ui| {
                     let t = RichText::new(&names[i]);
-                    ui.add(egui::Label::new(if m.on { t } else { t.color(pal::FAINT) }).truncate());
+                    ui.add(egui::Label::new(if m.on { t } else { t.color(pal::faint()) }).truncate());
                 });
                 row.col(|ui| {
                     if m.value.is_some() {
-                        ui.label(RichText::new(&values[i]).color(pal::DIM));
+                        ui.label(RichText::new(&values[i]).color(pal::dim()));
                     }
                 });
                 row.col(|ui| {
                     if let (Some(e), Some(bp)) = (&m.engineering, &blueprints[i]) {
                         let badges = |ui: &mut Ui| {
-                            badge(ui, bp, pal::PURPLE);
+                            badge(ui, bp, pal::purple());
                             if let Some(x) = &e.experimental {
-                                badge(ui, x, pal::ACCENT);
+                                badge(ui, x, pal::accent());
                             }
                         };
                         let shown = if heights[i] > 32.0 {
@@ -635,7 +635,7 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
                         shown.response.on_hover_ui(|ui| {
                             for md in &e.modifiers {
                                 if let Some(p) = md.improvement_pct() {
-                                    let col = if p >= 0.0 { pal::GOOD } else { pal::BAD };
+                                    let col = if p >= 0.0 { pal::good() } else { pal::bad() };
                                     ui.label(RichText::new(format!("{}: {:+.1}%", md.label, p)).color(col));
                                 }
                             }
@@ -648,8 +648,8 @@ fn ship_detail(ui: &mut Ui, _gs: &GameState, s: &Ship) -> bool {
 }
 
 fn kv_inline(ui: &mut Ui, k: &str, v: String) {
-    ui.label(RichText::new(k).color(pal::DIM));
-    ui.label(RichText::new(v).color(pal::TEXT));
+    ui.label(RichText::new(k).color(pal::dim()));
+    ui.label(RichText::new(v).color(pal::text()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -728,12 +728,12 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
         },
         |ui| {
             let to_buy = st.needs.iter().filter(|n| n.selected_for_purchase()).count();
-            ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::DIM));
+            ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::dim()));
             if st.needs.iter().any(Need::retired) {
                 footnote(ui, shopping::RETIRED_BUILD_SCOPE);
             } else if to_buy == 0 && st.needs.iter().all(|n| n.had) {
                 ui.add_space(4.0);
-                ui.add(Label::new(RichText::new(format!("{} You have all of it already: the hull, and every module fitted on it or in your storage. Tick what you'd buy again, for a second ship like it, or plan changes to it on the Plan a loadout tab.", icon::CHECK_CIRCLE)).color(pal::GOOD)).wrap());
+                ui.add(Label::new(RichText::new(format!("{} You have all of it already: the hull, and every module fitted on it or in your storage. Tick what you'd buy again, for a second ship like it, or plan changes to it on the Plan a loadout tab.", icon::CHECK_CIRCLE)).color(pal::good())).wrap());
             }
             ui.add_space(2.0);
             let mut last = None;
@@ -758,11 +758,11 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
 fn need_row(ui: &mut Ui, n: &mut Need) {
     let name = if n.count > 1 { format!("{} ×{}", n.name, n.count) } else { n.name.clone() };
     if n.retired() {
-        ui.label(RichText::new(name).color(pal::DIM));
+        ui.label(RichText::new(name).color(pal::dim()));
         footnote(ui, shopping::RETIRED_ITEM_REASON);
         return;
     }
-    let col = if n.buy { pal::TEXT } else { pal::DIM };
+    let col = if n.buy { pal::text() } else { pal::dim() };
     ui.checkbox(&mut n.buy, RichText::new(name).color(col));
     let extra = n.unlock.is_some() || n.note.is_some() || !n.engineering.is_empty();
     if extra {
@@ -770,15 +770,15 @@ fn need_row(ui: &mut Ui, n: &mut Need) {
             ui.add_space(26.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(u) = n.unlock {
-                badge(ui, u.label(), pal::WARN).on_hover_text(u.explain());
+                badge(ui, u.label(), pal::warn()).on_hover_text(u.explain());
             }
             if !n.engineering.is_empty() {
                 let mut e = n.engineering.clone();
                 e.dedup();
-                badge(ui, &e.join(" · "), pal::PURPLE).on_hover_text("Engineered in the build: stations sell the plain module, and engineers do the rest");
+                badge(ui, &e.join(" · "), pal::purple()).on_hover_text("Engineered in the build: stations sell the plain module, and engineers do the rest");
             }
             if let Some(note) = &n.note {
-                ui.label(RichText::new(note).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new(note).size(size::FOOTNOTE).color(pal::dim()));
             }
         });
     }
@@ -788,7 +788,7 @@ fn paste_box(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
     ui.add(
         Label::new(
             RichText::new("Paste a ship build: exported from EDSY (OPS › Export… › SLEF) or Coriolis (name the build, then Export › SLEF), a link from EDSY or Coriolis that opens a build, or one of your ships' builds copied on the Ships tab.")
-                .color(pal::DIM),
+                .color(pal::dim()),
         )
         .wrap(),
     );
@@ -820,14 +820,14 @@ fn paste_box(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
     });
     if let Some(e) = &st.error {
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
     }
     // Every ship, in the Ships tab's order; one whose modules the journal never recorded can't be picked, and says why.
     let mut mine: Vec<&Ship> = gs.fleet.ships.values().collect();
     mine.sort_by(|a, b| (Some(b.id) == gs.fleet.current_ship_id).cmp(&(Some(a.id) == gs.fleet.current_ship_id)).then(b.total_value().cmp(&a.total_value())));
     if !mine.is_empty() {
         ui.add_space(10.0);
-        ui.label(RichText::new("Or start from one of your ships").color(pal::DIM));
+        ui.label(RichText::new("Or start from one of your ships").color(pal::dim()));
         ui.add_space(4.0);
         let mut pick = None;
         ui.horizontal_wrapped(|ui| {
@@ -837,8 +837,8 @@ fn paste_box(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
                 let known = s.loadout_json.is_some();
                 // A pill as widgets::pill draws it, greyed when there's no build. (Not add_enabled_ui: its child Ui gets
                 // only the rest of the row, and the name then wraps a letter a line.)
-                let text = RichText::new(&name).size(size::CALLOUT).color(pal::TEXT);
-                let r = ui.add_enabled(known, egui::Button::new(text).fill(pal::CARD_HI).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 30.0)));
+                let text = RichText::new(&name).size(size::CALLOUT).color(pal::text());
+                let r = ui.add_enabled(known, egui::Button::new(text).fill(pal::card_hi()).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 30.0)));
                 if r.clicked() {
                     pick = Some(*s);
                 }
@@ -878,7 +878,7 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
     let mut action = None;
     card(ui, "Find stations", |ui| {
         let Some(build) = &st.build else {
-            ui.add(Label::new(RichText::new("Paste a build or pick one of your ships, and this finds the nearest stations that sell all of it: starports, outposts, settlements and fleet carriers.").color(pal::DIM)).wrap());
+            ui.add(Label::new(RichText::new("Paste a build or pick one of your ships, and this finds the nearest stations that sell all of it: starports, outposts, settlements and fleet carriers.").color(pal::dim())).wrap());
             return;
         };
         let ship = build.ship.clone();
@@ -900,14 +900,14 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
             }
             if busy {
                 ui.spinner();
-                ui.label(RichText::new("Spansh checks the nearest stations first, a page at a time").color(pal::DIM));
+                ui.label(RichText::new("Spansh checks the nearest stations first, a page at a time").color(pal::dim()));
             } else if wanted == 0 {
                 let message = if st.needs.iter().any(Need::retired) {
                     "No searchable items selected"
                 } else {
                     "Nothing ticked to buy"
                 };
-                ui.label(RichText::new(message).color(pal::DIM));
+                ui.label(RichText::new(message).color(pal::dim()));
             }
         });
         ui.add_space(8.0);
@@ -917,7 +917,7 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
             ui,
             "Stations, prices and data dates come from Spansh, which players' tools keep up to date through EDDN; a station's list is only as new as the last visit by someone who shares data. Outfitting rarely changes, but fleet carriers move and their owners change what they stock. Each station is checked for the exact module, a weapon's mount and the hull's own bulkheads included.",
         );
-        ui.label(RichText::new("Station data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Station data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
     action
 }
@@ -926,7 +926,7 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
 fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &tokio::runtime::Handle, search_now: bool) -> Option<FleetAction> {
     let mut action = None;
     card(ui, "Find a ship or module", |ui| {
-        ui.add(Label::new(RichText::new("Type what you want to buy and pick it from the list: Praetorium finds the nearest stations that sell it, starports, outposts, settlements and fleet carriers.").color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("Type what you want to buy and pick it from the list: Praetorium finds the nearest stations that sell it, starports, outposts, settlements and fleet carriers.").color(pal::dim())).wrap());
         ui.add_space(8.0);
         let width = ui.available_width().min(560.0);
         let done = widgets::autocomplete(ui, "buy-one", &mut st.item_text, "A ship or module: Anaconda, 6A FSD, gimballed multi-cannon…", width, |typed| {
@@ -944,7 +944,7 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
         }
         if let Some(e) = &st.item_error {
             ui.add_space(4.0);
-            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
         }
         ui.add_space(10.0);
         // A hull is bought where it lands (its own pad); a module, where the ship you fly lands.
@@ -982,14 +982,14 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
             }
             if busy {
                 ui.spinner();
-                ui.label(RichText::new("Spansh checks the nearest stations first, a page at a time").color(pal::DIM));
+                ui.label(RichText::new("Spansh checks the nearest stations first, a page at a time").color(pal::dim()));
             } else if let Some(item) = st.item {
-                ui.label(RichText::new(format!("{} · {}", item.name(), item.kind())).color(pal::DIM));
+                ui.label(RichText::new(format!("{} · {}", item.name(), item.kind())).color(pal::dim()));
                 if let Some(u) = item.need().unlock {
-                    badge(ui, u.label(), pal::WARN).on_hover_text(u.explain());
+                    badge(ui, u.label(), pal::warn()).on_hover_text(u.explain());
                 }
             } else {
-                ui.label(RichText::new("Pick a ship or module first").color(pal::DIM));
+                ui.label(RichText::new("Pick a ship or module first").color(pal::dim()));
             }
         });
         ui.add_space(8.0);
@@ -999,7 +999,7 @@ fn one_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &t
             ui,
             "Stations, prices and data dates come from Spansh, which players' tools keep up to date through EDDN; a station's list is only as new as the last visit by someone who shares data. Fleet carriers move, and their owners change what they stock. Each station is checked for the exact module, a weapon's mount and a hull's own bulkheads included. To buy a whole build at once, switch to A whole build.",
         );
-        ui.label(RichText::new("Station data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Station data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
     action
 }
@@ -1018,15 +1018,15 @@ fn pick_by_name(name: &str) -> Result<shopping::Item, String> {
 fn search_settings(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, hull: Option<&str>, who: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-        ui.label(RichText::new("Near").color(pal::DIM));
+        ui.label(RichText::new("Near").color(pal::dim()));
         ui.add(TextEdit::singleline(&mut st.near).hint_text(gs.location.system.as_str()).desired_width(190.0).margin(egui::Margin::symmetric(10, 6)));
         match hull.and_then(nexus_data::ships::known_pad_size) {
-            Some(pad) => badge(ui, &format!("{pad} pad"), pal::GRAY).on_hover_text(format!("{who} lands on {} pads: stations without one are left out.", pad_word(pad))),
-            None if hull.is_none() => badge(ui, "Any pad", pal::GRAY).on_hover_text("Praetorium doesn't know which ship you fly yet, so stations with any pad are listed: check a station's pads before you fly there."),
-            None => badge(ui, "Pad unknown · searching large", pal::WARN).on_hover_text("The hull pad is unknown. The search requires a reported large pad as a conservative bound."),
+            Some(pad) => badge(ui, &format!("{pad} pad"), pal::gray()).on_hover_text(format!("{who} lands on {} pads: stations without one are left out.", pad_word(pad))),
+            None if hull.is_none() => badge(ui, "Any pad", pal::gray()).on_hover_text("Praetorium doesn't know which ship you fly yet, so stations with any pad are listed: check a station's pads before you fly there."),
+            None => badge(ui, "Pad unknown · searching large", pal::warn()).on_hover_text("The hull pad is unknown. The search requires a reported large pad as a conservative bound."),
         };
         widgets::toggle(ui, &mut st.carriers, "Fleet carriers").on_hover_text("Carriers sell what their owner stocks, and they move. Those that let only the owner's friends or squadron dock are left out.");
-        ui.label(RichText::new("Outfitting data no older than").color(pal::DIM));
+        ui.label(RichText::new("Outfitting data no older than").color(pal::dim()));
         widgets::segmented(ui, &mut st.max_age, &[(None, "Any age"), (Some(30), "30 days"), (Some(7), "7 days")]);
     });
 }
@@ -1059,7 +1059,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
     let all: Vec<usize> = (0..n).collect();
     if !out.one_stop.is_empty() {
         let what = if n == 1 { format!("Nearest to {from} that sell {}", q.wanted[0].name) } else { format!("Nearest to {from} that sell all {n} selected items") };
-        ui.label(RichText::new(what).font(display(size::HEADLINE)).color(pal::GOLD));
+        ui.label(RichText::new(what).font(display(size::HEADLINE)).color(pal::gold()));
         stats_line(ui, out, q);
         ui.add_space(6.0);
         let rows: Vec<Row> = out.one_stop.iter().map(|o| Row { offer: o, items: all.clone(), distance: format!("{:.1} ly", o.distance_ly) }).collect();
@@ -1072,7 +1072,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         empty(ui, icon::STOREFRONT, "No station found", &format!("Spansh knows no station near {from} that sells {what}{}. Try without the data-age limit, with fleet carriers, or from another system.", pad_clause(q)));
         return None;
     };
-    ui.label(RichText::new(format!("No station near {from} sells all {n} selected items")).font(display(size::HEADLINE)).color(pal::WARN));
+    ui.label(RichText::new(format!("No station near {from} sells all {n} selected items")).font(display(size::HEADLINE)).color(pal::warn()));
     stats_line(ui, out, q);
     ui.add_space(6.0);
     let have: Vec<usize> = all.iter().copied().filter(|&i| first.sells(i)).collect();
@@ -1099,7 +1099,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
     footnote(ui, &format!("{} sells {} of the {n}. No one station near it sells the rest, so the rows under it are the nearest seller of each other piece.", first.station, have.len()));
     arx_note(ui, &rows, q);
     if !nowhere.is_empty() {
-        ui.add(Label::new(RichText::new(format!("{} No station Spansh knows near {from} sells: {}.", icon::WARNING_CIRCLE, nowhere.join(", "))).color(pal::WARN)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} No station Spansh knows near {from} sells: {}.", icon::WARNING_CIRCLE, nowhere.join(", "))).color(pal::warn())).wrap());
     }
     if out.not_looked_up > 0 {
         footnote(ui, &format!("{} more weren't looked up one by one (at most {} are).", out.not_looked_up, shopping::SINGLES));
@@ -1114,7 +1114,7 @@ fn arx_note(ui: &mut Ui, rows: &[Row], q: &Search) {
     let sellers: Vec<_> = rows.iter().filter_map(|r| r.offer.sells.iter().find(|(i, _)| *i == hull)).collect();
     if !sellers.is_empty() && sellers.iter().all(|(_, price)| price.is_none()) {
         ui.add_space(2.0);
-        ui.add(Label::new(RichText::new(format!("{} Spansh lists no credit price for the {} at these stations: it may still be sold for ARX only (early access), so the totals leave it out.", icon::INFO, q.wanted[hull].name)).color(pal::WARN)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} Spansh lists no credit price for the {} at these stations: it may still be sold for ARX only (early access), so the totals leave it out.", icon::INFO, q.wanted[hull].name)).color(pal::warn())).wrap());
     }
 }
 
@@ -1159,7 +1159,7 @@ fn offers_table(ui: &mut Ui, id: &str, rows: &[Row], q: &Search) -> Option<Fleet
                 body.row(12.0 + 18.0 * lines as f32, |mut row| {
                     row.col(|ui| station_cell(ui, r, q));
                     row.col(|ui| {
-                        ui.label(RichText::new(&r.distance).color(pal::TEXT));
+                        ui.label(RichText::new(&r.distance).color(pal::text()));
                     });
                     row.col(|ui| {
                         let (age, col) = data_age(r.offer.updated);
@@ -1214,22 +1214,22 @@ fn station_cell(ui: &mut Ui, r: &Row, q: &Search) {
         } else {
             (String::new(), "")
         };
-        let name = ui.add(Label::new(RichText::new(format!("{mark}{}", o.station)).color(pal::TEXT)).truncate());
+        let name = ui.add(Label::new(RichText::new(format!("{mark}{}", o.station)).color(pal::text())).truncate());
         let kind = o.station_type.as_deref().unwrap_or("Station");
         name.on_hover_text(if tip.is_empty() { kind.to_string() } else { format!("{kind}. {tip}") });
         let sys = match o.arrival_ls {
             Some(ls) => format!("{} · {ls:.0} ls", o.system),
             None => o.system.clone(),
         };
-        if ui.add(Label::new(RichText::new(sys).size(size::CAPTION).color(pal::DIM)).truncate().sense(Sense::click())).on_hover_text("Click to copy the system").clicked() {
+        if ui.add(Label::new(RichText::new(sys).size(size::CAPTION).color(pal::dim())).truncate().sense(Sense::click())).on_hover_text("Click to copy the system").clicked() {
             ui.ctx().copy_text(o.system.clone());
         }
         if let Some(state) = &o.state {
-            badge(ui, state, pal::WARN).on_hover_text("Spansh last saw the station in this state: its services may be down");
+            badge(ui, state, pal::warn()).on_hover_text("Spansh last saw the station in this state: its services may be down");
         }
         if r.items.len() < q.wanted.len() {
             let names: Vec<&str> = r.items.iter().filter_map(|&i| q.wanted.get(i)).map(|w| w.name.as_str()).collect();
-            ui.add(Label::new(RichText::new(format!("Buy {} here", list_or_count(&names))).size(size::CAPTION).color(pal::ACCENT_SOFT)).truncate()).on_hover_text(names.join("\n"));
+            ui.add(Label::new(RichText::new(format!("Buy {} here", list_or_count(&names))).size(size::CAPTION).color(pal::accent_soft())).truncate()).on_hover_text(names.join("\n"));
         }
     });
 }
@@ -1238,7 +1238,7 @@ fn station_cell(ui: &mut Ui, r: &Row, q: &Search) {
 fn price_cell(ui: &mut Ui, r: &Row, q: &Search) {
     let (total, unpriced) = r.offer.cost(&r.items, &q.wanted);
     let price = if total > 0 { short_credits(total as i64) } else { "—".into() };
-    let label = ui.label(RichText::new(price).color(pal::GOLD));
+    let label = ui.label(RichText::new(price).color(pal::gold()));
     if unpriced > 0 {
         let hull = r.items.iter().any(|&i| q.wanted.get(i).is_some_and(|w| w.hull) && r.offer.sells.iter().any(|(j, p)| *j == i && p.is_none()));
         let why = if hull { " A hull without a credit price may be sold for ARX only (early access)." } else { "" };
@@ -1259,7 +1259,7 @@ fn list_or_count(names: &[&str]) -> String {
 
 /// "today", "3 d ago", "5 wk ago", "7 mo ago": green within a week, warning past a month.
 fn data_age(updated: Option<i64>) -> (String, egui::Color32) {
-    let Some(t) = updated else { return ("unknown".into(), pal::FAINT) };
+    let Some(t) = updated else { return ("unknown".into(), pal::faint()) };
     let days = (nexus_journal::Timestamp::now().0 - t).max(0) / 86_400;
     let text = match days {
         0 => "today".to_string(),
@@ -1268,7 +1268,7 @@ fn data_age(updated: Option<i64>) -> (String, egui::Color32) {
         60..=729 => format!("{} mo ago", days / 30),
         _ => format!("{} y ago", days / 365),
     };
-    let col = if days <= 7 { pal::GOOD } else if days <= 30 { pal::DIM } else { pal::WARN };
+    let col = if days <= 7 { pal::good() } else if days <= 30 { pal::dim() } else { pal::warn() };
     (text, col)
 }
 

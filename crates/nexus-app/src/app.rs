@@ -1,4 +1,4 @@
-//! The main window: glass sidebar, page header with toolbar capsules, page routing, banners, voice.
+//! Native workspace shell, page routing, application status and alerts.
 
 use crate::core::{Core, Phase};
 use crate::pages::{self, Page};
@@ -65,6 +65,8 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) {
 }
 
 pub struct NexusApp {
+    appearance: crate::theme::Appearance,
+    workspace_search: String,
     brand_icon: egui::TextureHandle,
     core: Core,
     settings: Settings,
@@ -155,6 +157,8 @@ pub struct NexusApp {
 impl NexusApp {
     pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool) -> Self {
         crate::theme::install(&cc.egui_ctx);
+        let appearance = cc.storage.and_then(|s| eframe::get_value(s, "appearance")).unwrap_or_default();
+        crate::theme::apply(&cc.egui_ctx, appearance);
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         let wake = cc.egui_ctx.clone();
@@ -244,6 +248,8 @@ impl NexusApp {
         NexusApp {
             brand_icon,
             core,
+            appearance,
+            workspace_search: String::new(),
             settings,
             notices,
             settings_read_only,
@@ -489,11 +495,10 @@ impl NexusApp {
         }
     }
 
-    /// The floating glass sidebar. `wide` shows labels; narrow windows get an icon rail.
-    fn sidebar(&mut self, ui: &mut Ui, wide: bool) {
+    fn sidebar(&mut self, ui: &mut Ui, wide: bool, expandable: bool) {
         let panel = ui.max_rect();
-        widgets::glass(ui.painter(), panel, 18, pal::SIDEBAR);
-        let pad = if wide { 12.0 } else { 10.0 };
+        ui.painter().vline(panel.right() - 0.5, panel.y_range(), Stroke::new(1.0, pal::separator()));
+        let pad = if wide { 14.0 } else { 10.0 };
         let inner = panel.shrink2(Vec2::new(pad, 14.0));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         let ui = &mut ui;
@@ -508,46 +513,81 @@ impl NexusApp {
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(crate::identity::NAME).font(display(size::HEADLINE)).color(pal::TEXT));
-                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(size::CAPTION).color(pal::DIM));
-                    ui.label(RichText::new("Based on Elite Nexus").size(size::FOOTNOTE).color(pal::DIM));
+                    ui.label(RichText::new(crate::identity::NAME).font(display(size::HEADLINE)).color(pal::text()));
+                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(size::CAPTION).color(pal::dim()));
+                    ui.label(RichText::new("Based on Elite Nexus").size(size::FOOTNOTE).color(pal::dim()));
                     self.update.sidebar_line(ui, &self.settings.updates);
                 });
             }
         });
-        ui.add_space(14.0);
-        // The commander card sits at the bottom; the list scrolls in between.
-        let footer_h = if wide { 70.0 } else { 52.0 };
-        let list_h = (ui.available_height() - footer_h - 8.0).max(80.0);
+        if expandable {
+            let label = if wide { "Collapse sidebar" } else { "Expand sidebar" };
+            let response = if wide {
+                widgets::button(ui, label)
+            } else {
+                widgets::icon_button(ui, icon::LIST, label)
+            };
+            if response.clicked() {
+                self.appearance.collapsed = Some(wide);
+                ui.ctx().request_repaint();
+            }
+        }
+        if !self.assistant.exchanges.is_empty() {
+            let new_conversation = if wide {
+                widgets::button(ui, "New conversation")
+            } else {
+                widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation")
+            };
+            if new_conversation.clicked() {
+                self.assistant.clear();
+                self.page = Page::Ask;
+            }
+        }
+        if wide {
+            ui.add(egui::TextEdit::singleline(&mut self.workspace_search)
+                .id_salt("workspace-search").hint_text("Find a workspace").desired_width(f32::INFINITY));
+        }
+        let query = if wide { self.workspace_search.trim().to_lowercase() } else { String::new() };
+        ui.add_space(10.0);
+        let footer_h = if wide { 118.0 } else { 100.0 };
+        let list_h = (ui.available_height() - footer_h - 8.0).max(16.0);
         egui::ScrollArea::vertical().id_salt("nav").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             for (i, (group, items)) in Page::GROUPS.iter().enumerate() {
+                let matches = |p: &Page| p.label().to_lowercase().contains(&query);
+                if !items.iter().any(matches) {
+                    continue;
+                }
                 if i > 0 {
                     ui.add_space(if wide { 6.0 } else { 8.0 });
                 }
                 if wide {
                     // Painted, not a `horizontal` row (rows are at least a button tall).
                     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
-                    ui.painter().text(r.left_center() + Vec2::new(10.0, 1.0), Align2::LEFT_CENTER, *group, display(size::CAPTION), pal::FAINT);
+                    ui.painter().text(r.left_center() + Vec2::new(10.0, 1.0), Align2::LEFT_CENTER, *group, display(size::CAPTION), pal::faint());
                 } else if i > 0 {
                     let r = ui.available_rect_before_wrap();
-                    ui.painter().hline(r.x_range().shrink(12.0), r.top() - 4.0, Stroke::new(1.0, pal::SEPARATOR));
+                    ui.painter().hline(r.x_range().shrink(12.0), r.top() - 4.0, Stroke::new(1.0, pal::separator()));
                 }
                 for p in *items {
-                    if nav_item(ui, *p, self.page == *p, wide) {
+                    if matches(p) && nav_item(ui, *p, self.page == *p, wide) {
                         self.page = *p;
+                        self.workspace_search.clear();
                     }
                 }
             }
         });
         let model = self.core.model.read();
-        if let Some(gs) = model.active() {
-            let rest = ui.available_rect_before_wrap();
-            let card = Rect::from_min_max(egui::pos2(rest.left(), rest.bottom() - footer_h), rest.max);
-            let mut f = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
-            if commander_card(&mut f, gs, wide) {
-                self.page = Page::Dashboard;
-            }
+        let rest = ui.available_rect_before_wrap();
+        let card = Rect::from_min_max(egui::pos2(rest.left(), rest.bottom() - footer_h), rest.max);
+        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
+        if nav_item(&mut footer, Page::Accounts, self.page == Page::Accounts, wide) {
+            self.page = Page::Accounts;
+        }
+        if let Some(gs) = model.active()
+            && commander_card(&mut footer, gs, wide)
+        {
+            self.page = Page::Dashboard;
         }
     }
 
@@ -576,9 +616,9 @@ impl NexusApp {
                     if let Some(freshness) = balance.freshness_text() {
                         tip.push_str(&format!("\n{freshness}"));
                     }
-                    items.push(CapItem::new(label, pal::GOLD, true).tip(tip));
+                    items.push(CapItem::new(label, pal::gold(), true).tip(tip));
                 } else {
-                    items.push(CapItem::new("Balance unavailable".into(), pal::DIM, false).tip("A verified game-confirmed balance is needed."));
+                    items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed."));
                 }
             }
             if let Some((connected, per_min)) = self.market.feed_state() {
@@ -587,7 +627,7 @@ impl NexusApp {
                     (true, true) => format!("{} {per_min}/min", icon::BROADCAST),
                     (false, _) => format!("{} EDDN…", icon::BROADCAST),
                 };
-                items.push(CapItem::new(text, if connected { pal::DIM } else { pal::WARN }, false).action(CapAction::MarketDb).tip("Live market feed from EDDN. Click for the market database."));
+                items.push(CapItem::new(text, if connected { pal::dim() } else { pal::warn() }, false).action(CapAction::MarketDb).tip("Live market feed from EDDN. Click for the market database."));
             }
             if self.sync.any_enabled() {
                 let st = self.sync.status();
@@ -596,7 +636,7 @@ impl NexusApp {
                 let queued: usize = all.iter().map(|x| x.queued).sum();
                 let trouble = all.iter().any(|x| x.paused.is_some() || (x.last_error.is_some() && x.last_success.is_none()));
                 let text = if queued > 0 { format!("{} {sent} · {queued} queued", icon::CLOUD_ARROW_UP) } else { format!("{} {sent}", icon::CLOUD_ARROW_UP) };
-                items.push(CapItem::new(text, if trouble { pal::WARN } else { pal::DIM }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
+                items.push(CapItem::new(text, if trouble { pal::warn() } else { pal::dim() }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
             }
             // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
             let uploads = self.sync.uploads();
@@ -609,34 +649,29 @@ impl NexusApp {
                     if names.contains(&"EDDN") {
                         tip += " Prices go to EDDN only when you undock, so pausing while docked keeps a market you just found to yourself.";
                     }
-                    CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::TEXT, false).tip(tip)
+                    CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::text(), false).tip(tip)
                 } else {
                     let tip = format!("Paused: {}. What happens meanwhile is dropped, not sent later. Click to share again.", crate::settings::and_list(&paused));
-                    CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::WARN, false).tip(tip)
+                    CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::warn(), false).tip(tip)
                 };
                 items.push(item.action(CapAction::TogglePause));
             }
             let (label, col) = match &status.phase {
                 Phase::Live => {
-                    if game_live(true, status.last_live, gs) { ("Live", pal::GOOD) } else { ("Offline", pal::GRAY) }
+                    if game_live(true, status.last_live, gs) { ("Live", pal::good()) } else { ("Offline", pal::gray()) }
                 }
-                Phase::Loading { .. } | Phase::Starting => ("Loading", pal::WARN),
-                Phase::Error(_) => ("Error", pal::BAD),
+                Phase::Loading { .. } | Phase::Starting => ("Loading", pal::warn()),
+                Phase::Error(_) => ("Error", pal::bad()),
             };
             let tip = if label == "Live" { "The game is running; the journal is followed live." } else { "Waiting for the game." };
             items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(tip));
         }
         let mut action = None;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(title).font(crate::theme::bold(size::LARGE_TITLE)).color(pal::TEXT));
-                if !subtitle.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::DIM)).truncate());
+        ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Workspace  ?  {}", self.page.label())).color(pal::dim()));
+                if widgets::icon_button(ui, icon::PALETTE, "Appearance settings").clicked() {
+                    self.page = Page::Settings;
                 }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                ui.add_space(2.0);
                 // The alert history, at the far right as macOS keeps its notifications.
                 let unseen = self.alert_history.unseen();
                 let tip = match unseen {
@@ -691,9 +726,16 @@ impl NexusApp {
                     }
                 }
                 ui.add_space(8.0);
-                action = toolbar_capsule(ui, &items);
-            });
+                for item in &items {
+                    action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
+                }
         });
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(RichText::new(title).font(display(size::LARGE_TITLE)).color(pal::text()));
+        if !subtitle.is_empty() {
+            ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
+        }
         ui.add_space(14.0);
         match action {
             Some(CapAction::MarketDb) => {
@@ -772,9 +814,9 @@ impl NexusApp {
                     ui.add_space(8.0);
                     ui.scope(|ui| {
                         ui.set_max_width(400.0);
-                        widgets::bar(ui, *done as f32 / (*total).max(1) as f32, pal::ACCENT, 10.0, None);
+                        widgets::bar(ui, *done as f32 / (*total).max(1) as f32, pal::accent(), 10.0, None);
                     });
-                    ui.label(RichText::new(format!("{done} / {total} files")).color(pal::DIM));
+                    ui.label(RichText::new(format!("{done} / {total} files")).color(pal::dim()));
                 });
                 return;
             }
@@ -822,24 +864,32 @@ impl NexusApp {
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
         let mut body = |ui: &mut Ui| match page {
-            Page::Dashboard => pages::dashboard::show(ui, gs, &self.settings.colonisation.hidden),
+            Page::Dashboard => {
+                if let Some(destination) = pages::dashboard::show(
+                    ui, gs, &self.settings.colonisation.hidden, self.objectives.memory(&model), live,
+                ) {
+                    self.page = destination;
+                }
+            }
             Page::Objectives => {
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
-                let action = if self.objective_ui.conversation_open { "Hide conversation" } else { "Show conversation" };
-                if widgets::button(ui, action).clicked() {
-                    self.objective_ui.conversation_open = !self.objective_ui.conversation_open;
+                let narrow = ui.available_width() < 760.0;
+                if narrow {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.objective_ui.conversation_open, false, "Mission");
+                        ui.selectable_value(&mut self.objective_ui.conversation_open, true, "Conversation");
+                    });
+                } else {
+                    let action = if self.objective_ui.conversation_open { "Hide conversation" } else { "Show conversation" };
+                    if widgets::button(ui, action).clicked() {
+                        self.objective_ui.conversation_open = !self.objective_ui.conversation_open;
+                    }
                 }
                 if self.objective_ui.conversation_open {
-                    // Balance the two reading columns at the minimum window size.
-                    let available = ui.available_width();
-                    let max_width = (available * 0.55).min(640.0);
-                    let min_width = 280.0_f32.min(max_width);
-                    egui::Panel::right("objectives-conversation-right").resizable(true)
-                        .default_size((available * 0.42).clamp(min_width, max_width))
-                        .min_size(min_width).max_size(max_width)
-                        .show(ui, |ui| {
+                    let mut conversation = |ui: &mut Ui| {
+                        ui.scope_builder(egui::UiBuilder::new().id(egui::Id::new("objectives-conversation")), |ui| {
                             ui.set_height(ui.available_height());
                             if let (Some(objective), Some(memory)) = (objective, memory) {
                                 let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected inactive objective" };
@@ -856,6 +906,19 @@ impl NexusApp {
                                 ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Objectives(objective_id)));
                             }
                         });
+                    };
+                    if narrow {
+                        conversation(ui);
+                        return;
+                    }
+                    let available = ui.available_width();
+                    let max_width = (available * 0.55).min(640.0);
+                    let min_width = 280.0;
+                    egui::Panel::right("objectives-conversation-right").resizable(true)
+                        .default_size((available * 0.42).clamp(min_width, max_width))
+                        .min_size(min_width).max_size(max_width)
+                        .frame(Frame::new().fill(pal::sidebar()).inner_margin(16))
+                        .show(ui, conversation);
                 }
                 let action = egui::ScrollArea::vertical().id_salt(("page", page as u8))
                     .auto_shrink([false, false]).show(ui, |ui| {
@@ -1169,6 +1232,10 @@ impl NexusApp {
                     widgets::card(ui, "Journal folder", |ui| pages::settings::journal_setup(ui, &mut cx));
                 });
             } else {
+                let destination = pages::settings::appearance(ui, &mut self.appearance);
+                if let Some(page) = destination {
+                    self.page = page;
+                }
                 pages::settings::show(ui, &mut cx);
             }
         });
@@ -1283,8 +1350,8 @@ impl NexusApp {
                     let top = ui.cursor().min;
                     let width = 360.0;
                     // Measure first so the glass is drawn under the text.
-                    let title = ui.painter().layout(t.alert.title.clone(), display(size::BODY), pal::TEXT.gamma_multiply(fade), width - 76.0);
-                    let detail = (!t.alert.detail.is_empty()).then(|| ui.painter().layout(t.alert.detail.clone(), egui::FontId::proportional(size::FOOTNOTE), pal::DIM.gamma_multiply(fade), width - 76.0));
+                    let title = ui.painter().layout(t.alert.title.clone(), display(size::BODY), pal::text().gamma_multiply(fade), width - 76.0);
+                    let detail = (!t.alert.detail.is_empty()).then(|| ui.painter().layout(t.alert.detail.clone(), egui::FontId::proportional(size::FOOTNOTE), pal::dim().gamma_multiply(fade), width - 76.0));
                     let h = 14.0 + 18.0 + title.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 2.0) + 14.0;
                     let rect = Rect::from_min_size(top + Vec2::new(slide, 0.0), Vec2::new(width, h));
                     let p = ui.painter();
@@ -1296,13 +1363,13 @@ impl NexusApp {
                     paint_app_tile(p, self.brand_icon.id(), icon_rect, fade);
                     let x = icon_rect.right() + 12.0;
                     p.text(egui::pos2(x, rect.top() + 14.0), Align2::LEFT_TOP, t.alert.kind.label().to_uppercase(), display(size::CAPTION), tint.gamma_multiply(fade));
-                    p.text(egui::pos2(rect.right() - 14.0, rect.top() + 14.0), Align2::RIGHT_TOP, "now", egui::FontId::proportional(size::CAPTION), pal::DIM.gamma_multiply(fade));
+                    p.text(egui::pos2(rect.right() - 14.0, rect.top() + 14.0), Align2::RIGHT_TOP, "now", egui::FontId::proportional(size::CAPTION), pal::dim().gamma_multiply(fade));
                     let mut y = rect.top() + 14.0 + 18.0;
                     let th = title.size().y;
-                    p.galley(egui::pos2(x, y), title, pal::TEXT);
+                    p.galley(egui::pos2(x, y), title, pal::text());
                     y += th + 2.0;
                     if let Some(d) = detail {
-                        p.galley(egui::pos2(x, y), d, pal::DIM);
+                        p.galley(egui::pos2(x, y), d, pal::dim());
                     }
                     ui.allocate_space(Vec2::new(width, h));
                     ui.add_space(10.0);
@@ -1412,9 +1479,8 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
     let total = 2.0 * PAD + widths.iter().sum::<f32>() + (n.saturating_sub(1)) as f32 * (2.0 * GAP + 1.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total, H), Sense::hover());
     let p = ui.painter().clone();
-    p.add(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(rect, CornerRadius::same(17)));
-    p.rect_filled(rect, CornerRadius::same(17), pal::CARD);
-    p.rect_stroke(rect, CornerRadius::same(17), Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
+    p.rect_filled(rect, CornerRadius::same(8), pal::card());
+    p.rect_stroke(rect, CornerRadius::same(8), if resp.has_focus() { Stroke::new(2.0, pal::focus()) } else { Stroke::new(1.0, pal::separator()) }, egui::StrokeKind::Inside);
     let mut clicked = None;
     let mut x = rect.left() + PAD;
     for (i, (it, g)) in items.iter().zip(galleys).enumerate() {
@@ -1425,6 +1491,12 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
         let w = widths[i];
         let hit = Rect::from_min_size(egui::pos2(x - GAP / 2.0, rect.top()), Vec2::new(w + GAP, H));
         let r = ui.interact(hit, resp.id.with(i), if it.action.is_some() { Sense::click() } else { Sense::hover() });
+        if it.action.is_some() {
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &it.text));
+            if r.has_focus() {
+                p.rect_stroke(hit.shrink(2.0), 8, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+            }
+        }
         if it.action.is_some() && r.hovered() {
             p.rect_filled(hit.shrink2(Vec2::new(0.0, 4.0)), CornerRadius::same(8), Color32::from_white_alpha(12));
         }
@@ -1446,12 +1518,12 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
 /// A round glass toolbar button; its glyph is orange while what it switches is `on`.
 fn toolbar_button(ui: &mut Ui, glyph: &str, tip: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
     let p = ui.painter();
-    p.add(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(rect, CornerRadius::same(17)));
-    let fill = if resp.hovered() { pal::CARD_HI } else { pal::CARD };
-    p.rect_filled(rect, CornerRadius::same(17), fill);
-    p.rect_stroke(rect, CornerRadius::same(17), Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(17.0), if on { pal::ACCENT } else { pal::TEXT });
+    let fill = if resp.hovered() { pal::card_hi() } else { pal::card() };
+    p.rect_filled(rect, CornerRadius::same(8), fill);
+    p.rect_stroke(rect, CornerRadius::same(8), if resp.has_focus() { Stroke::new(2.0, pal::focus()) } else { Stroke::new(1.0, pal::separator()) }, egui::StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(17.0), if on { pal::accent() } else { pal::text() });
     resp.on_hover_text(tip)
 }
 
@@ -1476,11 +1548,11 @@ fn game_live(phase_live: bool, last_live: Option<Instant>, gs: Option<&nexus_mod
 /// The number of alerts that came in since the alert history was last open, as a pill on the bell's top-right corner.
 fn bell_badge(p: &egui::Painter, bell: Rect, n: usize) {
     let text = if n > 99 { "99+".to_string() } else { n.to_string() };
-    let g = p.layout_no_wrap(text, display(size::CAPTION), pal::ON_ACCENT);
+    let g = p.layout_no_wrap(text, display(size::CAPTION), pal::on_accent());
     let w = (g.size().x + 10.0).max(18.0);
     let pill = Rect::from_min_size(egui::pos2(bell.right() - w, bell.top()), Vec2::new(w, 18.0));
-    p.rect_filled(pill, CornerRadius::same(9), pal::ACCENT);
-    p.galley(pill.center() - g.size() / 2.0, g, pal::ON_ACCENT);
+    p.rect_filled(pill, CornerRadius::same(9), pal::accent());
+    p.galley(pill.center() - g.size() / 2.0, g, pal::on_accent());
 }
 
 /// Sample alerts for `--demo` screenshots of the alert history, oldest first.
@@ -1513,7 +1585,7 @@ fn commander_card(ui: &mut Ui, gs: &nexus_model::GameState, wide: bool) -> bool 
     let avatar = |ui: &mut Ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 18.0, Color32::from_rgb(99, 99, 102));
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, &initials, display(size::CALLOUT), pal::TEXT);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, &initials, display(size::CALLOUT), pal::text());
     };
     let inner = rect.shrink2(Vec2::new(8.0, 8.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -1531,13 +1603,13 @@ fn commander_card(ui: &mut Ui, gs: &nexus_model::GameState, wide: bool) -> bool 
         avatar(ui);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(egui::Label::new(RichText::new(format!("CMDR {}", gs.cmdr.name)).font(display(size::CALLOUT)).color(pal::TEXT)).truncate());
-            ui.add(egui::Label::new(RichText::new(format!("{} {}", icon::MAP_PIN, gs.location.system)).size(size::CAPTION).color(pal::DIM)).truncate());
+            ui.add(egui::Label::new(RichText::new(format!("CMDR {}", gs.cmdr.name)).font(display(size::CALLOUT)).color(pal::text())).truncate());
+            ui.add(egui::Label::new(RichText::new(format!("{} {}", icon::MAP_PIN, gs.location.system)).size(size::CAPTION).color(pal::dim())).truncate());
         });
     });
     if let Some(s) = gs.fleet.current().filter(|s| s.fuel_main_capacity > 0.0) {
         let f = (gs.fleet.fuel_main / s.fuel_main_capacity) as f32;
-        let col = if f < 0.25 { pal::BAD } else if f < 0.5 { pal::WARN } else { pal::CYAN };
+        let col = if f < 0.25 { pal::bad() } else if f < 0.5 { pal::warn() } else { pal::cyan() };
         ui.add_space(4.0);
         widgets::bar(&mut ui, f, col, 4.0, None).on_hover_text(format!("{} {:.1} / {:.0} t fuel", icon::GAS_PUMP, gs.fleet.fuel_main, s.fuel_main_capacity));
     }
@@ -1546,23 +1618,25 @@ fn commander_card(ui: &mut Ui, gs: &nexus_model::GameState, wide: bool) -> bool 
 }
 
 fn nav_item(ui: &mut Ui, page: Page, selected: bool, wide: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, page.label()));
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::same(9), Color32::from_white_alpha(22));
+        p.rect_filled(rect, CornerRadius::same(8), pal::accent_bg());
+        let marker = Rect::from_center_size(rect.left_center() + Vec2::new(2.0, 0.0), Vec2::new(3.0, 20.0));
+        p.rect_filled(marker, CornerRadius::same(2), pal::accent());
     } else if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(9), Color32::from_white_alpha(10));
+        p.rect_filled(rect, CornerRadius::same(8), pal::card_hi());
     }
     if resp.has_focus() {
-        p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(2.0, pal::accent()), egui::StrokeKind::Inside);
     }
     if wide {
-        p.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, page.icon(), egui::FontId::proportional(17.0), pal::ACCENT);
-        p.text(rect.left_center() + Vec2::new(40.0, 0.0), Align2::LEFT_CENTER, page.label(), if selected { display(size::BODY) } else { egui::FontId::proportional(size::BODY) }, pal::TEXT);
+        p.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, page.icon(), egui::FontId::proportional(17.0), pal::accent());
+        p.text(rect.left_center() + Vec2::new(40.0, 0.0), Align2::LEFT_CENTER, page.label(), if selected { display(size::BODY) } else { egui::FontId::proportional(size::BODY) }, pal::text());
         resp.clicked()
     } else {
-        p.text(rect.center(), Align2::CENTER_CENTER, page.icon(), egui::FontId::proportional(19.0), if selected { pal::ACCENT } else { pal::DIM });
+        p.text(rect.center(), Align2::CENTER_CENTER, page.icon(), egui::FontId::proportional(19.0), if selected { pal::accent() } else { pal::dim() });
         resp.on_hover_text(page.label()).clicked()
     }
 }
@@ -1577,7 +1651,12 @@ fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {
         Page::Combat => format!("Combat rank: {}", gs.cmdr.rank_name(nexus_data::ranks::RankKind::Combat)),
         _ => String::new(),
     };
-    (page.label().to_string(), sub)
+    let title = match page {
+        Page::Dashboard => "Command workspace",
+        Page::Ask => "Ask Praetorium",
+        _ => page.label(),
+    };
+    (title.to_owned(), sub)
 }
 
 impl eframe::App for NexusApp {
@@ -1685,7 +1764,15 @@ impl eframe::App for NexusApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
+        let appearance = self.appearance;
+        {
+            let _palette = crate::theme::for_draw(ui.ctx().theme(), appearance.accent);
+            self.draw(ui);
+        }
+        if appearance.theme != self.appearance.theme || appearance.accent != self.appearance.accent {
+            crate::theme::apply(ui.ctx(), self.appearance);
+            ui.ctx().request_repaint();
+        }
         if crate::launch::isolated() {
             ui.ctx().output_mut(|output| output.commands.clear());
         }
@@ -1701,6 +1788,7 @@ impl eframe::App for NexusApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "page", &self.page);
+        eframe::set_value(storage, "appearance", &self.appearance);
         // The framework checkpoint also captures edits without a debounce timestamp,
         // such as preference changes while the welcome screen is still open.
         if !self.settings_save_failed {
@@ -1769,17 +1857,18 @@ impl NexusApp {
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             return;
         }
-        // Responsive: a full sidebar on wide windows, an icon rail on narrow ones.
-        let wide = ui.ctx().content_rect().width() >= 1180.0;
+        let width = ui.ctx().content_rect().width();
+        let expandable = width >= 1050.0;
+        let wide = expandable && !self.appearance.collapsed.unwrap_or(width < 1440.0);
         egui::Panel::left("nav")
-            .exact_size(if wide { 252.0 } else { 78.0 })
+            .exact_size(if wide { 254.0 } else { 76.0 })
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal::WINDOW).inner_margin(Margin { left: 10, right: 0, top: 10, bottom: 10 }))
-            .show(ui, |ui| self.sidebar(ui, wide));
-        let side = if wide { 32 } else { 24 };
+            .frame(Frame::new().fill(pal::sidebar()))
+            .show(ui, |ui| self.sidebar(ui, wide, expandable));
+        let side = if width >= 1440.0 { 48 } else if width >= 1100.0 { 24 } else { 16 };
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal::WINDOW).inner_margin(Margin { left: side, right: side, top: 20, bottom: 16 }))
+            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left: side, right: side, top: 16, bottom: 16 }))
             .show(ui, |ui| {
                 if crate::launch::isolated() {
                     widgets::footnote(ui, "ISOLATED TEST MODE — services and protected actions disabled; default test profile is temporary.");

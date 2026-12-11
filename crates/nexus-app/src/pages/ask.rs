@@ -145,7 +145,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                     }
                 }
                 if let Some(error) = &st.key_error {
-                    ui.add(Label::new(RichText::new(error).color(pal::BAD)).wrap());
+                    ui.add(Label::new(RichText::new(error).color(pal::bad())).wrap());
                 }
                 ui.add_space(8.0);
                 let kept = format!("New keys are saved {}.", secrets::KEPT);
@@ -164,7 +164,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                 widgets::card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::Grid::new("ai-advanced").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Provider").color(pal::DIM));
+                        ui.label(RichText::new("Provider").color(pal::dim()));
                         egui::ComboBox::from_id_salt("ai-provider").selected_text(ai.provider.label()).width(300.0).show_ui(ui, |ui| {
                             for k in ProviderKind::ALL {
                                 if ui.selectable_value(&mut ai.provider, k, k.label()).changed() {
@@ -180,7 +180,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                             }
                         });
                         ui.end_row();
-                        ui.label(RichText::new("Model").color(pal::DIM));
+                        ui.label(RichText::new("Model").color(pal::dim()));
                         if ui.add(TextEdit::singleline(&mut ai.model).hint_text("Required model ID").desired_width(300.0)).changed() {
                             ai.confirmed_tool_support = false;
                             ai.token_rates = None;
@@ -188,7 +188,7 @@ fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantServic
                         }
                         ui.end_row();
                         if ai.provider.takes_address() {
-                            ui.label(RichText::new("Address").color(pal::DIM));
+                            ui.label(RichText::new("Address").color(pal::dim()));
                             let hint = match ai.provider.default_base_url() {
                                 "" => "https://…/v1/",
                                 u => u,
@@ -276,7 +276,7 @@ pub(crate) fn session_usage(ui: &mut Ui, svc: &AssistantService, ai: &AiSettings
     });
     if let Some((status, detail)) = svc.executive.planning_message() {
         if activity != status {
-            ui.label(egui::RichText::new(status).color(crate::theme::pal::WARN));
+            ui.label(egui::RichText::new(status).color(crate::theme::pal::warn()));
         }
         ui.label(detail);
     }
@@ -346,7 +346,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
     ui.horizontal(|ui| {
         ui.label(if ready { provider.label() } else { "Local answers" });
         if let Some(m) = svc.model.as_ref().filter(|_| ready) {
-            widgets::badge(ui, m, pal::DIM).on_hover_text("Last model to answer successfully with these settings.");
+            widgets::badge(ui, m, pal::dim()).on_hover_text("Last model to answer successfully with these settings.");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
@@ -424,24 +424,27 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     question_bubble(ui, &ex.question, width);
                     ui.add_space(10.0);
                     ui.horizontal_top(|ui| {
-                        ui.label(RichText::new(icon::SPARKLE).size(size::HEADLINE).color(pal::DIM));
+                        ui.label(RichText::new(icon::SPARKLE).size(size::HEADLINE).color(pal::accent()));
                         ui.vertical(|ui| {
                             ui.set_width((width - 44.0).max(40.0));
                             match &ex.answer {
                                 None if ex.stopped => {
-                                    ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::DIM));
+                                    ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::dim()));
                                 }
                                 None => {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
-                                        ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::DIM));
+                                        ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::dim()));
                                     });
                                 }
                                 Some(Ok(text)) => {
                                     if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                        ui.add(Label::new(text).wrap());
+                                        ui.add(Label::new(RichText::new(text).size(16.0)).wrap());
                                     } else {
                                         markdown(ui, text);
+                                    }
+                                    if widgets::button(ui, "Copy reply").clicked() {
+                                        ui.ctx().copy_text(text.clone());
                                     }
                                     if !ex.tools.is_empty() {
                                         // Each source once, in the order first used: two tools can share one ("Spansh").
@@ -452,11 +455,11 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                                             }
                                         }
                                         ui.add_space(2.0);
-                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::DIM));
+                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
                                     }
                                 }
                                 Some(Err(e)) => {
-                                    ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+                                    ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
                                 }
                             }
                             if ex.answer.is_some() || ex.stopped {
@@ -477,7 +480,8 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         });
     ui.add_space(8.0);
     centered(ui, COLUMN, |ui| {
-        widgets::card_frame().show(ui, |ui| {
+        egui::Frame::new().fill(pal::field()).corner_radius(12)
+            .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 82.0).max(0.0);
                 let field = ui.add_sized(
@@ -485,7 +489,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     TextEdit::singleline(&mut st.input)
                         .id(egui::Id::new(("assistant-composer", embedded)))
                         .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
-                        .hint_text("Ask a question"),
+                        .hint_text("Ask a question").frame(egui::Frame::new()),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if svc.busy() {
@@ -625,7 +629,7 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
     widgets::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("What I can see and do").font(display(size::HEADLINE)).color(pal::TEXT));
+            ui.label(RichText::new("What I can see and do").font(display(size::HEADLINE)).color(pal::text()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| closed = widgets::icon_button(ui, icon::X, "Close").clicked());
         });
         widgets::footnote(ui, "Ask can answer credit balance, current system, fleet, and active objective questions from local records.");
@@ -647,14 +651,14 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
                 continue;
             }
             ui.add_space(12.0);
-            ui.label(RichText::new(heading).font(display(size::CALLOUT)).color(pal::TEXT));
+            ui.label(RichText::new(heading).font(display(size::CALLOUT)).color(pal::text()));
             ui.columns(cols, |c| {
                 for (i, t) in tools.iter().enumerate() {
                     // Plain top-down: the columns' own layout would justify the text.
                     c[i % cols].vertical(|ui| {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(t.title).color(pal::TEXT)).on_hover_text(t.description);
-                        ui.add(Label::new(RichText::new(first_sentence(t.description)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                        ui.label(RichText::new(t.title).color(pal::text())).on_hover_text(t.description);
+                        ui.add(Label::new(RichText::new(first_sentence(t.description)).size(size::FOOTNOTE).color(pal::dim())).wrap());
                     });
                 }
             });
@@ -675,8 +679,8 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
 /// The commander's question, aligned to the right of the conversation.
 fn question_bubble(ui: &mut Ui, text: &str, width: f32) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        widgets::card_frame().show(ui, |ui| {
-            ui.set_max_width((width * 0.75 - 36.0).max(0.0));
+        egui::Frame::new().fill(pal::card_hi()).corner_radius(12).inner_margin(12).show(ui, |ui| {
+            ui.set_max_width((width * 0.75 - 24.0).max(0.0));
             ui.add(Label::new(RichText::new(text).size(size::BODY)).wrap());
         });
     });
@@ -703,8 +707,8 @@ fn markdown(ui: &mut Ui, text: &str) {
         };
         let size = if heading { size::TITLE3 } else { size::BODY };
         let mut job = LayoutJob::default();
-        let normal = TextFormat { font_id: if heading { display(size) } else { FontId::proportional(size) }, color: pal::TEXT, line_height: Some(size * 1.42), ..Default::default() };
-        let strong = TextFormat { font_id: display(size), color: pal::TEXT, line_height: Some(size * 1.42), ..Default::default() };
+        let normal = TextFormat { font_id: if heading { display(size) } else { FontId::proportional(size) }, color: pal::text(), line_height: Some(size * 1.42), ..Default::default() };
+        let strong = TextFormat { font_id: display(size), color: pal::text(), line_height: Some(size * 1.42), ..Default::default() };
         for (i, part) in body.split("**").enumerate() {
             if !part.is_empty() {
                 // Single *emphasis* markers are dropped rather than shown.
@@ -719,7 +723,7 @@ fn markdown(ui: &mut Ui, text: &str) {
             Some(m) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(level * 16.0 + 2.0);
-                    ui.add_sized([16.0, size * 1.42], Label::new(RichText::new(m).size(size).color(pal::DIM)));
+                    ui.add_sized([16.0, size * 1.42], Label::new(RichText::new(m).size(size).color(pal::dim())));
                     ui.add(Label::new(job).wrap());
                 });
             }

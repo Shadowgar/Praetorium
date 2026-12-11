@@ -2,7 +2,7 @@
 
 ## Current direction — DESIGN-01S, 2026-12-11
 
-The owner approved DESIGN-01R at `fc1011884d0d0ce39def7238f212614d52f87a7d` as Praetorium’s permanent visual foundation. Use its neutral surfaces, selectable accents, collapsible sidebar, asymmetric workspace and contextual guidance. The three [approved dashboard states](design/unified-command-workspace/README.md#approved-dashboard) anchor the [permanent design package](design/unified-command-workspace/README.md). The current checkpoint is independent oversight and owner visual disposition before separately authorized DESIGN-02. Use the [governing sequence](../AGENTS.md#current-owner-approved-sequence--2026-12-11).
+The owner approved DESIGN-01R at `fc1011884d0d0ce39def7238f212614d52f87a7d` as Praetorium’s permanent visual foundation. Use its neutral surfaces, selectable accents, collapsible sidebar, asymmetric workspace and contextual guidance. The three [approved dashboard states](design/unified-command-workspace/README.md#approved-dashboard) anchor the [permanent design package](design/unified-command-workspace/README.md). The owner approved DESIGN-01S, integrated through PR #59, and authorized the first two DESIGN-02 tranches as the alpha.15 checkpoint. Use the [governing sequence](../AGENTS.md#current-owner-approved-sequence--2026-12-11).
 
 The following sections preserve prior assignments and decisions. Current DESIGN-01S standards govern wherever historical timing or approval wording differs.
 

@@ -53,8 +53,8 @@ pub fn jump_timer(ui: &mut Ui, kind: CarrierKind, c: &Carrier) {
     let now = Timestamp::now();
     let squadron = kind == CarrierKind::Squadron;
     let Some(t) = c.jump_timer(now) else {
-        badge(ui, "READY", pal::GOOD);
-        ui.label(RichText::new(if squadron { "No jump you scheduled" } else { "No jump scheduled" }).font(display(size::TITLE)).color(pal::TEXT));
+        badge(ui, "READY", pal::good());
+        ui.label(RichText::new(if squadron { "No jump you scheduled" } else { "No jump scheduled" }).font(display(size::TITLE)).color(pal::text()));
         if squadron {
             note(ui, SQUADRON_JUMPS);
         } else {
@@ -69,7 +69,7 @@ pub fn jump_timer(ui: &mut Ui, kind: CarrierKind, c: &Carrier) {
     match &t {
         JumpTimer::Countdown { to, body, departs } => {
             let lockdown = left.is_some_and(|l| l <= timing::LOCKDOWN_SECS);
-            let (phase, colr) = if lockdown { ("LOCKDOWN", pal::BAD) } else { ("JUMP COUNTDOWN", pal::WARN) };
+            let (phase, colr) = if lockdown { ("LOCKDOWN", pal::bad()) } else { ("JUMP COUNTDOWN", pal::warn()) };
             badge(ui, phase, colr);
             let big = left.map(duration).unwrap_or_else(|| "Scheduled".into());
             ui.label(RichText::new(big).font(display(size::TITLE)).color(colr)).on_hover_text(TIMING_SOURCES);
@@ -94,7 +94,7 @@ pub fn jump_timer(ui: &mut Ui, kind: CarrierKind, c: &Carrier) {
             }
         }
         JumpTimer::AwaitingConfirmation { to, body, departs, earliest_ready } => {
-            badge(ui, "ARRIVAL UNCONFIRMED", pal::WARN);
+            badge(ui, "ARRIVAL UNCONFIRMED", pal::warn());
             destination(ui, icon::ARROW_FAT_RIGHT, to, body.as_deref());
             note(ui, &format!("Scheduled departure was {}. Waiting for a matching journal observation.", local(*departs)));
             if left.is_some() {
@@ -102,12 +102,12 @@ pub fn jump_timer(ui: &mut Ui, kind: CarrierKind, c: &Carrier) {
             }
         }
         JumpTimer::Cooldown { at, body, ready } => {
-            badge(ui, "ESTIMATED COOLDOWN", pal::CYAN);
+            badge(ui, "ESTIMATED COOLDOWN", pal::cyan());
             let big = left.map(duration).unwrap_or_default();
-            ui.label(RichText::new(format!("≈ {big}")).font(display(size::TITLE)).color(pal::CYAN)).on_hover_text(TIMING_SOURCES);
+            ui.label(RichText::new(format!("≈ {big}")).font(display(size::TITLE)).color(pal::cyan())).on_hover_text(TIMING_SOURCES);
             destination(ui, icon::MAP_PIN, at, body.as_deref());
             note(ui, &format!("Movement confirmed by the journal. Estimated cooldown ends at {}.", local(*ready)));
-            bar(ui, 1.0 - left.unwrap_or(0) as f32 / timing::COOLDOWN_SECS as f32, pal::CYAN, 6.0, None);
+            bar(ui, 1.0 - left.unwrap_or(0) as f32 / timing::COOLDOWN_SECS as f32, pal::cyan(), 6.0, None);
         }
     }
 }
@@ -118,12 +118,12 @@ pub fn jump_timer_line(c: &Carrier, now: Timestamp) -> Option<(String, Color32)>
     let left = t.left(now);
     Some(match &t {
         JumpTimer::Countdown { to, .. } => match left {
-            Some(l) if l <= timing::LOCKDOWN_SECS => (format!("{} Scheduled to {to} in {} (lockdown)", icon::ARROW_FAT_RIGHT, duration(l)), pal::BAD),
-            Some(l) => (format!("{} Scheduled to {to} in {}", icon::ARROW_FAT_RIGHT, duration(l)), pal::WARN),
-            None => (format!("{} Jump to {to} scheduled", icon::ARROW_FAT_RIGHT), pal::WARN),
+            Some(l) if l <= timing::LOCKDOWN_SECS => (format!("{} Scheduled to {to} in {} (lockdown)", icon::ARROW_FAT_RIGHT, duration(l)), pal::bad()),
+            Some(l) => (format!("{} Scheduled to {to} in {}", icon::ARROW_FAT_RIGHT, duration(l)), pal::warn()),
+            None => (format!("{} Jump to {to} scheduled", icon::ARROW_FAT_RIGHT), pal::warn()),
         },
-        JumpTimer::AwaitingConfirmation { to, .. } => (format!("{} Arrival at {to} unconfirmed", icon::ARROW_FAT_RIGHT), pal::WARN),
-        JumpTimer::Cooldown { at, .. } => (format!("{} Confirmed in {at} · cooldown ≈ {}", icon::TIMER, duration(left.unwrap_or(0))), pal::CYAN),
+        JumpTimer::AwaitingConfirmation { to, .. } => (format!("{} Arrival at {to} unconfirmed", icon::ARROW_FAT_RIGHT), pal::warn()),
+        JumpTimer::Cooldown { at, .. } => (format!("{} Confirmed in {at} · cooldown ≈ {}", icon::TIMER, duration(left.unwrap_or(0))), pal::cyan()),
     })
 }
 
@@ -140,13 +140,13 @@ fn destination(ui: &mut Ui, glyph: &str, system: &str, body: Option<&str>) {
         Some(b) => format!("{glyph} {system} · {b}"),
         None => format!("{glyph} {system}"),
     };
-    if ui.link(RichText::new(text).color(pal::TEXT)).on_hover_text("Click to copy the system name").clicked() {
+    if ui.link(RichText::new(text).color(pal::text())).on_hover_text("Click to copy the system name").clicked() {
         ui.ctx().copy_text(system.to_string());
     }
 }
 
 fn note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
 }
 
 fn local(t: Timestamp) -> String {
@@ -172,8 +172,8 @@ fn scrapped(ui: &mut Ui, c: &Carrier, alone: bool) {
         );
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(icon::INFO).color(pal::DIM));
-            ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.label(RichText::new(icon::INFO).color(pal::dim()));
+            ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
         });
         ui.add_space(GAP);
     }
@@ -224,22 +224,22 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             card(ui, kind.label(), |ui| {
                 ui.label(RichText::new(carrier_name(kind, c)).font(display(24.0)));
                 if !c.callsign.is_empty() && c.callsign != c.name {
-                    ui.label(RichText::new(&c.callsign).font(display(16.0)).color(pal::ACCENT));
+                    ui.label(RichText::new(&c.callsign).font(display(16.0)).color(pal::accent()));
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("{} Last confirmed system · {}", icon::MAP_PIN, c.system.as_deref().unwrap_or("Unknown"))).color(pal::TEXT));
+                ui.label(RichText::new(format!("{} Last confirmed system · {}", icon::MAP_PIN, c.system.as_deref().unwrap_or("Unknown"))).color(pal::text()));
                 ui.horizontal_wrapped(|ui| {
                     if let Some(sq) = gs.cmdr.squadron.as_ref().filter(|_| squadron) {
-                        badge(ui, &sq.name, pal::PURPLE);
+                        badge(ui, &sq.name, pal::purple());
                     }
                     if !c.docking_access.is_empty() {
-                        badge(ui, &format!("Docking: {}", c.docking_access), pal::CYAN);
+                        badge(ui, &format!("Docking: {}", c.docking_access), pal::cyan());
                     }
                     if c.allow_notorious {
-                        badge(ui, "Notorious allowed", pal::WARN);
+                        badge(ui, "Notorious allowed", pal::warn());
                     }
                     if c.pending_decommission || c.decommission.is_some() {
-                        badge(ui, "DECOMMISSIONING", pal::BAD);
+                        badge(ui, "DECOMMISSIONING", pal::bad());
                     }
                 });
                 match c.decommission {
@@ -292,11 +292,11 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
     crate::widgets::cards(ui, 2, 300.0, |col| {
         col.add(|ui| {
             card(ui, "Tritium", |ui| {
-                ui.label(RichText::new(format!("{} t", c.fuel)).font(display(24.0)).color(pal::CYAN));
+                ui.label(RichText::new(format!("{} t", c.fuel)).font(display(24.0)).color(pal::cyan()));
                 if !squadron {
-                    bar(ui, c.fuel as f32 / PERSONAL_TANK_T, pal::CYAN, 10.0, None);
+                    bar(ui, c.fuel as f32 / PERSONAL_TANK_T, pal::cyan(), 10.0, None);
                 }
-                ui.label(RichText::new(format!("Jump range {:.0} / {:.0} ly", c.jump_range_curr, c.jump_range_max)).color(pal::DIM));
+                ui.label(RichText::new(format!("Jump range {:.0} / {:.0} ly", c.jump_range_curr, c.jump_range_max)).color(pal::dim()));
                 if ui
                     .link(RichText::new(format!("{} Plan jumps with this tritium and cargo", icon::PATH)).size(size::FOOTNOTE))
                     .on_hover_text("Navigation › Fleet carrier plans the carrier's jumps (Spansh).")
@@ -308,7 +308,7 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
         });
         col.add(|ui| {
             card(ui, "Finance", |ui| {
-                ui.label(RichText::new(short_credits(c.finance.carrier_balance)).font(display(24.0)).color(pal::GOLD));
+                ui.label(RichText::new(short_credits(c.finance.carrier_balance)).font(display(24.0)).color(pal::gold()));
                 Grid::new("cfin").max_col_width(ui.available_width()).num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
                     kv(ui, "Available", short_credits(c.finance.available_balance));
                     kv(ui, "Reserved", short_credits(c.finance.reserve_balance));
@@ -327,14 +327,14 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 let total = s.total_capacity.max(1) as f32;
                 Grid::new("cspace").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                     for (label, v, colr) in [
-                        ("Cargo", s.cargo, pal::ACCENT),
-                        ("Reserved for orders", s.cargo_space_reserved, pal::WARN),
-                        ("Crew", s.crew, pal::CYAN),
-                        ("Ship packs", s.ship_packs, pal::PURPLE),
-                        ("Module packs", s.module_packs, pal::PURPLE),
-                        ("Free", s.free_space, pal::GOOD),
+                        ("Cargo", s.cargo, pal::accent()),
+                        ("Reserved for orders", s.cargo_space_reserved, pal::warn()),
+                        ("Crew", s.crew, pal::cyan()),
+                        ("Ship packs", s.ship_packs, pal::purple()),
+                        ("Module packs", s.module_packs, pal::purple()),
+                        ("Free", s.free_space, pal::good()),
                     ] {
-                        ui.label(RichText::new(label).color(pal::DIM));
+                        ui.label(RichText::new(label).color(pal::dim()));
                         bar(ui, v as f32 / total, colr, 12.0, Some(&format!("{v} t")));
                         ui.end_row();
                     }
@@ -344,20 +344,20 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
         col.add(|ui| {
             card(ui, "Crew & services", |ui| {
                 if c.crew.is_empty() {
-                    ui.label(RichText::new("No services recorded.").color(pal::DIM));
+                    ui.label(RichText::new("No services recorded.").color(pal::dim()));
                 }
                 Grid::new("ccrew").max_col_width(ui.available_width()).num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
                     for m in &c.crew {
                         ui.label(nexus_data::names::split_camel(&m.crew_role));
                         let (t, colr) = if !m.activated {
-                            ("inactive", pal::FAINT)
+                            ("inactive", pal::faint())
                         } else if m.enabled == Some(false) {
-                            ("suspended", pal::WARN)
+                            ("suspended", pal::warn())
                         } else {
-                            ("active", pal::GOOD)
+                            ("active", pal::good())
                         };
                         badge(ui, t, colr);
-                        ui.label(RichText::new(m.crew_name.clone().unwrap_or_default()).color(pal::DIM));
+                        ui.label(RichText::new(m.crew_name.clone().unwrap_or_default()).color(pal::dim()));
                         ui.end_row();
                     }
                 });
@@ -369,19 +369,19 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
         col.add(|ui| {
             card(ui, "Market orders", |ui| {
                 if c.trade_orders.is_empty() {
-                    ui.label(RichText::new(if squadron { "No orders you set." } else { "No orders recorded." }).color(pal::DIM));
+                    ui.label(RichText::new(if squadron { "No orders you set." } else { "No orders recorded." }).color(pal::dim()));
                 }
                 Grid::new("corders").num_columns(3).striped(true).show(ui, |ui| {
                     for o in c.trade_orders.values() {
                         ui.label(&o.commodity);
                         if let Some(p) = o.purchase {
-                            ui.label(RichText::new(format!("BUY {p}")).color(pal::GOOD));
+                            ui.label(RichText::new(format!("BUY {p}")).color(pal::good()));
                         } else if let Some(s) = o.sale {
-                            ui.label(RichText::new(format!("SELL {s}")).color(pal::ACCENT));
+                            ui.label(RichText::new(format!("SELL {s}")).color(pal::accent()));
                         } else {
                             ui.label("");
                         }
-                        ui.label(RichText::new(o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_default()).color(pal::GOLD));
+                        ui.label(RichText::new(o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_default()).color(pal::gold()));
                         ui.end_row();
                     }
                 });
@@ -396,11 +396,11 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
         col.add(|ui| {
             card(ui, "Verified jump history", |ui| {
                 if c.jumps.is_empty() {
-                    ui.label(RichText::new("No jumps recorded yet.").color(pal::DIM));
+                    ui.label(RichText::new("No jumps recorded yet.").color(pal::dim()));
                 }
                 Grid::new("cjumps").max_col_width(ui.available_width()).num_columns(2).striped(true).show(ui, |ui| {
                     for j in c.jumps.iter().rev().take(30) {
-                        ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::FAINT));
+                        ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::faint()));
                         ui.label(&j.system);
                         ui.end_row();
                     }

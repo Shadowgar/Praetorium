@@ -17,10 +17,10 @@ const WIDTH: f32 = 380.0;
 /// The colour of an alert's kind, by its priority (the banners use it too).
 pub fn tint(p: Priority) -> Color32 {
     match p {
-        Priority::Critical => pal::BAD,
-        Priority::High => pal::ACCENT,
-        Priority::Normal => pal::BLUE,
-        Priority::Low => pal::GRAY,
+        Priority::Critical => pal::bad(),
+        Priority::High => pal::accent(),
+        Priority::Normal => pal::blue(),
+        Priority::Low => pal::gray(),
     }
 }
 
@@ -99,7 +99,7 @@ impl AlertHistory {
             .show(|ui| {
                 ui.set_width(WIDTH - 32.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Alerts").font(display(size::HEADLINE)).color(pal::TEXT));
+                    ui.label(RichText::new("Alerts").font(display(size::HEADLINE)).color(pal::text()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !items.is_empty() && widgets::button(ui, "Clear").on_hover_text("Empties the list. Alerts still to come are kept.").clicked() {
                             clear = true;
@@ -112,7 +112,7 @@ impl AlertHistory {
                 } else {
                     format!("Since Praetorium started at {started}, newest first.")
                 };
-                ui.add(egui::Label::new(RichText::new(note).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(egui::Label::new(RichText::new(note).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);
                 if items.is_empty() {
                     ui.add_space(10.0);
@@ -120,7 +120,7 @@ impl AlertHistory {
                         egui::Label::new(
                             RichText::new("No alerts yet. The alerts shown as banners while Praetorium runs are listed here too, so one you missed can still be read.")
                                 .size(size::CALLOUT)
-                                .color(pal::DIM),
+                                .color(pal::dim()),
                         )
                         .wrap(),
                     );
@@ -134,7 +134,7 @@ impl AlertHistory {
                     for (i, (a, _)) in items.iter().rev().enumerate() {
                         if i > 0 {
                             let r = ui.available_rect_before_wrap();
-                            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, pal::SEPARATOR));
+                            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, pal::separator()));
                         }
                         row(ui, a);
                     }
@@ -153,12 +153,12 @@ fn row(ui: &mut Ui, a: &Alert) {
         ui.label(RichText::new(a.kind.label().to_uppercase()).font(display(size::CAPTION)).color(tint(a.priority)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let when = format!("{} · {}", a.ts.to_local_string("%H:%M"), widgets::ago(a.ts));
-            ui.label(RichText::new(when).size(size::CAPTION).color(pal::DIM)).on_hover_text(a.ts.to_local_string("%d %b %Y %H:%M:%S"));
+            ui.label(RichText::new(when).size(size::CAPTION).color(pal::dim())).on_hover_text(a.ts.to_local_string("%d %b %Y %H:%M:%S"));
         });
     });
-    ui.add(egui::Label::new(RichText::new(&a.title).font(display(size::BODY)).color(pal::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(&a.title).font(display(size::BODY)).color(pal::text())).wrap());
     if !a.detail.is_empty() {
-        ui.add(egui::Label::new(RichText::new(&a.detail).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(&a.detail).size(size::FOOTNOTE).color(pal::dim())).wrap());
     }
     ui.add_space(8.0);
 }

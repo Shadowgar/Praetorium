@@ -249,7 +249,7 @@ fn listings<'a>(ui: &mut Ui, label: &str, size: Option<usize>, names: impl Itera
 
 fn copyable_name(ui: &mut Ui, label: &str, name: Option<&str>) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(label).color(crate::theme::pal::DIM));
+        ui.label(egui::RichText::new(label).color(crate::theme::pal::dim()));
         let Some(name) = name else { ui.label("Unavailable"); return };
         ui.label(name);
         if ui.add_enabled_ui(!crate::launch::isolated(), |ui| widgets::icon_button(ui, icon::COPY, &format!("Copy {label}"))).inner.clicked() {

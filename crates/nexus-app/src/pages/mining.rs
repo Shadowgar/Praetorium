@@ -254,20 +254,20 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     }
     if let Some(v) = radar_view(gs, prefs) {
         ui.add_space(10.0);
-        changed |= card_tinted(ui, icon::CROSSHAIR, "Surface radar", pal::ACCENT, |ui| surface_radar(ui, &v, prefs));
+        changed |= card_tinted(ui, icon::CROSSHAIR, "Surface radar", pal::accent(), |ui| surface_radar(ui, &v, prefs));
     } else if in_rhino(gs) {
         // Before the first deposit: how to place the rigs.
         ui.add_space(10.0);
-        card_tinted(ui, icon::CROSSHAIR, "Placing rigs", pal::ACCENT, |ui| rig_guide(ui, false));
+        card_tinted(ui, icon::CROSSHAIR, "Placing rigs", pal::accent(), |ui| rig_guide(ui, false));
     }
     if !gs.mining.sites.is_empty() {
         ui.add_space(10.0);
-        ui.label(RichText::new("SURFACE MINING SITES").font(display(14.0)).color(pal::ACCENT));
+        ui.label(RichText::new("SURFACE MINING SITES").font(display(14.0)).color(pal::accent()));
         changed |= sites(ui, gs, prefs, &mut action);
     }
     if !gs.mining.history.is_empty() {
         ui.add_space(10.0);
-        ui.label(RichText::new("PREVIOUS SESSIONS").font(display(14.0)).color(pal::ACCENT));
+        ui.label(RichText::new("PREVIOUS SESSIONS").font(display(14.0)).color(pal::accent()));
         for s in gs.mining.history.iter().rev().take(10) {
             session(ui, gs, s, false);
             ui.add_space(6.0);
@@ -281,29 +281,29 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
     card(ui, &title, |ui| {
         // Rhino runs: where exactly, as the game's navigation panel names it.
         for site in s.sites.iter().filter_map(|k| gs.mining.sites.get(k)) {
-            let r = ui.label(RichText::new(format!("{} {} · {}", icon::MAP_PIN, site.system, site_title(site))).color(pal::ACCENT_SOFT));
+            let r = ui.label(RichText::new(format!("{} {} · {}", icon::MAP_PIN, site.system, site_title(site))).color(pal::accent_soft()));
             if site.key.location.is_none() {
                 r.on_hover_text(NOT_NAMED);
             }
         }
         ui.horizontal(|ui| {
-            crate::widgets::stat(ui, "refined", format!("{} t", s.total_refined()), pal::ACCENT);
+            crate::widgets::stat(ui, "refined", format!("{} t", s.total_refined()), pal::accent());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "per hour", format!("{:.1} t", s.tons_per_hour()), pal::GOOD);
+            crate::widgets::stat(ui, "per hour", format!("{:.1} t", s.tons_per_hour()), pal::good());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "duration", duration(s.duration_secs()), pal::TEXT);
+            crate::widgets::stat(ui, "duration", duration(s.duration_secs()), pal::text());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "prospected", s.prospected.to_string(), pal::TEXT);
+            crate::widgets::stat(ui, "prospected", s.prospected.to_string(), pal::text());
             ui.add_space(16.0);
             let (h, m, l) = s.content_counts();
-            crate::widgets::stat(ui, "high / med / low", format!("{h} / {m} / {l}"), pal::CYAN);
+            crate::widgets::stat(ui, "high / med / low", format!("{h} / {m} / {l}"), pal::cyan());
         });
         ui.add_space(4.0);
         crate::widgets::split(ui, 0.5, 260.0, |ui| {
             Grid::new(("refined", s.start.0)).max_col_width(ui.available_width()).num_columns(2).striped(true).show(ui, |ui| {
                 for (name, n) in &s.refined {
                     ui.label(name);
-                    ui.label(RichText::new(format!("{n} t")).color(pal::ACCENT_SOFT));
+                    ui.label(RichText::new(format!("{n} t")).color(pal::accent_soft()));
                     ui.end_row();
                 }
             });
@@ -311,14 +311,14 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
             if !s.motherlodes.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for (m, n) in &s.motherlodes {
-                        badge(ui, &format!("{n}× {m} core"), pal::GOLD);
+                        badge(ui, &format!("{n}× {m} core"), pal::gold());
                     }
                 });
             }
             let mut best: Vec<_> = s.best_proportion.iter().collect();
             best.sort_by(|a, b| b.1.total_cmp(a.1));
             for (m, p) in best.iter().take(6) {
-                ui.label(RichText::new(format!("Best {m}: {p:.1}%")).color(pal::DIM));
+                ui.label(RichText::new(format!("Best {m}: {p:.1}%")).color(pal::dim()));
             }
         });
     });
@@ -382,8 +382,8 @@ fn sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs, action: &mut Opti
 /// One mining location: where, what came out, the commander's note. True when the note changed.
 fn site_row(ui: &mut Ui, gs: &GameState, site: &SurfaceSite, prefs: &mut MiningPrefs, action: &mut Option<MapAction>) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(icon::MAP_PIN).color(pal::ACCENT));
-        let title = ui.label(RichText::new(site_title(site)).font(display(size::HEADLINE)).color(pal::TEXT));
+        ui.label(RichText::new(icon::MAP_PIN).color(pal::accent()));
+        let title = ui.label(RichText::new(site_title(site)).font(display(size::HEADLINE)).color(pal::text()));
         if site.key.location.is_none() {
             title.on_hover_text(NOT_NAMED);
         }
@@ -397,14 +397,14 @@ fn site_row(ui: &mut Ui, gs: &GameState, site: &SurfaceSite, prefs: &mut MiningP
         });
     });
     let visits = if site.visits == 1 { "1 visit".to_string() } else { format!("{} visits", site.visits) };
-    ui.label(RichText::new(format!("{} · {visits} · last {}", site.system, widgets::ago(site.last))).size(size::CAPTION).color(pal::DIM));
+    ui.label(RichText::new(format!("{} · {visits} · last {}", site.system, widgets::ago(site.last))).size(size::CAPTION).color(pal::dim()));
     ui.horizontal_wrapped(|ui| {
         for (c, t) in site.by_tonnes() {
-            badge(ui, &format!("{c} {t} t"), pal::ACCENT_SOFT);
+            badge(ui, &format!("{c} {t} t"), pal::accent_soft());
         }
     });
     if let Some(line) = locations_line(gs, site) {
-        ui.label(RichText::new(line).size(size::CAPTION).color(pal::DIM))
+        ui.label(RichText::new(line).size(size::CAPTION).color(pal::dim()))
             .on_hover_text("From your FSS or DSS scan of the body. \"At least\" when the game didn't name a location you worked here: it may be one of those it named.");
     }
     let mut text = prefs.note(site.key).to_string();
@@ -593,7 +593,7 @@ pub fn surface_radar(ui: &mut Ui, v: &RadarView, prefs: &mut MiningPrefs) -> boo
     let map = |ui: &mut Ui| {
         ui.set_width(MAP);
         minimap(ui, v, scale, MAP);
-        ui.label(RichText::new("North up · a ring is the ground the Rhino refined on").size(size::CAPTION).color(pal::DIM));
+        ui.label(RichText::new("North up · a ring is the ground the Rhino refined on").size(size::CAPTION).color(pal::dim()));
     };
     let avail = ui.available_width();
     if avail >= RADAR + MAP + GUIDE + 2.0 * GAP {
@@ -658,23 +658,23 @@ fn patch_width(rigs: u32, spacing: f64) -> f64 {
 /// How far apart to place rigs, and how many fit a deposit of a given width, saying what that rests on.
 fn rig_guide(ui: &mut Ui, heading: bool) {
     if heading {
-        ui.label(RichText::new("Placing rigs").font(display(size::HEADLINE)).color(pal::TEXT));
+        ui.label(RichText::new("Placing rigs").font(display(size::HEADLINE)).color(pal::text()));
     }
     let spacing = distance_text(RIG_SPACING_M);
     ui.add(
-        egui::Label::new(RichText::new(format!("Rigs need about {spacing} between them, and commanders report up to {MAX_RIGS} working at once. A round deposit takes:")).color(pal::TEXT))
+        egui::Label::new(RichText::new(format!("Rigs need about {spacing} between them, and commanders report up to {MAX_RIGS} working at once. A round deposit takes:")).color(pal::text()))
             .wrap(),
     );
     ui.add_space(2.0);
     Grid::new("rigs-fit").num_columns(MAX_RIGS as usize).spacing(Vec2::new(14.0, 4.0)).max_col_width(ui.available_width()).show(ui, |ui| {
         th(ui, "Across");
         for n in 2..=MAX_RIGS {
-            ui.label(RichText::new(distance_text(patch_width(n, RIG_SPACING_M).round())).color(pal::TEXT));
+            ui.label(RichText::new(distance_text(patch_width(n, RIG_SPACING_M).round())).color(pal::text()));
         }
         ui.end_row();
         th(ui, "Rigs");
         for n in 2..=MAX_RIGS {
-            ui.label(RichText::new(n.to_string()).font(display(size::BODY)).color(pal::ACCENT));
+            ui.label(RichText::new(n.to_string()).font(display(size::BODY)).color(pal::accent()));
         }
         ui.end_row();
     });
@@ -717,17 +717,17 @@ fn minimap(ui: &mut Ui, v: &RadarView, scale: RadarScale, max_side: f32) {
     let side = ui.available_width().min(max_side);
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 10.0, pal::FIELD);
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0, pal::SEPARATOR), egui::StrokeKind::Inside);
+    p.rect_filled(rect, 10.0, pal::field());
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
     let k = (side / 2.0 - 14.0) / half as f32;
     let at = |e: f64, n: f64| rect.center() + Vec2::new((e - mid.0) as f32, (mid.1 - n) as f32) * k;
     for o in near.iter().filter_map(|(m, _)| m.outline.as_ref()) {
         let c = at(o.east, o.north);
         let r = (o.radius as f32 * k).max(5.0);
-        p.circle_filled(c, r, pal::ACCENT.gamma_multiply(0.10));
-        p.circle_stroke(c, r, Stroke::new(1.0, pal::ACCENT.gamma_multiply(0.55)));
+        p.circle_filled(c, r, pal::accent().gamma_multiply(0.10));
+        p.circle_stroke(c, r, Stroke::new(1.0, pal::accent().gamma_multiply(0.55)));
         for &(e, n) in &o.places {
-            p.circle_filled(at(e, n), 2.2, pal::ACCENT_SOFT.gamma_multiply(0.8));
+            p.circle_filled(at(e, n), 2.2, pal::accent_soft().gamma_multiply(0.8));
         }
     }
     let mut labels = Vec::new();
@@ -738,16 +738,16 @@ fn minimap(ui: &mut Ui, v: &RadarView, scale: RadarScale, max_side: f32) {
         match m.kind {
             MarkKind::Deposit => {
                 let diamond = [sp + Vec2::new(0.0, -6.0), sp + Vec2::new(5.0, 0.0), sp + Vec2::new(0.0, 6.0), sp + Vec2::new(-5.0, 0.0)];
-                p.add(egui::Shape::convex_polygon(diamond.to_vec(), pal::ACCENT, Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(diamond.to_vec(), pal::accent(), Stroke::NONE));
                 if let Some(num) = m.number {
-                    labels.push((sp, p.layout_no_wrap(num.to_string(), display(size::CAPTION), pal::ACCENT_SOFT)));
+                    labels.push((sp, p.layout_no_wrap(num.to_string(), display(size::CAPTION), pal::accent_soft())));
                 }
             }
             MarkKind::Ship => {
-                p.circle_filled(sp, 5.0, pal::CYAN);
+                p.circle_filled(sp, 5.0, pal::cyan());
             }
             MarkKind::Landing => {
-                p.circle_stroke(sp, 4.5, Stroke::new(1.5, pal::DIM));
+                p.circle_stroke(sp, 4.5, Stroke::new(1.5, pal::dim()));
             }
         }
     }
@@ -755,22 +755,22 @@ fn minimap(ui: &mut Ui, v: &RadarView, scale: RadarScale, max_side: f32) {
     let me = at(0.0, 0.0);
     let (s, c) = (v.heading.to_radians().sin() as f32, v.heading.to_radians().cos() as f32);
     let turn = |x: f32, y: f32| me + Vec2::new(x * c - y * s, x * s + y * c);
-    p.add(egui::Shape::convex_polygon(vec![turn(0.0, -9.0), turn(6.0, 7.0), turn(-6.0, 7.0)], pal::TEXT, Stroke::NONE));
-    let north = p.text(rect.right_top() + Vec2::new(-10.0, 8.0), Align2::RIGHT_TOP, "N ↑", display(size::CAPTION), pal::DIM);
+    p.add(egui::Shape::convex_polygon(vec![turn(0.0, -9.0), turn(6.0, 7.0), turn(-6.0, 7.0)], pal::text(), Stroke::NONE));
+    let north = p.text(rect.right_top() + Vec2::new(-10.0, 8.0), Align2::RIGHT_TOP, "N ↑", display(size::CAPTION), pal::dim());
     // A scale bar: the rig spacing when the map is zoomed in that far, else a round distance.
     let (len, text) = map_bar(f64::from(side) * 0.3 / f64::from(k));
     let a = rect.left_bottom() + Vec2::new(12.0, -12.0);
     let b = a + Vec2::new(len as f32 * k, 0.0);
-    let stroke = Stroke::new(1.5, pal::DIM);
+    let stroke = Stroke::new(1.5, pal::dim());
     p.line_segment([a, b], stroke);
     p.line_segment([a, a - Vec2::new(0.0, 5.0)], stroke);
     p.line_segment([b, b - Vec2::new(0.0, 5.0)], stroke);
-    let bar = p.text(a - Vec2::new(0.0, 8.0), Align2::LEFT_BOTTOM, text, egui::FontId::proportional(size::CAPTION), pal::DIM);
+    let bar = p.text(a - Vec2::new(0.0, 8.0), Align2::LEFT_BOTTOM, text, egui::FontId::proportional(size::CAPTION), pal::dim());
     let mut taken = vec![Rect::from_center_size(me, Vec2::new(18.0, 18.0)), north, bar];
     taken.extend(spots);
     for (sp, galley) in labels {
         let pos = place_label(sp, galley.size(), rect.shrink(4.0), 7.0, &mut taken);
-        p.galley(pos, galley, pal::TEXT);
+        p.galley(pos, galley, pal::text());
     }
 }
 
@@ -792,13 +792,13 @@ fn radar(ui: &mut Ui, v: &RadarView, max_side: f32) {
     let p = ui.painter_at(rect);
     let c = rect.center();
     let r_px = side / 2.0 - 8.0;
-    p.circle_filled(c, r_px, pal::FIELD);
-    p.circle_stroke(c, r_px, Stroke::new(1.0, pal::SEPARATOR));
+    p.circle_filled(c, r_px, pal::field());
+    p.circle_stroke(c, r_px, Stroke::new(1.0, pal::separator()));
     let scale = RadarScale::of(v);
     let step = ring_step(scale.reach_m);
     let mut ring = step;
     while ring < scale.reach_m {
-        p.circle_stroke(c, r_px * (ring / scale.reach_m) as f32, Stroke::new(1.0, pal::BORDER.gamma_multiply(0.6)));
+        p.circle_stroke(c, r_px * (ring / scale.reach_m) as f32, Stroke::new(1.0, pal::border().gamma_multiply(0.6)));
         ring += step;
     }
     // Screen position a share `r` of the radius out on a compass `bearing`, turned so the heading points up.
@@ -806,13 +806,13 @@ fn radar(ui: &mut Ui, v: &RadarView, max_side: f32) {
         let a = (bearing - v.heading).to_radians();
         c + Vec2::new(a.sin() as f32, -a.cos() as f32) * (r as f32 * r_px)
     };
-    let north = p.text(at(0.92, 0.0), Align2::CENTER_CENTER, "N", display(size::CAPTION), pal::DIM);
+    let north = p.text(at(0.92, 0.0), Align2::CENTER_CENTER, "N", display(size::CAPTION), pal::dim());
     let header = p.text(
         rect.left_top() + Vec2::new(6.0, 4.0),
         Align2::LEFT_TOP,
         format!("{} · rings every {}", distance_text(scale.reach_m), distance_text(step)),
         egui::FontId::proportional(size::CAPTION),
-        pal::DIM,
+        pal::dim(),
     );
     // Each deposit's outline under the marks, turned with them.
     let k = r_px / scale.reach_m as f32;
@@ -822,8 +822,8 @@ fn radar(ui: &mut Ui, v: &RadarView, max_side: f32) {
         let r = o.radius as f32 * k;
         if r >= 3.0 {
             let mid = c + Vec2::new(e * hc - n * hs, -(n * hc + e * hs)) * k;
-            p.circle_filled(mid, r, pal::ACCENT.gamma_multiply(0.10));
-            p.circle_stroke(mid, r, Stroke::new(1.0, pal::ACCENT.gamma_multiply(0.55)));
+            p.circle_filled(mid, r, pal::accent().gamma_multiply(0.10));
+            p.circle_stroke(mid, r, Stroke::new(1.0, pal::accent().gamma_multiply(0.55)));
         }
     }
     // Labels go on after every mark, nearest first, so none hides a mark or another label, and each stays inside.
@@ -838,26 +838,26 @@ fn radar(ui: &mut Ui, v: &RadarView, max_side: f32) {
         match m.kind {
             MarkKind::Deposit => {
                 let diamond = [sp + Vec2::new(0.0, -7.0), sp + Vec2::new(6.0, 0.0), sp + Vec2::new(0.0, 7.0), sp + Vec2::new(-6.0, 0.0)];
-                p.add(egui::Shape::convex_polygon(diamond.to_vec(), pal::ACCENT.gamma_multiply(fade), Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(diamond.to_vec(), pal::accent().gamma_multiply(fade), Stroke::NONE));
             }
             MarkKind::Ship => {
-                p.circle_filled(sp, 6.0, pal::CYAN.gamma_multiply(fade));
+                p.circle_filled(sp, 6.0, pal::cyan().gamma_multiply(fade));
             }
             MarkKind::Landing => {
-                p.circle_stroke(sp, 5.0, Stroke::new(1.5, pal::DIM));
+                p.circle_stroke(sp, 5.0, Stroke::new(1.5, pal::dim()));
             }
         }
         labels.push((sp, mark_label(&p, m, beyond)));
     }
     let me = [c + Vec2::new(0.0, -9.0), c + Vec2::new(6.0, 7.0), c + Vec2::new(-6.0, 7.0)];
-    p.add(egui::Shape::convex_polygon(me.to_vec(), pal::TEXT, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(me.to_vec(), pal::text(), Stroke::NONE));
     let inside = rect.shrink(2.0);
     // A label keeps off your arrow, the N, the scale and every mark, not just the labels placed before it.
     let mut taken = vec![Rect::from_center_size(c, Vec2::new(14.0, 18.0)), north, header];
     taken.extend(labels.iter().map(|(sp, _)| Rect::from_center_size(*sp, MARK_SIZE)));
     for (sp, galley) in labels {
         let pos = place_label(sp, galley.size(), inside, 9.0, &mut taken);
-        p.galley(pos, galley, pal::TEXT);
+        p.galley(pos, galley, pal::text());
     }
 }
 
@@ -872,11 +872,11 @@ fn mark_label(p: &egui::Painter, m: &Mark, beyond: bool) -> std::sync::Arc<egui:
     let mut job = egui::text::LayoutJob::default();
     let part = |color| egui::TextFormat { font_id: display(size::CAPTION), color, ..Default::default() };
     if let Some(n) = m.number {
-        job.append(&format!("{n} "), 0.0, part(pal::ACCENT_SOFT));
+        job.append(&format!("{n} "), 0.0, part(pal::accent_soft()));
     }
-    job.append(&m.tag, 0.0, part(pal::TEXT));
+    job.append(&m.tag, 0.0, part(pal::text()));
     if beyond {
-        job.append(&format!(" · {}", distance_text(m.dist_m)), 0.0, part(pal::DIM));
+        job.append(&format!(" · {}", distance_text(m.dist_m)), 0.0, part(pal::dim()));
     }
     p.layout_job(job)
 }
@@ -912,19 +912,19 @@ fn radar_list(ui: &mut Ui, v: &RadarView, rows: usize, prefs: &mut MiningPrefs) 
     Grid::new("radar-list").num_columns(4).spacing(Vec2::new(10.0, 4.0)).max_col_width(ui.available_width()).show(ui, |ui| {
         for m in marks.iter().take(rows) {
             let (glyph, col) = match m.kind {
-                MarkKind::Deposit => (icon::DIAMOND, pal::ACCENT),
-                MarkKind::Ship => (icon::ROCKET, pal::CYAN),
-                MarkKind::Landing => (icon::MAP_PIN, pal::DIM),
+                MarkKind::Deposit => (icon::DIAMOND, pal::accent()),
+                MarkKind::Ship => (icon::ROCKET, pal::cyan()),
+                MarkKind::Landing => (icon::MAP_PIN, pal::dim()),
             };
             let bearing = (m.bearing.round() as i64).rem_euclid(360);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(glyph).color(col));
                 if let Some(n) = m.number {
-                    ui.label(RichText::new(n.to_string()).font(display(size::BODY)).color(pal::TEXT));
+                    ui.label(RichText::new(n.to_string()).font(display(size::BODY)).color(pal::text()));
                 }
             });
-            ui.label(RichText::new(&m.label).color(pal::TEXT));
-            ui.label(RichText::new(format!("{} · bearing {bearing:03}°", distance_text(m.dist_m))).color(pal::DIM));
+            ui.label(RichText::new(&m.label).color(pal::text()));
+            ui.label(RichText::new(format!("{} · bearing {bearing:03}°", distance_text(m.dist_m))).color(pal::dim()));
             match m.deposit.and_then(|i| prefs.deposits.get_mut(i).map(|d| (i, d))) {
                 Some((i, d)) => {
                     let edit = egui::TextEdit::singleline(&mut d.note)
