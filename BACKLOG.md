@@ -7,7 +7,7 @@
 
 ## ED-4500-B — Law & Disorder compatibility
 
-- [ ] Independent technical review of the draft compatibility correction, then rendered and ordinary gameplay verification at the separately authorized alpha.14 checkpoint. The alpha.13 version and all 181 requirements remain intact.
+- [ ] Evaluate the integrated compatibility correction during ordinary gameplay at the alpha.14 checkpoint. Preserve all 181 requirements.
 - [ ] Evidence-gated follow-up within the existing specialist sequence. Obtain verified 4.5 journal and provider observations before interpreting crime confirmations or payoffs, attributing jurisdictions, expanding target and ship telemetry, identifying Record Cleaner stations, aggregating new smuggling statistics or adding fitting data. Criminal markets, smuggling and piracy planning, and version-aware architecture remain future work.
 
 ## UPSTREAM-M02D integration — 2026-12-10
