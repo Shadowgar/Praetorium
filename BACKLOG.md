@@ -1,5 +1,10 @@
 # Praetorium active backlog
 
+## ED-4500-B integration — 2026-12-11
+
+- [x] Essential Law & Disorder compatibility [PR #56](https://github.com/Shadowgar/Praetorium/pull/56) integrated at `1299ef5ef822baa2a45e4557817b6d5ad26422ab`. Two focused hosted regressions passed; final-head Windows compile passed; previous head Codex review no findings, final change independently reviewed fixture only. No schema or version change.
+- [ ] Consolidated alpha.14 rendered/gameplay verification; live 4.5 schema/provider evidence and broader crime capabilities remain deferred. Respect actual storage preflight. Existing strict lint debt in AI agent/provider functions remains for later maintenance; opt-in focused Windows test mode preserves existing broad verification gates.
+
 ## ED-4500-B — Law & Disorder compatibility
 
 - [ ] Independent technical review of the draft compatibility correction, then rendered and ordinary gameplay verification at the separately authorized alpha.14 checkpoint. The alpha.13 version and all 181 requirements remain intact.
