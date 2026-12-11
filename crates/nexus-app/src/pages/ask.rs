@@ -89,163 +89,169 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn setup(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantService) -> AskAction {
-    let mut action = AskAction::None;
     ScrollArea::vertical().id_salt("ask-setup").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(36.0);
         centered(ui, 520.0, |ui| {
             widgets::empty(ui, icon::GEAR_SIX, "Ask settings", "Connect a model for questions beyond the local answers.");
             ui.add_space(22.0);
-            widgets::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let kind = ai.provider;
-                if kind == ProviderKind::Local {
-                    widgets::footnote(ui, "Start your model server. An API key is optional for Local.");
-                }
-                if let Some(url) = kind.key_url() {
-                    ui.hyperlink_to(format!("Get a {} key {}", short_name(kind), icon::ARROW_SQUARE_OUT), url);
-                }
-                widgets::footnote(ui, "Credentials belong to the current app profile. Isolated launches normally use a separate temporary profile. Changing providers or addresses can change which key is available. Keys remain stored for their original destinations.");
-                if let Ok(destination) = ai.destination() {
-                    widgets::footnote(ui, &format!("{} at {}", kind.label(), destination.base_url()));
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 110.0).max(80.0);
-                        ui.add_sized([width, 34.0], TextEdit::singleline(&mut st.key_input).password(true).hint_text("API key"));
-                        let button = ui.add_enabled_ui(!st.key_input.trim().is_empty(), |ui| widgets::primary_button(ui, "Save key")).inner;
-                        if button.clicked() {
-                            match ai.bind(&st.key_input) {
-                                Ok(()) => {
-                                    st.key_input.clear();
-                                    st.key_error = None;
-                                    st.show_setup = false;
-                                    action = AskAction::SettingsChanged;
-                                }
-                                Err(error) => st.key_error = Some(error),
-                            }
-                        }
-                    });
-                    let status = ai.credential_status(&destination);
-                    widgets::footnote(ui, &status.detail());
-                    if status != secrets::CredentialStatus::Missing && widgets::button(ui, "Remove key").clicked() {
-                        ai.remove_credential();
-                        st.key_error = None;
-                        action = AskAction::SettingsChanged;
-                    }
-                } else {
-                    widgets::footnote(ui, "Set a valid model address below before saving a key. Remote addresses require HTTPS.");
-                }
-                let legacy = if kind == ProviderKind::OpenAi { secrets::CredentialStatus::Missing } else { ai.legacy_credential_status() };
-                if legacy == secrets::CredentialStatus::Unreadable {
-                    widgets::footnote(ui, "A legacy key is inactive and could not be read on this system. Enter a new key for this address.");
-                } else if let secrets::CredentialStatus::Readable(_) = legacy {
-                    widgets::footnote(ui, "A legacy key is readable locally and inactive. Use it here only if it belongs to this model address.");
-                    if ai.destination().is_ok() && widgets::button(ui, "Use previous key for this address").clicked() {
-                        match ai.rebind_legacy() {
-                            Ok(()) => {
-                                st.key_input.clear();
-                                st.key_error = None;
-                                action = AskAction::SettingsChanged;
-                            }
-                            Err(error) => st.key_error = Some(error),
-                        }
-                    }
-                }
-                if let Some(error) = &st.key_error {
-                    ui.add(Label::new(RichText::new(error).color(pal::bad())).wrap());
-                }
-                ui.add_space(8.0);
-                let kept = format!("New keys are saved {}.", secrets::KEPT);
-                let note = match kind {
-                    ProviderKind::Gemini => format!("{kept} On Google's free tier, questions may be used to improve Google's models; paid use is not."),
-                    ProviderKind::Claude => format!("{kept} API billing depends on your provider account and selected model."),
-                    ProviderKind::OpenAi => format!("{kept} Your OpenAI API account is billed for requests. Ask sends the prompt and relevant tool results. It requests store=false. OpenAI account data controls and retention still apply."),
-                    ProviderKind::Local => "Questions go to the configured model address. Online lookup tools are disabled for Local.".to_string(),
-                    ProviderKind::Custom => kept,
-                };
-                widgets::footnote(ui, &note);
-            });
-            ui.add_space(12.0);
-            // Hidden depth: other providers, model, address.
-            if ai.provider == ProviderKind::OpenAi || widgets::disclosure(ui, &mut st.show_other, "Provider and model") {
-                widgets::card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::Grid::new("ai-advanced").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Provider").color(pal::dim()));
-                        egui::ComboBox::from_id_salt("ai-provider").selected_text(ai.provider.label()).width(300.0).show_ui(ui, |ui| {
-                            for k in ProviderKind::ALL {
-                                if ui.selectable_value(&mut ai.provider, k, k.label()).changed() {
-                                    // The address and model belonged to the previous provider.
-                                    ai.base_url.clear();
-                                    ai.model.clear();
-                                    ai.confirmed_tool_support = false;
-                                    ai.token_rates = None;
-                                    st.key_input.clear();
-                                    st.key_error = None;
-                                    action = AskAction::SettingsChanged;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        ui.label(RichText::new("Model").color(pal::dim()));
-                        if ui.add(TextEdit::singleline(&mut ai.model).hint_text("Required model ID").desired_width(300.0)).changed() {
-                            ai.confirmed_tool_support = false;
-                            ai.token_rates = None;
-                            action = AskAction::SettingsChanged;
-                        }
-                        ui.end_row();
-                        if ai.provider.takes_address() {
-                            ui.label(RichText::new("Address").color(pal::dim()));
-                            let hint = match ai.provider.default_base_url() {
-                                "" => "https://…/v1/",
-                                u => u,
-                            };
-                            if ui.add(TextEdit::singleline(&mut ai.base_url).hint_text(hint).desired_width(300.0)).changed() {
-                                ai.confirmed_tool_support = false;
-                                ai.token_rates = None;
-                                st.key_input.clear();
-                                st.key_error = None;
-                                action = AskAction::SettingsChanged;
-                            }
-                            ui.end_row();
-                        }
-                    });
-                    if !ai.model.trim().is_empty() && !ai.provider().known_tool_support() {
-                        if ui.checkbox(&mut ai.confirmed_tool_support, "This model supports function calling").changed() {
-                            action = AskAction::SettingsChanged;
-                        }
-                        widgets::footnote(ui, "Without confirmed function calling, model requests use text only.");
-                    }
-                    if ai.provider == ProviderKind::OpenAi {
-                        ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
-                        widgets::footnote(ui, "Choose a Responses model with text output and function calling for grounded gameplay. The first successful answer verifies the connection.");
-                        if ui.checkbox(&mut ai.openai_text_only, "Text only (no gameplay context or tools)").changed() {
-                            action = AskAction::SettingsChanged;
-                        }
-                        if ui.checkbox(&mut ai.openai_enabled, "Allow Ask to send requests to OpenAI").changed() {
-                            action = AskAction::SettingsChanged;
-                        }
-                    }
-                });
-            }
-            if widgets::disclosure(ui, &mut st.show_budgets, "Usage limits and cost estimates") {
-                if let Some(usage) = &svc.executive.last_usage {
-                    let totals = usage.totals();
-                    let tokens = |n: Option<u64>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
-                    ui.small(format!("Last proactive decision · {} request(s) · input {} tokens · output {} tokens",
-                        usage.rounds.len(), tokens(totals.input_tokens), tokens(totals.output_tokens)));
-                }
-                if ui.add_enabled_ui(!svc.busy() && !svc.draining() && !svc.executive.model_in_flight(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
-                    action = AskAction::SettingsChanged;
-                }
-            }
+            let action = provider_settings(ui, st, ai, svc, false);
             if st.show_setup {
                 ui.add_space(12.0);
                 if widgets::button(ui, "Done").clicked() {
                     st.show_setup = false;
-                    action = AskAction::SetupDone;
+                    return AskAction::SetupDone;
+                }
+            }
+            action
+        })
+    }).inner
+}
+
+pub(super) fn provider_settings(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings, svc: &AssistantService, inline: bool) -> AskAction {
+    let mut action = AskAction::None;
+    widgets::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let kind = ai.provider;
+        if kind == ProviderKind::Local {
+            widgets::footnote(ui, "Start your model server. An API key is optional for Local.");
+        }
+        if let Some(url) = kind.key_url() {
+            ui.hyperlink_to(format!("Get a {} key {}", short_name(kind), icon::ARROW_SQUARE_OUT), url);
+        }
+        widgets::footnote(ui, "Credentials belong to the current app profile. Isolated launches normally use a separate temporary profile. Changing providers or addresses can change which key is available. Keys remain stored for their original destinations.");
+        if let Ok(destination) = ai.destination() {
+            widgets::footnote(ui, &format!("{} at {}", kind.label(), destination.base_url()));
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 110.0).max(80.0).min(440.0);
+                ui.add_sized([width, 34.0], TextEdit::singleline(&mut st.key_input).password(true).hint_text("API key"));
+                let button = ui.add_enabled_ui(!st.key_input.trim().is_empty(), |ui| widgets::primary_button(ui, "Save key")).inner;
+                if button.clicked() {
+                    match ai.bind(&st.key_input) {
+                        Ok(()) => {
+                            st.key_input.clear();
+                            st.key_error = None;
+                            st.show_setup = false;
+                            action = AskAction::SettingsChanged;
+                        }
+                        Err(error) => st.key_error = Some(error),
+                    }
+                }
+            });
+            let status = ai.credential_status(&destination);
+            widgets::footnote(ui, &status.detail());
+            if status != secrets::CredentialStatus::Missing && widgets::button(ui, "Remove key").clicked() {
+                ai.remove_credential();
+                st.key_error = None;
+                action = AskAction::SettingsChanged;
+            }
+        } else {
+            widgets::footnote(ui, "Set a valid model address below before saving a key. Remote addresses require HTTPS.");
+        }
+        let legacy = if kind == ProviderKind::OpenAi { secrets::CredentialStatus::Missing } else { ai.legacy_credential_status() };
+        if legacy == secrets::CredentialStatus::Unreadable {
+            widgets::footnote(ui, "A legacy key is inactive and could not be read on this system. Enter a new key for this address.");
+        } else if let secrets::CredentialStatus::Readable(_) = legacy {
+            widgets::footnote(ui, "A legacy key is readable locally and inactive. Use it here only if it belongs to this model address.");
+            if ai.destination().is_ok() && widgets::button(ui, "Use previous key for this address").clicked() {
+                match ai.rebind_legacy() {
+                    Ok(()) => {
+                        st.key_input.clear();
+                        st.key_error = None;
+                        action = AskAction::SettingsChanged;
+                    }
+                    Err(error) => st.key_error = Some(error),
+                }
+            }
+        }
+        if let Some(error) = &st.key_error {
+            ui.add(Label::new(RichText::new(error).color(pal::bad())).wrap());
+        }
+        ui.add_space(8.0);
+        let kept = format!("New keys are saved {}.", secrets::KEPT);
+        let note = match kind {
+            ProviderKind::Gemini => format!("{kept} On Google's free tier, questions may be used to improve Google's models; paid use is not."),
+            ProviderKind::Claude => format!("{kept} API billing depends on your provider account and selected model."),
+            ProviderKind::OpenAi => format!("{kept} Your OpenAI API account is billed for requests. Ask sends the prompt and relevant tool results. It requests store=false. OpenAI account data controls and retention still apply."),
+            ProviderKind::Local => "Questions go to the configured model address. Online lookup tools are disabled for Local.".to_string(),
+            ProviderKind::Custom => kept,
+        };
+        widgets::footnote(ui, &note);
+    });
+    ui.add_space(12.0);
+    // Hidden depth: other providers, model, address.
+    if inline || ai.provider == ProviderKind::OpenAi || widgets::disclosure(ui, &mut st.show_other, "Provider and model") {
+        widgets::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let field_width = if inline { (ui.available_width() - 88.0).clamp(100.0, 300.0) } else { 300.0 };
+            egui::Grid::new("ai-advanced").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                ui.label(RichText::new("Provider").color(pal::dim()));
+                egui::ComboBox::from_id_salt("ai-provider").selected_text(ai.provider.label()).width(field_width).show_ui(ui, |ui| {
+                    for k in ProviderKind::ALL {
+                        if ui.selectable_value(&mut ai.provider, k, k.label()).changed() {
+                            // The address and model belonged to the previous provider.
+                            ai.base_url.clear();
+                            ai.model.clear();
+                            ai.confirmed_tool_support = false;
+                            ai.token_rates = None;
+                            st.key_input.clear();
+                            st.key_error = None;
+                            action = AskAction::SettingsChanged;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Model").color(pal::dim()));
+                if ui.add(TextEdit::singleline(&mut ai.model).hint_text("Required model ID").desired_width(field_width)).changed() {
+                    ai.confirmed_tool_support = false;
+                    ai.token_rates = None;
+                    action = AskAction::SettingsChanged;
+                }
+                ui.end_row();
+                if ai.provider.takes_address() {
+                    ui.label(RichText::new("Address").color(pal::dim()));
+                    let hint = match ai.provider.default_base_url() {
+                        "" => "https://…/v1/",
+                        u => u,
+                    };
+                    if ui.add(TextEdit::singleline(&mut ai.base_url).hint_text(hint).desired_width(field_width)).changed() {
+                        ai.confirmed_tool_support = false;
+                        ai.token_rates = None;
+                        st.key_input.clear();
+                        st.key_error = None;
+                        action = AskAction::SettingsChanged;
+                    }
+                    ui.end_row();
+                }
+            });
+            if !ai.model.trim().is_empty() && !ai.provider().known_tool_support() {
+                if ui.checkbox(&mut ai.confirmed_tool_support, "This model supports function calling").changed() {
+                    action = AskAction::SettingsChanged;
+                }
+                widgets::footnote(ui, "Without confirmed function calling, model requests use text only.");
+            }
+            if ai.provider == ProviderKind::OpenAi {
+                ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
+                widgets::footnote(ui, "Choose a Responses model with text output and function calling for grounded gameplay. The first successful answer verifies the connection.");
+                if ui.checkbox(&mut ai.openai_text_only, "Text only (no gameplay context or tools)").changed() {
+                    action = AskAction::SettingsChanged;
+                }
+                if ui.checkbox(&mut ai.openai_enabled, "Allow Ask to send requests to OpenAI").changed() {
+                    action = AskAction::SettingsChanged;
                 }
             }
         });
-    });
+    }
+    if inline || widgets::disclosure(ui, &mut st.show_budgets, "Usage limits and cost estimates") {
+        if let Some(usage) = &svc.executive.last_usage {
+            let totals = usage.totals();
+            let tokens = |n: Option<u64>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
+            ui.small(format!("Last proactive decision · {} request(s) · input {} tokens · output {} tokens",
+                usage.rounds.len(), tokens(totals.input_tokens), tokens(totals.output_tokens)));
+        }
+        if ui.add_enabled_ui(!svc.busy() && !svc.draining() && !svc.executive.model_in_flight(), |ui| budget_settings(ui, ai, svc.session_usage())).inner {
+            action = AskAction::SettingsChanged;
+        }
+    }
     action
 }
 

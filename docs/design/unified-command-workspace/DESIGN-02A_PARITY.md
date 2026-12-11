@@ -56,6 +56,46 @@ Keep Frontier and service sections in the existing dedicated scrollable page, wi
 | Dedicated Frontier account and record renderers — [frontier/ui.rs, lines 1–273](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/frontier/ui.rs#L1-L273) | Frontier card on Accounts & Sync | Source matched | Only palette calls changed in Frontier renderer |
 | Accounts wrapper and effective service actions — [app.rs, lines 1091–1127](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/app.rs#L1091-L1127) | Existing dedicated route and in-page service application | Source matched | Service application, receive and check conditions retained |
 
+## DESIGN-02A-R5 Settings and Accounts & Sync
+
+The owner accepted the R4 intelligent presentation foundation at `9ad8cd1ad9413797338edb90a124489842c72345` and provisionally locked Ask and Objectives. The [Settings inventory](parity/SETTINGS.md) and [Accounts inventory](parity/ACCOUNTS.md) remain the source baselines. This reconciliation covers the affected presentation and entry points.
+
+| Existing surface | R5 location and behavior |
+| --- | --- |
+| Theme, accent, navigation, window preferences | Appearance keeps System, Dark, Light, all seven accents with Orange as default, and Automatic, Expanded and Collapsed sidebar choices. The adjacent preview uses effective theme tokens. Application-settings save status and retry use the existing save path. Appearance uses the existing window-preference store. |
+| AI config and session usage | Settings adds an in-page entry to the provider form used by Ask. It keeps model and endpoint validation, saved/readable/missing key state, masked input, removal and rebinding, function-calling and OpenAI consent, budgets, token rates and the existing busy-state gates. Session usage and source sharing are labeled with their effective scope. Ask retains its original setup and controls. |
+| Cognitive Core, voice, accessibility, HUD and overlay | The scope checks for memory sharing and proactive advice are unchanged. Speech engine, voice, priority, rate, volume, preview and banner duration keep their handlers. Text and control scale, keyboard shortcuts and overlay controls stay in Settings. Bindings and HUD shortcuts still open their original workspaces. |
+| Exploration, journal, game, support and diagnostics | Existing thresholds and Follow my flight, journal phases/errors/path/stats, folders, screenshots, local agents, version, attribution, updates, data folder and support controls are retained. Existing isolated, platform and save guards still apply. |
+| Frontier account and records | The current authentication or operation appears beside automatic sync status and scoped retrieval times. Endpoint disclosures retain directory availability, profile/fleet, market, shipyard and carrier fields. Stale, incomplete, unavailable, empty and failed observations have distinct text. Journal endpoint advertising remains in the directory. |
+| Frontier protected operations and services | Connect, Cancel, Reconnect, Disconnect and optional Sync now retain their current gates and handlers. EDDN, EDAstro, EDGalaxyData, EDSM and Inara retain reception, preferences, pause, consent, masked credentials, status, warnings and Inara check/snapshot controls on Accounts & Sync. |
+
+### Native evidence and mockup comparison
+
+| View | Native evidence |
+| --- | --- |
+| Approved Appearance target | [Light mockup](design-01s/previews/settings.png) · [SVG source](design-01s/mockups/settings.svg) |
+| Appearance in light and dark | [Light Settings](design-02a-recovery-r5/settings-light.png) · [Dark Settings](design-02a-recovery-r5/settings-dark.png) |
+| Provider, model and permissions | [Settings provider form](design-02a-recovery-r5/settings-provider.png) |
+| Compact section selection | [Narrow Settings](design-02a-recovery-r5/settings-narrow.png) |
+| Frontier connection and endpoint availability | [Synthetic connected preview](design-02a-recovery-r5/accounts-frontier.png) · [Unavailable in isolation](design-02a-recovery-r5/accounts-unavailable.png) |
+
+The light native screenshot matches the target’s three-column order, title hierarchy and appearance preview. It fits the seven swatches in one row at the captured width and retains Automatic sidebar mode. The shorter preview shows an illustrative progress state, and the application save line appears directly below the panel. The index includes the existing journal, game and workspace shortcuts. At 900 × 930 the section picker precedes a vertical flow. The Frontier captures show an isolated unavailable state and a labeled synthetic connected state with available, stale and incomplete endpoint records. Provider and account traffic was disabled.
+
+The locked Windows Debug build passed with Rust `1.100.0`. All 11 selected tests passed. They cover keyboard activation and the section anchor, system theme and preference round-trip, protected credential persistence, support reminder controls, endpoint state classification, Frontier snapshot scope and identity, mocked automatic retrieval, cancellation and disconnection. Wider live interaction and OS accessibility checks remain open.
+
+### Product quality and acceptance
+
+| Dimension | Evidence and remaining work |
+| --- | --- |
+| Visual quality | Compare both native appearances and the narrow view with the approved composition. Independent visual review and owner disposition remain open. |
+| Intelligence | Profile, connection, record availability, retrieval and freshness use the existing journal and Frontier status. The connected screenshot uses labeled synthetic observations with the real record renderer. |
+| Functionality | In-page section jumps, existing Settings effects and credential/consent handlers are retained. Live account operations and provider use remain subject to existing acceptance. |
+| Accuracy | Retrieval and successful checks have separate labels. Each endpoint keeps its evidence and source-time qualifiers. |
+| Performance | UI uses existing snapshots and widgets without adding a sync job or a request. No sustained-session benchmark was run. |
+| Usability | Narrow picker, keyboard focus, effective statuses and save feedback have representative evidence. Screen reader, mixed-DPI and full pointer/keyboard coverage remain open. |
+
+The checkpoint is for independent oversight and owner visual acceptance. Hosted exact-head Windows verification, owner gameplay and public-release gates remain open.
+
 ## DESIGN-02A-R3 changed-item reconciliation
 
 Apply this section to the Ask and Objectives entries below, which record the

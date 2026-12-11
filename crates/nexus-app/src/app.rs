@@ -1468,10 +1468,13 @@ impl NexusApp {
     }
 
     fn accounts_page(&mut self, ui: &mut Ui, phase: &Phase) {
-        let name = if matches!(phase, Phase::Live) {
-            self.core.model.read().active().map(|gs| gs.cmdr.name.clone()).filter(|name| !name.is_empty())
+        let (name, journal_version) = if matches!(phase, Phase::Live) {
+            self.core.model.read().active().map(|gs| (
+                (!gs.cmdr.name.is_empty()).then(|| gs.cmdr.name.clone()),
+                (!gs.cmdr.game_version.is_empty()).then(|| gs.cmdr.game_version.clone()),
+            )).unwrap_or_default()
         } else {
-            None
+            (None, None)
         };
         let commander_ready = name.is_some();
         let isolated = crate::launch::isolated();
@@ -1481,11 +1484,13 @@ impl NexusApp {
             uplink: if commander_ready { self.sync.status() } else { Default::default() },
             commander_ready,
             live_upload_source: commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
+            journal_version,
         };
+        let frontier_preview = self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-frontier");
         self.page_header(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
-                self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle());
+                self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle(), frontier_preview);
             })
         }).inner;
         if changed {
@@ -1508,6 +1513,9 @@ impl NexusApp {
         let settings_page = journal_problem.is_none();
         if settings_page {
             self.page_header(ui, "Settings", "Appearance and application controls");
+            if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-provider") {
+                self.settings_ui.show_provider_fixture(ui.ctx());
+            }
         }
         let ai = &self.settings.ai;
         let memory_scope = if settings_page && !crate::launch::isolated() && ai.is_ready()
@@ -1517,6 +1525,11 @@ impl NexusApp {
                 .map(|(fid, source)| (fid.to_owned(), source.to_owned()))
         } else { None };
         let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        let save_state = if self.settings_read_only { "Read-only profile · edits apply for this run" }
+            else if self.settings_save_failed { "Settings could not be saved · see the notice above" }
+            else if self.settings_dirty.is_some() { "Saving settings…" }
+            else { "Application settings saved on this device" };
+        let proactive = memory_scope.as_ref().is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
         let mut cx = pages::settings::SettingsCtx {
             can_save_support,
             restore_support: false,
@@ -1541,15 +1554,17 @@ impl NexusApp {
         };
         let split_index = settings_page && ui.available_width() >= 930.0;
         if split_index {
-            egui::Panel::left("settings-index").exact_size(208.0).resizable(false)
+            let width = (ui.available_width() * 0.22).clamp(238.0, 358.0);
+            egui::Panel::left("settings-index").exact_size(width).resizable(false)
                 .show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 0, right: 18, top: 0, bottom: 0 }))
                 .show(ui, |ui| {
-                    if let Some(page) = pages::settings::index(ui, false) { self.page = page; }
+                    if let Some(page) = pages::settings::index(ui, cx.ui, false) { self.page = page; }
                 });
         } else if settings_page {
-            if let Some(page) = pages::settings::index(ui, true) { self.page = page; }
+            if let Some(page) = pages::settings::index(ui, cx.ui, true) { self.page = page; }
         }
         // Scrolls: with the settings banner above it, a short window would otherwise cut off the folder's buttons.
+        let mut ai_changed = false;
         egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]).show(ui, |ui| {
             if let Some((icon, title, hint)) = journal_problem {
                 widgets::empty(ui, icon, title, hint);
@@ -1559,7 +1574,8 @@ impl NexusApp {
                 });
             } else {
                 pages::settings::appearance(ui, &mut self.appearance);
-                ui.add_space(widgets::GAP);
+                widgets::footnote(ui, save_state);
+                ai_changed = pages::settings::assistant_settings(ui, &mut self.ask_ui, &mut cx.settings.ai, &self.assistant, proactive);
                 pages::settings::show(ui, &mut cx);
             }
         });
@@ -1572,6 +1588,14 @@ impl NexusApp {
         }
         if cx.restore_support {
             self.support_restore_failed = self.settings.save_support_reminder(&self.data_dir, false).is_err();
+        }
+        if ai_changed {
+            if self.assistant.sync_scope(&self.settings.ai, &self.core.model.read()) {
+                self.ask_ui.input.clear();
+                self.dashboard_question.clear();
+            }
+            // Keep the same local save path as changes made from Ask.
+            self.settings_dirty = Some(Instant::now());
         }
         self.after_settings(ui.ctx(), changed, test_voice, restart);
     }

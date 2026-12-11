@@ -1,4 +1,5 @@
 use super::{Endpoint, Error, Frontier, Observation, Payload, Stored};
+use crate::theme::pal;
 use crate::widgets;
 use egui_phosphor::regular as icon;
 use egui::Ui;
@@ -12,24 +13,26 @@ impl Frontier {
         ui: &mut Ui,
         model: &Model,
         rt: &tokio::runtime::Handle,
+        preview: bool,
     ) {
         let ctx = ui.ctx().clone();
+        let fixture = preview.then(|| screenshot_cache(model)).flatten();
+        let connected = fixture.is_some() || self.session.as_ref().is_some_and(|session| {
+            session.expires.saturating_duration_since(Instant::now()) > super::TOKEN_MARGIN
+        });
         let header = egui::CollapsingHeader::new("Frontier").default_open(true);
         header.show(ui, |ui| {
             widgets::group(ui, |group| {
                 group.content(|ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(if self.session.is_some() {
-                            "Connected"
-                        } else {
-                            self.status()
-                        });
-                        if self.session.is_some()
-                            && let Some(scope) = &self.scope
+                        widgets::badge(ui, if connected { "Connected" } else { self.status() },
+                            if connected { pal::good() } else if self.auth_issue.is_some() { pal::warn() } else { pal::dim() });
+                        if connected
+                            && let Some(scope) = fixture.as_ref().and_then(|cache| cache.scope.as_ref()).or(self.scope.as_ref())
                         {
                             ui.label(&scope.commander);
                         }
-                        if matches!(self.stored, Stored::Refresh(_)) {
+                        if fixture.is_some() || matches!(self.stored, Stored::Refresh(_)) {
                             ui.label(if self.busy() {
                                 "Synchronizing"
                             } else {
@@ -37,9 +40,22 @@ impl Frontier {
                             });
                         }
                     });
+                    if fixture.is_some() {
+                        widgets::footnote(ui, "Synthetic connection preview. Frontier requests are disabled.");
+                    } else if connected && self.busy() {
+                        widgets::footnote(ui, self.status());
+                    }
                     let cache = self.cache.read();
-                    if let Some(at) = cache.snapshots.values().filter_map(|reading| reading.last_success).max() {
-                        widgets::footnote(ui, &format!("Last sync {}", local_time(at)));
+                    let displayed = fixture.as_ref().unwrap_or(&cache);
+                    if displayed.scope.as_ref().is_some_and(|scope| scope.matches(model)) {
+                        let last_record = displayed.snapshots.values().filter_map(|reading| reading.observation.as_ref().map(|record| record.received)).max();
+                        let last_check = displayed.snapshots.values().filter_map(|reading| reading.last_success).max();
+                        if let Some(at) = last_record {
+                            widgets::footnote(ui, &format!("Latest record retrieved {}", local_time(at)));
+                        }
+                        if let Some(at) = last_check.filter(|at| Some(*at) != last_record) {
+                            widgets::footnote(ui, &format!("Last successful check {}", local_time(at)));
+                        }
                     }
                     drop(cache);
                     if self.auth_issue.is_some() || self.snapshot_issue.is_some() {
@@ -52,7 +68,7 @@ impl Frontier {
                             }
                         });
                     }
-                    if self.api.is_none()
+                    if fixture.is_some() || self.api.is_none()
                         || self
                             .scope
                             .as_ref()
@@ -73,11 +89,12 @@ impl Frontier {
                         {
                             self.connect(&ctx, rt);
                         }
-                        if has_credential
-                            && ui.add_enabled_ui(!self.busy(), |ui| widgets::button(ui, "Sync now")).inner.clicked()
-                        {
-                            self.due.clear();
-                            self.synchronize(model, &ctx, rt);
+                        if has_credential {
+                            let sync = ui.add_enabled_ui(!self.busy(), |ui| widgets::button(ui, "Sync now")).inner;
+                            if sync.on_disabled_hover_text("Wait for the current Frontier operation to finish.").clicked() {
+                                self.due.clear();
+                                self.synchronize(model, &ctx, rt);
+                            }
                         }
                         if self.busy == "Authorization required in your browser"
                             && self.job.is_some()
@@ -92,13 +109,15 @@ impl Frontier {
                         }
                     });
                 });
-                self.show_records(group, model);
+                let cache = self.cache.read();
+                show_records(group, model, fixture.as_ref().unwrap_or(&cache));
             });
         });
     }
 
-    fn show_records(&self, group: &mut widgets::Group<'_>, model: &Model) {
-        let cache = self.cache.read();
+}
+
+fn show_records(group: &mut widgets::Group<'_>, model: &Model, cache: &super::Cache) {
         if cache.scope.as_ref().is_none_or(|scope| !scope.matches(model)) {
             group.content(|ui| widgets::footnote(ui, "Connect a verified commander to see Frontier snapshots."));
             return;
@@ -114,8 +133,10 @@ impl Frontier {
         let now = Timestamp::now();
         for endpoint in Endpoint::ALL {
             group.content(|ui| {
-                ui.collapsing(endpoint.label(), |ui| {
-                    let Some(reading) = cache.snapshots.get(&endpoint) else {
+                let reading = cache.snapshots.get(&endpoint);
+                let state = record_status(reading, endpoint, local, now);
+                egui::CollapsingHeader::new(format!("{} · {state}", endpoint.label())).id_salt(endpoint).show(ui, |ui| {
+                    let Some(reading) = reading else {
                         widgets::footnote(ui, "Waiting for the first sync.");
                         return;
                     };
@@ -130,8 +151,56 @@ impl Frontier {
                 });
             });
         }
-    }
+}
 
+fn record_status(reading: Option<&super::Reading>, endpoint: Endpoint, local: &GameState, now: Timestamp) -> &'static str {
+    let Some(reading) = reading else { return "Waiting for first sync" };
+    match reading.issue {
+        Some(Error::Unavailable | Error::Permissions) => "Unavailable",
+        Some(Error::NoData) => "No data",
+        Some(Error::Incomplete) => "Incomplete",
+        Some(_) if reading.observation.is_some() => "Last check failed · saved record",
+        Some(_) => "Error",
+        None => reading.observation.as_ref().map_or("No record", |obs| match obs.assess(endpoint, local, now) {
+            super::data::Evidence::Stale => "Stale",
+            super::data::Evidence::UnknownAge => "Unknown observation time",
+            super::data::Evidence::Conflict => "Journal conflict",
+            _ => "Available",
+        }),
+    }
+}
+
+#[test]
+fn design_02a_r5_endpoint_labels_distinguish_waiting_unavailable_and_partial() {
+    let local = GameState::default();
+    let status = |issue| {
+        let reading = super::Reading { issue, ..Default::default() };
+        record_status(Some(&reading), Endpoint::Profile, &local, Timestamp(1000))
+    };
+    assert_eq!(record_status(None, Endpoint::Profile, &local, Timestamp(1000)), "Waiting for first sync");
+    assert_eq!(status(Some(Error::Unavailable)), "Unavailable");
+    assert_eq!(status(Some(Error::Incomplete)), "Incomplete");
+    assert_eq!(status(Some(Error::Network)), "Error");
+    assert_eq!(status(Some(Error::NoData)), "No data");
+}
+
+fn screenshot_cache(model: &Model) -> Option<super::Cache> {
+    use super::{Cache, Reading, Scope};
+    if !cfg!(debug_assertions) || !crate::launch::isolated() { return None }
+    let scope = Scope::capture(model, std::path::Path::new("synthetic accounts screenshot"))?;
+    let local = model.active()?;
+    let now = Timestamp::now();
+    let profile = serde_json::json!({"commander":{"name":scope.commander,"credits":local.cmdr.credits,"debt":0},
+        "ship":{"id":7,"name":"Krait Phantom"},"ships":[{"id":7,"name":"Krait Phantom"}]});
+    let directory = serde_json::json!({"links":[{"href":"/profile","type":"GET"},{"href":"/journal","type":"GET"}]});
+    let mut cache = Cache { scope: Some(scope.clone()), active_until: Some(Instant::now() + std::time::Duration::from_secs(60)), ..Default::default() };
+    for (endpoint, data, at) in [(Endpoint::Profile, profile, Timestamp(now.0 - 120)), (Endpoint::Directory, directory, Timestamp(now.0 - 3700))] {
+        let payload = Payload::parse(endpoint, data.to_string().as_bytes(), &scope).ok()?;
+        cache.snapshots.entry(endpoint).or_default().set(Ok(Observation { payload, source_time: Some(at), received: at }));
+    }
+    cache.snapshots.insert(Endpoint::Market, Reading { issue: Some(Error::Unavailable), ..Default::default() });
+    cache.snapshots.insert(Endpoint::Shipyard, Reading { issue: Some(Error::Incomplete), ..Default::default() });
+    Some(cache)
 }
 
 fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &GameState, now: Timestamp) {

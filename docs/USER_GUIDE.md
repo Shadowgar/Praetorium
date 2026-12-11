@@ -153,6 +153,8 @@ On Windows, open **Accounts & Sync** to connect Frontier for commander, fleet, m
 
 ## Ask with OpenAI
 
+You can configure the same providers and credentials from **Settings → AI providers & models**. **Privacy, permissions & usage** shows the current session’s usage. Manage Frontier and third-party sharing in **Accounts & Sync**, where the connection and endpoint rows show when a record was retrieved, stale, incomplete or unavailable.
+
 Ask can answer supported journal questions locally. A credit and location reply can include a balance card, journal evidence, a chart and a separate location statement. Expand **Balance samples** for the exact recorded values and times. The composer grows as you type or paste. Press **Shift+Enter** to add a line and **Enter** to send. Hosted replies continue to show their text and the sources they used.
 
 1. Open **Ask**, then **Assistant settings** and **Provider and model**. Choose **OpenAI (Responses)**.

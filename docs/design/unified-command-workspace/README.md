@@ -17,9 +17,9 @@ On December 11, 2026, the owner accepted the native Dashboard at
 `6ed2247d9569a34b06f0a2aa2f389042f444c375` and provisionally accepted the sidebar.
 Both are locked for DESIGN-02A-R3. Sidebar refinements are deferred to a future
 authorized assignment. The owner authorized Ask and Objectives together for the
-existing draft PR #60 at alpha.15. Both await owner visual acceptance.
+existing draft PR #60 at alpha.15. The R3 review captured both workspaces.
 
-The native screenshots and comparisons are in the [R3 visual review](design-02a-recovery-r3/README.md).
+The owner subsequently accepted the R4 intelligent presentation foundation at `9ad8cd1ad9413797338edb90a124489842c72345` and provisionally accepted and locked Ask and Objectives for R5. The [R3 visual review](design-02a-recovery-r3/README.md) and [R4 evidence](DESIGN-02A_PARITY.md#design-02a-r4-presentation-and-parity) record their native states and remaining acceptance obligations. R5 covers Settings and Accounts & Sync.
 
 
 ## DESIGN-01S previews

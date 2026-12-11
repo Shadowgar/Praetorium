@@ -1,4 +1,4 @@
-//! Settings, laid out like System Settings: grouped rows with the control on the right.
+//! Settings sections and local previews using the existing application preferences.
 
 use crate::core::{CoreStatus, Phase};
 use crate::folders::{self, FolderField};
@@ -7,7 +7,7 @@ use crate::overlay::draw::Anchor;
 use crate::settings::Settings;
 use crate::theme::{pal, size};
 use crate::tts::{EngineKind, VoiceInfo};
-use crate::widgets::{self, cards, footnote, group, section};
+use crate::widgets::{self, footnote, group, section};
 use egui::{Color32, RichText, Ui};
 use egui_phosphor::regular as icon;
 use nexus_journal::paths::JournalFolderCheck;
@@ -51,6 +51,7 @@ pub struct SettingsCtx<'a> {
 /// What the Settings page keeps between frames: the folder fields and what checking a folder found.
 #[derive(Default)]
 pub struct SettingsUi {
+    pub(super) section: Option<&'static str>,
     journal: FolderField,
     /// A journal folder just entered, being looked at off the UI thread (a network folder can be slow).
     journal_check: Option<Job<(PathBuf, JournalFolderCheck)>>,
@@ -77,30 +78,33 @@ fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, de
 const UI_SCALES: [(f32, &str); 6] = [(0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %"), (1.75, "175 %")];
 
 const APPEARANCE: &str = "Appearance & personalization";
+const PROVIDERS: &str = "AI providers & models";
+const PRIVACY: &str = "Privacy, permissions & usage";
 const SETTINGS_SECTIONS: &[&str] = &[
-    APPEARANCE, "Cognitive Core", "Voice and alerts", "Exploration", "Display", "Overlay", "Journal", "Game", "About",
+    APPEARANCE, PROVIDERS, "Cognitive Core", PRIVACY, "Voice & alerts", "HUD & overlays",
+    "Exploration", "Accessibility", "Journal", "Game", "About & support",
 ];
 
-pub fn index(ui: &mut Ui, compact: bool) -> Option<super::Page> {
+pub fn index(ui: &mut Ui, state: &mut SettingsUi, compact: bool) -> Option<super::Page> {
     let mut destination = None;
+    let current = state.section.unwrap_or(APPEARANCE);
     let mut entries = |ui: &mut Ui| {
         for title in SETTINGS_SECTIONS {
-            if index_item(ui, title).clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), *title));
+            if index_item(ui, title, current == *title).clicked() {
+                state.select(ui.ctx(), title);
                 if compact { ui.close(); }
             }
         }
         ui.separator();
         for page in [super::Page::Accounts, super::Page::Ask, super::Page::Bindings, super::Page::Hud] {
-            let text = if page == super::Page::Ask { "AI providers & models" } else { page.label() };
-            if index_item(ui, text).clicked() {
+            if index_item(ui, page.label(), false).clicked() {
                 destination = Some(page);
                 if compact { ui.close(); }
             }
         }
     };
     if compact {
-        let trigger = widgets::button(ui, "Settings sections");
+        let trigger = widgets::button(ui, &format!("{current}  ▾")).on_hover_text("Choose a Settings section");
         egui::Popup::menu(&trigger).frame(widgets::popover_frame(ui.style())).show(|ui| {
             egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.65).show(ui, entries);
         });
@@ -112,8 +116,22 @@ pub fn index(ui: &mut Ui, compact: bool) -> Option<super::Page> {
     destination
 }
 
-fn index_item(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(label).frame(false).wrap().min_size(egui::vec2(0.0, 28.0)))
+impl SettingsUi {
+    fn select(&mut self, ctx: &egui::Context, section: &'static str) {
+        self.section = Some(section);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
+    }
+
+    pub(crate) fn show_provider_fixture(&mut self, ctx: &egui::Context) {
+        if self.section.is_none() {
+            self.select(ctx, PROVIDERS);
+        }
+    }
+}
+
+fn index_item(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let button = egui::Button::selectable(selected, label).wrap().min_size(egui::vec2(ui.available_width(), 37.0));
+    ui.add(button)
 }
 
 pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
@@ -122,8 +140,10 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
 
     let preview_accent = appearance.accent;
     jump_to_section(ui, APPEARANCE);
-    widgets::split(ui, 0.64, 270.0, |ui| {
+    widgets::split(ui, 0.66, 410.0, |ui| {
         widgets::card(ui, APPEARANCE, |ui| {
+            footnote(ui, "Choose how Praetorium looks on this device.");
+            ui.add_space(18.0);
             section(ui, "Theme");
             footnote(ui, "System follows your operating system appearance.");
             ui.horizontal_wrapped(|ui| {
@@ -131,24 +151,30 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
                     appearance_choice(ui, &mut appearance.theme, theme, label);
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(16.0);
             ui.separator();
             section(ui, "Accent");
             footnote(ui, "Applies to selections, actions and progress.");
             ui.horizontal_wrapped(|ui| {
                 for (accent, label) in Accent::OPTIONS {
                     let (color, _) = accent.colors(ui.ctx().theme());
-                    appearance_choice(ui, &mut appearance.accent, accent, RichText::new(format!("●  {label}")).color(color));
+                    let mut name = egui::text::LayoutJob::default();
+                    name.append("●  ", 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), color));
+                    name.append(label, 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), pal::text()));
+                    appearance_choice(ui, &mut appearance.accent, accent, name);
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(16.0);
             ui.separator();
-            section(ui, "Sidebar");
+            section(ui, "Navigation");
+            footnote(ui, "Choose the sidebar presentation for wide windows.");
             ui.horizontal_wrapped(|ui| {
                 appearance_choice(ui, &mut appearance.collapsed, None, "Automatic");
                 appearance_choice(ui, &mut appearance.collapsed, Some(false), "Expanded");
                 appearance_choice(ui, &mut appearance.collapsed, Some(true), "Collapsed");
             });
+            ui.add_space(20.0);
+            footnote(ui, "Appearance applies immediately and is stored with the window preferences.");
         });
     }, |ui| {
         widgets::card(ui, "Preview", |ui| {
@@ -158,17 +184,18 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
             let scheme = if theme == egui::Theme::Dark { "Dark" } else { "Light" };
             footnote(ui, &format!("{accent} · {scheme}"));
             ui.add_space(12.0);
-            ui.label("Sample progress");
+            ui.label("Sample species analyses");
             ui.label(RichText::new("2 of 3").font(crate::theme::display(30.0)));
             widgets::bar(ui, 2.0 / 3.0, pal::accent(), 7.0, None);
-            ui.label(RichText::new("!  One item pending").color(pal::warn()));
+            ui.label(RichText::new("!  Last species unknown").color(pal::warn()));
         });
     });
 }
 
 fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) {
     let selected = *value == choice;
-    let button = egui::Button::selectable(selected, text).min_size(egui::vec2(94.0, 40.0))
+    let button = egui::Button::selectable(selected, text).min_size(egui::vec2(98.0, 40.0))
+        .fill(if selected { pal::accent_bg() } else { pal::field() })
         .stroke(egui::Stroke::new(1.0, if selected { pal::accent() } else { pal::boundary() }));
     if ui.add(button).clicked() {
         *value = choice;
@@ -191,8 +218,50 @@ fn jump_to_section(ui: &mut Ui, title: &str) {
 }
 
 fn settings_section(ui: &mut Ui, title: &str) {
+    ui.add_space(widgets::GAP);
     jump_to_section(ui, title);
     section(ui, title);
+}
+
+#[test]
+fn design_02a_r5_section_navigation_uses_keyboard_focus_and_retains_selection() {
+    let ctx = egui::Context::default();
+    let mut state = SettingsUi::default();
+    for pressed in [false, true] {
+        let input = egui::RawInput { events: if pressed { vec![egui::Event::Key {
+            key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }] } else { Vec::new() }, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let response = index_item(ui, PROVIDERS, state.section == Some(PROVIDERS));
+            if !pressed { response.request_focus(); }
+            if response.clicked() { state.select(ui.ctx(), PROVIDERS); }
+        });
+        output.textures_delta.clear();
+    }
+    assert_eq!(state.section, Some(PROVIDERS));
+    let anchor = egui::Id::new("settings-section-jump");
+    assert_eq!(ctx.data(|data| data.get_temp::<&'static str>(anchor)), Some(PROVIDERS));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| jump_to_section(ui, PROVIDERS));
+    output.textures_delta.clear();
+    assert_eq!(ctx.data(|data| data.get_temp::<&'static str>(anchor)), None);
+    assert_eq!(state.section, Some(PROVIDERS));
+}
+
+pub(crate) fn assistant_settings(ui: &mut Ui, st: &mut super::ask::AskUi, ai: &mut crate::settings::AiSettings,
+    assistant: &crate::assistant::AssistantService, proactive: bool) -> bool {
+    settings_section(ui, PROVIDERS);
+    footnote(ui, if crate::launch::isolated() { "Provider requests are disabled in this isolated run." }
+        else if ai.is_ready() { "Model configured. Ask reports the result of each request." }
+        else { "Local answers are available. Set up and authorize a model to enable hosted requests." });
+    let changed = matches!(super::ask::provider_settings(ui, st, ai, assistant, true), super::ask::AskAction::SettingsChanged);
+    settings_section(ui, PRIVACY);
+    widgets::card(ui, "Session usage", |ui| {
+        footnote(ui, "Provider consent is configured above. Frontier and external service permissions are in Accounts & Sync.");
+        let activity = assistant.status.as_deref().unwrap_or("Idle");
+        super::ask::session_usage(ui, assistant, ai, proactive, activity);
+    });
+    changed
 }
 
 pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
@@ -202,8 +271,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
         cx.refresh_voices = true;
     }
     cx.ui.shown_pass = Some(pass);
-    cards(ui, 2, 420.0, |c| {
-        c.add(|ui| {
+    ui.push_id("core-settings", |ui| {
             settings_section(ui, "Cognitive Core");
             group(ui, |g| {
                 let ai = &mut cx.settings.ai;
@@ -227,10 +295,10 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     g.row("External memory sharing", "Requires a verified commander and an authorized gameplay model.", |_| {});
                 }
             });
-        });
-        c.add(|ui| {
+    });
+    ui.push_id("cockpit-settings", |ui| {
             let s = &mut *cx.settings;
-            settings_section(ui, "Voice and alerts");
+            settings_section(ui, "Voice & alerts");
             group(ui, |g| {
                 cx.changed |= g.switch(&mut s.tts_enabled, "Speak alerts", "Text-to-speech for jumps, scans, missions and price alerts.");
                 g.row("Speak from priority", "", |ui| {
@@ -306,7 +374,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     cx.changed |= slider(ui, &mut s.auto_page_altitude_km, 10.0..=500.0, 0, " km");
                 });
             });
-            settings_section(ui, "Display");
+            settings_section(ui, "Accessibility");
             group(ui, |g| {
                 // Fixed steps, not a slider: zooming while dragging rescales the slider under the
                 // pointer, which runs the value off to either end.
@@ -321,8 +389,8 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             });
             footnote(ui, "Ctrl + and Ctrl − also change the size; Ctrl 0 goes back to 100 %.");
             overlay(ui, cx);
-        });
-        c.add(|ui| {
+    });
+    ui.push_id("application-settings", |ui| {
             let st = cx.status;
             settings_section(ui, "Journal");
             group(ui, |g| {
@@ -360,7 +428,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 screenshots(ui, cx);
                 agents(ui, cx);
             }
-            settings_section(ui, "About");
+            settings_section(ui, "About & support");
             group(ui, |g| {
                 g.value("Version", format!("{} {}", crate::identity::NAME, env!("CARGO_PKG_VERSION")));
                 g.content(|ui| footnote(ui, crate::identity::ATTRIBUTION));
@@ -383,7 +451,6 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 if !crate::launch::isolated() { app_menu(g); }
             });
             footnote(ui, "Praetorium is free software under the GNU GPL, version 3 or later, and comes with no warranty. See LICENSE and NOTICE.md in the project repository. Elite Dangerous is a trademark of Frontier Developments plc. Praetorium is an unofficial community project.");
-        });
     });
 }
 
@@ -498,7 +565,7 @@ fn copy_button(ui: &mut Ui, id: &str, label: &str, text: &str) {
 
 /// Settings › Overlay: the island at the top of the game's screen.
 fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
-    settings_section(ui, "Overlay");
+    settings_section(ui, "HUD & overlays");
     let running = cx.overlay_see_through;
     let o = &mut cx.settings.overlay;
     let mut changed = false;

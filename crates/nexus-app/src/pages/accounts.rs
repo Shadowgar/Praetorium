@@ -1,5 +1,4 @@
-//! Website/service connections (EDDN, EDSM, Inara, EDAstro, Frontier CAPI). All opt-in. Laid out
-//! like System Settings: grouped rows, switches on the right, details folded away.
+//! Commander identity, Frontier synchronization and existing service permissions.
 
 use crate::secrets;
 use crate::settings::Accounts;
@@ -19,6 +18,7 @@ pub struct StatusView {
     pub uplink: UplinkStatus,
     pub commander_ready: bool,
     pub live_upload_source: bool,
+    pub journal_version: Option<String>,
 }
 
 #[derive(Default)]
@@ -150,17 +150,28 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 /// Returns true if settings changed.
 pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView, frontier: impl FnOnce(&mut Ui)) -> bool {
     let mut changed = false;
-    widgets::card(ui, "Profile and sharing", |ui| {
-        if let Some(name) = cmdr_name {
-            ui.strong(format!("CMDR {name}"));
-        }
+    widgets::split(ui, 0.46, 300.0, |ui| {
+        widgets::card(ui, "Commander profile", |ui| {
+            ui.label(RichText::new(cmdr_name.map_or_else(|| "Waiting for commander".into(), |name| format!("CMDR {name}")))
+                .font(crate::theme::display(25.0)));
+            if let Some(version) = &status.journal_version {
+                footnote(ui, &format!("Local journal · game version {version}"));
+            }
+            if cmdr_name.is_none() {
+                footnote(ui, "Load a commander to change market reception or access live sharing and connection checks.");
+            }
+        });
+    }, |ui| {
+        widgets::card(ui, "Profile and sharing", |ui| {
         if crate::launch::isolated() {
-            footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
+            badge(ui, "Isolated test profile", pal::dim());
+            footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }
         footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
         if cmdr_name.is_none() {
-            footnote(ui, "You can save account names, keys and sharing preferences now. Load a commander to change market reception or access live sharing and connection checks.");
+            footnote(ui, "You can save account names, keys and sharing preferences now.");
         }
+        });
     });
     ui.add_space(widgets::GAP);
     if let Some(cmdr_name) = cmdr_name
@@ -169,9 +180,9 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         acc.edsm_commander = cmdr_name.to_string();
         changed = true;
     }
-    widgets::card(ui, "Frontier", frontier);
+    widgets::card(ui, "Frontier connection and records", frontier);
     ui.add_space(widgets::GAP);
-    widgets::section(ui, "Connected services");
+    widgets::section(ui, "Service permissions and preferences");
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
             widgets::evidence_details(ui, "EDDN · Elite Dangerous Data Network", |ui| {
