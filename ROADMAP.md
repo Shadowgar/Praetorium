@@ -1,5 +1,9 @@
 # Praetorium roadmap
 
+## Current checkpoint — 2026-12-11 — Alpha.14 integrated; 181-requirement audit authorized
+
+[PR #57](https://github.com/Shadowgar/Praetorium/pull/57) merged at `6087a7a386b64ce4ae306239589d4a658aabd280`. Version-only head `f9ae7ee8676b6b5c1096ea0791e0f774399837d5` passed hosted Windows compile and Codex review. Owner approved scoped ordinary gameplay acceptance; startup, commander context, persistent objectives, synchronization and responsiveness reported normal. Income-comparison question routing remains a known assistant defect (see BACKLOG), not full Core acceptance. Next: read-only all-181 requirement audit against integrated alpha.14, then permanent visual design, interface rehabilitation and P01–P12 in order. No new executable, version increment or public release authorized by the audit.
+
 ## Current checkpoint — 2026-12-11 — ED-4500-B integrated
 
 [PR #56](https://github.com/Shadowgar/Praetorium/pull/56) merged at `1299ef5ef822baa2a45e4557817b6d5ad26422ab`, final head `4eec083414d7b4c6ea15f88c858440b26746ae07`. Both focused regressions passed on hosted Windows; exact final-head compilation passed. Codex review covered preceding head containing all production/workflow changes; final delta was independently reviewed test-fixture only. Existing strict lint debt and rendered/live verification remain outstanding. Compatibility scope integrated, alpha.13 unchanged. Next separately authorized consolidated alpha.14 checkpoint subject to storage preflight, then all 181 requirements audit, permanent design, interface rehabilitation and P01–P12. No public release.
