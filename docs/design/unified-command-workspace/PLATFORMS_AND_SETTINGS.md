@@ -6,7 +6,7 @@ Use a section index beside the settings content. Keep labels, units, applied/sav
 
 | Section | Controls and boundaries |
 | --- | --- |
-| Appearance & personalization | System/Dark/Light, six accents, sidebar and density where supported. Show preview before choosing. Verify persistence with existing settings contracts before enabling new preferences. |
+| Appearance & personalization | System/Dark/Light, Orange default plus Neutral, Violet, Blue, Green, Gold and Rose, sidebar and density where supported. Show preview before choosing. Verify persistence with existing settings contracts before enabling new preferences. |
 | Accounts & Sync | Existing Frontier connect/cancel/disconnect, authorized refresh, cache age, consent and available records. Keep signed-out, stale and unavailable distinct. Shared shortcuts open the original workflow. |
 | AI providers & models | Existing providers, models, key setup/removal, capability/status and budgets. Keep native readiness legible. Mask secrets and reuse credential storage and actual config validation. |
 | Cognitive Core | Existing objective and context controls, permitted local memory status, usage/evidence links. Owner authorization governs any new Core control. |

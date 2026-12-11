@@ -2,6 +2,8 @@
 
 The application keeps its 22 [stable Page destinations](../../../crates/nexus-app/src/pages/mod.rs). Section labels organize them by the decision a commander makes. Reuse route IDs, deep links, start page, saved route, tab, inspector, and page scroll. The first-time Welcome and journal setup paths remain available. Preserve the existing cockpit and Glare controls and the Where to Get / Where to Mine subflows under the relevant parent.
 
+The [mandatory UI parity register](UI_PARITY_REGISTER.md) governs the full information and interaction baseline. Directory links and cross-workspace actions supplement existing on-page details. Preserve visibility and existing access paths, including each tab, conditional block and detailed specialist control.
+
 ## Existing functionality map
 
 | Existing destination | Proposed entry | Preserve in DESIGN-02 |
@@ -13,7 +15,7 @@ The application keeps its 22 [stable Page destinations](../../../crates/nexus-ap
 | Exploration | Specialists / Survey | System history/current system, bodies, signals, scan and map states, search and evidence. |
 | Exobiology | Specialists / Survey | Current system, predicted vs observed species, samples, action and redemption, discoverable source/search paths. |
 | Galaxy map | Specialists / Survey or Navigation | Existing layers, camera, picking, pins, current target, route and map-to-workspace handoff. |
-| Market | Specialists / Commerce and logistics | Searches, quote age/source, quantity/demand and pad constraints, routes, sorting and row actions. Keep Database & feed under Market. |
+| Market | Specialists / Commerce and logistics | Keep all eleven tabs and their related details in Market. Preserve filters, source/age, quantities and constraints, pins, quote history, station details and feed state. |
 | Mining | Specialists / Commerce and logistics | Profiles, recommendations, commodity/ring filters, sourcing, market handoffs. |
 | Colonisation | Specialists / Commerce and logistics | System/depot projects, needed and delivered quantities, sourcing, existing visibility controls. |
 | Fleet carrier | Specialists / Commerce and logistics | Carrier summary, cargo and logistics, observed locations and existing details. |

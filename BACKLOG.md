@@ -4,7 +4,7 @@
 
 - [x] AUDIT-181 complete and retained as the alpha.14 planning baseline.
 - [x] DESIGN-01R dashboard approved at `fc1011884d0d0ce39def7238f212614d52f87a7d`.
-- [ ] Review [DESIGN-01S](docs/design/unified-command-workspace/README.md) independently and obtain owner visual disposition.
+- [ ] Review the final [DESIGN-01S corrections](docs/design/unified-command-workspace/README.md), including Orange and the [mandatory UI parity register](docs/design/unified-command-workspace/UI_PARITY_REGISTER.md), and obtain owner visual disposition.
 - [ ] Separately authorize DESIGN-02 after design disposition. Reuse the [native implementation plan](docs/design/unified-command-workspace/IMPLEMENTATION_PLAN.md).
 - [ ] Assistant routing defect: during alpha.14 ordinary gameplay, asking for a more profitable alternative inside an active ongoing-income objective was intercepted as a new objective proposal (local response, zero model requests). `crates/nexus-app/src/assistant/native.rs` invokes goal interpretation; `objectives/goal.rs` uses `nexus-ai/src/budget.rs` income matching, which conflates comparative questions and explicit goal requests. Distinguish analysis/reassessment from goal creation; retain native factual answers, current objective, consent, budget, commander and mission scoping. Use available evidence or authorized model fallback, report unavailable capabilities honestly. Schedule the targeted Core correction after DESIGN-02. Existing authority covers design review only.
 - [ ] P01–P12 in order with per-ID and package acceptance, then integrated product acceptance, release qualification and separately authorized public distribution.

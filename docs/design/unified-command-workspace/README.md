@@ -2,7 +2,10 @@
 
 Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is at independent oversight and owner visual review. The [governing sequence](../../../AGENTS.md#current-owner-approved-sequence--2026-12-11) holds DESIGN-02 for a separate assignment.
 
+The final correction sets Orange as the default accent and captures the alpha.14 same-page functionality baseline. The representative mockups show how to present information. All existing detail, controls and interactions stay on their original page and keep their baseline visibility and access, subject to explicit owner approval for material changes.
+
 - [Design tokens and component specification](DESIGN_SYSTEM.md)
+- [Mandatory UI functionality parity register](UI_PARITY_REGISTER.md)
 - [Navigation, existing functionality and P01–P12 workspace mapping](WORKSPACES.md)
 - [Ask and Objectives](CONVERSATION.md)
 - [Settings, gameplay overlays, iPad and VR](PLATFORMS_AND_SETTINGS.md)
@@ -20,7 +23,7 @@ Synthetic gameplay and static interaction concepts. The visual package uses orig
 | Narrow Objectives | [PNG](design-01s/previews/narrow-objectives.png) | [SVG](design-01s/mockups/narrow-objectives.svg) |
 | Conversation request states | [PNG](design-01s/previews/conversation-states.png) | [SVG](design-01s/mockups/conversation-states.svg) |
 | Research and discovery | [PNG](design-01s/previews/research.png) | [SVG](design-01s/mockups/research.svg) |
-| Economics and operations | [PNG](design-01s/previews/economics.png) | [SVG](design-01s/mockups/economics.svg) |
+| Economics and operations, Sell my cargo excerpt | [PNG](design-01s/previews/economics.png) | [SVG](design-01s/mockups/economics.svg) |
 | Ship and equipment | [PNG](design-01s/previews/ship.png) | [SVG](design-01s/mockups/ship.svg) |
 | Navigation and spatial information | [PNG](design-01s/previews/navigation.png) | [SVG](design-01s/mockups/navigation.svg) |
 | Missions and operational progress | [PNG](design-01s/previews/missions.png) | [SVG](design-01s/mockups/missions.svg) |
@@ -31,14 +34,14 @@ Synthetic gameplay and static interaction concepts. The visual package uses orig
 
 ## Review evidence
 
-- Rendered 14 SVG/PNG pairs in headless Chrome 159 at 1×, checked matching image dimensions and inspected the PNGs. Browser geometry checked 813 text elements for canvas bounds, declared slot widths and overlaps. The narrow Objectives preview is 900 × 930. Desktop application previews use 1920 × 1080.
-- Palette checks measured minimum text contrast of 5.78:1 dark and 5.05:1 light on the five neutral surfaces. Essential control boundaries and focus were at least 3.81:1 dark and 3.56:1 light. The six accents across neutral surfaces, their tints and matching button text reached 7.33:1 dark and 5.47:1 light. These checks cover token pairs. Native focus, screen readers, scrolling, contrast over real cockpit backgrounds and mixed-DPI behavior remain for runtime verification.
-- Checked package-relative links, all 22 destinations and P01–P12 labels, Git diff integrity, and the six approved dashboard blob IDs against the approved commit. Static previews leave gameplay, model-provider behavior and device interaction unverified.
-- The new vectors total 1,006,550 bytes and PNGs total 1,836,545 bytes. The review workstation measured 71,054,598,144 bytes free on C and 222,564,614,144 bytes free on D on December 11. Account quota and billing counters were unavailable. No paid application-model requests were initiated.
+- Rendered 17 SVG/PNG pairs in headless Chrome 159 at 1× and checked 1,188 text elements for canvas bounds, declared slot widths and overlap. The narrow Objectives preview is 900 × 930. Desktop application previews use 1920 × 1080. Verified the original dashboard card rectangles and Inter metadata against the DESIGN-01R revision.
+- Orange on neutral surfaces, its tint and the matching primary button text reached at least 6.66:1 dark and 4.58:1 light. Primary button text across default, hover and pressed states reached at least 7.22:1 dark and 5.79:1 light. Orange focus rings against adjacent surfaces reached at least 7.74:1 dark and 6.59:1 light. Runtime accessibility, cockpit backgrounds and mixed DPI remain unverified.
+- Verified the 22-destination inventory, eleven Market tabs, 129 local links and 749 pinned source ranges across 45 baseline files. Checked the Git diff for scope. The before-and-after runtime parity checks remain part of DESIGN-02.
+- The 17 vectors total 1,278,903 bytes and PNGs total 2,705,905 bytes. The review workstation measured 70,858,014,720 bytes free on C and 222,564,614,144 bytes free on D on December 11. Account quota and billing counters were unavailable. No paid application-model requests were initiated.
 
 ## Approved dashboard
 
-One desktop dashboard at 1920 × 1080, shown in three states. All gameplay, conversations, credit amounts and recommendations use synthetic fixtures. The existing Praetorium emblem and repository Inter typeface appear in every state.
+One desktop dashboard at 1920 × 1080, shown in three states with the Orange default. All gameplay, conversations, credit amounts and recommendations use synthetic fixtures. The existing Praetorium emblem and repository Inter typeface appear in every state. [Original DESIGN-01R dashboard revisions](https://github.com/Shadowgar/Praetorium/tree/fc1011884d0d0ce39def7238f212614d52f87a7d/docs/design/unified-command-workspace).
 
 | View | Rendered PNG | Vector SVG |
 | --- | --- | --- |
@@ -50,7 +53,7 @@ One desktop dashboard at 1920 × 1080, shown in three states. All gameplay, conv
 
 The objective leads with a large progress count and a recommendation tied to the survey destination and redemption service. An in-game mission has its own stage indicator. The adjacent ship card groups jump range and rebuy with the ship identity and keeps fuel, hull and cargo together in a readiness strip. The location card pairs the current dock and station services with the next survey body and provides a direct path to Navigation. The session chart plots net balance change over time, with gross income and spending below it and unredeemed estimates beside it.
 
-The objective-led layout, tall readiness card, compact destination split, session chart and full-width Ask composer establish a different information hierarchy from the inherited equal-column dashboard. Their composition works with either neutral theme and independent Violet, Gold and Rose accents. The objective composer carries visible context into Ask, and **Why this?** leads to the supporting evidence. Text and quantities carry progress and status alongside color.
+The objective-led layout, tall readiness card, compact destination split, session chart and full-width Ask composer establish a different information hierarchy from the inherited equal-column dashboard. Both neutral themes use Orange by default and support Neutral, Violet, Blue, Green, Gold and Rose. The objective composer carries visible context into Ask, and **Why this?** leads to the supporting evidence. Completed species analyses and individual samples are distinct measures. Text and quantities carry progress and status alongside color.
 
 The ship art is labeled **Illustrative schematic** and **Generic hull**. The repository review identified no ship artwork with documented clearance for this use. Any future class-accurate illustration needs a verified ship match, documented usage rights and attribution. The body portrait is illustrative and conveys no orbit, position, distance or scale. Its name, mapped state and objective relevance would come from attributed evidence in the application.
 
@@ -64,17 +67,16 @@ Workspace, Specialists and Conversations are expandable sidebar groups. The coll
 | Commerce and logistics | Market, Mining, Colonisation, Fleet carrier |
 | Ship and operations | Engineering, Fleet, Missions, Combat, BGS & Powerplay |
 
-The workspace links cover Dashboard, Objectives, Navigation, inventory and Activity. The Activity entry leads to Logbook and Statistics. The account menu links to Profile and Accounts & sync. Settings exposes Bindings and other preferences. The top bar proposes shortcuts for Journal status and HUD & cockpit, with Accounts & sync available from the Journal detail. Notification aggregation, directory search and conversation history are proposals. Existing underlying destinations and Ask remain available through the planned navigation. Appearance, shortcuts, disclosure and responsive behavior in the mockups are static design proposals.
+The workspace links cover Dashboard, Objectives, Navigation, inventory and Activity. The Activity entry leads to Logbook and Statistics. The account menu links to Profile and Accounts & sync. Settings exposes Bindings and other preferences. The top bar proposes shortcuts for Journal status and HUD & cockpit, with Accounts & sync available from the Journal detail. Notification aggregation and directory search are proposals. The conversation group shows an in-memory current session. Persistent history is a future proposal. Appearance, shortcuts, disclosure and responsive behavior in the mockups are static design proposals.
 
-| Entry point | Alpha.14 detail available on demand |
+| On Dashboard | Existing alpha.14 content carried into this page |
 | --- | --- |
-| **Profile** | All ranks and progress, engineers, squadron and applications, Powerplay, legal state and game mode. |
-| **Ship details** and **Fleet & inventory** | Hull, fuel and cargo measurement freshness, ship value and modules, ships and holdings, materials, locker, carrier and construction depots. |
-| **System details**, **Station services** and **Navigation** | Notable bodies, bio signals, current and mapped value estimates, station services and pads, system economy and politics, distance from Sol, target and plotted route. |
-| **Session details** and **Activity** | Full session counts and ledger, exact credit amounts and timestamped journal events. |
-| **All objectives** and **Mission** | Objective and mission details, progress evidence and next steps. |
+| Commander card | All seven rank rows and progress, engineers, squadron and applications, Powerplay, legal state and game mode. |
+| Ship readiness and holdings | Hull, fuel and cargo measurement freshness, ship value and engineered modules, ships and holdings, materials, locker, carriers and construction depots. |
+| Location and current system cards | Notable bodies, bio signals, current and mapped value estimates, station services and pads, system economy and politics, distance from Sol, target and plotted route. |
+| Finance, session and activity cards | Session amounts and counts with baseline precision, plus recent event names, timestamps and text. Preserve full ledgers on their existing pages. |
 
-Details open in an expandable panel or the relevant workspace and restore the dashboard position on return. The future controls need visible keyboard focus, labels for icon-only controls, and keyboard-accessible chart values. On narrow desktops, stack cards in a stable reading order starting with the objective and ship. Gameplay changes update card contents in place and preserve focus and scroll.
+These cards keep their original default-visible information on Dashboard. Profile, Fleet, Navigation, Logbook, Objectives and Missions shortcuts supplement this content. The [Dashboard parity row and source items](UI_PARITY_REGISTER.md#shell-conversation-and-navigation) cover fields outside the representative frame. The future controls need visible keyboard focus, labels for icon-only controls, and keyboard-accessible chart values. On narrow desktops, stack cards in a stable reading order starting with the objective and ship. Gameplay changes update card contents in place and preserve focus and scroll.
 
 ## Gameplay states
 
@@ -82,7 +84,7 @@ Details open in an expandable panel or the relevant workspace and restore the da
 | --- | --- |
 | Active objective | Show verified progress, the next actionable step and its evidence. Keep the tracked mission row independent. |
 | No active objective | Keep the objective card and offer **Browse objectives** or **Ask for ideas**. Preserve tracked game missions and use general Ask context. |
-| Docked | Lead with station type, confirmed services and applicable turn-in or redemption actions. Put pad and system details one action away. |
+| Docked | Lead with station type, confirmed services and applicable turn-in or redemption actions. Keep existing pad and system details visible on the page. |
 | Traveling or exploring | In the location card, show current system, verified route target and jumps remaining, or current scan coverage and notable bodies. Present confirmed station services when docked and label any pre-arrival service evidence by source and age. |
 | Offline or stale | Keep cards in place, show local journal and connection freshness independently, and label cached readings with their last-observed time. Use **Unknown** for missing data, keep the chart to confirmed history, and avoid guidance dependent on stale evidence. |
 

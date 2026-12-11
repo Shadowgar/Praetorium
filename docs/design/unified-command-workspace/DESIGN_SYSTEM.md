@@ -20,10 +20,11 @@ The approved [dashboard variants](README.md#approved-dashboard) at `fc1011884d0d
 | Focus outline | `#ECE9F4` | `#342D42` |
 | On accent | `#151517` | `#FFFFFF` |
 
-Approved surface and text roles and Violet are sampled directly. Gold and Rose extend the approved swatches into readable foreground and tint pairs. The stronger control boundary and independent focus outline extend the palette. Quiet borders group regions, while controls whose shape communicates affordance use the stronger boundary. A control can use its readable label or icon plus a distinct fill. The proposed default is System with Violet, subject to owner preference and existing saved settings. System follows live OS appearance. Theme or accent changes update drawing and focus in place while preserving the active route, draft, disclosure state and scroll. Explicit themes override OS appearance.
+Approved surface and text roles come from DESIGN-01R. Elite Dangerous-inspired **Orange** is the default accent for unconfigured appearance. The proposed theme default is System, which follows live OS appearance. Respect saved preferences. Theme or accent changes update drawing and focus in place while preserving the active route, draft, disclosure state and scroll. Explicit themes override OS appearance. Quiet borders group regions. Use the stronger boundary when a control's shape communicates affordance.
 
 | Accent | Dark foreground / tint | Light foreground / tint |
 | --- | --- | --- |
+| **Orange (default)** | `#FF9D24` / `#382A1D` | `#A64B00` / `#FFF0E0` |
 | Neutral | `#DDD9E3` / `#2D2D32` | `#514D58` / `#EEEEF0` |
 | Violet | `#C6B8FF` / `#2C2838` | `#5B419C` / `#F3EFFB` |
 | Blue | `#AFCFFF` / `#243041` | `#234F91` / `#EDF3FC` |
@@ -31,7 +32,15 @@ Approved surface and text roles and Violet are sampled directly. Gold and Rose e
 | Gold | `#E6C579` / `#372F22` | `#755416` / `#F8F2E5` |
 | Rose | `#F3A9BE` / `#382932` | `#8B3555` / `#F9EDF2` |
 
-Accent marks selection, links, neutral progress and primary actions. The following roles remain fixed across presets. Pair each with a word, symbol or shape. A status word stays visible in grayscale. Avoid semantic fill behind long text.
+| Orange interaction | Dark | Light |
+| --- | --- | --- |
+| Primary fill / text | `#FF9D24` / `#151517` | `#A64B00` / `#FFFFFF` |
+| Primary hover fill | `#FFB251` | `#944300` |
+| Primary pressed fill | `#EF8A0A` | `#813900` |
+| Accent focus outline | `#FFB251` | `#813900` |
+| Selected control/item | Orange marker and check or selected state on `#382A1D` | Orange marker and check or selected state on `#FFF0E0` |
+
+Use a two-point ring and two-point neutral offset for focused Orange controls. Use the theme focus outline for other controls. Accent marks selection, links, neutral progress and primary actions. The following roles remain fixed across presets. Pair amber warnings with an exclamation icon, warning label and severity or quantity where available. Orange selections use a selected marker or check and selection semantics. Both are identifiable in grayscale. Avoid semantic fill behind long text.
 
 | Meaning | Dark | Light |
 | --- | --- | --- |
@@ -58,7 +67,7 @@ Use Inter 400/500/600/700 from [the repository font directory](../../../data/fon
 
 - Reference geometry is a 254-point sidebar, 76-point rail, 72-point toolbar, 48-point wide gutters, 18-point card gaps, 26-point card inset, 16-point card radius and 1-point rules. Use 8–12 for closely related items, 18–26 between content groups and 32–48 around page sections. Use radius 8 for navigation/actions, 12 for fields and recommendations, and 16 for cards or modal panels.
 - Wide layout at ≥1440 logical points uses the expanded shell and roughly 58:42 dashboard pair. Mid-width at 1100–1439 can use the rail and retains a second pane only when its content minimum fits. Below 1100 use a rail and one content stack, or a navigation drawer below 800. Use 32 / 24 / 16 gutters as available width falls. The approved fixtures establish desktop geometry, while breakpoint values are proposals to verify at 1920, 1440, 1280, 1100, 900 and 720 logical points, with OS scaling and long labels. Provide a labeled drawer trigger.
-- Reading order follows primary decision, progress/evidence, contextual actions, then secondary detail. Preserve scroll and selection with stable item keys. Keep zoom, focus and reading position on data refresh. Settings and exit actions remain reachable with short window heights.
+- Reading order follows primary decision, progress/evidence, contextual actions, then secondary detail. Preserve existing visibility and access on the current page per the [UI parity register](UI_PARITY_REGISTER.md). Keep zoom, focus, selection and reading position on data refresh. Settings and exit actions remain reachable with short window heights.
 
 ## Component contracts
 

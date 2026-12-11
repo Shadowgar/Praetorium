@@ -6,6 +6,8 @@ The owner approved DESIGN-01R at `fc1011884d0d0ce39def7238f212614d52f87a7d` as P
 
 The following sections preserve prior assignments and decisions. Current DESIGN-01S standards govern wherever historical timing or approval wording differs.
 
+Orange is the default accent in neutral dark and light themes. Keep every existing datum and action on its original application page. Preserve existing default visibility and access paths. The mockups guide presentation, and the [mandatory UI parity register](design/unified-command-workspace/UI_PARITY_REGISTER.md) governs existing scope and per-page acceptance. Owner approval is required for material reductions in visibility or added steps.
+
 ## Historical design direction — DESIGN-01R, 2026-12-11
 
 Owner rejected the visual direction in draft PR #58; its branch and evidence remain intact but are not an approved visual baseline. Owner authorized a fresh branch from alpha.14 and the unified command workspace concept. This branch is for design review, not blanket application implementation, integration, or release approval.

@@ -2,6 +2,8 @@
 
 ## Current checkpoint — DESIGN-01S draft review
 
+The final design corrections establish Orange as the default accent and require same-page retention of all existing UI information and functionality. The [mandatory UI parity register](docs/design/unified-command-workspace/UI_PARITY_REGISTER.md) is the per-page acceptance gate for DESIGN-02 and subsequent interface work.
+
 [AUDIT-181](AGENTS.md#current-owner-approved-sequence--2026-12-11) is complete on alpha.14. The owner approved the DESIGN-01R dashboard as the visual foundation. The [DESIGN-01S package](docs/design/unified-command-workspace/README.md) extends that foundation and awaits independent oversight and owner visual disposition. The sequence is DESIGN-02 after separate authorization, targeted Core routing correction, P01–P12, integrated product acceptance, release qualification, and separately authorized public distribution. All 181 requirements, remaining acceptance, provider restrictions, STR-14 and release gates remain in force.
 
 ## Historical checkpoint — 2026-12-11 — Alpha.14 integrated; audit authorization
