@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.14] - 2026-12-11
+
 - Combat and Ask explain Law & Disorder crime tiers, jurisdiction, bounty vouchers, debt clearance and ship notoriety. Current service searches retire Interstellar Factors, and current equipment recommendations retire the Kill Warrant Scanner.
 - Galaxy reports distinguish criminal from lawful security. Fleet recognizes the medium-pad Copperhead. Automatic station searches disclose a conservative large-pad bound for an observed hull with unknown size.
 - Career and Activity show the last reported legacy Smuggling figures separately when a newer snapshot omits them. Reported earnings use only supported categories from the current snapshot.
