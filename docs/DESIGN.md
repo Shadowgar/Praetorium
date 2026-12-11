@@ -1,5 +1,7 @@
 # Elite Nexus design
 
+This file describes the alpha.14 implementation. The [permanent design package](design/unified-command-workspace/README.md) governs the DESIGN-01S review and the separately authorized DESIGN-02 migration after owner disposition.
+
 How the app looks and why. Every page, card, control and chart follows this, and so does every new feature. The
 colours are the app's own (`theme.rs`); what this document fixes is how they are used, the type scale, the components
 and the charts.

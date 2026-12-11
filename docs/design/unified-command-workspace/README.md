@@ -1,4 +1,42 @@
-# DESIGN-01R — Unified Command Workspace
+# DESIGN-01S — Permanent application design system
+
+Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is at independent oversight and owner visual review. The [governing sequence](../../../AGENTS.md#current-owner-approved-sequence--2026-12-11) holds DESIGN-02 for a separate assignment.
+
+- [Design tokens and component specification](DESIGN_SYSTEM.md)
+- [Navigation, existing functionality and P01–P12 workspace mapping](WORKSPACES.md)
+- [Ask and Objectives](CONVERSATION.md)
+- [Settings, gameplay overlays, iPad and VR](PLATFORMS_AND_SETTINGS.md)
+- [DESIGN-02 implementation plan and owner decisions](IMPLEMENTATION_PLAN.md)
+
+## DESIGN-01S previews
+
+Synthetic gameplay and static interaction concepts. The visual package uses original schematic shapes, the existing Praetorium emblem and Inter derived from the approved dashboard. Workspace graphics show game data, topology or clearly labeled illustrations. A class-accurate ship depiction remains an asset clearance and matching decision.
+
+| View | Rendered PNG | Vector SVG |
+| --- | --- | --- |
+| Component reference | [PNG](design-01s/previews/components.png) | [SVG](design-01s/mockups/components.svg) |
+| Ask | [PNG](design-01s/previews/ask.png) | [SVG](design-01s/mockups/ask.svg) |
+| Objectives | [PNG](design-01s/previews/objectives.png) | [SVG](design-01s/mockups/objectives.svg) |
+| Narrow Objectives | [PNG](design-01s/previews/narrow-objectives.png) | [SVG](design-01s/mockups/narrow-objectives.svg) |
+| Conversation request states | [PNG](design-01s/previews/conversation-states.png) | [SVG](design-01s/mockups/conversation-states.svg) |
+| Research and discovery | [PNG](design-01s/previews/research.png) | [SVG](design-01s/mockups/research.svg) |
+| Economics and operations | [PNG](design-01s/previews/economics.png) | [SVG](design-01s/mockups/economics.svg) |
+| Ship and equipment | [PNG](design-01s/previews/ship.png) | [SVG](design-01s/mockups/ship.svg) |
+| Navigation and spatial information | [PNG](design-01s/previews/navigation.png) | [SVG](design-01s/mockups/navigation.svg) |
+| Missions and operational progress | [PNG](design-01s/previews/missions.png) | [SVG](design-01s/mockups/missions.svg) |
+| Settings (light theme) | [PNG](design-01s/previews/settings.png) | [SVG](design-01s/mockups/settings.svg) |
+| Gameplay overlays | [PNG](design-01s/previews/overlays.png) | [SVG](design-01s/mockups/overlays.svg) |
+| iPad portrait and landscape | [PNG](design-01s/previews/ipad.png) | [SVG](design-01s/mockups/ipad.svg) |
+| VR | [PNG](design-01s/previews/vr.png) | [SVG](design-01s/mockups/vr.svg) |
+
+## Review evidence
+
+- Rendered 14 SVG/PNG pairs in headless Chrome 159 at 1×, checked matching image dimensions and inspected the PNGs. Browser geometry checked 813 text elements for canvas bounds, declared slot widths and overlaps. The narrow Objectives preview is 900 × 930. Desktop application previews use 1920 × 1080.
+- Palette checks measured minimum text contrast of 5.78:1 dark and 5.05:1 light on the five neutral surfaces. Essential control boundaries and focus were at least 3.81:1 dark and 3.56:1 light. The six accents across neutral surfaces, their tints and matching button text reached 7.33:1 dark and 5.47:1 light. These checks cover token pairs. Native focus, screen readers, scrolling, contrast over real cockpit backgrounds and mixed-DPI behavior remain for runtime verification.
+- Checked package-relative links, all 22 destinations and P01–P12 labels, Git diff integrity, and the six approved dashboard blob IDs against the approved commit. Static previews leave gameplay, model-provider behavior and device interaction unverified.
+- The new vectors total 1,006,550 bytes and PNGs total 1,836,545 bytes. The review workstation measured 71,054,598,144 bytes free on C and 222,564,614,144 bytes free on D on December 11. Account quota and billing counters were unavailable. No paid application-model requests were initiated.
+
+## Approved dashboard
 
 One desktop dashboard at 1920 × 1080, shown in three states. All gameplay, conversations, credit amounts and recommendations use synthetic fixtures. The existing Praetorium emblem and repository Inter typeface appear in every state.
 
@@ -53,4 +91,4 @@ Details open in an expandable panel or the relevant workspace and restore the da
 - **iPad.** Use a touch-first layout with at least 44-point targets, readable chart labels, tap-to-inspect details and no hover dependency. Portrait uses a short top bar and one scrolling card stack with the objective first and details in sheets. Landscape can pair the objective and a detail pane, with sidebar navigation available on demand. Keep the assistant composer within reach in both orientations, including above the on-screen keyboard.
 - **VR.** Show a brief, high-contrast view of the current objective, one immediate action and critical ship or mission state. Use large type and let the player summon, reposition or dismiss the panel outside the central flight view. Keep animation and rendering work bounded. Use push-to-talk or an explicit voice control with visible listening status, spoken readback and confirmation for consequential actions. Offer a quiet, dismissible transcript.
 
-Desktop, iPad and VR share the Cognitive Core, typed commander evidence, mission lifecycle, action semantics and privacy and confirmation policies. Reuse theme tokens, status labels, progress markers, evidence summaries and action states. The pinned desktop sidebar, paired columns, dense session chart and wide composer belong to the desktop composition. iPad and VR choose their own layouts and information density, with touch and voice interaction respectively. Future device work retains the G2-014/G2-015 secure pairing, consent, revocation, disconnect and recovery, and real-host acceptance criteria. This checkpoint is for independent oversight and owner visual approval before work on the permanent component system under the [DESIGN-01R checkpoint](../../PRAETORIUM_DESIGN_DIRECTION.md).
+Desktop, iPad and VR share the Cognitive Core, typed commander evidence, mission lifecycle, action semantics and privacy and confirmation policies. Reuse theme tokens, status labels, progress markers, evidence summaries and action states. The pinned desktop sidebar, paired columns, dense session chart and wide composer belong to the desktop composition. iPad and VR choose their own layouts and information density, with touch and voice interaction respectively. Future device work retains the G2-014/G2-015 secure pairing, consent, revocation, disconnect and recovery, and real-host acceptance criteria. The owner accepted these three variants as the visual reference for DESIGN-01S.

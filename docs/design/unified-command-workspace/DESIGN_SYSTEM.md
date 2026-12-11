@@ -1,0 +1,82 @@
+# Permanent design system
+
+The approved [dashboard variants](README.md#approved-dashboard) at `fc1011884d0d0ce39def7238f212614d52f87a7d` are the visual reference. Measurements below come from the SVG artwork. Native layout values are egui logical points, with the reference rendered at 1×. The expanded/collapsed sidebar, neutral surfaces, independent accents, paired unequal card widths, and decision-first workspace carry across the application. Use the existing Praetorium emblem and repository Inter. Compare rendered screens with Elite Nexus using the same palette and masked branding. The stable sidebar, asymmetric layouts, journal-grounded recommendations and activity-first hierarchy should identify Praetorium by structure alone.
+
+## Color roles
+
+| Role | Dark | Light |
+| --- | --- | --- |
+| Canvas | `#1D1D1F` | `#F9F9FA` |
+| Sidebar | `#151517` | `#F0F0F2` |
+| Card | `#252527` | `#FFFFFF` |
+| Inset field | `#1E1E21` | `#F7F7F9` |
+| Selected/hover surface | `#29292C` | `#E5E4E9` |
+| Quiet divider | `#3A3A3D` | `#DEDEE3` |
+| Track | `#414047` | `#E3E0E8` |
+| Primary text | `#F6F5F7` | `#202024` |
+| Secondary text | `#C3C0C7` | `#44424B` |
+| Muted text | `#A5A2AD` | `#5E5B68` |
+| Control boundary | `#85818D` | `#797580` |
+| Focus outline | `#ECE9F4` | `#342D42` |
+| On accent | `#151517` | `#FFFFFF` |
+
+Approved surface and text roles and Violet are sampled directly. Gold and Rose extend the approved swatches into readable foreground and tint pairs. The stronger control boundary and independent focus outline extend the palette. Quiet borders group regions, while controls whose shape communicates affordance use the stronger boundary. A control can use its readable label or icon plus a distinct fill. The proposed default is System with Violet, subject to owner preference and existing saved settings. System follows live OS appearance. Theme or accent changes update drawing and focus in place while preserving the active route, draft, disclosure state and scroll. Explicit themes override OS appearance.
+
+| Accent | Dark foreground / tint | Light foreground / tint |
+| --- | --- | --- |
+| Neutral | `#DDD9E3` / `#2D2D32` | `#514D58` / `#EEEEF0` |
+| Violet | `#C6B8FF` / `#2C2838` | `#5B419C` / `#F3EFFB` |
+| Blue | `#AFCFFF` / `#243041` | `#234F91` / `#EDF3FC` |
+| Green | `#A6DCC0` / `#24342D` | `#176044` / `#EAF5EF` |
+| Gold | `#E6C579` / `#372F22` | `#755416` / `#F8F2E5` |
+| Rose | `#F3A9BE` / `#382932` | `#8B3555` / `#F9EDF2` |
+
+Accent marks selection, links, neutral progress and primary actions. The following roles remain fixed across presets. Pair each with a word, symbol or shape. A status word stays visible in grayscale. Avoid semantic fill behind long text.
+
+| Meaning | Dark | Light |
+| --- | --- | --- |
+| Success / verified | `#A0D297` | `#316B36` |
+| Warning / attention | `#F0CA81` | `#795210` |
+| Error / critical | `#FFAAA2` | `#9D352F` |
+| Information | `#A8D4F5` | `#28577A` |
+| Unknown / offline | muted + question mark or disconnected icon | muted + question mark or disconnected icon |
+
+## Type, geometry and layout
+
+| Role | Size / line height | Weight |
+| --- | --- | --- |
+| Page title | 40 / 48 | 600 |
+| Workspace/card headline | 30 / 36 | 600 |
+| Data headline | 40 / 46 or 32 / 38 | 600 |
+| Card section | 19 / 26 | 600 |
+| Conversation prose | 16 / 25 | 400 |
+| Body and navigation | 14 / 20 | 400 or 600 |
+| Metadata and chart label | 12 / 17 | 400 or 600 |
+| Axis micro-label | 11 / 16 | 400 |
+
+Use Inter 400/500/600/700 from [the repository font directory](../../../data/fonts/inter/). Verify tabular digits in native rendering. Align decimal values and units with stable columns when font features are unavailable. Use 16 px outline icons on navigation and 20 px on larger actions, consistent ~1.5 px strokes at 1×. Use existing supported icon glyphs and meaningful labels. The title, destination and unit may wrap. Use ellipsis on secondary list labels only when the full value is available to focus, copy or inspect.
+
+- Reference geometry is a 254-point sidebar, 76-point rail, 72-point toolbar, 48-point wide gutters, 18-point card gaps, 26-point card inset, 16-point card radius and 1-point rules. Use 8–12 for closely related items, 18–26 between content groups and 32–48 around page sections. Use radius 8 for navigation/actions, 12 for fields and recommendations, and 16 for cards or modal panels.
+- Wide layout at ≥1440 logical points uses the expanded shell and roughly 58:42 dashboard pair. Mid-width at 1100–1439 can use the rail and retains a second pane only when its content minimum fits. Below 1100 use a rail and one content stack, or a navigation drawer below 800. Use 32 / 24 / 16 gutters as available width falls. The approved fixtures establish desktop geometry, while breakpoint values are proposals to verify at 1920, 1440, 1280, 1100, 900 and 720 logical points, with OS scaling and long labels. Provide a labeled drawer trigger.
+- Reading order follows primary decision, progress/evidence, contextual actions, then secondary detail. Preserve scroll and selection with stable item keys. Keep zoom, focus and reading position on data refresh. Settings and exit actions remain reachable with short window heights.
+
+## Component contracts
+
+| Component | Anatomy and interactions |
+| --- | --- |
+| Navigation / groups | 42-point rows, 14-point sidebar inset, 3 × 20 selected marker. Expand groups independently. Rail group flyouts expose labels and current item. Account menu anchors above the bottom row. Escape closes and restores focus. Workspace search uses a labeled input, grouped results, arrow keys and Enter. |
+| Statistic / progress | Lead with label, value and unit, then time/source. Use 6–7-point progress with a visible exact numerator and denominator. With missing denominator, show verified count and unknown total. Keep neutral completion shape separate from semantic warnings. |
+| Recommendation / comparison | Recommendation uses a 12-point accent tint and shows action, reason, trade-off and evidence. Comparison presents comparable units, estimated ranges/assumptions, freshness and action availability. Missing values say Unknown. Selecting a proposal opens review of scope and consequences. |
+| Imagery | Caption illustrative assets, match specific subject only with documented rights and identity. Decorative content remains outside accessible reading order. Keep a text equivalent for data visualizations. No image is required to identify a ship or body. |
+| Charts / maps | Use units and range, stable tooltips with keyboard/touch equivalent, and alternate table or ordered itinerary. Plot gaps for missing periods. Distinguish route, target and current position by marker shape and label. Preserve pan/zoom and offer reset. |
+| Tables / search | Use 40-point rows and 36-point header, sortable header with direction and stable tie-breaker, numeric alignment and row actions. Show active filters and clear/reset. Preserve query/sort/selection on refresh. Offer keyed stacked rows or a local horizontal scroll region at narrow widths. Distinguish zero matches from empty data. |
+| Controls | Typical button/field 40 points, compact action 32 with enlarged hit area, primary accent fill, secondary boundary, tertiary text. Hover changes fill, pressed adds inset treatment, selected adds mark, and disabled gives a reason where meaningful. Use a 2-point focus ring with 2-point offset. Toggles have a persistent label and announce On/Off. Menus use 40-point rows. |
+| Dialog | Use a 480–560-point panel, 24-point inset, labeled heading, consequences and close/confirm. Keep focus contained, give safe action initial focus for destructive operations and restore trigger focus on dismiss. Confirmation continues through the existing protected action. |
+| Evidence | Claim and qualifier stay inline. Disclosure shows source, observation time, data scope, evidence matched, missing coverage, assumptions and confidence basis. Preserve distinctions among observed, estimated, inferred and commander-confirmed. Show age beside stale cached values. Keep sensitive detail behind existing controls. |
+| Notifications | Inline for contextual recovery, transient toast for completion, persistent alert row for unresolved action. Include text and dismissible or actionable control where applicable. Stack at most three toasts visually, coalesce repeats, respect reduced motion and retain critical status on its surface. Aggregated notification center is proposed. |
+
+### State and accessibility behavior
+
+Reserved layout space prevents loading or refresh from shifting the next visible action. Use a static placeholder or status line for loading. **Empty** explains initial action, **no matches** offers filter reset, **unknown** shows available evidence, **stale** preserves value and age, **offline** states local availability, and **error** offers a bounded recovery path. Confirmed zero is a value. In progress, pause and cancellation keep their own labels. Keep warnings and data qualifiers beside the affected value when a toast is dismissed.
+
+Tab follows visible reading order, arrows move within groups and data collections, Escape dismisses the current layer and keyboard focus returns to its origin. Expose names, roles, values and states for custom widgets where supported. Provide stable keyboard alternatives for chart, map and drag controls. Verify text contrast ≥4.5:1 and essential non-text controls ≥3:1; test screen reader and keyboard behavior in the running native app. Reduced motion uses immediate transitions and static loading. Honor OS text scaling without hiding current action or evidence. See [the visual reference](design-01s/previews/components.png).

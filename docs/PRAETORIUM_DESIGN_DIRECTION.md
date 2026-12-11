@@ -1,6 +1,12 @@
-# Praetorium design direction — ChatGPT-inspired command environment
+# Praetorium design direction — unified command workspace
 
-## Current design direction — DESIGN-01R, 2026-12-11
+## Current direction — DESIGN-01S, 2026-12-11
+
+The owner approved DESIGN-01R at `fc1011884d0d0ce39def7238f212614d52f87a7d` as Praetorium’s permanent visual foundation. Use its neutral surfaces, selectable accents, collapsible sidebar, asymmetric workspace and contextual guidance. The three [approved dashboard states](design/unified-command-workspace/README.md#approved-dashboard) anchor the [permanent design package](design/unified-command-workspace/README.md). The current checkpoint is independent oversight and owner visual disposition before separately authorized DESIGN-02. Use the [governing sequence](../AGENTS.md#current-owner-approved-sequence--2026-12-11).
+
+The following sections preserve prior assignments and decisions. Current DESIGN-01S standards govern wherever historical timing or approval wording differs.
+
+## Historical design direction — DESIGN-01R, 2026-12-11
 
 Owner rejected the visual direction in draft PR #58; its branch and evidence remain intact but are not an approved visual baseline. Owner authorized a fresh branch from alpha.14 and the unified command workspace concept. This branch is for design review, not blanket application implementation, integration, or release approval.
 
