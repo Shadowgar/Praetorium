@@ -11,6 +11,17 @@ The final correction sets Orange as the default accent and captures the alpha.14
 - [Settings, gameplay overlays, iPad and VR](PLATFORMS_AND_SETTINGS.md)
 - [DESIGN-02 implementation plan and owner decisions](IMPLEMENTATION_PLAN.md)
 
+## DESIGN-02A native visual disposition
+
+On December 11, 2026, the owner accepted the native Dashboard at
+`6ed2247d9569a34b06f0a2aa2f389042f444c375` and provisionally accepted the sidebar.
+Both are locked for DESIGN-02A-R3. Sidebar refinements are deferred to a future
+authorized assignment. The owner authorized Ask and Objectives together for the
+existing draft PR #60 at alpha.15. Both await owner visual acceptance.
+
+The native screenshots and comparisons are in the [R3 visual review](design-02a-recovery-r3/README.md).
+
+
 ## DESIGN-01S previews
 
 Synthetic gameplay and static interaction concepts. The visual package uses original schematic shapes, the existing Praetorium emblem and Inter derived from the approved dashboard. Workspace graphics show game data, topology or clearly labeled illustrations. A class-accurate ship depiction remains an asset clearance and matching decision.

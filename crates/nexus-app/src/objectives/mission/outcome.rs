@@ -477,9 +477,17 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
     lines
 }
 
-fn collection_lines(plan: &Accepted) -> Vec<String> {
-    let Some(track) = &plan.outcome else { return Vec::new() };
-    let mut lines = Vec::new();
+struct CollectionSummary<'a> {
+    held: usize,
+    held_base: Option<u64>,
+    unknown: usize,
+    lost: usize,
+    redeemed: usize,
+    gross: Option<u64>,
+    latest: Option<&'a SampleSettlement>,
+}
+
+fn collection_summary<'a>(plan: &Accepted, track: &'a Track) -> CollectionSummary<'a> {
     let mut held = 0;
     let mut held_base = Some(0_u64);
     let mut unknown = 0;
@@ -508,6 +516,14 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
             None => unknown += 1,
         }
     }
+    CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest }
+}
+
+fn collection_lines(plan: &Accepted) -> Vec<String> {
+    let Some(track) = &plan.outcome else { return Vec::new() };
+    let mut lines = Vec::new();
+    let CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest } =
+        collection_summary(plan, track);
     if held > 0 {
         lines.push(format!("Biology reward · held {held} · {} estimated base",
             held_base.map_or_else(|| "unknown".into(), credits)));
@@ -540,6 +556,40 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
         ));
     }
     lines
+}
+
+pub(super) fn reward_rows(plan: &Accepted) -> Vec<super::RewardRow> {
+    use super::RewardRow;
+    let Some(track) = &plan.outcome else { return Vec::new() };
+    let collection = plan.choice.collection().map(|_| collection_summary(plan, track));
+    let held = collection.as_ref().filter(|summary| summary.held > 0).and_then(|summary| summary.held_base);
+    let single_attributed = track.organic.as_ref().and_then(|record| match record.result {
+        ResultKind::Redeemed { base, bonus } => base.checked_add(bonus),
+        _ => None,
+    });
+    let attributed = if let Some(summary) = &collection {
+        (summary.redeemed > 0).then_some(summary.gross).flatten()
+    } else {
+        single_attributed
+    };
+    let last_sale = track.mapping.iter().chain(track.organic.iter())
+        .filter(|record| matches!(record.result, ResultKind::Redeemed { .. } | ResultKind::UnattributedSale))
+        .map(|record| record.at)
+        .chain(track.samples.iter().filter(|record| matches!(record.result,
+            ResultKind::Redeemed { .. } | ResultKind::UnattributedSale)).map(|record| record.at))
+        .max();
+    vec![
+        RewardRow { label: "Held biological data estimate",
+            value: held.map_or_else(|| "Unknown".into(), credits),
+            basis: if held.is_some() { "Estimated base for verified held specimens" } else { "Held value unavailable" }.into() },
+        RewardRow { label: "Observed sale",
+            value: "See journal evidence".into(),
+            basis: last_sale.map_or_else(|| "No sale in available mission evidence".into(),
+                |at| format!("Journal · {}", at.to_local_string("%d %b %Y, %H:%M:%S"))) },
+        RewardRow { label: "Objective-attributed Vista payout",
+            value: attributed.map_or_else(|| "Unknown".into(), credits),
+            basis: if attributed.is_some() { "Matched Vista journal receipts" } else { "No verified attributed amount" }.into() },
+    ]
 }
 
 fn reward_line(

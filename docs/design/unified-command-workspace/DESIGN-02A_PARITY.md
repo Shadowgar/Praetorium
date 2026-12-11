@@ -56,6 +56,28 @@ Keep Frontier and service sections in the existing dedicated scrollable page, wi
 | Dedicated Frontier account and record renderers — [frontier/ui.rs, lines 1–273](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/frontier/ui.rs#L1-L273) | Frontier card on Accounts & Sync | Source matched | Only palette calls changed in Frontier renderer |
 | Accounts wrapper and effective service actions — [app.rs, lines 1091–1127](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/app.rs#L1091-L1127) | Existing dedicated route and in-page service application | Source matched | Service application, receive and check conditions retained |
 
+## DESIGN-02A-R3 changed-item reconciliation
+
+Apply this section to the Ask and Objectives entries below, which record the
+earlier checkpoint. The [Ask](parity/ASK.md) and [Objectives](parity/OBJECTIVES.md)
+inventories remain the baseline.
+
+| Affected baseline items | Current placement and behavior |
+| --- | --- |
+| Ask empty session and all eight suggested questions | The original four local prompts and four conditional model prompts remain in Ask. The existing readiness and text-only predicates control the model prompts. |
+| Ask provider, model, settings, capabilities, route and objective offers | The top toolbar identifies the current session and provider mode. Model tooltip, new session, capabilities, setup, usage, route confirmation and objective approval keep their existing entry points. |
+| Both transcripts and composers | Both pages render the shared session, with per-pane transcript scroll, one in-memory draft, and visible scope. Multiline input, Jump to latest, copy feedback and follow-ups supplement the existing Send, Stop, edit-and-retry, expanded budget, sources and usage details. |
+| Objectives selection, status, author, numeric progress and next action | The selector and creation action remain above the content. Status, author and assessed progress share the heading with next action at wide widths. The original Progress disclosure retains criteria, conditions, detailed evidence, freshness and refresh guidance. |
+| Objectives mission and checklist | Typed accepted mission steps show verified, current, pending or blocked status. Activities and evidence retains the original journal detail. The commander checklist retains targeted checkboxes and read-only behavior. |
+| Objectives rewards, alternatives and prerequisites | Rewards keep the original outcome and cost detail alongside the available typed Vista evidence. Commander inventory estimates and observed sales carry explicit scope. Alternatives retain evidence, prerequisites, and the original preview and acceptance controls. |
+| Objectives editor, lifecycle and journal mission | The original editor, offer receipts, notes, history, storage notices and lifecycle actions remain in the Mission content. The tracked game mission comes from the journal and can open Missions. |
+| Objectives conversation | Wide mode opens the existing resizable conversation by default and retains Hide/Show. Narrow mode uses Mission and Conversation with the selected objective in the heading. Each pane keeps its existing scope and service submission path. |
+
+The screenshots use isolated synthetic input. Check live provider response variants,
+long transcripts, Windows accessibility, panel resize and ordinary gameplay during
+their existing acceptance gates.
+
+
 ## Ask
 
 [Baseline item inventory](parity/ASK.md). All 3 indexed source files match the integrated base byte for byte.

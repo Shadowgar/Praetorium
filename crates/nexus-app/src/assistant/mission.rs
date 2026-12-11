@@ -228,6 +228,51 @@ impl<'a> Context<'a> {
             .collect()
     }
 
+    pub(super) fn rich_response(self, id: Id, intent: Intent) -> Vec<crate::pages::response::Rich> {
+        use crate::pages::response::Rich;
+        let Some((memory, _)) = self.snapshot else { return Vec::new() };
+        let mut rich = Vec::new();
+        match intent {
+            Intent::Next | Intent::Progress | Intent::Rewards => {
+                let current = memory.has_current_mission(id);
+                let view = memory.mission_view(id);
+                let view = if matches!(intent, Intent::Rewards) && !current
+                    && view.as_ref().is_some_and(|view| !view.completed)
+                {
+                    memory.completed_mission_view(id).or(view)
+                } else { view };
+                if let Some(view) = view {
+                    let action = (matches!(intent, Intent::Next) && memory.has_current_mission(id))
+                        .then_some(view.action).flatten();
+                    let rewards = if matches!(intent, Intent::Rewards) { view.reward_rows } else { Vec::new() };
+                    rich.push(Rich::Mission { id, status: view.status, action, rewards });
+                    if matches!(intent, Intent::Progress) {
+                        rich.extend(view.analyses.into_iter().map(|(name, at)| Rich::Biology { name, at }));
+                    }
+                } else if matches!(intent, Intent::Next)
+                    && let Some(input) = self.plan
+                    && let crate::objectives::assessment::AssessmentResult::Assessed(assessment) =
+                        input.assess(crate::objectives::assessment::Selection::Selected(id))
+                    && assessment.evidence_notice().is_none()
+                {
+                    rich.push(Rich::Mission {
+                        id, status: assessment.progress_text(), action: Some(assessment.next_text()), rewards: Vec::new(),
+                    });
+                }
+            }
+            Intent::Alternatives if memory.active == Some(id) && !memory.has_current_mission(id) => {
+                if let Some(mission) = self.plan.and_then(|input| input.generate(id).ok()).and_then(|plan| plan.mission) {
+                    let options = mission.ranked_opportunities();
+                    if options.len() > 1 {
+                        rich.push(Rich::Comparison(options.into_iter().cloned().collect()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        rich
+    }
+
     pub(super) fn answer(self, id: Id, intent: Intent) -> Option<String> {
         let (memory, _) = self.snapshot?;
         let objective = memory.objective(id)?;

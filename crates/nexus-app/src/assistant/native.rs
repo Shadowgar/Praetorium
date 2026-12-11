@@ -1,5 +1,6 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
+use crate::pages::response::Rich;
 use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
 use nexus_journal::Timestamp;
 use nexus_model::Model;
@@ -116,6 +117,7 @@ impl AssistantService {
         }
         let Some(fact) = fact else { return false };
         let mut native_evidence = Vec::new();
+        let mut rich = Vec::new();
         let answer = if verified {
             let Some(state) = model.active() else { return true };
             if matches!(fact, Fact::Fleet | Fact::FleetLocation(_)) {
@@ -129,6 +131,19 @@ impl AssistantService {
                     _ => unreachable!(),
                 };
                 self.record_native(question, answer, native_evidence, started);
+                let ids = match fact {
+                    Fact::Fleet => self.native_roster.as_slice(),
+                    Fact::FleetLocation(index) => index.and_then(|position| self.native_roster.get(position - 1))
+                        .map_or(&[][..], std::slice::from_ref),
+                    _ => &[],
+                };
+                if let Some(exchange) = self.exchanges.last_mut() {
+                    exchange.rich.extend(ids.iter().filter_map(|id| state.fleet.ships.get(id)).map(|ship| Rich::Ship {
+                        key: ship.ship_type.clone(),
+                        title: ship_label(ship),
+                        detail: ship_location(state, ship, Timestamp::now()),
+                    }));
+                }
                 return true;
             }
             let session_start = model.journal_session_start().max(state.cmdr.last_login);
@@ -142,6 +157,10 @@ impl AssistantService {
                         "Game-confirmed balance recorded at {}.",
                         evidence_time(balance.confirmed_at)
                     ));
+                    let samples = state.history.credit_samples.iter().rev()
+                        .take_while(|(at, _)| state.journal_login_in_session && *at >= session_start)
+                        .take(16).copied().collect::<Vec<_>>();
+                    rich.push(Rich::Balance { evidence: balance, samples: samples.into_iter().rev().collect() });
                     let value = crate::widgets::credits(balance.confirmed);
                     if let (Some(tracked), Some((_, transaction))) = (balance.tracked_text(), balance.tracked) {
                         native_evidence.push(format!(
@@ -174,6 +193,9 @@ impl AssistantService {
                 } else {
                     native_evidence.push(format!("System recorded in your journal at {}.", evidence_time(at)));
                     if current(at) && state.journal_arrival_in_session && !location.hyperspace {
+                        if let Some(station) = location.station.as_ref().filter(|_| location.docked) {
+                            rich.push(Rich::Station { name: station.name.clone(), system: location.system.clone(), at });
+                        }
                         format!("You're in {}.", location.system)
                     } else {
                         format!("You were last recorded in {}.", location.system)
@@ -186,6 +208,9 @@ impl AssistantService {
             "I need a verified commander in the selected journal to answer that.".into()
         };
         self.record_native(question, answer, native_evidence, started);
+        if let Some(exchange) = self.exchanges.last_mut() {
+            exchange.rich = rich;
+        }
         true
     }
 
@@ -210,6 +235,7 @@ impl AssistantService {
             }),
             usage_open: false,
             native_evidence,
+            rich: Vec::new(),
             stopped: false,
         });
     }

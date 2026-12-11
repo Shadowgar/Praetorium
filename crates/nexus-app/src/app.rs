@@ -309,14 +309,15 @@ impl NexusApp {
             market,
             market_ui,
             colo: Default::default(),
-            assistant: if ov.demo && shot.is_some() { crate::assistant::AssistantService::demo() } else { Default::default() },
+            assistant: match shot_tab.as_deref() {
+                Some("r3-pending") => crate::assistant::AssistantService::screenshot_pending(false),
+                Some("r3-cancelled") => crate::assistant::AssistantService::screenshot_pending(true),
+                _ if demo => crate::assistant::AssistantService::demo(),
+                _ => Default::default(),
+            },
             ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
             objectives,
-            objective_ui: {
-                let mut state = pages::objectives::ObjectiveUi::default();
-                state.conversation_open = shot_tab.as_deref() == Some("conversation");
-                state
-            },
+            objective_ui: Default::default(),
             mcp,
             agents_spansh,
             overrides: ov,
@@ -946,7 +947,8 @@ impl NexusApp {
             let model = self.core.model.read();
             if let Some(gs) = model.active() { pages::dashboard::heading(ui, gs, title); }
         } else {
-            ui.label(RichText::new(title).font(display(size::LARGE_TITLE)).color(pal::text()));
+            let title_size = if matches!(self.page, Page::Ask | Page::Objectives) { 40.0 } else { size::LARGE_TITLE };
+            ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
             if !subtitle.is_empty() {
                 ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
             }
@@ -1086,7 +1088,14 @@ impl NexusApp {
             self.settings_or_journal_setup(ui, &status, Some((icon::USER, "No commander found", hint)));
             return;
         };
-        let (title, subtitle) = page_heading(self.page, gs);
+        let (title, mut subtitle) = page_heading(self.page, gs);
+        if self.page == Page::Objectives
+            && let Some(memory) = self.objectives.memory(&model)
+            && let Some(objective) = self.objective_ui.conversation_objective(memory)
+        {
+            let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected objective" };
+            subtitle = format!("{scope} / {}", objective.draft.title);
+        }
         drop(model);
         self.page_header(ui, &title, &subtitle);
         let model = self.core.model.clone();
@@ -1141,7 +1150,7 @@ impl NexusApp {
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
-                let narrow = ui.available_width() < 880.0;
+                let narrow = ui.available_width() < 1018.0;
                 if narrow {
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut self.narrow_conversation, false, "Mission");
@@ -1151,16 +1160,17 @@ impl NexusApp {
                         }
                     });
                 } else {
-                    let action = if self.objective_ui.conversation_open { "Hide conversation" } else { "Show conversation" };
+                    let action = if !self.objective_ui.conversation_hidden { "Hide conversation" } else { "Show conversation" };
                     if widgets::button(ui, action).clicked() {
-                        self.objective_ui.conversation_open = !self.objective_ui.conversation_open;
+                        self.objective_ui.conversation_hidden = !self.objective_ui.conversation_hidden;
                     }
                 }
-                if if narrow { self.narrow_conversation } else { self.objective_ui.conversation_open } {
-                    let mut conversation = |ui: &mut Ui| {
+                if if narrow { self.narrow_conversation } else { !self.objective_ui.conversation_hidden } {
+                    let conversation = |ui: &mut Ui| {
                         ui.scope_builder(egui::UiBuilder::new().id(egui::Id::new("objectives-conversation")), |ui| {
                             ui.set_height(ui.available_height());
-                            widgets::section(ui, "Conversation");
+                            ui.label(RichText::new("Conversation").font(display(19.0)));
+                            ui.add_space(3.0);
                             if let (Some(objective), Some(memory)) = (objective, memory) {
                                 let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected inactive objective" };
                                 widgets::footnote(ui, &format!("{scope} · {}", objective.draft.title));
@@ -1170,31 +1180,41 @@ impl NexusApp {
                             } else {
                                 widgets::footnote(ui, "No objective selected");
                             }
+                            ui.add_space(6.0);
+                            ui.separator();
+                            let context = objective.map_or("No objective selected", |objective| objective.draft.title.as_str());
                             if let pages::ask::AskAction::Ask { question, allow_expanded } =
-                                pages::ask::mission_chat(ui, &mut self.assistant, &mut self.ask_ui, &self.settings.ai)
+                                pages::ask::mission_chat(ui, &mut self.assistant, &mut self.ask_ui, &self.settings.ai, context, &self.game_media)
                             {
                                 ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Objectives(objective_id)));
                             }
                         });
                     };
                     if narrow {
-                        conversation(ui);
+                        widgets::card_frame().show(ui, conversation);
                         return;
                     }
                     let available = ui.available_width();
-                    let max_width = (available - 478.0).min(640.0);
-                    let min_width = 320.0;
+                    let max_width = (available - 578.0).min(600.0);
+                    let min_width = 420.0;
                     egui::Panel::right("objectives-conversation-right").resizable(true)
-                        .default_size((available * 0.42).clamp(min_width, max_width))
+                        .default_size(520.0_f32.clamp(min_width, max_width))
                         .min_size(min_width).max_size(max_width)
                         .frame(widgets::card_frame().outer_margin(Margin { left: 18, right: 0, top: 0, bottom: 0 }))
                         .show(ui, conversation);
                 }
-                let action = egui::ScrollArea::vertical().id_salt(("page", page as u8))
-                    .auto_shrink([false, false]).show(ui, |ui| {
+                let mut mission_scroll = egui::ScrollArea::vertical().id_salt(("page", page as u8))
+                    .auto_shrink([false, false]);
+                if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r3-rewards") {
+                    mission_scroll = mission_scroll.vertical_scroll_offset(440.0);
+                }
+                let action = mission_scroll.show(ui, |ui| {
                         pages::objectives::show(ui, &mut self.objective_ui, &self.objectives, &model, live,
                             &self.exo.search_evidence, self.assistant.executive.planning_message())
                     }).inner;
+                if std::mem::take(&mut self.objective_ui.open_tracked) {
+                    self.page = Page::Missions;
+                }
                 match action {
                     Some(pages::objectives::Action::Write(command)) => {
                         if self.objectives.submit(command, &self.core.model, &model) {
@@ -1269,9 +1289,17 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai) {
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, &self.game_media) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
+                    }
+                    pages::ask::AskAction::OpenObjective(id) => {
+                        if self.objectives.memory(&model).is_some_and(|memory| memory.objective(id).is_some()) {
+                            self.objective_ui.select_for_review(id);
+                            self.objective_ui.conversation_hidden = false;
+                            self.narrow_conversation = false;
+                            self.page = Page::Objectives;
+                        }
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
@@ -1352,6 +1380,20 @@ impl NexusApp {
             area.show(ui, |ui| body(ui));
         } else {
             body(ui);
+        }
+        if self.shot.is_some() && self.assistant.exchanges.is_empty() {
+            use crate::assistant::mission::Target;
+            match (page, self.overrides.tab.as_deref()) {
+                (Page::Ask, Some("r3-rich")) => {
+                    ask_submission = Some(("What is my credit balance and current system?".into(), false, Target::Ask));
+                }
+                (Page::Objectives, Some("r3-mission" | "r3-rewards")) => {
+                    if let Some(objective) = self.objectives.memory(&model).and_then(|memory| self.objective_ui.conversation_objective(memory)) {
+                        ask_submission = Some(("What's the next mission step?".into(), false, Target::Objectives(Some(objective.id))));
+                    }
+                }
+                _ => {}
+            }
         }
         if let Some((question, allow_expanded, target)) = ask_submission {
             let ai = &self.settings.ai;
@@ -2009,9 +2051,9 @@ impl eframe::App for NexusApp {
             }
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
-                let conversation_open = self.objective_ui.conversation_open;
+                let conversation_hidden = self.objective_ui.conversation_hidden;
                 self.objective_ui = Default::default();
-                self.objective_ui.conversation_open = conversation_open;
+                self.objective_ui.conversation_hidden = conversation_hidden;
                 self.assistant.invalidate_native_memory();
                 self.assistant.retire_objective_context();
             }

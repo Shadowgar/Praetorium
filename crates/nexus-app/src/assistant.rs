@@ -37,6 +37,7 @@ pub struct Exchange {
     pub usage: Option<QuestionUsage>,
     pub usage_open: bool,
     pub native_evidence: Vec<String>,
+    pub(crate) rich: Vec<crate::pages::response::Rich>,
     /// The commander stopped it before it answered.
     pub stopped: bool,
 }
@@ -218,14 +219,44 @@ impl AssistantService {
                 elapsed: Duration::from_millis(2340),
                 ..Default::default()
             }),
-            usage_open: false, native_evidence: Vec::new(),
+            usage_open: false, native_evidence: Vec::new(), rich: Vec::new(),
             stopped: false,
         });
-        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), mission: None, answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), stopped: false });
+        s.exchanges.push(Exchange { question: "Which of those bodies are still unfootfalled?".into(), mission: None, answer: None, tools: Vec::new(), usage: None, usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
         s.status = Some("Checking the planets…".into());
         // Busy, as while a question runs (a channel nobody sends on), so the screenshot shows Stop.
         s.pending = Some(Pending { generation: s.generation, stop: Arc::default(), events: crossbeam_channel::never(), route: Default::default(), objective: None, navigation: None, started: Instant::now() });
         s
+    }
+
+    /// Isolated screenshots exercise the same Stop transition without contacting a provider.
+    pub(crate) fn screenshot_pending(cancelled: bool) -> Self {
+        let mut service = Self::default();
+        service.exchanges.push(Exchange {
+            question: "Which survey evidence is available?".into(),
+            mission: None,
+            answer: None,
+            tools: Vec::new(),
+            usage: Some(QuestionUsage::default()),
+            usage_open: false,
+            native_evidence: Vec::new(),
+            rich: Vec::new(),
+            stopped: false,
+        });
+        service.status = Some("Checking survey evidence…".into());
+        service.pending = Some(Pending {
+            generation: service.generation,
+            stop: Arc::default(),
+            events: crossbeam_channel::never(),
+            route: Default::default(),
+            objective: None,
+            navigation: None,
+            started: Instant::now(),
+        });
+        if cancelled {
+            service.stop();
+        }
+        service
     }
 
     pub fn busy(&self) -> bool {
@@ -415,6 +446,9 @@ impl AssistantService {
             && let Some(answer) = context.answer(id, intent)
         {
             self.record_native(&question, answer, Vec::new(), Instant::now());
+            if let Some(exchange) = self.exchanges.last_mut() {
+                exchange.rich = context.rich_response(id, intent);
+            }
             self.mission_anchor = context.anchor(id);
         } else if self.dispatch_native_with_searches(&question, context.model, context.live,
             context.snapshot.filter(|(memory, _)| id.is_none_or(|id| Some(id) == memory.active)),
@@ -527,7 +561,7 @@ impl AssistantService {
         usage.text_fallback = error.is_none() && text_only && !explicit_text_only;
         usage.rates = ai.token_rates;
         usage.elapsed = started.elapsed();
-        self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), stopped: false });
+        self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
             self.status = None;
             return;
@@ -845,7 +879,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         svc.generation += 1;
         svc.pending = Some(Pending { generation: svc.generation, stop: stop.clone(), events, route: Default::default(), objective: None, navigation: None, started: Instant::now() });
-        svc.exchanges.push(Exchange { question: "fixture".into(), mission: None, answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), stopped: false });
+        svc.exchanges.push(Exchange { question: "fixture".into(), mission: None, answer: None, tools: Vec::new(), usage: Some(QuestionUsage::new(ProviderKind::OpenAi, None)), usage_open: false, native_evidence: Vec::new(), rich: Vec::new(), stopped: false });
         (send, stop)
     }
 

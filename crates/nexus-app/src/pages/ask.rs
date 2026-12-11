@@ -21,6 +21,9 @@ pub struct AskUi {
     show_budgets: bool,
     /// What Ask can see and do, open.
     show_tools: bool,
+    follow_latest: [bool; 2],
+    focus_composer: bool,
+    composing: bool,
 }
 
 impl AskUi {
@@ -34,6 +37,7 @@ impl AskUi {
 pub enum AskAction {
     None,
     Ask { question: String, allow_expanded: bool },
+    OpenObjective(crate::objectives::Id),
     SettingsChanged,
     SetupDone,
 }
@@ -48,14 +52,14 @@ const SUGGESTIONS: &[&str] = &[
 ];
 
 /// Readable column width for the conversation.
-const COLUMN: f32 = 820.0;
+const COLUMN: f32 = 780.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, media: &crate::game_media::Catalogue) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai, svc);
     }
     let cfg = ai.provider();
-    chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready())
+    chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media)
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -340,11 +344,11 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
     changed
 }
 
-fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool) -> AskAction {
+fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, media: &crate::game_media::Catalogue) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
-        ui.label(if ready { provider.label() } else { "Local answers" });
+        widgets::footnote(ui, &provider_context(provider, ready, text_only));
         if let Some(m) = svc.model.as_ref().filter(|_| ready) {
             widgets::badge(ui, m, pal::dim()).on_hover_text("Last model to answer successfully with these settings.");
         }
@@ -372,15 +376,31 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
         ui.add_space(6.0);
     }
-    conversation(ui, svc, st, ready, text_only, false)
+    conversation(ui, svc, st, ready, text_only, None, media)
 }
 
-pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &AiSettings) -> AskAction {
+fn provider_context(provider: ProviderKind, ready: bool, text_only: bool) -> String {
+    if !ready {
+        return "Current session · Local answers".into();
+    }
+    let scope = if provider == ProviderKind::Local { "Local model" } else { "Configured model" };
+    let mode = if text_only { " · Text only" } else { "" };
+    format!("Current session · {scope} · {}{mode}", provider.label())
+}
+
+pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &AiSettings,
+    context: &str, media: &crate::game_media::Catalogue,
+) -> AskAction {
     let cfg = ai.provider();
-    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), true)
+    widgets::footnote(ui, &provider_context(ai.provider, cfg.is_ready(), !cfg.tools_enabled()));
+    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media)
 }
 
-fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool, embedded: bool) -> AskAction {
+fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool,
+    context: Option<&str>, media: &crate::game_media::Catalogue,
+) -> AskAction {
+    let embedded = context.is_some();
+    let pane = usize::from(embedded);
     let mut action = AskAction::None;
     if svc.draining() {
         widgets::footnote(ui, "Waiting for the previous task to finish stopping.");
@@ -388,10 +408,10 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     }
     let offer_expanded = ready && !text_only && !svc.busy()
         && TaskClass::classify(&st.input) == TaskClass::Planning;
-    let input_h = if offer_expanded { 124.0 } else { 82.0 };
-    ScrollArea::vertical()
+    let input_h = if offer_expanded { 171.0 } else { 145.0 };
+    let scroll = ScrollArea::vertical()
         .id_salt(("ask-chat", embedded))
-        .max_height((ui.available_height() - input_h).max(if embedded { 24.0 } else { 120.0 }))
+        .max_height((ui.available_height() - input_h).max(24.0))
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
@@ -399,6 +419,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 if svc.exchanges.is_empty() && embedded {
                     widgets::footnote(ui, "Ask about the recommendation, next step, sampling progress or rewards.");
                 } else if svc.exchanges.is_empty() {
+                    ui.add_space((ui.available_height() * 0.17).clamp(16.0, 110.0));
                     widgets::empty(ui, icon::SPARKLE, "What do you want to do, Commander?", if !ready {
                         "Ask about your credit balance, current system, fleet, or active objective. Connect a model for other questions."
                     } else if text_only {
@@ -416,23 +437,28 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     });
                 }
                 let width = ui.available_width();
-                for ex in &mut svc.exchanges {
-                    ui.add_space(14.0);
+                for (index, ex) in svc.exchanges.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                    ui.add_space(if index == 0 { 12.0 } else { 26.0 });
                     if let Some(mission) = &ex.mission {
                         widgets::footnote(ui, mission);
                     }
                     question_bubble(ui, &ex.question, width);
-                    ui.add_space(10.0);
+                    ui.add_space(18.0);
                     ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
-                    ui.add_space(4.0);
+                    ui.add_space(8.0);
                     match &ex.answer {
                         None if ex.stopped => {
-                            ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::dim()));
+                            widgets::recommendation(ui, "Response stopped", |ui| {
+                                widgets::footnote(ui, "The question is available to edit and retry.");
+                            });
                         }
                         None => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::dim()));
+                            widgets::recommendation(ui, svc.status.as_deref().unwrap_or("Thinking…"), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    widgets::footnote(ui, "Waiting for the response");
+                                });
                             });
                         }
                         Some(Ok(text)) => {
@@ -441,8 +467,17 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                             } else {
                                 markdown(ui, text);
                             }
-                            if widgets::button(ui, "Copy reply").clicked() {
+                            if let Some(id) = super::response::show(ui, &ex.rich, media, embedded) {
+                                action = AskAction::OpenObjective(id);
+                            }
+                            ui.add_space(6.0);
+                            let copied = ui.id().with("copy-reply");
+                            let now = ui.input(|input| input.time);
+                            let feedback = ui.ctx().data(|data| data.get_temp::<f64>(copied)).is_some_and(|until| until > now);
+                            if widgets::button(ui, if feedback { "Copied" } else { "Copy reply" }).clicked() {
                                 ui.ctx().copy_text(text.clone());
+                                ui.ctx().data_mut(|data| data.insert_temp(copied, now + 2.0));
+                                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
                             }
                             if !ex.tools.is_empty() {
                                 // Each source once, in the order first used: two tools can share one ("Spansh").
@@ -463,6 +498,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     if ex.answer.is_some() || ex.stopped {
                         usage_details(ui, ex);
                     }
+                    });
                 }
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
@@ -470,57 +506,121 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     && widgets::button(ui, "Edit last question and retry").clicked()
                 {
                     st.input.clone_from(&ex.question);
+                    st.focus_composer = true;
+                }
+                if !svc.busy() && !svc.draining()
+                    && let Some(ex) = svc.exchanges.last().filter(|ex| matches!(ex.answer, Some(Ok(_))))
+                {
+                    let suggestions: &[&str] = if ex.mission.is_some() {
+                        &["What's the next mission step?", "Show mission progress", "Show mission rewards"]
+                    } else if ex.rich.iter().any(|item| matches!(item, super::response::Rich::Ship { .. })) {
+                        &["Where is the first ship?"]
+                    } else if ex.rich.iter().any(|item| matches!(item, super::response::Rich::Balance { .. })) {
+                        &["What system am I in?", "What is my active objective?"]
+                    } else {
+                        &[]
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        for &question in suggestions.iter().filter(|&&question| question != ex.question) {
+                            if widgets::button(ui, question).clicked() {
+                                action = AskAction::Ask { question: question.into(), allow_expanded: false };
+                            }
+                        }
+                    });
                 }
                 ui.add_space(12.0);
+                if std::mem::take(&mut st.follow_latest[pane]) {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
             });
         });
-    ui.add_space(8.0);
+    let remaining = scroll.content_size.y - scroll.inner_rect.height() - scroll.state.offset.y;
     centered(ui, COLUMN, |ui| {
-        let hint = if embedded { "Ask about this objective" } else { "Ask a question" };
-        if let Some(question) = composer(ui, svc.busy(), svc.draining(), &mut st.input, hint, offer_expanded, |ui| {
-            if widgets::button(ui, "Stop").clicked() { svc.stop(); }
-        }) {
-            action = question;
-        }
-    });
-    action
-}
-
-fn composer(
-    ui: &mut Ui, busy: bool, blocked: bool, input: &mut String, hint: &str,
-    offer_expanded: bool, stop: impl FnOnce(&mut Ui),
-) -> Option<AskAction> {
-    egui::Frame::new().fill(pal::field()).corner_radius(12)
-        .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
-        let mut action = None;
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 82.0).max(0.0);
-            let field = ui.add_sized(
-                [width, 32.0],
-                TextEdit::singleline(input)
-                    .id_salt("assistant-composer")
-                    .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
-                    .hint_text(hint).frame(egui::Frame::new()),
-            );
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if busy {
-                stop(ui);
-            } else {
-                let can_send = !blocked && !input.trim().is_empty();
-                let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
-                if can_send && (enter || send.clicked()) {
-                    action = Some(AskAction::Ask { question: std::mem::take(input), allow_expanded: false });
-                    field.request_focus();
+        let hint = if embedded { "Ask about this objective" } else if svc.exchanges.is_empty() {
+            "Ask a question"
+        } else {
+            "Ask a follow-up"
+        };
+        let idle = !svc.busy() && !svc.draining();
+        egui::Frame::new().fill(pal::field()).corner_radius(16)
+            .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let id = ui.id().with("assistant-composer");
+            if std::mem::take(&mut st.focus_composer) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            let enter = focused && ui.input_mut(|input| {
+                // IME Enter commits the composition first. A subsequent Enter submits.
+                let mut used_ime = st.composing;
+                for event in &input.events {
+                    if let egui::Event::Ime(event) = event {
+                        used_ime = true;
+                        st.composing = matches!(event, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+                    }
                 }
+                if used_ime || !idle {
+                    return false;
+                }
+                let mut send = false;
+                input.events.retain(|event| {
+                    let submit = matches!(event, egui::Event::Key {
+                        key: egui::Key::Enter, pressed: true, modifiers, ..
+                    } if *modifiers == egui::Modifiers::NONE);
+                    send |= submit;
+                    !submit
+                });
+                send
+            });
+            if !focused {
+                st.composing = false;
+            }
+            let field = ScrollArea::vertical().id_salt("draft-scroll").max_height(42.0)
+                .auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(TextEdit::multiline(&mut st.input).id(id)
+                        .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                        .desired_width(ui.available_width()).desired_rows(2)
+                        .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
+                        .hint_text(hint).frame(egui::Frame::new()))
+                }).inner;
+            ui.horizontal(|ui| {
+                if remaining > 24.0 && widgets::button(ui, "Jump to latest").clicked() {
+                    st.follow_latest[pane] = true;
+                    ui.ctx().request_repaint();
+                }
+                let scope = context.unwrap_or("Current session");
+                let scope = format!("Context · {scope}");
+                ui.add_sized([(ui.available_width() - 76.0).max(0.0), 24.0],
+                    Label::new(RichText::new(&scope).size(12.0).color(pal::dim())).truncate())
+                    .on_hover_text(scope);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if svc.busy() {
+                        if widgets::primary_button(ui, "Stop").clicked() {
+                            svc.stop();
+                        }
+                    } else {
+                        let can_send = idle && !st.input.trim().is_empty();
+                        let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
+                        if can_send && (enter || send.clicked()) {
+                            action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: false };
+                            field.request_focus();
+                        }
+                    }
+                });
+            });
+            if offer_expanded && idle && !st.input.trim().is_empty()
+                && widgets::button(ui, "Send with expanded budget (may cost more)").clicked()
+            {
+                action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
+                field.request_focus();
             }
         });
-        if offer_expanded && !input.trim().is_empty()
-            && ui.add_enabled_ui(!blocked, |ui| widgets::button(ui, "Send with expanded budget (may cost more)")).inner.clicked()
-        {
-            action = Some(AskAction::Ask { question: std::mem::take(input), allow_expanded: true });
-        }
-        action
-    }).inner
+    });
+    if matches!(action, AskAction::Ask { .. }) {
+        st.follow_latest[pane] = true;
+        ui.ctx().request_repaint();
+    }
+    action
 }
 
 fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
