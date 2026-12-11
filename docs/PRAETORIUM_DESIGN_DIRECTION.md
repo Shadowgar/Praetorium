@@ -1,5 +1,20 @@
 # Praetorium design direction — ChatGPT-inspired command environment
 
+## Current design direction — DESIGN-01R, 2026-12-11
+
+Owner rejected the visual direction in draft PR #58; its branch and evidence remain intact but are not an approved visual baseline. Owner authorized a fresh branch from alpha.14 and the unified command workspace concept. This branch is for design review, not blanket application implementation, integration, or release approval.
+
+- **Independent identity:** retain functional services but replace inherited Nexus information architecture and visual page templates. Side-by-side, even with identical colors and hidden product names, the two applications should be clearly distinguishable.
+- **Desktop shell:** retain a seamless, collapsible ChatGPT-style left sidebar with neutral outline icons, workspace and activity navigation, and commander/account controls anchored at the bottom. Recent conversation access is a design target, not a claim of persistent conversation functionality.
+- **Workspace:** an asymmetric, adaptive modular dashboard with varied card sizes, contextual next-action guidance, visual ship/system information, actual mission progress and compact comparisons. Preserve existing detailed gameplay information through accessible detail views. Keep navigation stable; avoid disruptive automatic layout changes.
+- **Visual language:** neutral charcoal/gray/white surfaces, restrained borders, modern readable typography, original reusable cards, charts, menus, and rounded controls; user-selectable accent colors independent of semantic status colors. No mandatory green/orange tint, new branding, gratuitous hero graphics, or inherited uniform three-column panel grid. ChatGPT is the visual reference, not an instruction to turn every workspace into a chat.
+- **Intelligence:** Ask retains natural conversation and rich results; specialist workspaces and Objectives use the same component language and contextual assistance. No fabricated mission, balance, forecast, progress or live data. Show illustrative fixtures explicitly as such.
+- **Cross-device design:** share typed commander evidence, mission state, action semantics, theme tokens and privacy/confirmation policies, but design separately for each environment. Desktop uses keyboard/mouse, responsive panes and information-rich cards; iPad uses touch-first portrait/landscape layouts, larger touch targets, adaptive navigation and reduced density; VR uses glanceable high-contrast readable panels, one immediate action, comfortable spatial placement, minimal obstruction and bounded rendering work. No desktop-window shrink-to-fit as the final iPad or VR experience. Preserve existing G2-014/G2-015 secure pairing, consent, revocation, disconnect/recovery and real-host acceptance obligations. Device runtime implementation, transport, framework, SDK and VR placement remain unapproved future decisions.
+- **First review gate:** one full-resolution desktop dashboard concept using representative existing alpha.14 information, with a light-theme and collapsed-sidebar variant, plus compact iPad and VR layout principles. Use synthetic/redacted commander data in repository artifacts. Owner reviews concrete rendered visuals before further page designs or production code. Do not reproduce all twelve rejected mockups or repeat prior research.
+- **Scope:** no code, builds, tests, dependencies, schema changes, production data, paid application calls, version changes or branch retirement in this design-only review slice. Preserve all 181 IDs and acceptance obligations, STR-14 deferral, dormant experiment, targeted Core correction, specialist order, and separate release authorization. Older historical directions below do not override this checkpoint where they conflict.
+
+---
+
 **General visual direction approved; design exploration paused, 2026-12-07.** No mockup, exact tokens or permanent implementation approved. Alpha.13 is accepted for current functionality only. Upstream reconciliation and the requirement audit precede permanent design work.
 
 ## The reference
