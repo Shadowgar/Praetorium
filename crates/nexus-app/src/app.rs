@@ -625,8 +625,8 @@ impl NexusApp {
                     let text = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
                     let response = group_heading(ui, group, text);
                     if query.is_empty() && response.clicked() {
-                        if open { self.closed_nav_groups.remove(group); }
-                        else { self.closed_nav_groups.insert(group); }
+                        if open { self.closed_nav_groups.insert(group); }
+                        else { self.closed_nav_groups.remove(group); }
                     }
                     if !open { continue; }
                 } else {
