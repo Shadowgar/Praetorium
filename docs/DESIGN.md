@@ -1,5 +1,7 @@
 # Elite Nexus design
 
+This inherited Elite Nexus document describes the implementation baseline in alpha.14. Historical rollout directions below are superseded for permanent design by the [DESIGN-01 package](design/permanent/README.md) and the [governing sequence](../ROADMAP.md#governing-sequence--2026-12-11). DESIGN-02 applies the permanent standards after owner visual approval and separate implementation authorization.
+
 How the app looks and why. Every page, card, control and chart follows this, and so does every new feature. The
 colours are the app's own (`theme.rs`); what this document fixes is how they are used, the type scale, the components
 and the charts.

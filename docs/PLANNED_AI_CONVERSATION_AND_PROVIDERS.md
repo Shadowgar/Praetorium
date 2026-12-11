@@ -1,6 +1,6 @@
 # Mission conversation and planned AI provider options
 
-**Status: alpha.13 mission conversation integrated within scoped owner acceptance. Provider connection proposals remain in design.** Updated 2026-12-07. Praetorium is an independent community project.
+**Status: mission conversation integrated within scoped owner acceptance. Provider connection proposals remain in design.** Updated 2026-12-11 for design sequencing. Praetorium is an independent community project.
 
 ## Mission conversation in Objectives
 
@@ -10,7 +10,7 @@ The owner has selected the ChatGPT desktop/web experience as the visual benchmar
 
 Supported mission questions use the same evidence as Objectives. Other questions can use the configured provider within existing permissions and budgets. If the commander enables contextual sharing, the provider can request a bounded, read-only summary for the conversation objective, including eligible current recommendations. Raw journals, account identifiers, credentials, private note text and Frontier payloads stay local. The assistant directs material changes to the existing preview and approval controls. The broader specialist, voice and permanent layout work remains planned.
 
-The owner accepts the temporary functional interface, not the final chat presentation. At the later design gate, closely match the ChatGPT chat window's readable structured responses, interaction patterns and composer with independently implemented, appropriately licensed components. Preserve native mission grounding, explicit approvals and provider/usage boundaries. No claim of full feature parity or approved mockups.
+The [DESIGN-01 conversation specification](design/permanent/CONVERSATION_DESIGN.md) applies the approved readability and interaction direction with independent components. Owner visual approval precedes DESIGN-02 interface rehabilitation. Native mission grounding, explicit approvals and provider/usage boundaries remain in force. The targeted conversational routing correction is a separate follow-up before P01.
 
 ## Planned connection choices
 
@@ -34,7 +34,7 @@ We intend to retain API-key access alongside subscription sign-in, with a visibl
 
 ## Delivery and verification
 
-The alpha.13 candidate includes mission conversation and the PR #49 commercial presentation corrections. Original rationale can be incomplete for accepted missions. Hosted replay is partial and can lose earlier context when mission evidence changes. Scoped ordinary gameplay acceptance and PR #50 integration are complete; upstream reconciliation and outstanding evidence checks remain open. Subscription authentication and new provider connection options remain planned.
+The alpha.13 candidate includes mission conversation and the PR #49 commercial presentation corrections. Original rationale can be incomplete for accepted missions. Hosted replay is partial and can lose earlier context when mission evidence changes. Scoped ordinary gameplay acceptance and PR #50 integration are complete; upstream reconciliation is integrated within recorded scope, with outstanding evidence checks carried forward. Subscription authentication and new provider connection options remain planned.
 
 ## Official references (checked 2026-12-07)
 

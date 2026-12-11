@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1050" viewBox="0 0 1440 1050" role="img" aria-labelledby="title"><title id="title">Praetorium · Type, color and shared component states</title>
+<rect x="0" y="0" width="1440" height="1050" rx="0" fill="#111C22" stroke="none" stroke-width="1" opacity="1"/>
+<g transform="translate(35 26) scale(0.96875)">
+<path d="M4 26L15 5l5 11 M10 22l16-3-4 7" fill="none" stroke="#A9E7BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="25" cy="8" r="2" fill="#A9E7BD" stroke="none" opacity="1"/>
+</g>
+<text x="77" y="49" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="750" text-anchor="start" letter-spacing="2">PRAETORIUM</text>
+<text x="36" y="119" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="40" font-weight="700" text-anchor="start" letter-spacing="0">Shared components &amp; states</text>
+<text x="36" y="152" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Reference typography, semantic colors and the controls shared across gameplay views.</text>
+<rect x="36" y="188" width="674" height="444" rx="14" fill="#111C22" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="58" y="221" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">DARK THEME</text>
+<text x="58" y="267" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" letter-spacing="0">Expedition overview</text>
+<text x="58" y="302" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Compare known results and review the evidence.</text>
+<text x="58" y="337" fill="#EEF4EA" font-family="Consolas, monospace" font-size="22" font-weight="650" text-anchor="start" letter-spacing="0">42,100,000 Cr</text>
+<rect x="58" y="361" width="78" height="37" rx="6" fill="#0C171C" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="58" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Rail</text>
+<text x="58" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#0C171C</text>
+<rect x="149" y="361" width="78" height="37" rx="6" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="149" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Surface</text>
+<text x="149" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#182830</text>
+<rect x="240" y="361" width="78" height="37" rx="6" fill="#21343B" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="240" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Raised</text>
+<text x="240" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#21343B</text>
+<rect x="331" y="361" width="78" height="37" rx="6" fill="#A9E7BD" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="331" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Accent</text>
+<text x="331" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#A9E7BD</text>
+<rect x="422" y="361" width="78" height="37" rx="6" fill="#F2CC87" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="422" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Caution</text>
+<text x="422" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#F2CC87</text>
+<rect x="513" y="361" width="78" height="37" rx="6" fill="#FFABA2" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="513" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Error</text>
+<text x="513" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#FFABA2</text>
+<rect x="604" y="361" width="78" height="37" rx="6" fill="#A5D8F6" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="604" y="421" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Info</text>
+<text x="604" y="437" fill="#A7BDBA" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#A5D8F6</text>
+<rect x="58" y="461" width="126" height="36" rx="8" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="121.0" y="484" fill="#10251A" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Review plan</text>
+<rect x="196" y="461" width="126" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="259.0" y="484" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Outlined</text>
+<rect x="334" y="461" width="108" height="36" rx="8" fill="#21343B" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="388.0" y="484" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Hover</text>
+<rect x="455" y="461" width="108" height="36" rx="8" fill="#233F37" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="509.0" y="484" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Pressed</text>
+<rect x="573" y="458" width="118" height="42" rx="11" fill="none" stroke="#A9E7BD" stroke-width="2" opacity="1"/>
+<rect x="576" y="461" width="112" height="36" rx="8" fill="#182830" stroke="#A9E7BD" stroke-width="1" opacity="1"/>
+<text x="632.0" y="484" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Keyboard focus</text>
+<rect x="58" y="519" width="302" height="41" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="70" y="544" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Find station or commodity</text>
+<rect x="376" y="521" width="121" height="36" rx="8" fill="#21343B" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="436.5" y="544" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Unavailable</text>
+<rect x="514" y="521" width="172" height="36" rx="8" fill="#182830" stroke="#FFABA2" stroke-width="1" opacity="1"/>
+<text x="600.0" y="544" fill="#FFABA2" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Remove objective</text>
+<rect x="58" y="581" width="117" height="24" rx="12" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="69" cy="593" r="2.7" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="78" y="597" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Verified</text>
+<rect x="189" y="581" width="139" height="24" rx="12" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="200" cy="593" r="2.7" fill="#F2CC87" stroke="none" opacity="1"/>
+<text x="209" y="597" fill="#F2CC87" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Stale · 19 h</text>
+<rect x="342" y="581" width="124" height="24" rx="12" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="353" cy="593" r="2.7" fill="#A5D8F6" stroke="none" opacity="1"/>
+<text x="362" y="597" fill="#A5D8F6" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Unavailable</text>
+<rect x="480" y="581" width="139" height="24" rx="12" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="491" cy="593" r="2.7" fill="#FFABA2" stroke="none" opacity="1"/>
+<text x="500" y="597" fill="#FFABA2" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Quote error</text>
+<rect x="730" y="188" width="674" height="444" rx="14" fill="#F5F4EE" stroke="#677B72" stroke-width="1" opacity="1"/>
+<text x="752" y="221" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">LIGHT THEME</text>
+<text x="752" y="267" fill="#142923" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" letter-spacing="0">Expedition overview</text>
+<text x="752" y="302" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Compare known results and review the evidence.</text>
+<text x="752" y="337" fill="#142923" font-family="Consolas, monospace" font-size="22" font-weight="650" text-anchor="start" letter-spacing="0">42,100,000 Cr</text>
+<rect x="752" y="361" width="78" height="37" rx="6" fill="#EAEDE5" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="752" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Rail</text>
+<text x="752" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#EAEDE5</text>
+<rect x="843" y="361" width="78" height="37" rx="6" fill="#FFFFFF" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="843" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Surface</text>
+<text x="843" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#FFFFFF</text>
+<rect x="934" y="361" width="78" height="37" rx="6" fill="#EAF0E9" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="934" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Raised</text>
+<text x="934" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#EAF0E9</text>
+<rect x="1025" y="361" width="78" height="37" rx="6" fill="#195A42" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="1025" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Accent</text>
+<text x="1025" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#195A42</text>
+<rect x="1116" y="361" width="78" height="37" rx="6" fill="#79500C" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="1116" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Caution</text>
+<text x="1116" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#79500C</text>
+<rect x="1207" y="361" width="78" height="37" rx="6" fill="#943C32" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="1207" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Error</text>
+<text x="1207" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#943C32</text>
+<rect x="1298" y="361" width="78" height="37" rx="6" fill="#235C7D" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="1298" y="421" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" letter-spacing="0">Info</text>
+<text x="1298" y="437" fill="#465E55" font-family="Consolas, monospace" font-size="10" font-weight="400" text-anchor="start" letter-spacing="0">#235C7D</text>
+<rect x="752" y="461" width="126" height="36" rx="8" fill="#195A42" stroke="none" stroke-width="1" opacity="1"/>
+<text x="815.0" y="484" fill="#FFFFFF" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Review plan</text>
+<rect x="890" y="461" width="126" height="36" rx="8" fill="#FFFFFF" stroke="#677B72" stroke-width="1" opacity="1"/>
+<text x="953.0" y="484" fill="#142923" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Outlined</text>
+<rect x="1028" y="461" width="108" height="36" rx="8" fill="#EAF0E9" stroke="#677B72" stroke-width="1" opacity="1"/>
+<text x="1082.0" y="484" fill="#142923" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Hover</text>
+<rect x="1149" y="461" width="108" height="36" rx="8" fill="#DCEBE0" stroke="#677B72" stroke-width="1" opacity="1"/>
+<text x="1203.0" y="484" fill="#195A42" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Pressed</text>
+<rect x="1267" y="458" width="118" height="42" rx="11" fill="none" stroke="#195A42" stroke-width="2" opacity="1"/>
+<rect x="1270" y="461" width="112" height="36" rx="8" fill="#FFFFFF" stroke="#195A42" stroke-width="1" opacity="1"/>
+<text x="1326.0" y="484" fill="#142923" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Keyboard focus</text>
+<rect x="752" y="519" width="302" height="41" rx="8" fill="#FFFFFF" stroke="#677B72" stroke-width="1" opacity="1"/>
+<text x="764" y="544" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Find station or commodity</text>
+<rect x="1070" y="521" width="121" height="36" rx="8" fill="#EAF0E9" stroke="#CAD4CC" stroke-width="1" opacity="1"/>
+<text x="1130.5" y="544" fill="#465E55" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Unavailable</text>
+<rect x="1208" y="521" width="172" height="36" rx="8" fill="#FFFFFF" stroke="#943C32" stroke-width="1" opacity="1"/>
+<text x="1294.0" y="544" fill="#943C32" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Remove objective</text>
+<rect x="752" y="581" width="117" height="24" rx="12" fill="#EAF0E9" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="763" cy="593" r="2.7" fill="#196048" stroke="none" opacity="1"/>
+<text x="772" y="597" fill="#196048" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Verified</text>
+<rect x="883" y="581" width="139" height="24" rx="12" fill="#EAF0E9" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="894" cy="593" r="2.7" fill="#79500C" stroke="none" opacity="1"/>
+<text x="903" y="597" fill="#79500C" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Stale · 19 h</text>
+<rect x="1036" y="581" width="124" height="24" rx="12" fill="#EAF0E9" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="1047" cy="593" r="2.7" fill="#235C7D" stroke="none" opacity="1"/>
+<text x="1056" y="597" fill="#235C7D" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Unavailable</text>
+<rect x="1174" y="581" width="139" height="24" rx="12" fill="#EAF0E9" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="1185" cy="593" r="2.7" fill="#943C32" stroke="none" opacity="1"/>
+<text x="1194" y="597" fill="#943C32" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Quote error</text>
+<rect x="36" y="653" width="395" height="350" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="56" y="690" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Result states</text>
+<circle cx="60" cy="721" r="4" fill="#A5D8F6" stroke="none" opacity="1"/>
+<text x="75" y="725" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Checking market quotes</text>
+<text x="75" y="746" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Keep last results during refresh.</text>
+<circle cx="60" cy="784" r="4" fill="#A7BDBA" stroke="none" opacity="1"/>
+<text x="75" y="788" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">No matches in 35 ly</text>
+<text x="75" y="809" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Clear a filter or increase range.</text>
+<circle cx="60" cy="847" r="4" fill="#F2CC87" stroke="none" opacity="1"/>
+<text x="75" y="851" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Quotes last updated 19 h ago</text>
+<text x="75" y="872" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Refresh before route review.</text>
+<circle cx="60" cy="910" r="4" fill="#FFABA2" stroke="none" opacity="1"/>
+<text x="75" y="914" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="650" text-anchor="start" letter-spacing="0">Service unavailable</text>
+<text x="75" y="935" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Use local records or try again.</text>
+<rect x="451" y="653" width="530" height="350" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="472" y="690" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Estimated net by option</text>
+<text x="472" y="714" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Estimated net · M Cr</text>
+<text x="472" y="759" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Biology</text>
+<line x1="876.8" y1="754" x2="876.8" y2="754" stroke="#A9E7BD" stroke-width="5" stroke-dasharray="none"/>
+<circle cx="876.8" cy="754" r="4" fill="#A9E7BD" stroke="none" opacity="1"/>
+<circle cx="876.8" cy="754" r="4" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="472" y="806" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Mining</text>
+<line x1="788" y1="801" x2="932" y2="801" stroke="#A5D8F6" stroke-width="5" stroke-dasharray="none"/>
+<circle cx="788" cy="801" r="4" fill="#A5D8F6" stroke="none" opacity="1"/>
+<circle cx="932" cy="801" r="4" fill="#A5D8F6" stroke="none" opacity="1"/>
+<text x="472" y="853" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Trading</text>
+<line x1="644" y1="848" x2="684" y2="848" stroke="#F2CC87" stroke-width="5" stroke-dasharray="none"/>
+<circle cx="644" cy="848" r="4" fill="#F2CC87" stroke="none" opacity="1"/>
+<circle cx="684" cy="848" r="4" fill="#F2CC87" stroke="none" opacity="1"/>
+<line x1="540" y1="879" x2="540" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="540" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">0</text>
+<line x1="620" y1="879" x2="620" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="620" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">10</text>
+<line x1="700" y1="879" x2="700" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="700" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">20</text>
+<line x1="780" y1="879" x2="780" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="780" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">30</text>
+<line x1="860" y1="879" x2="860" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="860" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">40</text>
+<line x1="940" y1="879" x2="940" y2="887" stroke="#70888D" stroke-width="1" stroke-dasharray="none"/>
+<text x="940" y="904" fill="#A7BDBA" font-family="Consolas, monospace" font-size="11" font-weight="400" text-anchor="middle" letter-spacing="0">50</text>
+<line x1="540" y1="882" x2="940" y2="882" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<rect x="472" y="936" width="277" height="34" rx="8" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<g transform="translate(482 944)">
+<path d="M3 2h11v14H3z M6 2v14 M8 6h4 M8 9h3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="505" y="958" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Comparable estimates · View data</text>
+<g transform="translate(724 944)">
+<path d="M6 3l5 6-5 6" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<rect x="1000" y="653" width="404" height="350" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="1020" y="690" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Mission &amp; approval</text>
+<circle cx="1030" cy="726" r="10" fill="#233F37" stroke="#A9E7BD" opacity="1"/>
+<g transform="translate(1022 718)">
+<path d="M3 9l4 4 8-9" fill="none" stroke="#A9E7BD" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1052" y="731" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="650" text-anchor="start" letter-spacing="0">Arrive at the station</text>
+<text x="1052" y="753" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Verified from journal</text>
+<circle cx="1030" cy="793" r="10" fill="#233F37" stroke="#A9E7BD" opacity="1"/>
+<circle cx="1030" cy="793" r="3" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="1052" y="798" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="650" text-anchor="start" letter-spacing="0">Review the suggested stop</text>
+<text x="1052" y="820" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Confirm before changing route</text>
+<rect x="1020" y="841" width="364" height="130" rx="8" fill="#111C22" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="1034" y="868" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="650" text-anchor="start" letter-spacing="0">Use Jaques Station as destination?</text>
+<text x="1034" y="894" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Review before replacing the current stop.</text>
+<rect x="1034" y="917" width="87" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1077.5" y="940" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Cancel</text>
+<rect x="1133" y="917" width="146" height="36" rx="8" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="1206.0" y="940" fill="#10251A" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Confirm change</text>
+</svg>

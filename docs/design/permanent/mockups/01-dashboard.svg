@@ -1,0 +1,363 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1000" viewBox="0 0 1440 1000" role="img" aria-labelledby="title"><title id="title">Praetorium · Dashboard</title>
+<rect x="0" y="0" width="1440" height="1000" rx="0" fill="#111C22" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="0" y="0" width="224" height="1000" rx="0" fill="#0C171C" stroke="none" stroke-width="1" opacity="1"/>
+<line x1="223" y1="0" x2="223" y2="1000" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<g transform="translate(19 18) scale(0.90625)">
+<path d="M4 26L15 5l5 11 M10 22l16-3-4 7" fill="none" stroke="#A9E7BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="25" cy="8" r="2" fill="#A9E7BD" stroke="none" opacity="1"/>
+</g>
+<text x="55" y="39" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="750" text-anchor="start" letter-spacing="1.7">PRAETORIUM</text>
+<g transform="translate(188 24)">
+<path d="M2 4h14 M2 9h14 M2 14h14" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<line x1="18" y1="64" x2="205" y2="64" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="24" y="89" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">FLIGHT DESK</text>
+<rect x="15" y="98" width="193" height="30" rx="7" fill="#233F37" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="15" y="105" width="3" height="16" rx="2" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<g transform="translate(28 105)">
+<path d="M2 2h5v5H2z M10 2h5v5h-5z M2 10h5v5H2z M10 10h5v5h-5z" fill="none" stroke="#A9E7BD" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="118" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Dashboard</text>
+<g transform="translate(28 137)">
+<path d="M2 3h14v10H6l-4 3z M5 7h8 M5 10h5" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="150" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Ask</text>
+<g transform="translate(28 169)">
+<path d="M9 2a7 7 0 1 0 7 7 M9 5a4 4 0 1 0 4 4 M9 9l7-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="182" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Objectives</text>
+<text x="24" y="212" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">EXPLORE</text>
+<g transform="translate(28 228)">
+<path d="M9 2l7 14-7-3-7 3z M9 2v11" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="241" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Navigation</text>
+<g transform="translate(28 260)">
+<path d="M2 3l5-1 4 2 5-2v13l-5 2-4-2-5 2z M7 2v13 M11 4v13" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="273" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Galaxy map</text>
+<g transform="translate(28 292)">
+<path d="M9 3a6 6 0 1 0 6 6 6 6 0 0 0-6-6z M1 13c3 2 12-3 16-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="305" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Exploration</text>
+<g transform="translate(28 324)">
+<path d="M3 16c1-7 5-12 13-14 0 8-4 12-10 11 M3 16l8-8" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="337" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Exobiology</text>
+<text x="24" y="367" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">ECONOMY</text>
+<g transform="translate(28 383)">
+<path d="M2 3v12h14 M4 11l4-4 3 2 5-6" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="396" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Market</text>
+<g transform="translate(28 415)">
+<path d="M2 6l7-4 7 4-7 10z M2 6h14 M6 6l3 10 3-10" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="428" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Mining</text>
+<g transform="translate(28 447)">
+<path d="M2 8h14l-3 5H5z M7 8V4h4v4 M2 16c2 1 4-1 6 0s5 0 8 0" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="460" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Fleet carrier</text>
+<g transform="translate(28 479)">
+<path d="M2 16h14 M4 16V3h7v13 M11 7h4v9 M6 5h2 M6 8h2 M6 11h2" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="492" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Colonisation</text>
+<text x="24" y="522" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">COMMANDER</text>
+<g transform="translate(28 538)">
+<path d="M9 2l7 11h-5l-2 3-2-3H2z M9 6v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="551" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Fleet</text>
+<g transform="translate(28 570)">
+<path d="M11 2a4 4 0 0 0-4 6l-5 5 3 3 5-5a4 4 0 0 0 6-4l-3 1-2-2z" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="583" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Engineering</text>
+<g transform="translate(28 602)">
+<path d="M2 4h14 M2 9h14 M2 14h14 M5 2v4 M11 7v4 M7 12v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="615" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Missions</text>
+<g transform="translate(28 634)">
+<path d="M9 2l6 2v5c0 4-6 7-6 7S3 13 3 9V4z M6 8l2 2 4-4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="647" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Combat</text>
+<g transform="translate(28 666)">
+<path d="M3 16V2l12 2v7L3 9" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="679" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">BGS &amp; Powerplay</text>
+<text x="24" y="709" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">RECORDS</text>
+<g transform="translate(28 725)">
+<path d="M3 2h11v14H3z M6 2v14 M8 6h4 M8 9h3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="738" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Logbook</text>
+<g transform="translate(28 757)">
+<path d="M2 16V8h4v8 M7 16V3h4v13 M12 16v-6h4v6" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="770" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Statistics</text>
+<line x1="16" y1="824" x2="207" y2="824" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<g transform="translate(28 841)">
+<path d="M2 4h14 M2 9h14 M2 14h14 M5 2v4 M11 7v4 M7 12v4" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="854" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Bindings</text>
+<g transform="translate(28 874)">
+<path d="M9 3a6 6 0 1 0 6 6 6 6 0 0 0-6-6z M1 13c3 2 12-3 16-7" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="887" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">HUD &amp; cockpit</text>
+<g transform="translate(28 907)">
+<path d="M6 2v5 M12 2v5 M4 7h10v2a5 5 0 0 1-10 0z M9 14v3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="920" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Accounts &amp; Sync</text>
+<g transform="translate(28 941)">
+<path d="M9 2l2 2 3-1 2 3-2 3 2 3-2 3-3-1-2 2-2-2-3 1-2-3 2-3-2-3 2-3 3 1z M11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="55" y="954" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0">Settings</text>
+<line x1="224" y1="64" x2="1440" y2="64" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="260" y="39" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">Flight desk / Dashboard</text>
+<g transform="translate(1044 24)">
+<path d="M9 16s5-6 5-9a5 5 0 0 0-10 0c0 3 5 9 5 9z M9 5v3" fill="none" stroke="#A7BDBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1067" y="38" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">Colonia</text>
+<line x1="1143" y1="21" x2="1143" y2="44" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<rect x="1160" y="20" width="103" height="24" rx="12" fill="#233F37" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="1171" cy="32" r="2.7" fill="#A9E7BD" stroke="none" opacity="1"/>
+<text x="1180" y="36" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="650" text-anchor="start" letter-spacing="0">Live journal</text>
+<circle cx="1288" cy="32" r="14" fill="#233F37" stroke="none" opacity="1"/>
+<text x="1288" y="36" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" text-anchor="middle" letter-spacing="0">AV</text>
+<text x="1311" y="38" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0">CMDR A. Vale</text>
+<text x="260" y="124" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="38" font-weight="700" text-anchor="start" letter-spacing="0">Dashboard</text>
+<text x="260" y="155" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" letter-spacing="0">Colonia · docked at Jaques Station</text>
+<rect x="1250" y="106" width="148" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1324.0" y="129" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Open Objectives</text>
+<rect x="260" y="188" width="1138" height="291" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<defs><clipPath id="hero"><rect x="260" y="188" width="1138" height="291" rx="12"/></clipPath><linearGradient id="heroFill"><stop stop-color="#182830"/><stop offset="1" stop-color="#142E3D"/></linearGradient><radialGradient id="planet" cx=".32" cy=".28" r=".75"><stop stop-color="#8BBC9D"/><stop offset=".47" stop-color="#3F7066"/><stop offset="1" stop-color="#122C37"/></radialGradient></defs><g clip-path="url(#hero)">
+<rect x="260" y="188" width="1138" height="291" rx="0" fill="url(#heroFill)" stroke="none" stroke-width="1" opacity="1"/>
+<circle cx="945.5" cy="235.2" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.19"/>
+<circle cx="1083.3" cy="295.4" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.25"/>
+<circle cx="790.9" cy="310.1" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.38"/>
+<circle cx="773.4" cy="351.3" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.41"/>
+<circle cx="1351.0" cy="354.6" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.55"/>
+<circle cx="765.3" cy="433.4" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.22"/>
+<circle cx="811.6" cy="279.4" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.2"/>
+<circle cx="1106.3" cy="245.6" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.44"/>
+<circle cx="1101.8" cy="366.3" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.37"/>
+<circle cx="1240.2" cy="323.4" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.28"/>
+<circle cx="1251.3" cy="388.7" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.39"/>
+<circle cx="1076.4" cy="438.0" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.28"/>
+<circle cx="1372.1" cy="226.1" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.46"/>
+<circle cx="833.8" cy="329.9" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.19"/>
+<circle cx="1097.7" cy="413.9" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.44"/>
+<circle cx="1121.3" cy="355.4" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.5"/>
+<circle cx="1349.0" cy="325.7" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.18"/>
+<circle cx="1191.0" cy="374.2" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.27"/>
+<circle cx="985.8" cy="380.2" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.3"/>
+<circle cx="1132.1" cy="331.2" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.21"/>
+<circle cx="895.9" cy="302.5" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.23"/>
+<circle cx="996.1" cy="270.8" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.51"/>
+<circle cx="916.0" cy="309.3" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.51"/>
+<circle cx="1357.5" cy="235.3" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.25"/>
+<circle cx="886.7" cy="328.8" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.27"/>
+<circle cx="737.7" cy="310.3" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.39"/>
+<circle cx="1354.5" cy="386.3" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.42"/>
+<circle cx="1215.9" cy="320.9" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.32"/>
+<circle cx="994.3" cy="222.0" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.18"/>
+<circle cx="778.8" cy="251.5" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.3"/>
+<circle cx="769.2" cy="193.1" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.2"/>
+<circle cx="971.3" cy="200.1" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.31"/>
+<circle cx="1147.4" cy="460.5" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.35"/>
+<circle cx="810.0" cy="329.7" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.35"/>
+<circle cx="790.8" cy="221.6" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.27"/>
+<circle cx="1273.8" cy="238.2" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.54"/>
+<circle cx="1078.4" cy="234.0" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.46"/>
+<circle cx="928.8" cy="373.0" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.5"/>
+<circle cx="1072.0" cy="447.3" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.37"/>
+<circle cx="1241.4" cy="285.3" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.48"/>
+<circle cx="1375.2" cy="431.7" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.46"/>
+<circle cx="882.4" cy="337.9" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.17"/>
+<circle cx="753.2" cy="271.2" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.44"/>
+<circle cx="1356.7" cy="318.2" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.54"/>
+<circle cx="972.0" cy="254.7" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.24"/>
+<circle cx="867.8" cy="367.7" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.35"/>
+<circle cx="1159.4" cy="416.9" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.21"/>
+<circle cx="987.5" cy="392.2" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.52"/>
+<circle cx="1017.1" cy="371.0" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.32"/>
+<circle cx="995.9" cy="458.1" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.23"/>
+<circle cx="817.6" cy="235.3" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.22"/>
+<circle cx="1272.2" cy="467.5" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.22"/>
+<circle cx="1091.4" cy="199.0" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.2"/>
+<circle cx="1222.2" cy="232.0" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.17"/>
+<circle cx="873.3" cy="333.3" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.26"/>
+<circle cx="1007.4" cy="229.7" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.52"/>
+<circle cx="1165.6" cy="421.2" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.49"/>
+<circle cx="1305.8" cy="229.6" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.36"/>
+<circle cx="1302.3" cy="410.4" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.47"/>
+<circle cx="832.4" cy="232.6" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.21"/>
+<circle cx="775.1" cy="384.1" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.35"/>
+<circle cx="1239.7" cy="440.3" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.24"/>
+<circle cx="762.4" cy="220.4" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.17"/>
+<circle cx="1316.1" cy="210.7" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.55"/>
+<circle cx="1129.0" cy="248.8" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.36"/>
+<circle cx="1259.8" cy="335.2" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.37"/>
+<circle cx="1304.4" cy="452.8" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.5"/>
+<circle cx="824.1" cy="227.1" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.19"/>
+<circle cx="891.4" cy="213.5" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.47"/>
+<circle cx="1318.1" cy="236.2" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.42"/>
+<circle cx="827.9" cy="440.2" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.46"/>
+<circle cx="796.2" cy="440.8" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.49"/>
+<circle cx="840.0" cy="313.8" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.3"/>
+<circle cx="862.2" cy="282.2" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.17"/>
+<circle cx="1095.1" cy="316.3" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.29"/>
+<circle cx="1140.6" cy="336.4" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.55"/>
+<circle cx="1247.4" cy="465.1" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.27"/>
+<circle cx="760.7" cy="411.1" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.49"/>
+<circle cx="1287.2" cy="382.3" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.22"/>
+<circle cx="1332.5" cy="352.8" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.2"/>
+<circle cx="772.4" cy="385.7" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.27"/>
+<circle cx="745.9" cy="217.8" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.4"/>
+<circle cx="879.6" cy="267.0" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.16"/>
+<circle cx="1381.3" cy="310.0" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.21"/>
+<circle cx="1077.5" cy="259.8" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.26"/>
+<circle cx="852.7" cy="454.0" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.37"/>
+<circle cx="868.8" cy="317.8" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.27"/>
+<circle cx="1257.4" cy="471.5" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.17"/>
+<circle cx="1063.7" cy="466.9" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.26"/>
+<circle cx="1025.6" cy="377.3" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.42"/>
+<circle cx="1089.8" cy="441.8" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.44"/>
+<circle cx="1373.6" cy="289.0" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.41"/>
+<circle cx="998.1" cy="290.3" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.17"/>
+<circle cx="1141.5" cy="439.4" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.18"/>
+<circle cx="1167.4" cy="299.6" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.55"/>
+<circle cx="1124.2" cy="387.0" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.23"/>
+<circle cx="909.9" cy="194.0" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.55"/>
+<circle cx="1090.6" cy="261.4" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.3"/>
+<circle cx="735.7" cy="299.9" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.36"/>
+<circle cx="865.6" cy="334.3" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.27"/>
+<circle cx="793.3" cy="304.9" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.17"/>
+<circle cx="932.8" cy="258.2" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.5"/>
+<circle cx="835.9" cy="443.0" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.47"/>
+<circle cx="1203.4" cy="331.4" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.41"/>
+<circle cx="829.1" cy="424.0" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.41"/>
+<circle cx="1212.0" cy="420.4" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.46"/>
+<circle cx="1104.5" cy="420.6" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.39"/>
+<circle cx="1315.3" cy="384.2" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.25"/>
+<circle cx="755.3" cy="230.3" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.31"/>
+<circle cx="1028.4" cy="207.2" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.37"/>
+<circle cx="894.0" cy="266.9" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.46"/>
+<circle cx="1061.9" cy="342.9" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.19"/>
+<circle cx="1213.9" cy="263.6" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.25"/>
+<circle cx="1226.7" cy="257.6" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.36"/>
+<circle cx="983.7" cy="327.1" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.47"/>
+<circle cx="1136.0" cy="373.0" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.22"/>
+<circle cx="900.1" cy="401.1" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.39"/>
+<circle cx="743.1" cy="210.0" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.2"/>
+<circle cx="876.5" cy="330.1" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.27"/>
+<circle cx="1037.8" cy="407.8" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.28"/>
+<circle cx="790.8" cy="325.4" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.19"/>
+<circle cx="1064.3" cy="471.5" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.24"/>
+<circle cx="1349.6" cy="252.0" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.22"/>
+<circle cx="1075.6" cy="459.8" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.49"/>
+<circle cx="1065.7" cy="441.3" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.25"/>
+<circle cx="1318.5" cy="329.1" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.16"/>
+<circle cx="1054.6" cy="319.2" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.22"/>
+<circle cx="958.6" cy="281.5" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.29"/>
+<circle cx="954.9" cy="304.5" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.16"/>
+<circle cx="1215.9" cy="263.9" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.32"/>
+<circle cx="1300.5" cy="214.4" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.5"/>
+<circle cx="917.4" cy="207.5" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.41"/>
+<circle cx="831.8" cy="464.9" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.29"/>
+<circle cx="1237.6" cy="412.8" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.48"/>
+<circle cx="1145.1" cy="448.8" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.24"/>
+<circle cx="787.4" cy="454.4" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.41"/>
+<circle cx="825.1" cy="436.5" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.52"/>
+<circle cx="1092.6" cy="240.8" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.27"/>
+<circle cx="901.2" cy="399.8" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.32"/>
+<circle cx="890.1" cy="328.3" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.21"/>
+<circle cx="1153.1" cy="214.0" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.38"/>
+<circle cx="1029.4" cy="286.2" r="0.8" fill="#A9E7BD" stroke="none" opacity="0.22"/>
+<circle cx="860.1" cy="218.4" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.2"/>
+<circle cx="890.4" cy="265.3" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.51"/>
+<circle cx="1222.3" cy="308.6" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.37"/>
+<circle cx="980.0" cy="287.7" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.27"/>
+<circle cx="1364.0" cy="228.2" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.41"/>
+<circle cx="1295.9" cy="253.5" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.31"/>
+<circle cx="1154.8" cy="313.9" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.21"/>
+<circle cx="1011.4" cy="406.8" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.36"/>
+<circle cx="782.5" cy="453.5" r="1.2" fill="#A9E7BD" stroke="none" opacity="0.55"/>
+<circle cx="896.5" cy="223.5" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.37"/>
+<circle cx="1178.3" cy="456.6" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.42"/>
+<circle cx="1232.1" cy="321.1" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.16"/>
+<circle cx="816.7" cy="352.4" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.45"/>
+<circle cx="1360.6" cy="368.4" r="1.2" fill="#A7BDBA" stroke="none" opacity="0.33"/>
+<circle cx="1231.5" cy="220.8" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.54"/>
+<circle cx="859.6" cy="266.0" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.16"/>
+<circle cx="931.0" cy="322.0" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.5"/>
+<circle cx="892.5" cy="340.4" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.17"/>
+<circle cx="1002.7" cy="374.9" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.24"/>
+<circle cx="1310.2" cy="374.2" r="0.5" fill="#A9E7BD" stroke="none" opacity="0.25"/>
+<circle cx="1010.8" cy="296.7" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.44"/>
+<circle cx="1201.9" cy="294.4" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.16"/>
+<circle cx="924.9" cy="429.6" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.36"/>
+<circle cx="865.3" cy="407.4" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.35"/>
+<circle cx="907.3" cy="442.0" r="0.5" fill="#A7BDBA" stroke="none" opacity="0.36"/>
+<circle cx="856.8" cy="255.5" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.18"/>
+<circle cx="1121.6" cy="451.1" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.17"/>
+<circle cx="1122.5" cy="309.3" r="1.2" fill="#A5D8F6" stroke="none" opacity="0.23"/>
+<circle cx="1027.3" cy="392.4" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.21"/>
+<circle cx="786.6" cy="239.4" r="0.5" fill="#A5D8F6" stroke="none" opacity="0.42"/>
+<circle cx="1076.1" cy="323.9" r="0.8" fill="#A7BDBA" stroke="none" opacity="0.45"/>
+<circle cx="1280.4" cy="468.8" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.2"/>
+<circle cx="785.9" cy="215.6" r="0.8" fill="#A5D8F6" stroke="none" opacity="0.38"/>
+<circle cx="1134" cy="331" r="110" fill="url(#planet)" stroke="#567E76" opacity="1"/>
+<path d="M1029 360 Q1123 346 1188 238 M1045 391 Q1143 373 1217 265 M1065 414 Q1152 393 1235 292" fill="none" stroke="#8AB19C" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse cx="1134" cy="331" rx="174" ry="39" fill="none" stroke="#A9E7BD" stroke-opacity=".65" transform="rotate(-22 1134 331)"/>
+<circle cx="1263" cy="266" r="4" fill="#A9E7BD" stroke="none" opacity="1"/>
+<line x1="1192" y1="370" x2="1283" y2="418" stroke="#71958B" stroke-width="1" stroke-dasharray="none"/>
+<text x="1288" y="423" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">COLONIA</text>
+</g>
+<text x="287" y="230" fill="#A9E7BD" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">ACTIVE OBJECTIVE</text>
+<text x="287" y="277" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="35" font-weight="700" text-anchor="start" letter-spacing="0">Maximize ongoing income</text>
+<text x="287" y="316" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" letter-spacing="0">Next: land on Ratraii A 4 a and scan for biological signals.</text>
+<text x="287" y="343" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" letter-spacing="0">2 of 5 steps verified · 1 sample set aboard</text>
+<rect x="287" y="370" width="337" height="6" rx="3" fill="#344951" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="287" y="370" width="134.8" height="6" rx="3" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<rect x="287" y="407" width="155" height="36" rx="8" fill="#A9E7BD" stroke="none" stroke-width="1" opacity="1"/>
+<text x="364.5" y="430" fill="#10251A" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Resume objective</text>
+<rect x="455" y="407" width="119" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="514.5" y="430" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Ask about it</text>
+<rect x="260" y="500" width="366" height="132" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="282" y="531" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">CURRENT SHIP</text>
+<text x="282" y="571" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700" text-anchor="start" letter-spacing="0">Krait Phantom</text>
+<text x="282" y="605" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Waypoint · 58.4 ly jump range</text>
+<rect x="646" y="500" width="366" height="132" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="668" y="531" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">BIOLOGY ABOARD</text>
+<text x="668" y="571" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700" text-anchor="start" letter-spacing="0">42.1 M Cr</text>
+<text x="668" y="605" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Estimated value · sale unrecorded</text>
+<rect x="1032" y="500" width="366" height="132" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<text x="1054" y="531" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.5">CREDIT BALANCE</text>
+<text x="1054" y="571" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700" text-anchor="start" letter-spacing="0">842.6 M Cr</text>
+<text x="1054" y="605" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Observed in local journal</text>
+<text x="260" y="681" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="650" text-anchor="start" letter-spacing="0">Recent flight activity</text>
+<rect x="1243" y="652" width="155" height="36" rx="8" fill="#182830" stroke="#70888D" stroke-width="1" opacity="1"/>
+<text x="1320.5" y="675" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="middle" letter-spacing="0">Open logbook</text>
+<rect x="260" y="704" width="1138" height="236" rx="12" fill="#182830" stroke="#344951" stroke-width="1" opacity="1"/>
+<rect x="261" y="705" width="1136" height="42" rx="11" fill="#21343B" stroke="none" stroke-width="1" opacity="1"/>
+<text x="280" y="732" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Event</text>
+<text x="630" y="732" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Location</text>
+<text x="868" y="732" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="start" letter-spacing="0">Journal detail</text>
+<text x="1374" y="732" fill="#A7BDBA" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="650" text-anchor="end" letter-spacing="0">Time UTC</text>
+<line x1="261" y1="748" x2="1397" y2="748" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="280" y="777.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Docked</text>
+<text x="630" y="777.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Jaques Station</text>
+<text x="868" y="777.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Services available</text>
+<text x="1374" y="777.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">14:32</text>
+<line x1="261" y1="796" x2="1397" y2="796" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="280" y="825.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Genetic sample completed</text>
+<text x="630" y="825.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Ratraii A 3</text>
+<text x="868" y="825.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Bacterium · samples returned to ship</text>
+<text x="1374" y="825.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">14:03</text>
+<line x1="261" y1="844" x2="1397" y2="844" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="280" y="873.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Route plotted</text>
+<text x="630" y="873.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Colonia → Ratraii</text>
+<text x="868" y="873.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">1 jump · same fuel profile</text>
+<text x="1374" y="873.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">13:47</text>
+<line x1="261" y1="892" x2="1397" y2="892" stroke="#344951" stroke-width="1" stroke-dasharray="none"/>
+<text x="280" y="921.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" text-anchor="start" letter-spacing="0">Ship switched</text>
+<text x="630" y="921.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Jaques Station</text>
+<text x="868" y="921.0" fill="#EEF4EA" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0">Krait Phantom · Waypoint</text>
+<text x="1374" y="921.0" fill="#EEF4EA" font-family="Consolas, monospace" font-size="13" font-weight="400" text-anchor="end" letter-spacing="0">13:38</text>
+</svg>
