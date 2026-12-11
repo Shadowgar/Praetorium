@@ -392,6 +392,11 @@ impl Editor {
 }
 
 impl ObjectiveUi {
+    pub(crate) fn show_active_conversation(&mut self) {
+        self.selected = None;
+        self.conversation_open = true;
+    }
+
     pub(crate) fn conversation_objective<'a>(&self, memory: &'a Memory) -> Option<&'a Objective> {
         self.selected.and_then(|id| memory.objective(id))
             .or_else(|| memory.active.and_then(|id| memory.objective(id)))
@@ -661,7 +666,6 @@ fn show_objective(
     editable: bool,
 ) -> Option<Command> {
     let id = objective.id;
-    ui.heading(&objective.draft.title);
     let author = match objective.author {
         Author::Commander => "Created by you",
         Author::Model => "Accepted Ask proposal",
@@ -671,7 +675,11 @@ fn show_objective(
     } else {
         objective.status.label()
     };
-    ui.label(format!("{status} · {author}"));
+    widgets::card(ui, status, |ui| {
+        ui.label(egui::RichText::new(&objective.draft.title).font(crate::theme::display(30.0)));
+        widgets::footnote(ui, author);
+    });
+    ui.add_space(widgets::GAP);
     let assessment = plan_input.map_or(AssessmentResult::Unavailable, |input| {
         input.assess(Selection::Selected(id))
     });
@@ -691,10 +699,11 @@ fn show_objective(
     };
     widgets::card(ui, "Next action", |ui| {
             if let Some(view) = mission_view.as_ref().filter(|_| has_current_mission) {
-                ui.strong(&view.status);
-                if let Some(action) = &view.action {
-                    ui.label(action);
-                }
+                widgets::recommendation(ui, &view.status, |ui| {
+                    if let Some(action) = &view.action {
+                        ui.label(action);
+                    }
+                });
                 if let Some(line) = plan_input.and_then(|input| input.recovery_line(id)) { ui.label(line); }
                 if editable
                     && let Some(recovery) = memory.mission_recovery(id)
@@ -809,7 +818,7 @@ fn show_objective(
             if let Some(summary) = &view.collection {
                 ui.label(summary);
             }
-            ui.collapsing("Activities and evidence", |ui| {
+            widgets::evidence_details(ui, "Activities and evidence", |ui| {
                 for line in &view.progress {
                     ui.label(line);
                 }
@@ -867,7 +876,7 @@ fn show_objective(
         } else {
             "Progress evidence"
         };
-        ui.collapsing(evidence_title, |ui| {
+        widgets::evidence_details(ui, evidence_title, |ui| {
             ui.label(objective.draft.criterion.measurement());
             if let Some(refresh) = refresh {
                 ui.label(refresh);
@@ -905,12 +914,23 @@ fn show_objective(
     {
         let opportunities = mission.ranked_opportunities();
         if opportunities.len() > 1 {
-            ui.collapsing("Alternatives", |ui| {
-                for opportunity in opportunities.iter().skip(1) {
+            widgets::evidence_details(ui, "Alternatives", |ui| {
+                for (index, opportunity) in opportunities.iter().skip(1).enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
                     ui.strong(&opportunity.destination);
                     ui.label(&opportunity.action);
-                    if !opportunity.outcome.is_empty() {
-                        widgets::footnote(ui, &opportunity.outcome);
+                    widgets::footnote(ui, if opportunity.outcome.is_empty() {
+                        "Outcome unknown"
+                    } else {
+                        &opportunity.outcome
+                    });
+                    if !opportunity.requires.is_empty() {
+                        widgets::footnote(ui, &opportunity.requires);
+                    }
+                    if !opportunity.evidence.is_empty() {
+                        widgets::footnote(ui, &opportunity.evidence);
                     }
                 }
             });

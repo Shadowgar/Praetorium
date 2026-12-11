@@ -150,14 +150,19 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 /// Returns true if settings changed.
 pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView, frontier: impl FnOnce(&mut Ui)) -> bool {
     let mut changed = false;
-    if crate::launch::isolated() {
-        footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
-    }
-    footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
-    if cmdr_name.is_none() {
-        footnote(ui, "You can save account names, keys and sharing preferences now. Load a commander to change market reception or access live sharing and connection checks.");
-    }
-    ui.add_space(4.0);
+    widgets::card(ui, "Profile and sharing", |ui| {
+        if let Some(name) = cmdr_name {
+            ui.strong(format!("CMDR {name}"));
+        }
+        if crate::launch::isolated() {
+            footnote(ui, "Isolated mode: service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
+        }
+        footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
+        if cmdr_name.is_none() {
+            footnote(ui, "You can save account names, keys and sharing preferences now. Load a commander to change market reception or access live sharing and connection checks.");
+        }
+    });
+    ui.add_space(widgets::GAP);
     if let Some(cmdr_name) = cmdr_name
         && acc.edsm_commander.is_empty()
     {
@@ -169,7 +174,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
     widgets::section(ui, "Connected services");
     cards(ui, 2, 420.0, |c| {
         c.add(|ui| {
-            ui.collapsing("EDDN · Elite Dangerous Data Network", |ui| {
+            widgets::evidence_details(ui, "EDDN · Elite Dangerous Data Network", |ui| {
                 group(ui, |g| {
                     if status.commander_ready {
                         changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
@@ -200,7 +205,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     upload_state(g, UploadService::Eddn, acc, status);
                 });
             });
-            ui.collapsing("EDAstro", |ui| {
+            widgets::evidence_details(ui, "EDAstro", |ui| {
                 group(ui, |g| {
                     changed |= g.switch(&mut acc.edastro_enabled, "Prefer to share with EDAstro", "Carrier jumps and stats, station docking and organic scans requested by EDAstro. No key needed.");
                     if acc.edastro_enabled {
@@ -210,12 +215,12 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     upload_state(g, UploadService::Edastro, acc, status);
                 });
             });
-            ui.collapsing("EDGalaxyData", |ui| {
+            widgets::evidence_details(ui, "EDGalaxyData", |ui| {
                 footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
             });
         });
         c.add(|ui| {
-            ui.collapsing("EDSM · flight log and star map", |ui| {
+            widgets::evidence_details(ui, "EDSM · flight log and star map", |ui| {
                 group(ui, |g| {
                     changed |= g.switch(&mut acc.edsm_enabled, "Prefer to sync my journal to EDSM", "Shares supported live journal events and their current game context with your EDSM account.");
                     if acc.edsm_enabled {
@@ -247,7 +252,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     upload_state(g, UploadService::Edsm, acc, status);
                 });
             });
-            ui.collapsing("Inara · commander profile", |ui| {
+            widgets::evidence_details(ui, "Inara · commander profile", |ui| {
                 group(ui, |g| {
                     changed |= g.switch(&mut acc.inara_enabled, "Prefer to sync my live activity to Inara", "When authorized, sends supported commander and activity events as they occur.");
                     if !acc.inara_enabled && acc.inara_profile_consent {

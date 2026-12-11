@@ -7,6 +7,22 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 // ---------------------------------------------------------------------------------------------
 // Surfaces
 
+/// Highlight an existing recommendation and its supporting details.
+pub fn recommendation<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(12).show(ui, |ui| {
+        ui.label(RichText::new(title).font(display(size::CALLOUT)).color(pal::accent()));
+        add(ui)
+    }).inner
+}
+
+pub fn evidence_details<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let title = RichText::new(title).color(pal::accent());
+    ui.collapsing(title, |ui| {
+        Frame::new().fill(pal::field()).stroke(Stroke::new(1.0, pal::separator()))
+            .corner_radius(10).inner_margin(12).show(ui, add).inner
+    }).body_returned
+}
+
 /// The card surface: a flat rounded panel one step lighter than the window.
 pub fn card_frame() -> Frame {
     Frame::new().fill(pal::card()).corner_radius(CornerRadius::same(16))
@@ -319,8 +335,7 @@ impl ColorIfDefault for RichText {
 /// Small secondary heading above a group or a block of cards.
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(10.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
-    ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, title, display(size::FOOTNOTE), pal::dim());
+    ui.add(egui::Label::new(RichText::new(title).font(display(size::FOOTNOTE)).color(pal::dim())).wrap());
     ui.add_space(2.0);
 }
 

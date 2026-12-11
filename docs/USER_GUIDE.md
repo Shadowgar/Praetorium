@@ -2,7 +2,7 @@
 
 Praetorium is a development application based on Elite Nexus by CMDR Alka Uruskan and its contributors. Run the local `Praetorium.exe` build on Windows, `./Praetorium` on Linux or `Praetorium.app` on macOS. The app follows the selected journal folder. Launch normally (without `--isolated`, `--journal-dir` or `--screenshot`) to use the persistent profile and normal services. Each of those flags activates isolation, which disables service traffic, external links and protected game operations. Navigation marks next-system clipboard actions unavailable. In ordinary mode, your saved automatic copy setting applies, and you can copy a waypoint manually with that setting off. Unless a separate test profile is explicitly configured with `PRAETORIUM_HOME`, each isolated launch uses a new temporary profile. Normal-mode Spansh search and route planning are available through the bounded HTTPS client; Ask supports configured Gemini, Claude, Local, OpenAI Responses and OpenAI-compatible Custom connections with destination-bound credentials. Remote model addresses require HTTPS; cleartext HTTP remains limited to loopback. User-initiated model requests may incur provider charges. Community uploads remain disabled pending individual service review.
 
-Choose **Settings** to change the theme, accent and sidebar presentation. **System** follows the operating system appearance. The sidebar keeps all workspace destinations and offers direct access to **Accounts & Sync**.
+Choose **Settings** to change the theme, accent and sidebar presentation. **System** follows the operating system appearance. Orange is the default accent. Open **Accounts & Sync** from the commander account menu or the Settings index.
 
 In **Objectives**, select **Show conversation** to open the right-hand panel for the displayed objective, or **Conversation** when the **Mission** and **Conversation** controls appear in a narrow window. Try **What should I do next?**, **Which species remain?** or **Have I actually earned those credits yet?** Supported questions use journal and mission evidence locally. Switch to **Ask** to continue the same session transcript or use **Stop** on either page. Drag the panel’s left edge to resize it. Review any proposed mission change in Objectives and use the existing explicit approval controls. Restarting Praetorium restores saved mission records and begins a fresh conversation.
 
@@ -46,8 +46,9 @@ For rollback, close the upgraded app. In the PowerShell session used to start th
 
 ## The window
 
-The **sidebar** on the left lists every page; on narrow windows it shrinks to icons (hover for names). At its foot
-is your commander: name, current system and a fuel gauge (hover for ship and situation, click for the Dashboard).
+The Dashboard composer uses the current objective when one is active and opens the reply in Ask. From an active objective you can open the Objectives conversation. At narrow widths, use **Mission** and **Conversation** to switch views within Objectives.
+
+Expand groups in the **sidebar** or type a page name in **Find a workspace**. The compact rail opens labeled group flyouts. In a narrow window, choose **Navigation** to open the drawer. The expanded footer shows your commander, location and available fuel. Click the commander to open Dashboard or the adjacent menu for Accounts & Sync.
 
 Each page has a large title, and the **toolbar** at the top right shows, left to right: your credits, the live
 market feed (**EDDN n/min**: click it for the market database), uploads sent this session (once you enable a service;

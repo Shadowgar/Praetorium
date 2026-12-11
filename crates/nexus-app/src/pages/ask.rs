@@ -423,50 +423,46 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                     }
                     question_bubble(ui, &ex.question, width);
                     ui.add_space(10.0);
-                    ui.horizontal_top(|ui| {
-                        ui.label(RichText::new(icon::SPARKLE).size(size::HEADLINE).color(pal::accent()));
-                        ui.vertical(|ui| {
-                            ui.set_width((width - 44.0).max(40.0));
-                            match &ex.answer {
-                                None if ex.stopped => {
-                                    ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::dim()));
-                                }
-                                None => {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::dim()));
-                                    });
-                                }
-                                Some(Ok(text)) => {
-                                    if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                        ui.add(Label::new(RichText::new(text).size(16.0)).wrap());
-                                    } else {
-                                        markdown(ui, text);
-                                    }
-                                    if widgets::button(ui, "Copy reply").clicked() {
-                                        ui.ctx().copy_text(text.clone());
-                                    }
-                                    if !ex.tools.is_empty() {
-                                        // Each source once, in the order first used: two tools can share one ("Spansh").
-                                        let mut nouns: Vec<&str> = Vec::new();
-                                        for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
-                                            if !nouns.contains(&n) {
-                                                nouns.push(n);
-                                            }
-                                        }
-                                        ui.add_space(2.0);
-                                        ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
-                                    }
-                                }
-                                Some(Err(e)) => {
-                                    ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
-                                }
+                    ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
+                    ui.add_space(4.0);
+                    match &ex.answer {
+                        None if ex.stopped => {
+                            ui.label(RichText::new(format!("{} Stopped", icon::STOP_CIRCLE)).color(pal::dim()));
+                        }
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(svc.status.clone().unwrap_or_else(|| "Thinking…".into())).color(pal::dim()));
+                            });
+                        }
+                        Some(Ok(text)) => {
+                            if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
+                                ui.add(Label::new(RichText::new(text).size(16.0)).wrap());
+                            } else {
+                                markdown(ui, text);
                             }
-                            if ex.answer.is_some() || ex.stopped {
-                                usage_details(ui, ex);
+                            if widgets::button(ui, "Copy reply").clicked() {
+                                ui.ctx().copy_text(text.clone());
                             }
-                        });
-                    });
+                            if !ex.tools.is_empty() {
+                                // Each source once, in the order first used: two tools can share one ("Spansh").
+                                let mut nouns: Vec<&str> = Vec::new();
+                                for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
+                                    if !nouns.contains(&n) {
+                                        nouns.push(n);
+                                    }
+                                }
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
+                            }
+                        }
+                        Some(Err(e)) => {
+                            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+                        }
+                    }
+                    if ex.answer.is_some() || ex.stopped {
+                        usage_details(ui, ex);
+                    }
                 }
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
@@ -480,44 +476,76 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         });
     ui.add_space(8.0);
     centered(ui, COLUMN, |ui| {
-        egui::Frame::new().fill(pal::field()).corner_radius(12)
-            .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 82.0).max(0.0);
-                let field = ui.add_sized(
-                    [width, 30.0],
-                    TextEdit::singleline(&mut st.input)
-                        .id(egui::Id::new(("assistant-composer", embedded)))
-                        .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
-                        .hint_text("Ask a question").frame(egui::Frame::new()),
-                );
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if svc.busy() {
-                    if widgets::button(ui, "Stop").clicked() {
-                        svc.stop();
-                    }
-                } else {
-                    let can_send = !svc.draining() && !st.input.trim().is_empty();
-                    let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
-                    if can_send && (enter || send.clicked()) {
-                        action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: false };
-                        field.request_focus();
-                    }
-                }
-            });
-            if offer_expanded && !st.input.trim().is_empty()
-                && ui.add_enabled_ui(!svc.draining(), |ui| widgets::button(ui, "Send with expanded budget (may cost more)")).inner.clicked()
-            {
-                action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
-            }
-        });
+        let hint = if embedded { "Ask about this objective" } else { "Ask a question" };
+        if let Some(question) = composer(ui, svc.busy(), svc.draining(), &mut st.input, hint, offer_expanded, |ui| {
+            if widgets::button(ui, "Stop").clicked() { svc.stop(); }
+        }) {
+            action = question;
+        }
     });
     action
 }
 
+pub(crate) fn dashboard_composer(
+    ui: &mut Ui, svc: &AssistantService, input: &mut String, objective: Option<&str>,
+) -> Option<String> {
+    let hint = if let Some(title) = objective {
+        widgets::footnote(ui, &format!("Context · {title}"));
+        "Ask about your active objective"
+    } else {
+        widgets::footnote(ui, "Context · Current commander and journal");
+        "Ask about your ship, cargo or location"
+    };
+    if svc.busy() || svc.draining() {
+        widgets::footnote(ui, "An Ask request is in progress. Open Ask to view its status.");
+    }
+    match composer(ui, false, svc.busy() || svc.draining(), input, hint, false, |_| {}) {
+        Some(AskAction::Ask { question, .. }) => Some(question),
+        _ => None,
+    }
+}
+
+fn composer(
+    ui: &mut Ui, busy: bool, blocked: bool, input: &mut String, hint: &str,
+    offer_expanded: bool, stop: impl FnOnce(&mut Ui),
+) -> Option<AskAction> {
+    egui::Frame::new().fill(pal::field()).corner_radius(12)
+        .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(12).show(ui, |ui| {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 82.0).max(0.0);
+            let field = ui.add_sized(
+                [width, 32.0],
+                TextEdit::singleline(input)
+                    .id_salt("assistant-composer")
+                    .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
+                    .hint_text(hint).frame(egui::Frame::new()),
+            );
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if busy {
+                stop(ui);
+            } else {
+                let can_send = !blocked && !input.trim().is_empty();
+                let send = ui.add_enabled_ui(can_send, |ui| widgets::primary_button(ui, "Send")).inner;
+                if can_send && (enter || send.clicked()) {
+                    action = Some(AskAction::Ask { question: std::mem::take(input), allow_expanded: false });
+                    field.request_focus();
+                }
+            }
+        });
+        if offer_expanded && !input.trim().is_empty()
+            && ui.add_enabled_ui(!blocked, |ui| widgets::button(ui, "Send with expanded budget (may cost more)")).inner.clicked()
+        {
+            action = Some(AskAction::Ask { question: std::mem::take(input), allow_expanded: true });
+        }
+        action
+    }).inner
+}
+
 fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
     let Some(usage) = &exchange.usage else { return };
-    if !widgets::disclosure(ui, &mut exchange.usage_open, "Usage details") {
+    let heading = if exchange.native_evidence.is_empty() { "Usage details" } else { "Evidence · Usage details" };
+    if !widgets::disclosure(ui, &mut exchange.usage_open, heading) {
         return;
     }
     let outcome = match &exchange.answer {

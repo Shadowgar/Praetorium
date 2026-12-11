@@ -422,10 +422,11 @@ mod tests {
             (egui::Theme::Dark, Color32::from_rgb(255, 157, 36)),
             (egui::Theme::Light, Color32::from_rgb(166, 75, 0)),
         ] {
-            ctx.run_ui(egui::RawInput { system_theme: Some(theme), ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput { system_theme: Some(theme), ..Default::default() }, |ui| {
                 assert_eq!(ui.ctx().theme(), theme);
                 assert_eq!(ui.visuals().hyperlink_color, accent);
             });
+            output.textures_delta.clear();
         }
         let explicit = Appearance { theme: egui::ThemePreference::Dark, accent: Accent::Violet, collapsed: Some(true) };
         let stored = serde_json::to_string(&explicit).unwrap();
@@ -434,9 +435,10 @@ mod tests {
         assert_eq!(restored.accent, explicit.accent);
         assert_eq!(restored.collapsed, explicit.collapsed);
         apply(&ctx, restored);
-        ctx.run_ui(egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() }, |ui| {
+        let mut output = ctx.run_ui(egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() }, |ui| {
             assert_eq!(ui.ctx().theme(), egui::Theme::Dark);
             assert_eq!(ui.visuals().hyperlink_color, Accent::Violet.colors(egui::Theme::Dark).0);
         });
+        output.textures_delta.clear();
     }
 }

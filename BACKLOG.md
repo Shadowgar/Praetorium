@@ -1,12 +1,13 @@
 # Praetorium active backlog
 
-## Current checkpoint — DESIGN-01S
+## Current checkpoint — DESIGN-02A
 
 - [x] AUDIT-181 complete and retained as the alpha.14 planning baseline.
 - [x] DESIGN-01R dashboard approved at `fc1011884d0d0ce39def7238f212614d52f87a7d`.
 - [x] Owner approved DESIGN-01S and PR #59 integrated the [permanent design system](docs/design/unified-command-workspace/README.md).
 - [x] Owner authorized DESIGN-02A, covering tranches 1 and 2 and the alpha.15 checkpoint.
-- [ ] Complete [page-level parity reconciliation](docs/design/unified-command-workspace/DESIGN-02A_PARITY.md), technical oversight and owner acceptance.
+- [x] Record Alpha.15 continuation source reconciliation, focused Windows tests and representative isolated native captures in the [parity record](docs/design/unified-command-workspace/DESIGN-02A_PARITY.md).
+- [ ] Close remaining interaction and visual parity, refresh the final Objectives captures, obtain hosted technical oversight, and stage the single authorized alpha.15 Release before owner gameplay acceptance.
 - [ ] Assistant routing defect: during alpha.14 ordinary gameplay, asking for a more profitable alternative inside an active ongoing-income objective was intercepted as a new objective proposal (local response, zero model requests). `crates/nexus-app/src/assistant/native.rs` invokes goal interpretation; `objectives/goal.rs` uses `nexus-ai/src/budget.rs` income matching, which conflates comparative questions and explicit goal requests. Distinguish analysis/reassessment from goal creation; retain native factual answers, current objective, consent, budget, commander and mission scoping. Use available evidence or authorized model fallback, report unavailable capabilities honestly. Schedule the targeted Core correction after DESIGN-02.
 - [ ] P01–P12 in order with per-ID and package acceptance, then integrated product acceptance, release qualification and separately authorized public distribution.
 

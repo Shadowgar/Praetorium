@@ -76,51 +76,106 @@ fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, de
 
 const UI_SCALES: [(f32, &str); 6] = [(0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %"), (1.75, "175 %")];
 
-pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) -> Option<super::Page> {
-    use crate::theme::Accent;
-    use egui::ThemePreference;
+const APPEARANCE: &str = "Appearance & personalization";
+const SETTINGS_SECTIONS: &[&str] = &[
+    APPEARANCE, "Cognitive Core", "Voice and alerts", "Exploration", "Display", "Overlay", "Journal", "Game", "About",
+];
 
+pub fn index(ui: &mut Ui, compact: bool) -> Option<super::Page> {
     let mut destination = None;
-    widgets::card(ui, "Appearance & personalization", |ui| {
-        ui.label("Theme");
-        ui.horizontal_wrapped(|ui| {
-            for (theme, label) in [(ThemePreference::System, "System"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")] {
-                ui.selectable_value(&mut appearance.theme, theme, label);
+    let mut entries = |ui: &mut Ui| {
+        for title in SETTINGS_SECTIONS {
+            if index_item(ui, title).clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), *title));
+                if compact { ui.close(); }
             }
-        });
-        footnote(ui, "System follows your operating system appearance.");
+        }
         ui.separator();
-        ui.label("Accent");
-        ui.horizontal_wrapped(|ui| {
-            for (accent, label) in Accent::OPTIONS {
-                let (color, _) = accent.colors(ui.ctx().theme());
-                ui.selectable_value(&mut appearance.accent, accent, RichText::new(format!("?  {label}")).color(color));
-            }
-        });
-        ui.separator();
-        ui.label("Sidebar");
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut appearance.collapsed, None, "Automatic");
-            ui.selectable_value(&mut appearance.collapsed, Some(false), "Expanded");
-            ui.selectable_value(&mut appearance.collapsed, Some(true), "Collapsed");
-        });
-    });
-    ui.horizontal_wrapped(|ui| {
         for page in [super::Page::Accounts, super::Page::Ask, super::Page::Bindings, super::Page::Hud] {
-            if widgets::button(ui, page.label()).clicked() {
+            let text = if page == super::Page::Ask { "AI providers & models" } else { page.label() };
+            if index_item(ui, text).clicked() {
                 destination = Some(page);
+                if compact { ui.close(); }
             }
         }
-        for title in ["Cognitive Core", "Voice and alerts", "Exploration", "Display", "Overlay", "Journal", "Game", "About"] {
-            if widgets::button(ui, title).clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), title));
-            }
-        }
-    });
+    };
+    if compact {
+        let trigger = widgets::button(ui, "Settings sections");
+        egui::Popup::menu(&trigger).frame(widgets::popover_frame(ui.style())).show(|ui| {
+            egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.65).show(ui, entries);
+        });
+    } else {
+        egui::ScrollArea::vertical().id_salt("settings-index-scroll").show(ui, |ui| {
+            widgets::card(ui, "Sections", &mut entries);
+        });
+    }
     destination
 }
 
-fn settings_section(ui: &mut Ui, title: &str) {
+fn index_item(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add(egui::Button::new(label).frame(false).wrap().min_size(egui::vec2(0.0, 28.0)))
+}
+
+pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
+    use crate::theme::Accent;
+    use egui::ThemePreference;
+
+    let preview_accent = appearance.accent;
+    jump_to_section(ui, APPEARANCE);
+    widgets::split(ui, 0.64, 270.0, |ui| {
+        widgets::card(ui, APPEARANCE, |ui| {
+            section(ui, "Theme");
+            footnote(ui, "System follows your operating system appearance.");
+            ui.horizontal_wrapped(|ui| {
+                for (theme, label) in [(ThemePreference::System, "System"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")] {
+                    appearance_choice(ui, &mut appearance.theme, theme, label);
+                }
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            section(ui, "Accent");
+            footnote(ui, "Applies to selections, actions and progress.");
+            ui.horizontal_wrapped(|ui| {
+                for (accent, label) in Accent::OPTIONS {
+                    let (color, _) = accent.colors(ui.ctx().theme());
+                    appearance_choice(ui, &mut appearance.accent, accent, RichText::new(format!("●  {label}")).color(color));
+                }
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            section(ui, "Sidebar");
+            ui.horizontal_wrapped(|ui| {
+                appearance_choice(ui, &mut appearance.collapsed, None, "Automatic");
+                appearance_choice(ui, &mut appearance.collapsed, Some(false), "Expanded");
+                appearance_choice(ui, &mut appearance.collapsed, Some(true), "Collapsed");
+            });
+        });
+    }, |ui| {
+        widgets::card(ui, "Preview", |ui| {
+            let theme = ui.ctx().theme();
+            let accent = Accent::OPTIONS.iter().find(|(accent, _)| *accent == preview_accent)
+                .map_or("Orange", |(_, label)| *label);
+            let scheme = if theme == egui::Theme::Dark { "Dark" } else { "Light" };
+            footnote(ui, &format!("{accent} · {scheme}"));
+            ui.add_space(12.0);
+            ui.label("Sample progress");
+            ui.label(RichText::new("2 of 3").font(crate::theme::display(30.0)));
+            widgets::bar(ui, 2.0 / 3.0, pal::accent(), 7.0, None);
+            ui.label(RichText::new("!  One item pending").color(pal::warn()));
+        });
+    });
+}
+
+fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) {
+    let selected = *value == choice;
+    let button = egui::Button::selectable(selected, text).min_size(egui::vec2(94.0, 40.0))
+        .stroke(egui::Stroke::new(1.0, if selected { pal::accent() } else { pal::boundary() }));
+    if ui.add(button).clicked() {
+        *value = choice;
+    }
+}
+
+fn jump_to_section(ui: &mut Ui, title: &str) {
     let jump = ui.ctx().data_mut(|data| {
         let id = egui::Id::new("settings-section-jump");
         if data.get_temp::<&'static str>(id) == Some(title) {
@@ -133,6 +188,10 @@ fn settings_section(ui: &mut Ui, title: &str) {
     if jump {
         ui.scroll_to_cursor(Some(egui::Align::Min));
     }
+}
+
+fn settings_section(ui: &mut Ui, title: &str) {
+    jump_to_section(ui, title);
     section(ui, title);
 }
 

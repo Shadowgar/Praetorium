@@ -6,8 +6,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## [0.1.0-alpha.15] - 2026-12-11
 
-- Introduce the native command workspace sidebar and toolbar, with System, Dark and Light appearance and seven accent choices.
-- Lead Dashboard with the active objective and journal-backed session evidence alongside commander, ship, location, system, holdings and activity details.
+- Introduce workspace navigation with expandable groups, rail flyouts, a narrow drawer, and a commander account menu. Appearance includes System, Dark and Light with seven accent choices and Orange as the default.
+- Lead Dashboard with the active objective, ship, and contextual Ask composer. Keep commander, session, location, system, holdings and activity detail on Dashboard.
 - Add an appearance and section index to Settings, and update the Accounts & Sync, Ask and Objectives presentation. Objectives uses Mission and Conversation views at narrow widths.
 
 ## [0.1.0-alpha.14] - 2026-12-11
