@@ -8,7 +8,7 @@ use crate::surface_finder::{self as sf, Around, Candidate, Found, Query, RouteSt
 use crate::theme::{display, pal, size};
 use crate::tours::{self, limits};
 use crate::widgets::{self, GAP, badge, card_tinted, footnote, th};
-use egui::{Grid, RichText, Ui};
+use egui::{ RichText, Ui};
 use egui_phosphor::regular as icon;
 use nexus_data::ground_odds::{self, Share};
 use nexus_data::grounds::{Class, Ground, Volcanism};
@@ -138,7 +138,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     let own = sf::own_grounds(gs);
     let material = st.material;
     // Wide windows put this system and your grounds beside the search, where a long list doesn't push them away.
-    widgets::split(ui, 0.66, 620.0, |ui| search(ui, gs, st, spansh, rt, route_end, &own, &mut action), |ui| {
+    widgets::split_min(ui, 0.68, 620.0, 308.0, |ui| search(ui, gs, st, spansh, rt, route_end, &own, &mut action), |ui| {
         this_system(ui, gs, material);
         ui.add_space(GAP);
         your_grounds(ui, &own);
@@ -533,60 +533,77 @@ fn distance_cell(ui: &mut Ui, ly: f64, ls: Option<f64>) {
 }
 
 fn bodies_table(ui: &mut Ui, gs: &GameState, list: &[&Candidate], material: Option<&str>, action: &mut Option<Action>) {
-    let columns = if material.is_some() { 8 } else { 7 };
-    Grid::new("where-bodies").max_col_width(ui.available_width()).num_columns(columns).striped(true).spacing([14.0, 10.0]).show(ui, |ui| {
-        for t in ["Body", "Ground", "Locations"] {
-            th(ui, t);
-        }
-        if let Some(m) = material {
-            th(ui, m);
-        }
-        for t in ["Distance", "Gravity", "Reported", ""] {
-            th(ui, t);
-        }
-        ui.end_row();
-        for c in list {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(c.short_body()).font(display(size::CALLOUT)).color(pal::text()));
-                    let worked = match (c.system_address, c.body_id) {
-                        (Some(a), Some(b)) => sf::worked(gs, a, b),
-                        _ => 0,
-                    };
-                    if worked > 0 {
-                        badge(ui, "Mined", pal::good()).on_hover_text(format!("You've worked {worked} mining location{} here: see Sessions and sites.", if worked == 1 { "" } else { "s" }));
+    let labels = ["Body", "Ground", "Locations", material.unwrap_or(""), "Distance", "Gravity", "Reported", ""];
+    let widths = [168.0, 126.0, 74.0, 118.0, 104.0, 72.0, 90.0, 76.0];
+    let mut fields = vec![0, 1, 2, 4, 5, 6, 7];
+    if material.is_some() {
+        fields.insert(3, 3);
+    }
+    let headings = fields.iter().map(|&i| labels[i]).collect::<Vec<_>>();
+    let sizes = fields.iter().map(|&i| widths[i]).collect::<Vec<_>>();
+    let rows = widgets::Comparison::new(ui, &headings, &sizes);
+    if !rows.stacked {
+        rows.header(ui, |ui, i| th(ui, headings[i]));
+    }
+    for c in list {
+        rows.row(ui, |ui, i| match fields[i] {
+            0 => {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(c.short_body()).font(display(size::CALLOUT)).color(pal::text()));
+                        let worked = match (c.system_address, c.body_id) {
+                            (Some(a), Some(b)) => sf::worked(gs, a, b),
+                            _ => 0,
+                        };
+                        if worked > 0 {
+                            badge(ui, "Mined", pal::good()).on_hover_text(format!("You've worked {worked} mining location{} here: see Sessions and sites.", if worked == 1 { "" } else { "s" }));
+                        }
+                    });
+                    ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
+                })
+                .response
+                .on_hover_text(format!(
+                    "{}{} · {}",
+                    c.class,
+                    c.volcanism.as_deref().filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("No volcanism")).map(|v| format!(", {}", v.to_lowercase())).unwrap_or_default(),
+                    c.atmosphere.as_deref().unwrap_or("atmosphere not on record"),
+                ));
+            }
+            1 => {
+                ground_cell(ui, c.ground, c.locations);
+            }
+            2 => {
+                ui.label(RichText::new(c.locations.to_string()).font(display(size::CALLOUT)).color(pal::accent()));
+            }
+            3 => {
+                if let Some(m) = material {
+                    odds_cell(ui, c, m);
+                }
+            }
+            4 => {
+                distance_cell(ui, c.distance_ly, c.distance_ls);
+            }
+            5 => {
+                ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
+            }
+            6 => {
+                ui.label(RichText::new(c.reported.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
+                    .on_hover_text("When a commander's scan last reported this body's signals to Spansh");
+            }
+            7 => {
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
+                        ui.ctx().copy_text(c.system.clone());
+                    }
+                    if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
+                        *action = Some(Action::PlotTo(c.system.clone()));
                     }
                 });
-                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
-            })
-            .response
-            .on_hover_text(format!(
-                "{}{} · {}",
-                c.class,
-                c.volcanism.as_deref().filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("No volcanism")).map(|v| format!(", {}", v.to_lowercase())).unwrap_or_default(),
-                c.atmosphere.as_deref().unwrap_or("atmosphere not on record"),
-            ));
-            ground_cell(ui, c.ground, c.locations);
-            ui.label(RichText::new(c.locations.to_string()).font(display(size::CALLOUT)).color(pal::accent()));
-            if let Some(m) = material {
-                odds_cell(ui, c, m);
             }
-            distance_cell(ui, c.distance_ly, c.distance_ls);
-            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
-            ui.label(RichText::new(c.reported.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
-                .on_hover_text("When a commander's scan last reported this body's signals to Spansh");
-            ui.horizontal(|ui| {
-                if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
-                    ui.ctx().copy_text(c.system.clone());
-                }
-                if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
-                    *action = Some(Action::PlotTo(c.system.clone()));
-                }
-            });
-            ui.end_row();
-        }
-    });
+            _ => unreachable!(),
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -711,46 +728,56 @@ fn along_route(
 }
 
 fn stops_table(ui: &mut Ui, gs: &GameState, stops: &[RouteStop], material: Option<&str>, action: &mut Option<Action>) {
-    // The wrapping column goes last: a grid gives the last column the width that's left.
-    Grid::new("where-stops").max_col_width(ui.available_width()).num_columns(5).striped(true).spacing([14.0, 8.0]).show(ui, |ui| {
-        for t in ["#", "System", "On the way", "Off the line", "Bodies with mining locations"] {
-            th(ui, t);
-        }
-        ui.end_row();
-        for (i, s) in stops.iter().enumerate() {
-            ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
-            ui.horizontal(|ui| {
-                if ui.link(RichText::new(&s.system).color(pal::text())).on_hover_text("Click to copy").clicked() {
-                    ui.ctx().copy_text(s.system.clone());
-                }
-                if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
-                    *action = Some(Action::PlotTo(s.system.clone()));
-                }
-            });
-            ui.label(RichText::new(format!("{} ly", group_digits(s.along_ly.round() as i64))).color(pal::dim()));
-            ui.label(RichText::new(format!("{:.0} ly", s.off_line_ly)).color(pal::dim()));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for c in s.bodies.iter().take(4) {
-                    let worked = match (c.system_address, c.body_id) {
-                        (Some(a), Some(b)) => sf::worked(gs, a, b),
-                        _ => 0,
-                    };
-                    let mined = if worked > 0 { " · mined" } else { "" };
-                    let ls = c.distance_ls.map(|d| format!(" · {} ls", group_digits(d.round() as i64))).unwrap_or_default();
-                    let odds = material.and_then(|m| c.odds(m).map(|s| format!(" · {m} {:.0}%", s.pct()))).unwrap_or_default();
-                    ui.add(
-                        egui::Label::new(RichText::new(format!("{} · {} · {} locations{odds}{ls}{mined}", c.short_body(), ground_text(c.ground), c.locations)).color(pal::text()))
-                            .wrap(),
-                    );
-                }
-                if s.bodies.len() > 4 {
-                    ui.label(RichText::new(format!("and {} more", s.bodies.len() - 4)).size(size::FOOTNOTE).color(pal::dim()));
-                }
-            });
-            ui.end_row();
-        }
-    });
+    let labels = ["#", "System", "On the way", "Off the line", "Bodies with mining locations"];
+    let rows = widgets::Comparison::new(ui, &labels, &[32.0, 172.0, 106.0, 96.0, 310.0]);
+    if !rows.stacked {
+        rows.header(ui, |ui, i| th(ui, labels[i]));
+    }
+    for (i, s) in stops.iter().enumerate() {
+        rows.row(ui, |ui, column| match column {
+            0 => {
+                ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
+            }
+            1 => {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(RichText::new(&s.system).color(pal::text())).on_hover_text("Click to copy").clicked() {
+                        ui.ctx().copy_text(s.system.clone());
+                    }
+                    if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
+                        *action = Some(Action::PlotTo(s.system.clone()));
+                    }
+                });
+            }
+            2 => {
+                ui.label(RichText::new(format!("{} ly", group_digits(s.along_ly.round() as i64))).color(pal::dim()));
+            }
+            3 => {
+                ui.label(RichText::new(format!("{:.0} ly", s.off_line_ly)).color(pal::dim()));
+            }
+            4 => {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for c in s.bodies.iter().take(4) {
+                        let worked = match (c.system_address, c.body_id) {
+                            (Some(a), Some(b)) => sf::worked(gs, a, b),
+                            _ => 0,
+                        };
+                        let mined = if worked > 0 { " · mined" } else { "" };
+                        let ls = c.distance_ls.map(|d| format!(" · {} ls", group_digits(d.round() as i64))).unwrap_or_default();
+                        let odds = material.and_then(|m| c.odds(m).map(|s| format!(" · {m} {:.0}%", s.pct()))).unwrap_or_default();
+                        ui.add(
+                            egui::Label::new(RichText::new(format!("{} · {} · {} locations{odds}{ls}{mined}", c.short_body(), ground_text(c.ground), c.locations)).color(pal::text()))
+                                .wrap(),
+                        );
+                    }
+                    if s.bodies.len() > 4 {
+                        ui.label(RichText::new(format!("and {} more", s.bodies.len() - 4)).size(size::FOOTNOTE).color(pal::dim()));
+                    }
+                });
+            }
+            _ => unreachable!(),
+        });
+    }
 }
 
 /// The landable planets of this system, from your own scans, each with what its ground's surveyed locations listed most

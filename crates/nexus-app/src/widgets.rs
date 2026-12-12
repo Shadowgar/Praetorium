@@ -129,6 +129,47 @@ pub fn measured_rows(ui: &mut Ui, widths: &[f32], mut draw: impl FnMut(&mut Ui, 
     }
 }
 
+/// Align a comparison when it fits. Once it wraps, keep each heading with its value.
+/// Sort controls stay in a separate, stable row on compact screens.
+pub struct Comparison<'a> {
+    pub labels: &'a [&'a str],
+    widths: Vec<f32>,
+    pub stacked: bool,
+}
+
+impl<'a> Comparison<'a> {
+    pub fn new(ui: &Ui, labels: &'a [&'a str], minimum: &[f32]) -> Self {
+        debug_assert_eq!(labels.len(), minimum.len());
+        let widths: Vec<_> = labels.iter().zip(minimum).map(|(label, w)| {
+            w.max(line_width(ui, label, display(size::FOOTNOTE)) + 22.0)
+        }).collect();
+        let stacked = widths.iter().sum::<f32>() + ui.spacing().item_spacing.x * widths.len().saturating_sub(1) as f32 > ui.available_width();
+        Self { labels, widths, stacked }
+    }
+
+    pub fn header(&self, ui: &mut Ui, mut draw: impl FnMut(&mut Ui, usize)) {
+        if self.stacked {
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..self.labels.len() {
+                    draw(ui, i);
+                }
+            });
+        } else {
+            measured_rows(ui, &self.widths, draw);
+        }
+    }
+
+    pub fn row(&self, ui: &mut Ui, mut draw: impl FnMut(&mut Ui, usize)) {
+        ui.separator();
+        measured_rows(ui, &self.widths, |ui, i| {
+            if self.stacked && !self.labels[i].is_empty() {
+                th(ui, self.labels[i]);
+            }
+            draw(ui, i);
+        });
+    }
+}
+
 /// Two independent panes with a bounded, user-resizable inspector.
 pub fn inspector_limit(width: f32, body: f32, inspector: f32, max: f32) -> Option<f32> {
     let remaining = width - body - GAP;
@@ -912,12 +953,26 @@ pub fn disclosure(ui: &mut Ui, open: &mut bool, label: &str) -> bool {
 /// a rounded bar of fields, each a small caption over its control, side by side with hairlines between them, wrapping
 /// onto more rows as the window narrows. Add the fields through the [`SettingsBar`].
 pub fn settings_bar<R>(ui: &mut Ui, add: impl FnOnce(&mut SettingsBar) -> R) -> R {
+    settings_bar_frame(ui, false, add)
+}
+
+/// Compact filter groups leave room for the results below a multi-row tab strip.
+pub fn market_filters<R>(ui: &mut Ui, add: impl FnOnce(&mut SettingsBar) -> R) -> R {
+    settings_bar_frame(ui, true, add)
+}
+
+fn settings_bar_frame<R>(ui: &mut Ui, market: bool, add: impl FnOnce(&mut SettingsBar) -> R) -> R {
     let id = ui.id().with(("settings-bar", ui.next_auto_id()));
-    Frame::new()
-        .fill(Color32::from_white_alpha(6))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(10)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 12))
+    let frame = if market {
+        card_frame().inner_margin(Margin::symmetric(12, 8))
+    } else {
+        Frame::new()
+            .fill(Color32::from_white_alpha(6))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(10)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 12))
+    };
+    frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Rows start one control high and grow to their tallest field (as `horizontal_wrapped` does): a row as tall
@@ -925,7 +980,7 @@ pub fn settings_bar<R>(ui: &mut Ui, add: impl FnOnce(&mut SettingsBar) -> R) -> 
             let width = ui.available_width();
             let first_row = Vec2::new(width, ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(first_row, Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(28.0, 14.0);
+                ui.spacing_mut().item_spacing = if market { Vec2::new(18.0, 8.0) } else { Vec2::new(28.0, 14.0) };
                 let mut bar = SettingsBar { ui, id, width, last: None };
                 add(&mut bar)
             })
@@ -2042,6 +2097,32 @@ fn design_02a_r6_whole_metrics_and_inspectors_survive_resize() {
                     rects.push(r);
                 });
                 assert_eq!(rects.len(), 3);
+            }).textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn design_02b_comparison_keeps_values_together() {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let _palette = crate::theme::for_draw(theme, crate::theme::Accent::Violet);
+        for width in [320, 547, 548, 549, 697, 698, 699, 719, 720, 721, 799, 800, 801, 1099, 1100, 1101, 1439, 1440, 1441] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width as f32);
+                let values = ["Meridian Terminal", "1,760,000 Cr", "32 t", "12 t", "20 t above demand"];
+                let widths = values.map(|v| line_width(ui, v, display(16.0)));
+                let layout = Comparison::new(ui, &["Station", "Pays", "Hold", "Demand", "Shortfall"], &widths);
+                let right = ui.max_rect().right();
+                let mut seen = Vec::new();
+                layout.row(ui, |ui, i| {
+                    let r = ui.label(RichText::new(values[i]).font(display(16.0))).rect;
+                    assert!(r.right() <= right + 1.0 && r.height() < 30.0, "{width} {r:?}");
+                    assert!(seen.iter().all(|other| !r.intersects(*other)));
+                    seen.push(r);
+                });
+                assert_eq!(seen.len(), values.len());
             }).textures_delta.clear();
         }
     }
