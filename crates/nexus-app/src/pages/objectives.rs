@@ -1803,9 +1803,9 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing {label}"))
             };
-            let progress = bounds("Progress");
+            let details = bounds("Objective details");
             let action = bounds("Next action");
-            assert!(progress.y0 > action.y1);
+            assert!(details.y0 > action.y1);
             for label in [
                 "The available sample list may be incomplete.",
                 "Conditions",
@@ -2191,7 +2191,7 @@ mod tests {
             panic!("expected assessment");
         };
         for label in [
-            "Progress".into(),
+            "Objective details".into(),
             "Next action".into(),
             "Checklist".into(),
             "Training ship only".into(),

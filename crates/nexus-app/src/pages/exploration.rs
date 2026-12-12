@@ -257,7 +257,28 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
         empty(ui, icon::CHECK_CIRCLE, "Nothing here", "");
         return;
     }
-    field::table_view(ui, "history-columns", 770.0, |ui| {
+    if ui.available_width() < 770.0 {
+        egui::ScrollArea::vertical().id_salt("history-compact").auto_shrink([false, false]).show(ui, |ui| {
+            let columns = field::Columns::new(ui, &[("System", 180.0), ("Bodies", 64.0), ("Value", 100.0), ("Data", 114.0), ("Last visit", 124.0)]);
+            columns.header(ui, |ui, _, title| th(ui, title));
+            field::rows(ui, "history-rows", list.len(), if columns.compact { 100.0 } else { 32.0 }, |ui, index| {
+                let s = list[index];
+                if field::selectable(ui, ("history", s.address), &s.name, false, |ui| {
+                    columns.row(ui, |ui, col| match col {
+                        0 => { ui.label(&s.name); }
+                        1 => { ui.label(s.scanned_bodies().to_string()); }
+                        2 => { ui.colored_label(pal::gold(), short_credits(s.value())); }
+                        3 => { status_badge(ui, s); }
+                        _ => { ui.colored_label(pal::dim(), s.last_visit.to_local_string("%d %b %H:%M")); }
+                    });
+                }) {
+                    st.system = Some(s.address);
+                    st.selected_body = None;
+                    st.tab = Tab::Current;
+                }
+            });
+        });
+    } else {
         TableBuilder::new(ui)
             .id_salt("history")
             .striped(true)
@@ -299,7 +320,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
                     }
                 });
             });
-    });
+    }
 }
 
 fn keep(f: HistoryFilter, s: DataStatus) -> bool {
