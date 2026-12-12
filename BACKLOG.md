@@ -1,5 +1,7 @@
 # Praetorium active backlog
 
+See the [current checkpoint](docs/CURRENT.md) for active authority, evidence and holds. Earlier checkpoint summaries below are historical.
+
 ## Current checkpoint — DESIGN-02A
 
 - [x] AUDIT-181 complete and retained as the alpha.14 planning baseline.

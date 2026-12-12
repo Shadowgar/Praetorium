@@ -1,5 +1,7 @@
 # Praetorium roadmap
 
+See the [current checkpoint](docs/CURRENT.md) for active authority, evidence and holds. Earlier checkpoint summaries below are historical.
+
 ## Current checkpoint — DESIGN-01S draft review
 
 The final design corrections establish Orange as the default accent and require same-page retention of all existing UI information and functionality. The [mandatory UI parity register](docs/design/unified-command-workspace/UI_PARITY_REGISTER.md) is the per-page acceptance gate for DESIGN-02 and subsequent interface work.

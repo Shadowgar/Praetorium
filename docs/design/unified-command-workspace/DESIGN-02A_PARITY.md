@@ -1,5 +1,7 @@
 # DESIGN-02A page parity reconciliation
 
+[R6 changed-item evidence and exceptions](design-02a-r6/README.md) extends the existing inventory. The earlier alpha.15 technical decision stands. Responsive visual approval remains open.
+
 Pinned alpha.14 source inventory: fe76f6efac9a2bb06d1cc9a853518498a0929fdc. Integrated implementation base: 8e5433a09ef8f7217aff6ab4ef0889ed898bc5ae. Each linked inventory item supplies its baseline trigger and visibility. The source comparison covers the implementation and the alpha.14 inventories. Runtime outcomes below identify the rendered state or tested effect.
 
 See the [DESIGN-02A-R2 review](design-02a-recovery-r2/README.md) for the latest Dashboard and Shell reconciliation and native evidence. The [DESIGN-02A-R review](design-02a-recovery/README.md) records the preceding visual checkpoint.

@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- DESIGN-02A-R6 reflows Dashboard readings, mission evidence and conversation tables. Accessibility adds 80%, custom app zoom and reset. The existing alpha.15 playable build predates this correction.
+
 - Organize Settings around a persistent section index, a compact picker, and a live appearance preview. Accounts & Sync shows Frontier connection state and record availability beside existing service preferences.
 - Share journal-backed cards, comparisons, timelines and evidence between Ask and Objectives. Label balance history with exact credits and dates, distinguish held biological estimates from observed and attributed sales, and expand the shared composer as you type.
 

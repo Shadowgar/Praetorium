@@ -1,5 +1,7 @@
 # Working on Praetorium
 
+Start with the [current checkpoint](docs/CURRENT.md) and only the applicable source inventory and contracts. It supersedes earlier sequencing and authorization summaries below. [G1](docs/design/unified-command-workspace/DESIGN_SYSTEM.md#responsive-verification-g1) is mandatory for every workspace and subordinate state.
+
 ## Current owner-approved sequence — 2026-12-11
 
 1. **AUDIT-181** — complete on the alpha.14 planning baseline.
