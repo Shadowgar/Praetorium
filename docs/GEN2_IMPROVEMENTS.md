@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+[DESIGN-02B-01](design/unified-command-workspace/design-02b-01/README.md) applies native survey and route inspectors across four workspaces. It retains the Elite Nexus engines and existing evidence services. Technical and gameplay acceptance remain open.
+
 Praetorium is an independently maintained modified version of [Elite Nexus](https://github.com/uruskan/EliteNexus), created by [CMDR Alka Uruskan](https://github.com/uruskan) and its contributors. The journal reader, gameplay model, desktop views, integrations, assistant and local MCP interface described here are inherited systems. This register credits Praetorium only for the specific corrections, extensions and fork decisions documented below. Earlier entries retain the Gen2 development-era terminology and stable ENX identifiers for historical traceability; they do not imply an official successor or endorsement. The comparison starts at [the audited upstream commit, `e70f3ddf6b66e5c449412e1e592a9d957f41fedd`](https://github.com/uruskan/EliteNexus/commit/e70f3ddf6b66e5c449412e1e592a9d957f41fedd).
 
 [DESIGN-02A-R6](design/unified-command-workspace/design-02a-r6/README.md) extends the existing Rust interface with measured groups, adaptive Dashboard ordering, inline timeline evidence, responsive response tables and saved custom application zoom. Visual and integration gates remain open.

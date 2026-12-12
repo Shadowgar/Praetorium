@@ -1,3 +1,4 @@
+use super::fieldwork as field;
 use crate::jobs::Slot;
 use crate::pages::navigation::PlannedRoute;
 use crate::theme::{display, pal, size};
@@ -92,6 +93,10 @@ pub struct ExplorationUi {
     pub find: FindBodies,
     /// A body was just picked: in a narrow window its details (above the table) scroll into view.
     reveal: bool,
+    query: String,
+    bio_only: bool,
+    terraformable: bool,
+    filter_system: Option<u64>,
 }
 
 impl ExplorationUi {
@@ -100,6 +105,7 @@ impl ExplorationUi {
         self.system = None;
         self.reveal = false;
         self.find = FindBodies::default();
+        self.filter_system = None;
     }
 
     /// Opens on a tab by name (`find`, `history`, `unsold`); `autorun` starts the Find search on
@@ -120,14 +126,14 @@ impl ExplorationUi {
 /// Returns a route to follow when the commander picks one.
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<PlannedRoute> {
     let mut follow = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Current, "Current system"), (Tab::Find, "Find valuable bodies"), (Tab::Unsold, "Unsold data"), (Tab::History, "History"), (Tab::Codex, "Codex")]) {
             st.tab = t;
             if t == Tab::Current {
                 st.system = None;
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.scope(|ui| {
             let ex = &gs.exploration;
             let unsold = ex.unsold().count();
             if unsold > 0 {
@@ -141,7 +147,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
     match st.tab {
         Tab::Current => {
             let addr = st.system.or(gs.exploration.current);
-            // The whole tab scrolls (the bodies table draws only the rows in view), each system from its top.
+            // Each system starts with its own scroll origin.
             egui::ScrollArea::vertical().id_salt(("current-system", addr)).auto_shrink([false, false]).show(ui, |ui| match addr.and_then(|a| gs.exploration.systems.get(&a)) {
                 Some(sys) => system_view(ui, gs, sys, st, high_value),
                 None => nothing_scanned(ui, gs, None, st),
@@ -251,47 +257,49 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
         empty(ui, icon::CHECK_CIRCLE, "Nothing here", "");
         return;
     }
-    TableBuilder::new(ui)
-        .id_salt("history")
-        .striped(true)
-        .resizable(false)
-        .sense(Sense::click())
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(280.0).at_least(160.0).clip(true))
-        .column(Column::initial(70.0))
-        .column(Column::initial(100.0))
-        .column(Column::initial(130.0))
-        .column(Column::remainder())
-        .header(30.0, |mut h| {
-            for t in ["System", "Bodies", "Value", "Data", "Last visit"] {
-                h.col(|ui| th(ui, t));
-            }
-        })
-        .body(|body| {
-            body.rows(30.0, list.len(), |mut row| {
-                let s = list[row.index()];
-                row.col(|ui| {
-                    ui.label(&s.name);
-                });
-                row.col(|ui| {
-                    ui.label(s.scanned_bodies().to_string());
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(short_credits(s.value())).color(pal::gold()));
-                });
-                row.col(|ui| {
-                    status_badge(ui, s);
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
-                });
-                if row.response().clicked() {
-                    st.system = Some(s.address);
-                    st.selected_body = None;
-                    st.tab = Tab::Current;
+    field::table_view(ui, "history-columns", 770.0, |ui| {
+        TableBuilder::new(ui)
+            .id_salt("history")
+            .striped(true)
+            .resizable(false)
+            .sense(Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(280.0).at_least(160.0).clip(true))
+            .column(Column::initial(70.0))
+            .column(Column::initial(100.0))
+            .column(Column::initial(130.0))
+            .column(Column::remainder())
+            .header(30.0, |mut h| {
+                for t in ["System", "Bodies", "Value", "Data", "Last visit"] {
+                    h.col(|ui| th(ui, t));
                 }
+            })
+            .body(|body| {
+                body.rows(30.0, list.len(), |mut row| {
+                    let s = list[row.index()];
+                    row.col(|ui| {
+                        ui.label(&s.name);
+                    });
+                    row.col(|ui| {
+                        ui.label(s.scanned_bodies().to_string());
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(short_credits(s.value())).color(pal::gold()));
+                    });
+                    row.col(|ui| {
+                        status_badge(ui, s);
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
+                    });
+                    if row.response().clicked() {
+                        st.system = Some(s.address);
+                        st.selected_body = None;
+                        st.tab = Tab::Current;
+                    }
+                });
             });
-        });
+    });
 }
 
 fn keep(f: HistoryFilter, s: DataStatus) -> bool {
@@ -429,30 +437,31 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
         ui.add(egui::Label::new(RichText::new(format!("{} Nothing within {asked} ly (Spansh skips populated systems), so the search was widened to {} ly.", icon::INFO, t.radius)).color(pal::warn())).wrap());
     }
     ui.add_space(6.0);
-    // The wrapping column goes last: a grid gives the last column the width that's left.
-    Grid::new("riches").max_col_width(ui.available_width()).num_columns(5).striped(true).spacing([14.0, 8.0]).show(ui, |ui| {
-        for h in ["#", "System", "Jumps", "Value", "Bodies to scan"] {
-            th(ui, h);
-        }
-        ui.end_row();
-        for (i, s) in stops.iter().enumerate() {
-            ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
-            if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
-                ui.ctx().copy_text(s.name.clone());
+    field::table_view(ui, "tour-columns", 690.0, |ui| {
+        Grid::new("riches").max_col_width(ui.available_width()).num_columns(5).striped(true).spacing([14.0, 8.0]).show(ui, |ui| {
+            for h in ["#", "System", "Jumps", "Value", "Bodies to scan"] {
+                th(ui, h);
             }
-            ui.label(RichText::new(s.jumps.max(1).to_string()).color(pal::dim()));
-            ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for b in &s.bodies {
-                    let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
-                    let kind = b.subtype.as_deref().unwrap_or("Body");
-                    let terra = if b.is_terraformable { " (terraformable)" } else { "" };
-                    ui.add(egui::Label::new(RichText::new(format!("{short} · {kind}{terra} · {:.0} ls · {}", b.distance_to_arrival, short_credits(b.exploration_value() as i64))).color(pal::dim())).wrap());
-                }
-            });
             ui.end_row();
-        }
+            for (i, s) in stops.iter().enumerate() {
+                ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
+                if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
+                    ui.ctx().copy_text(s.name.clone());
+                }
+                ui.label(RichText::new(s.jumps.max(1).to_string()).color(pal::dim()));
+                ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for b in &s.bodies {
+                        let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
+                        let kind = b.subtype.as_deref().unwrap_or("Body");
+                        let terra = if b.is_terraformable { " (terraformable)" } else { "" };
+                        ui.add(egui::Label::new(RichText::new(format!("{short} · {kind}{terra} · {:.0} ls · {}", b.distance_to_arrival, short_credits(b.exploration_value() as i64))).color(pal::dim())).wrap());
+                    }
+                });
+                ui.end_row();
+            }
+        });
     });
     follow
 }
@@ -472,46 +481,48 @@ fn systems_list(ui: &mut Ui, mut list: Vec<&SystemScan>, st: &mut ExplorationUi,
         );
     }
     ui.add_space(4.0);
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(false)
-        .sense(Sense::click())
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(280.0).at_least(160.0).clip(true))
-        .column(Column::initial(80.0))
-        .column(Column::initial(110.0))
-        .column(Column::initial(110.0))
-        .column(Column::remainder())
-        .header(30.0, |mut h| {
-            for t in ["System", "Bodies", "Value", "If mapped", "Last visit"] {
-                h.col(|ui| th(ui, t));
-            }
-        })
-        .body(|body| {
-            body.rows(30.0, list.len(), |mut row| {
-                let s = list[row.index()];
-                row.col(|ui| {
-                    ui.label(&s.name);
-                });
-                row.col(|ui| {
-                    ui.label(s.unsold_bodies().to_string());
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(short_credits(s.unsold_value())).color(pal::gold()));
-                });
-                row.col(|ui| {
-                    ui.label(short_credits(s.unsold_potential_value()));
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
-                });
-                if row.response().clicked() {
-                    st.system = Some(s.address);
-                    st.selected_body = None;
-                    st.tab = Tab::Current;
+    field::table_view(ui, "systems_list-columns", 765.0, |ui| {
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(false)
+            .sense(Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(280.0).at_least(160.0).clip(true))
+            .column(Column::initial(80.0))
+            .column(Column::initial(110.0))
+            .column(Column::initial(110.0))
+            .column(Column::remainder())
+            .header(30.0, |mut h| {
+                for t in ["System", "Bodies", "Value", "If mapped", "Last visit"] {
+                    h.col(|ui| th(ui, t));
                 }
+            })
+            .body(|body| {
+                body.rows(30.0, list.len(), |mut row| {
+                    let s = list[row.index()];
+                    row.col(|ui| {
+                        ui.label(&s.name);
+                    });
+                    row.col(|ui| {
+                        ui.label(s.unsold_bodies().to_string());
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(short_credits(s.unsold_value())).color(pal::gold()));
+                    });
+                    row.col(|ui| {
+                        ui.label(short_credits(s.unsold_potential_value()));
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
+                    });
+                    if row.response().clicked() {
+                        st.system = Some(s.address);
+                        st.selected_body = None;
+                        st.tab = Tab::Current;
+                    }
+                });
             });
-        });
+    });
 }
 
 fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut ExplorationUi, high_value: i64) {
@@ -526,65 +537,69 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
     }
     let scanned = sys.scanned_bodies();
     let total = sys.fss_body_count.unwrap_or(0) as usize;
-    let big = |ui: &mut Ui, text: String, color: egui::Color32| {
-        ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE3)).color(color)).wrap());
-    };
-    let note = |ui: &mut Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
-    };
-    let mut back = false;
-    cards(ui, 4, 190.0, |c| {
-        c.add(|ui| {
-            card_tinted(ui, icon::PLANET, "System", pal::teal(), |ui| {
-                big(ui, sys.name.clone(), pal::text());
-                if st.system.is_some() && Some(sys.address) != gs.exploration.current && widgets::button(ui, "Back to the current system").clicked() {
-                    back = true;
-                }
-            });
+    let mapped = sys.bodies.values().filter(|b| b.kind == BodyKind::Planet && b.mapped).count();
+    let geo: u32 = sys.bodies.values().map(|b| b.geo_signals).sum();
+    let bio = sys.bio_signal_total();
+    let progress = if total > 0 { format!("{scanned} / {total} bodies") } else { format!("{scanned} bodies · total unknown") };
+    field::panel(ui, |ui| {
+        field::heading(ui, &sys.name, crate::presentation::Evidence {
+            source: "System survey · last visit".into(), observed_at: Some(sys.last_visit),
         });
-        c.add(|ui| {
-            card_tinted(ui, icon::BROADCAST, "FSS progress", pal::blue(), |ui| {
-                big(ui, if total > 0 { format!("{scanned} / {total} bodies") } else { format!("{scanned} bodies") }, pal::text());
-                if total > 0 {
-                    bar(ui, scanned as f32 / total as f32, if sys.all_bodies_found { pal::good() } else { pal::blue() }, 6.0, None);
-                }
-                if let Some(n) = sys.fss_non_body_count {
-                    note(ui, format!("{n} non-body signals"));
-                }
-            });
-        });
-        c.add(|ui| {
-            card_tinted(ui, icon::COINS, "Value", pal::gold(), |ui| {
-                big(ui, short_credits(sys.value()), pal::gold());
-                note(ui, format!("{} if all mapped", short_credits(sys.potential_value())));
-            });
-        });
-        c.add(|ui| {
-            card_tinted(ui, icon::PLANT, "Signals", pal::good(), |ui| {
-                let bio = sys.bio_signal_total();
-                let geo: u32 = sys.bodies.values().map(|b| b.geo_signals).sum();
-                big(ui, format!("{bio} bio · {geo} geo"), pal::text());
-                if !sys.signals.is_empty() {
-                    note(ui, format!("{} stations, carriers and other signal sources, listed below", sys.signals.len()));
-                }
-            });
+        if st.system.is_some() && Some(sys.address) != gs.exploration.current && widgets::button(ui, "Back to the current system").clicked() {
+            st.system = None;
+        }
+        field::facts(ui, &[
+            ("FSS progress", progress, pal::text()),
+            ("Planets mapped", mapped.to_string(), pal::text()),
+            ("Estimated value", short_credits(sys.value()), pal::gold()),
+            ("If all mapped", short_credits(sys.potential_value()), pal::text()),
+            ("Recorded signals", format!("{bio} bio · {geo} geo"), pal::good()),
+        ]);
+        if total > 0 {
+            bar(ui, scanned as f32 / total as f32, if sys.all_bodies_found { pal::good() } else { pal::blue() }, 6.0, None);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(n) = sys.fss_non_body_count {
+                footnote(ui, &format!("{n} non-body signals"));
+            }
+            if !sys.signals.is_empty() {
+                footnote(ui, &format!("{} stations, carriers and other signal sources, listed below", sys.signals.len()));
+            }
         });
     });
-    if back {
-        st.system = None;
+    ui.add_space(6.0);
+    if st.filter_system != Some(sys.address) {
+        st.filter_system = Some(sys.address);
+        st.query.clear();
+        st.bio_only = false;
+        st.terraformable = false;
     }
-    ui.add_space(GAP);
-
+    ui.horizontal_wrapped(|ui| {
+        field::filter(ui, &mut st.query, "Search body or class");
+        ui.checkbox(&mut st.bio_only, "Bio signals");
+        ui.checkbox(&mut st.terraformable, "Terraformable");
+        if (!st.query.is_empty() || st.bio_only || st.terraformable) && ui.button("Reset").clicked() {
+            st.query.clear();
+            st.bio_only = false;
+            st.terraformable = false;
+        }
+    });
+    let query = st.query.trim().to_lowercase();
     let mut bodies: Vec<&Body> = sys.bodies.values().filter(|b| b.kind != BodyKind::BeltCluster).collect();
+    let count = bodies.len();
+    bodies.retain(|b| (!st.bio_only || b.bio_signals > 0) && (!st.terraformable || b.is_terraformable())
+        && (query.is_empty() || b.name.to_lowercase().contains(&query) || type_label(b).to_lowercase().contains(&query)));
+    if bodies.len() < count {
+        ui.label(if bodies.is_empty() { "No matching bodies. Reset the filters to show all bodies.".into() } else { format!("{} of {count} bodies", bodies.len()) });
+    }
     // System-map order: walk the parent chain root-first so moons follow their planet.
     bodies.sort_by_cached_key(|b| tree_key(b));
 
     let selected = st.selected_body.and_then(|id| sys.bodies.get(&id));
-    match selected {
+    match (selected, field::inspector(ui.available_width(), 660.0)) {
         // Wide windows: the table with the body's details beside it, kept in view as the page scrolls past the
         // table (never below its end); narrow: details first, scrolled into view when a body is picked.
-        Some(b) if ui.available_width() >= 1000.0 => {
-            let dw = 360.0;
+        (Some(b), Some(dw)) => {
             ui.horizontal_top(|ui| {
                 let tw = ui.available_width() - dw - GAP;
                 let table = ui
@@ -608,7 +623,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
                 });
             });
         }
-        Some(b) => {
+        (Some(b), None) => {
             let card = ui.scope(|ui| body_detail(ui, sys, b, st)).response.rect;
             if std::mem::take(&mut st.reveal) {
                 ui.scroll_to_rect(card, Some(egui::Align::TOP));
@@ -616,7 +631,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
             ui.add_space(GAP);
             body_table(ui, sys, &bodies, st, high_value);
         }
-        None => body_table(ui, sys, &bodies, st, high_value),
+        (None, _) => body_table(ui, sys, &bodies, st, high_value),
     }
     signals_panel(ui, sys, sys.address == gs.location.system_address);
 }
@@ -913,106 +928,94 @@ fn interest_color(i: Interest) -> egui::Color32 {
 }
 
 fn body_table(ui: &mut Ui, sys: &SystemScan, bodies: &[&Body], st: &mut ExplorationUi, high_value: i64) {
-    TableBuilder::new(ui)
-        .id_salt(("bodies", sys.address))
-        .striped(true)
-        .resizable(false)
-        .sense(Sense::click())
-        .vscroll(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(130.0).at_least(90.0).clip(true))
-        .column(Column::initial(150.0).at_least(90.0).clip(true))
-        .column(Column::initial(84.0))
-        .column(Column::initial(92.0))
-        .column(Column::initial(92.0))
-        .column(Column::initial(70.0))
-        .column(Column::initial(70.0))
-        .column(Column::remainder().at_least(160.0).clip(true))
-        .header(30.0, |mut h| {
-            for t in ["Body", "Type", "Distance", "Value", "Mapped", "Gravity", "Temp", "Notes"] {
-                h.col(|ui| th(ui, t));
+    const ID: &str = "survey-order";
+    let columns = field::Columns::new(ui, &[("Body", 66.0), ("Type", 118.0), ("Distance", 88.0), ("Value", 88.0),
+        ("Mapped", 88.0), ("Gravity", 72.0), ("Temp", 68.0), ("Notes", 200.0)]);
+    let mut sort = widgets::TableSort::load(ui, ID);
+    let mut header = |ui: &mut Ui, i: usize, label: &str| {
+        if i == 7 { th(ui, label); } else { widgets::th_sort(ui, label, i as u8, &mut sort, ID, i == 3 || i == 4); }
+    };
+    if columns.compact {
+        ui.horizontal_wrapped(|ui| {
+            th(ui, "Sort");
+            for (i, label) in ["Body", "Type", "Distance", "Value", "Mapped", "Gravity", "Temp"].iter().enumerate() {
+                header(ui, i, label);
             }
-        })
-        .body(|body| {
-            body.rows(32.0, bodies.len(), |mut row| {
-                let b = bodies[row.index()];
-                row.set_selected(st.selected_body == Some(b.id));
-                let tags = interesting(b, sys);
-                row.col(|ui| {
-                    let indent = "    ".repeat(depth(b).min(4));
-                    let prefix = if depth(b) > 0 { format!("{} ", icon::ARROW_ELBOW_DOWN_RIGHT) } else { String::new() };
-                    let mut t = RichText::new(format!("{indent}{prefix}{}", b.short_name(&sys.name)));
-                    if b.mapped {
-                        t = t.color(pal::good());
+        });
+    } else { columns.header(ui, header); }
+    let order = sort.order(bodies, |a,b,c| match c {
+        0 => a.name.cmp(&b.name),
+        1 => type_label(a).cmp(&type_label(b)),
+        2 => a.distance_ls.total_cmp(&b.distance_ls),
+        3 => a.value.current.cmp(&b.value.current),
+        4 => a.value.mapped.cmp(&b.value.mapped),
+        5 => widgets::cmp_opt(a.gravity_g(), b.gravity_g()),
+        _ => widgets::cmp_opt(a.temperature_k, b.temperature_k),
+    });
+    field::rows(ui, "survey", order.len(), if columns.compact { 104.0 } else { 40.0 }, |ui, index| {
+        let b = bodies[order[index]];
+        let selected = st.selected_body == Some(b.id);
+        let clicked = field::selectable(ui, (sys.address, b.id), &b.name, selected, |ui| {
+            columns.row(ui, |ui, i| {
+                match i {
+                    0 => {
+                        let indent = "  ".repeat(depth(b).min(4));
+                        let prefix = if depth(b) > 0 { icon::ARROW_ELBOW_DOWN_RIGHT } else { "" };
+                        let name = format!("{indent}{prefix}{}", b.short_name(&sys.name));
+                        ui.label(RichText::new(name).font(display(size::CALLOUT)).color(if b.mapped { pal::good() } else { pal::text() }));
                     }
-                    ui.label(t);
-                });
-                row.col(|ui| {
-                    let mut t = RichText::new(type_label(b));
-                    if b.is_terraformable() {
-                        t = t.color(pal::accent());
+                    1 => { ui.label(RichText::new(type_label(b)).color(if b.is_terraformable() { pal::accent() } else { pal::text() })); }
+                    2 => { ui.label(format!("{:.0} ls", b.distance_ls)); }
+                    3 | 4 => {
+                        if i == 3 || b.kind == BodyKind::Planet {
+                            let v = if i == 3 { b.value.current } else { b.value.mapped };
+                            ui.label(RichText::new(short_credits(v)).color(if v >= high_value { pal::gold() } else { pal::text() })).on_hover_text(widgets::credits(v));
+                        } else { ui.label("—"); }
                     }
-                    ui.label(t);
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(format!("{:.0} ls", b.distance_ls)).color(pal::dim()));
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(short_credits(b.value.current)).color(if b.value.current >= high_value { pal::gold() } else { pal::text() }));
-                });
-                row.col(|ui| {
-                    if b.kind == BodyKind::Planet {
-                        let col = if b.value.mapped >= high_value { pal::gold() } else { pal::dim() };
-                        ui.label(RichText::new(short_credits(b.value.mapped)).color(col));
+                    5 => {
+                        if let Some(g) = b.gravity_g() {
+                            let col = if g > 2.5 { pal::bad() } else if g > 1.5 { pal::warn() } else { pal::dim() };
+                            ui.label(RichText::new(format!("{g:.2} g")).color(col));
+                        } else { ui.label("Unknown"); }
                     }
-                });
-                row.col(|ui| {
-                    if let Some(g) = b.gravity_g() {
-                        let col = if g > 2.5 { pal::bad() } else if g > 1.5 { pal::warn() } else { pal::dim() };
-                        ui.label(RichText::new(format!("{g:.2} g")).color(col));
+                    6 => { ui.label(b.temperature_k.map_or_else(|| "Unknown".into(), |t| format!("{t:.0} K"))); }
+                    _ => {
+                        let tags = interesting(b, sys);
+                        ui.horizontal_wrapped(|ui| {
+                            if b.mapped { badge(ui, "Mapped", pal::good()); }
+                            if b.landable {
+                                ui.label(RichText::new(icon::FOOTPRINTS).color(if b.footfall { pal::good() } else { pal::dim() })).on_hover_text("Landable");
+                            }
+                            if b.bio_signals > 0 {
+                                let v = b.predicted_value(false);
+                                let label = if v > 0 { format!("{} {} ≈{} base", icon::PLANT, b.bio_signals, nexus_data::names::compact_credits(v)) } else { format!("{} {}", icon::PLANT, b.bio_signals) };
+                                badge(ui, &label, pal::good()).on_hover_text(b.likely_species().iter().map(|p| format!("{} (species score {:.0}/100)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
+                            }
+                            if b.geo_signals > 0 {
+                                badge(ui, &format!("{} {}", icon::MOUNTAINS, b.geo_signals), pal::warn());
+                            }
+                            for t in tags.iter().filter(|t| !matches!(t, Interest::BioSignals | Interest::GeoSignals)).take(3) {
+                                badge(ui, t.label(), interest_color(*t));
+                            }
+                        });
                     }
-                });
-                row.col(|ui| {
-                    if let Some(t) = b.temperature_k {
-                        ui.label(RichText::new(format!("{t:.0} K")).color(pal::dim()));
-                    }
-                });
-                row.col(|ui| {
-                    ui.horizontal(|ui| {
-                        if b.landable {
-                            ui.label(RichText::new(icon::FOOTPRINTS).color(if b.footfall { pal::good() } else { pal::dim() })).on_hover_text("Landable");
-                        }
-                        if b.bio_signals > 0 {
-                            let v = b.predicted_value(false);
-                            let label = if v > 0 { format!("{} {} ≈{} base", icon::PLANT, b.bio_signals, nexus_data::names::compact_credits(v)) } else { format!("{} {}", icon::PLANT, b.bio_signals) };
-                            badge(ui, &label, pal::good()).on_hover_text(b.likely_species().iter().map(|p| format!("{} (species score {:.0}/100)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
-                        }
-                        if b.geo_signals > 0 {
-                            badge(ui, &format!("{} {}", icon::MOUNTAINS, b.geo_signals), pal::warn());
-                        }
-                        for t in tags.iter().filter(|t| !matches!(t, Interest::BioSignals | Interest::GeoSignals)).take(3) {
-                            badge(ui, t.label(), interest_color(*t));
-                        }
-                    });
-                });
-                if row.response().clicked() {
-                    st.selected_body = if st.selected_body == Some(b.id) { None } else { Some(b.id) };
-                    st.reveal = st.selected_body.is_some();
                 }
             });
         });
+        if clicked {
+            st.selected_body = (!selected).then_some(b.id);
+            st.reveal = !selected;
+        }
+    });
 }
 
 fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) {
     card(ui, "", |ui| {
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(b.short_name(&sys.name)).font(display(size::TITLE3))).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, icon::X, "Close").clicked() {
-                    st.selected_body = None;
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            if widgets::icon_button(ui, icon::X, "Close").clicked() { st.selected_body = None; }
+            ui.label(RichText::new(b.short_name(&sys.name)).font(display(size::TITLE3)));
         });
+        if !b.scanned.is_zero() { footnote(ui, &b.scanned.to_local_string("Scanned %d %b %Y %H:%M")); }
         ui.label(RichText::new(type_label(b)).color(pal::accent_soft()));
         ui.horizontal_wrapped(|ui| {
             for t in interesting(b, sys) {
@@ -1150,46 +1153,93 @@ fn codex(ui: &mut Ui, gs: &GameState) {
         empty(ui, icon::BOOK_BOOKMARK, "No codex entries yet", "Scan anything new and it shows up here.");
         return;
     }
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(124.0))
-        .column(Column::initial(260.0).clip(true))
-        .column(Column::initial(160.0).clip(true))
-        .column(Column::initial(200.0).clip(true))
-        .column(Column::remainder().clip(true))
-        .header(30.0, |mut h| {
-            for t in ["When", "Entry", "Category", "System", "Region"] {
-                h.col(|ui| th(ui, t));
-            }
-        })
-        .body(|body| {
-            body.rows(30.0, list.len(), |mut row| {
-                let c = &list[list.len() - 1 - row.index()];
-                row.col(|ui| {
-                    ui.label(RichText::new(c.ts.to_local_string("%d %b %H:%M")).color(pal::dim()));
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(&c.name).color(if c.new_entry { pal::purple() } else { pal::text() }));
-                });
-                row.col(|ui| {
-                    ui.label(&c.sub_category);
-                });
-                row.col(|ui| {
-                    ui.label(&c.system);
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(&c.region).color(pal::dim()));
+    field::table_view(ui, "codex-columns", 975.0, |ui| {
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(false)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(124.0))
+            .column(Column::initial(260.0).clip(true))
+            .column(Column::initial(160.0).clip(true))
+            .column(Column::initial(200.0).clip(true))
+            .column(Column::remainder().clip(true))
+            .header(30.0, |mut h| {
+                for t in ["When", "Entry", "Category", "System", "Region"] {
+                    h.col(|ui| th(ui, t));
+                }
+            })
+            .body(|body| {
+                body.rows(30.0, list.len(), |mut row| {
+                    let c = &list[list.len() - 1 - row.index()];
+                    row.col(|ui| {
+                        ui.label(RichText::new(c.ts.to_local_string("%d %b %H:%M")).color(pal::dim()));
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(&c.name).color(if c.new_entry { pal::purple() } else { pal::text() }));
+                    });
+                    row.col(|ui| {
+                        ui.label(&c.sub_category);
+                    });
+                    row.col(|ui| {
+                        ui.label(&c.system);
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(&c.region).color(pal::dim()));
+                    });
                 });
             });
-        });
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use nexus_journal::Timestamp;
+
+    #[test]
+    fn survey_reflows_real_rows_and_keeps_selection_across_filter_changes() {
+        let mut gs = GameState::default();
+        let now = Timestamp(1_700_000_000);
+        gs.exploration.enter_system(12, "Survey <A> & *B*", None, now);
+        let sys = gs.exploration.system_mut(12, "Survey <A> & *B*", now);
+        for i in 0..22 {
+            let b = sys.body_mut(i, &format!("Survey <A> & *B* Long planet name {i}"));
+            b.kind = BodyKind::Planet;
+            b.planet_class = Some("Water world".into());
+            b.scanned = now;
+            b.value.current = 123_456_789_012;
+            if i > 0 { b.temperature_k = Some(250.0); }
+        }
+        let sys = gs.exploration.current_system().unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut st = ExplorationUi::default();
+        for width in [487.0, 660.0, 948.0 + GAP - 1.0, 948.0 + GAP, 948.0 + GAP + 1.0, 1300.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let available = ui.available_width();
+                system_view(ui, &gs, sys, &mut st, 100_000);
+                assert!(ui.min_rect().width() <= available + 2.0, "{} > {available}", ui.min_rect().width());
+            });
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let has = |text: &str| nodes.iter().any(|(_,n)| n.label().or_else(|| n.value()).is_some_and(|s| s.contains(text)));
+            assert!(has("Survey <A> & *B*"), "literal evidence");
+            assert!(has("Unknown"), "missing readings");
+        }
+        st.selected_body = Some(2);
+        st.query = "no such body".into();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            system_view(ui, &gs, sys, &mut st, 100_000);
+        });
+        output.textures_delta.clear();
+        assert_eq!(st.selected_body, Some(2));
+        assert!(output.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()).is_some_and(|s| s.contains("No matching bodies"))));
+    }
 
     fn signal(name: &str, kind: Option<&str>, station: bool) -> FssSignal {
         FssSignal { key: name.into(), name: name.into(), kind: kind.map(Into::into), uss_type: None, is_station: station, threat: None, faction: None, ts: Timestamp(0) }
