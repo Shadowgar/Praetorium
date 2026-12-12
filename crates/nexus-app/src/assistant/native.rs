@@ -1,6 +1,7 @@
 //! A conservative, whole-question dispatch for current commander facts.
 use super::{AssistantService, Exchange, QuestionUsage};
 use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
+use crate::presentation::{Block, Evidence, ImageRef, MediaSubject, TextFormat, project};
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 use std::time::Instant;
@@ -116,6 +117,8 @@ impl AssistantService {
         }
         let Some(fact) = fact else { return false };
         let mut native_evidence = Vec::new();
+        let mut blocks = Vec::new();
+        let mut balance_present = false;
         let answer = if verified {
             let Some(state) = model.active() else { return true };
             if matches!(fact, Fact::Fleet | Fact::FleetLocation(_)) {
@@ -128,7 +131,29 @@ impl AssistantService {
                     Fact::FleetLocation(index) => fleet_location(state, &self.native_roster, index),
                     _ => unreachable!(),
                 };
+                let ids = match fact {
+                    Fact::Fleet => self.native_roster.as_slice(),
+                    Fact::FleetLocation(index) => index.and_then(|position| self.native_roster.get(position - 1))
+                        .map_or(&[][..], std::slice::from_ref),
+                    _ => &[],
+                };
+                let mut cards = ids.iter().filter_map(|id| state.fleet.ships.get(id)).map(|ship| {
+                    let title = ship_label(ship);
+                    let image = ImageRef { subject: MediaSubject::Ship, journal_key: ship.ship_type.clone(), alt: title.clone() };
+                    Block::Card { title, body: vec![
+                        Block::text(ship_location(state, ship, Timestamp::now())), Block::Image(image),
+                    ] }
+                }).peekable();
+                if cards.peek().is_some() {
+                    blocks.push(Block::text(answer.clone()));
+                    blocks.extend(cards);
+                }
                 self.record_native(question, answer, native_evidence, started);
+                let exchange = self.exchanges.last_mut().expect("native exchange was recorded");
+                if !blocks.is_empty() {
+                    exchange.presentation.suggest(&["Where is the first ship?"]);
+                }
+                exchange.presentation.blocks = blocks;
                 return true;
             }
             let session_start = model.journal_session_start().max(state.cmdr.last_login);
@@ -137,11 +162,17 @@ impl AssistantService {
             let mut answers = Vec::new();
             if matches!(fact, Fact::Balance | Fact::Both) {
                 let balance = BalanceEvidence::capture(AssessmentEvidence::capture(model, live));
+                let mut card = None;
                 let answer = if let Some(balance) = balance {
                     native_evidence.push(format!(
                         "Game-confirmed balance recorded at {}.",
                         evidence_time(balance.confirmed_at)
                     ));
+                    let samples = state.history.credit_samples.iter().rev()
+                        .take_while(|(at, _)| state.journal_login_in_session && *at >= session_start)
+                        .take(16).copied().collect::<Vec<_>>();
+                    card = Some(balance_card(balance, samples.into_iter().rev().collect()));
+                    balance_present = true;
                     let value = crate::widgets::credits(balance.confirmed);
                     if let (Some(tracked), Some((_, transaction))) = (balance.tracked_text(), balance.tracked) {
                         native_evidence.push(format!(
@@ -163,22 +194,32 @@ impl AssistantService {
                     native_evidence.push("The selected game records have no confirmed credit balance.".into());
                     "I don't have a recorded credit balance for you.".into()
                 };
+                blocks.push(Block::text(answer.clone()));
+                blocks.extend(card);
                 answers.push(answer);
             }
             if matches!(fact, Fact::System | Fact::Both) {
                 let location = &state.location;
                 let at = location.last_arrival;
+                let mut card = None;
                 let answer = if location.system.is_empty() || at.is_zero() {
                     native_evidence.push("The journal has no recorded arrival or location.".into());
                     "I don't know your current system yet.".into()
                 } else {
                     native_evidence.push(format!("System recorded in your journal at {}.", evidence_time(at)));
                     if current(at) && state.journal_arrival_in_session && !location.hyperspace {
+                        if let Some(station) = location.station.as_ref().filter(|_| location.docked) {
+                            card = Some(Block::Card { title: station.name.clone(), body: vec![
+                                Block::text(&location.system), project::recorded("Journal location", at),
+                            ] });
+                        }
                         format!("You're in {}.", location.system)
                     } else {
                         format!("You were last recorded in {}.", location.system)
                     }
                 };
+                blocks.push(Block::text(answer.clone()));
+                blocks.extend(card);
                 answers.push(answer);
             }
             answers.join("\n\n")
@@ -186,6 +227,12 @@ impl AssistantService {
             "I need a verified commander in the selected journal to answer that.".into()
         };
         self.record_native(question, answer, native_evidence, started);
+        if let Some(exchange) = self.exchanges.last_mut() {
+            exchange.presentation.blocks = blocks;
+            if balance_present {
+                exchange.presentation.suggest(&["What system am I in?", "What is my active objective?"]);
+            }
+        }
         true
     }
 
@@ -210,9 +257,25 @@ impl AssistantService {
             }),
             usage_open: false,
             native_evidence,
+            presentation: Default::default(),
             stopped: false,
         });
     }
+}
+
+fn balance_card(balance: BalanceEvidence, samples: Vec<(Timestamp, i64)>) -> Block {
+    let mut body = vec![
+        Block::Text { text: crate::widgets::credits(balance.confirmed), format: TextFormat::Metric },
+        project::recorded("Game-confirmed balance", balance.confirmed_at),
+    ];
+    body.extend(balance.tracked_text().map(Block::text));
+    body.extend(balance.freshness_text().map(|source| Block::Evidence(Evidence {
+        source: source.into(), observed_at: None,
+    })));
+    if samples.len() >= 2 {
+        body.push(Block::CreditHistory(samples));
+    }
+    Block::Card { title: "Credit balance".into(), body }
 }
 
 const MAX_ROSTER: usize = 40;
@@ -468,6 +531,12 @@ pub(super) mod tests {
             if calculated {
                 let adjustment = &exchange.native_evidence[1];
                 assert!(adjustment.contains(&evidence_time(ts)), "{adjustment}");
+                let [Block::Text { text, .. }, Block::Card { body, .. }] = exchange.presentation.blocks.as_slice() else {
+                    panic!("expected ordered narrative and balance card");
+                };
+                assert_eq!(text, answer);
+                assert!(!body.iter().any(|block| matches!(block, Block::CreditHistory(_))),
+                    "a tracked-only adjustment must not generate a confirmed sample");
             } else {
                 assert_eq!(exchange.native_evidence.len(), 1);
             }
@@ -477,6 +546,29 @@ pub(super) mod tests {
             let stale = svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
             assert!(stale.starts_with(if calculated { "Last tracked balance (estimate)" } else { "Your last game-confirmed balance" }), "{stale}");
         }
+    }
+
+    #[test]
+    fn design_02a_native_balance_and_system_compose_in_order() {
+        let mut model = Model::default();
+        replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:00:00Z","event":"LoadGame","FID":"F1","Commander":"Fixture","Credits":1000}"#);
+        replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:01:00Z","event":"Location","StarSystem":"Sol","SystemAddress":10477373803}"#);
+        let time = replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"CarrierBankTransfer","CarrierID":2,"PlayerBalance":1750,"CarrierBalance":12000,"Withdraw":750,"Deposit":0}"#);
+        let mut service = AssistantService::default();
+        service.sync_scope(&AiSettings::default(), &model);
+        assert!(service.dispatch_native("Credit balance and current system", &model, true, None));
+        let blocks = &service.exchanges[0].presentation.blocks;
+        let [Block::Text { text: balance, .. }, Block::Card { body, .. }, Block::Text { text: system, .. }] = blocks.as_slice() else {
+            panic!("each narrative statement should appear with its own evidence");
+        };
+        assert!(balance.contains("1,750 Cr"));
+        assert_eq!(system, "You're in Sol.");
+        let samples = body.iter().find_map(|block| match block {
+            Block::CreditHistory(samples) => Some(samples),
+            _ => None,
+        }).expect("two confirmed samples support a chart");
+        assert_eq!(samples.first().unwrap().1, 1000);
+        assert_eq!(samples.last(), Some(&(time, 1750)));
     }
 
     #[test]

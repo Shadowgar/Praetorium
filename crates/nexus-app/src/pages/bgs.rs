@@ -55,7 +55,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
     ui.horizontal(|ui| {
         crate::widgets::segmented(ui, &mut st.period, &[(Period::SinceTick, "Since last tick"), (Period::Day, "Last 24 h"), (Period::Week, "7 days"), (Period::All, "All time")]);
         if st.period == Period::SinceTick {
-            ui.label(RichText::new("tick at").color(pal::DIM));
+            ui.label(RichText::new("tick at").color(pal::dim()));
             ui.add(egui::DragValue::new(&mut st.tick_hour_utc).range(0..=23).suffix(":00 UTC"));
         }
     });
@@ -67,7 +67,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
         Period::All => Timestamp::ZERO,
     };
     let first = gs.bgs.actions.iter().map(|a| a.ts).chain(gs.bgs.merits.iter().map(|m| m.ts)).min();
-    ui.label(RichText::new(counting(st.period, since, first)).small().color(pal::DIM));
+    ui.label(RichText::new(counting(st.period, since, first)).small().color(pal::dim()));
     ui.add_space(6.0);
 
     powerplay(ui, gs, since);
@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
         let title = if sys.system.is_empty() { "Unknown system" } else { sys.system.as_str() };
         card_with(ui, title, |ui| merits_here(ui, sys.merits), |ui| {
             if sys.factions.is_empty() {
-                ui.label(RichText::new("No faction activity recorded here in this period.").color(pal::DIM));
+                ui.label(RichText::new("No faction activity recorded here in this period.").color(pal::dim()));
                 return;
             }
             factions(ui, sys);
@@ -99,23 +99,23 @@ fn factions(ui: &mut Ui, sys: &SystemSummary) {
     let kinds: Vec<BgsKind> = COLUMNS.into_iter().filter(|k| sys.factions.iter().any(|f| cell(f, *k).is_some())).collect();
     const GAP: f32 = 14.0;
     let (head, body) = (egui::TextStyle::Small.resolve(ui.style()), egui::TextStyle::Body.resolve(ui.style()));
-    let width = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal::TEXT).size().x;
+    let width = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal::text()).size().x;
     let names = sys.factions.iter().map(|f| width(&f.faction, &body)).fold(width("Faction", &body), f32::max);
     let columns: f32 =
         kinds.iter().map(|k| sys.factions.iter().filter_map(|f| cell(f, *k)).map(|(t, _)| width(&t, &display(13.0))).fold(width(k.label(), &head), f32::max)).sum();
     if names + columns + GAP * kinds.len() as f32 <= ui.available_width() {
         Grid::new(("bgs", &sys.system)).num_columns(kinds.len() + 1).striped(true).spacing([GAP, 4.0]).show(ui, |ui| {
-            ui.label(RichText::new("Faction").color(pal::DIM));
+            ui.label(RichText::new("Faction").color(pal::dim()));
             for k in &kinds {
-                ui.label(RichText::new(k.label()).small().color(pal::DIM));
+                ui.label(RichText::new(k.label()).small().color(pal::dim()));
             }
             ui.end_row();
             for f in &sys.factions {
-                ui.label(RichText::new(&f.faction).color(pal::TEXT));
+                ui.label(RichText::new(&f.faction).color(pal::text()));
                 for k in &kinds {
                     match cell(f, *k) {
                         Some((text, col)) => ui.label(RichText::new(text).font(display(13.0)).color(col)),
-                        None => ui.label(RichText::new("·").color(pal::FAINT)),
+                        None => ui.label(RichText::new("·").color(pal::faint())),
                     };
                 }
                 ui.end_row();
@@ -127,7 +127,7 @@ fn factions(ui: &mut Ui, sys: &SystemSummary) {
         if i > 0 {
             ui.separator();
         }
-        ui.label(RichText::new(&f.faction).color(pal::TEXT));
+        ui.label(RichText::new(&f.faction).color(pal::text()));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(GAP, 2.0);
             for k in &kinds {
@@ -135,7 +135,7 @@ fn factions(ui: &mut Ui, sys: &SystemSummary) {
                     // One label, so a kind and its amount move to the next line together.
                     let format = |font_id: egui::FontId, color| egui::TextFormat { font_id, color, valign: egui::Align::Center, ..Default::default() };
                     let mut job = egui::text::LayoutJob::default();
-                    job.append(k.label(), 0.0, format(head.clone(), pal::DIM));
+                    job.append(k.label(), 0.0, format(head.clone(), pal::dim()));
                     job.append(&text, 6.0, format(display(13.0), col));
                     ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
                 }
@@ -152,7 +152,7 @@ fn cell(f: &FactionSummary, k: BgsKind) -> Option<(String, Color32)> {
         BgsKind::MissionFailed | BgsKind::Murder | BgsKind::Crime => n.to_string(),
         _ => short_credits(*amount),
     };
-    Some((text, if k.positive() { pal::GOOD } else { pal::BAD }))
+    Some((text, if k.positive() { pal::good() } else { pal::bad() }))
 }
 
 /// What the period counts, under its buttons. "All time" has no start of its own (the Unix epoch it counts from read
@@ -170,26 +170,26 @@ fn merits_here(ui: &mut Ui, merits: i64) {
     if merits == 0 {
         return;
     }
-    ui.label(RichText::new(format!("{} {} merits", icon::CROWN, group_digits(merits))).font(display(14.0)).color(pal::PURPLE))
+    ui.label(RichText::new(format!("{} {} merits", icon::CROWN, group_digits(merits))).font(display(14.0)).color(pal::purple()))
         .on_hover_text("Powerplay merits the game awarded while you were in this system. The journal doesn't say which system an award counts for, so Praetorium places it where you were.");
 }
 
 fn powerplay(ui: &mut Ui, gs: &GameState, since: Timestamp) {
     card(ui, "Powerplay", |ui| {
         let Some(pp) = &gs.cmdr.powerplay else {
-            ui.label(RichText::new("Not pledged to a power.").color(pal::DIM));
+            ui.label(RichText::new("Not pledged to a power.").color(pal::dim()));
             return;
         };
         ui.horizontal(|ui| {
-            crate::widgets::stat(ui, "power", pp.power.clone(), pal::PURPLE);
+            crate::widgets::stat(ui, "power", pp.power.clone(), pal::purple());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "rank", pp.rank.to_string(), pal::TEXT);
+            crate::widgets::stat(ui, "rank", pp.rank.to_string(), pal::text());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "total merits", group_digits(pp.merits), pal::GOLD);
+            crate::widgets::stat(ui, "total merits", group_digits(pp.merits), pal::gold());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "merits this period", group_digits(gs.bgs.merits_since(since)), pal::ACCENT);
+            crate::widgets::stat(ui, "merits this period", group_digits(gs.bgs.merits_since(since)), pal::accent());
             ui.add_space(16.0);
-            crate::widgets::stat(ui, "pledged", crate::widgets::duration(pp.time_pledged_secs), pal::DIM);
+            crate::widgets::stat(ui, "pledged", crate::widgets::duration(pp.time_pledged_secs), pal::dim());
         });
         if gs.bgs.merits.len() > 1 {
             // Days are the commander's calendar days (local time), for the bars, the axis and the tooltip alike.
@@ -201,7 +201,7 @@ fn powerplay(ui: &mut Ui, gs: &GameState, since: Timestamp) {
             // Whole days, so their dates are on the axis however few there are.
             let first = per_day.keys().next().copied().unwrap_or_default();
             let last = per_day.keys().next_back().copied().unwrap_or_default();
-            let bars: Vec<Bar> = per_day.iter().map(|(d, m)| Bar::new(*d as f64 + 0.5, *m as f64).width(0.8).fill(pal::PURPLE)).collect();
+            let bars: Vec<Bar> = per_day.iter().map(|(d, m)| Bar::new(*d as f64 + 0.5, *m as f64).width(0.8).fill(pal::purple())).collect();
             let plot = Plot::new("merits")
                 .show_background(false)
                 .show_grid([false, true])

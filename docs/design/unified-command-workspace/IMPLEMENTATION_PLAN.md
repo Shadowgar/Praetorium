@@ -1,6 +1,6 @@
 # DESIGN-02 native implementation plan
 
-Start after independent oversight, owner visual disposition and separate implementation authorization. Apply these standards on integrated main in coherent tranches under the existing branch and acceptance policy. Alpha.14 remains the executable baseline. An authorized first distinct playable checkpoint would be proposed as **0.1.0-alpha.15**, subject to checkpoint scope and version approval before building.
+The owner approved DESIGN-01S, integrated through PR #59, and authorized tranches 1 and 2 together as DESIGN-02A. Alpha.14 is the parity and rollback baseline. The authorized playable candidate is **0.1.0-alpha.15**, subject to focused verification and storage preflight. Track per-page review in the [DESIGN-02A parity reconciliation](DESIGN-02A_PARITY.md).
 
 | Tranche | Native work | Exit evidence |
 | --- | --- | --- |

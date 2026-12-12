@@ -297,25 +297,25 @@ fn blueprint_card(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Has
     // What it is.
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(&bp.name).font(display(20.0)).color(pal::TEXT));
+        ui.label(RichText::new(&bp.name).font(display(20.0)).color(pal::text()));
         if bp.is_merc() {
-            badge(ui, &format!("{} Merc", icon::COINS), pal::GOLD);
+            badge(ui, &format!("{} Merc", icon::COINS), pal::gold());
         }
     });
     match &bp.merc_module {
         Some(m) => {
-            ui.label(RichText::new(format!("For the {m} you buy with Merc Coins. It comes at G1.")).color(pal::DIM));
+            ui.label(RichText::new(format!("For the {m} you buy with Merc Coins. It comes at G1.")).color(pal::dim()));
         }
         None if bp.is_merc() => {
-            ui.label(RichText::new("Each roll costs Merc Coins as well as materials.").color(pal::DIM));
+            ui.label(RichText::new("Each roll costs Merc Coins as well as materials.").color(pal::dim()));
         }
         None => {}
     }
     if let Some(effects) = bp.effects.get(usize::from(st.to) - 1).filter(|e| !e.is_empty()) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("At G{}:", st.to)).size(size::FOOTNOTE).color(pal::DIM));
+            ui.label(RichText::new(format!("At G{}:", st.to)).size(size::FOOTNOTE).color(pal::dim()));
             for e in effects {
-                ui.label(RichText::new(format!("{} {}", e.property, e.value)).size(size::FOOTNOTE).color(if e.good { pal::GOOD } else { pal::BAD }));
+                ui.label(RichText::new(format!("{} {}", e.property, e.value)).size(size::FOOTNOTE).color(if e.good { pal::good() } else { pal::bad() }));
             }
         });
     }
@@ -325,13 +325,13 @@ fn blueprint_card(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Has
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 28.0;
         ui.vertical(|ui| {
-            ui.label(RichText::new("Upgrade to").size(size::FOOTNOTE).color(pal::DIM));
+            ui.label(RichText::new("Upgrade to").size(size::FOOTNOTE).color(pal::dim()));
             if crate::widgets::segmented(ui, &mut st.to, &grade_options(lo..=hi)) {
                 st.from = st.from.min(st.to);
             }
         });
         ui.vertical(|ui| {
-            ui.label(RichText::new(format!("Modules {}", icon::INFO)).size(size::FOOTNOTE).color(pal::DIM)).on_hover_text(
+            ui.label(RichText::new(format!("Modules {}", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(
                 "How many modules get this blueprint, on one ship or several. Each is rolled on its own, so four hull reinforcement packages take four times the rolls and materials.",
             );
             crate::widgets::whole(ui, &mut st.modules, 1..=MAX_MODULES, Steps::By(1.0), "");
@@ -343,7 +343,7 @@ fn blueprint_card(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Has
     if !exps.is_empty() {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Experimental effect").color(pal::TEXT));
+            ui.label(RichText::new("Experimental effect").color(pal::text()));
             let selected = st.experimental.as_deref().and_then(eng::experimental).map(|e| e.name.clone()).unwrap_or_else(|| "None".into());
             egui::ComboBox::from_id_salt("exp").width(220.0).selected_text(selected).show_ui(ui, |ui| {
                 ui.selectable_value(&mut st.experimental, None, "None");
@@ -357,7 +357,7 @@ fn blueprint_card(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Has
         ui.add_space(4.0);
         if crate::widgets::disclosure(ui, &mut st.show_options, "Options") {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Start at").color(pal::TEXT));
+                ui.label(RichText::new("Start at").color(pal::text()));
                 crate::widgets::segmented(ui, &mut st.from, &grade_options(lo..=st.to));
             });
             crate::widgets::footnote(ui, "For a module that already has some grades of this blueprint.");
@@ -408,7 +408,7 @@ fn rolls_editor(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, prefs: &mut
         .max_by_key(|(_, r)| *r);
     let planned = st.from..=st.to;
     let short_at = |r: u8, rolls: &[u32; 5]| planned.clone().any(|g| eng::rolls_at_rank(g, r) > rolls[usize::from(g) - 1]);
-    ui.label(RichText::new(format!("Rolls at each grade {}", icon::INFO)).size(size::FOOTNOTE).color(pal::DIM)).on_hover_text(ROLLS_TIP);
+    ui.label(RichText::new(format!("Rolls at each grade {}", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(ROLLS_TIP);
     ui.horizontal_wrapped(|ui| {
         for g in planned.clone() {
             let n = rolls[usize::from(g) - 1];
@@ -423,7 +423,7 @@ fn rolls_editor(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, prefs: &mut
         let one = rolls_in(&rolls, st.from, st.to);
         let total = if st.modules > 1 { format!("{} a module, {} in all", rolls_text(one), one.saturating_mul(st.modules)) } else { rolls_text(one) };
         // Whole, on the next line when the chips leave no room.
-        ui.add(egui::Label::new(RichText::new(total).size(size::FOOTNOTE).color(pal::DIM)).extend());
+        ui.add(egui::Label::new(RichText::new(total).size(size::FOOTNOTE).color(pal::dim())).extend());
     });
     if st.edit_rolls {
         ui.add_space(6.0);
@@ -483,21 +483,21 @@ fn needs(ui: &mut Ui, gs: &GameState, inv: &HashMap<String, i64>, need: &[(Strin
         gaps.push(format!("{coins_short} Merc Coins"));
     }
     let (glyph, text, tint) = if !gaps.is_empty() {
-        (icon::WARNING, format!("Short of {}", gaps.join(" and ")), pal::WARN)
+        (icon::WARNING, format!("Short of {}", gaps.join(" and ")), pal::warn())
     } else if coins > 0 && balance.is_none() {
-        (icon::INFO, format!("You have the materials; it also takes {coins} Merc Coins"), pal::DIM)
+        (icon::INFO, format!("You have the materials; it also takes {coins} Merc Coins"), pal::dim())
     } else {
-        (icon::CHECK_CIRCLE, "You have everything it needs".to_string(), pal::GOOD)
+        (icon::CHECK_CIRCLE, "You have everything it needs".to_string(), pal::good())
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(glyph).size(size::HEADLINE).color(tint));
-        ui.label(RichText::new(text).font(display(size::HEADLINE)).color(pal::TEXT));
+        ui.label(RichText::new(text).font(display(size::HEADLINE)).color(pal::text()));
     });
     let total: u64 = need.iter().map(|(_, n)| u64::from(*n)).sum();
     if total > 0 {
         let in_hand: u64 = need.iter().map(|(s, n)| have(s).min(u64::from(*n))).sum();
         ui.add_space(4.0);
-        bar(ui, in_hand as f32 / total as f32, pal::GOOD, 6.0, None);
+        bar(ui, in_hand as f32 / total as f32, pal::good(), 6.0, None);
         crate::widgets::footnote(ui, &format!("{in_hand} of {total} materials in hand"));
     }
     ui.add_space(6.0);
@@ -505,10 +505,10 @@ fn needs(ui: &mut Ui, gs: &GameState, inv: &HashMap<String, i64>, need: &[(Strin
     crate::widgets::group(ui, |g| {
         if coins > 0 {
             let note = balance.is_none().then_some("Your balance shows after you next log in.");
-            g.content(|ui| need_row(ui, icon::COINS, pal::GOLD, "Merc Coins", balance, u64::from(coins), note, |_| {}));
+            g.content(|ui| need_row(ui, icon::COINS, pal::gold(), "Merc Coins", balance, u64::from(coins), note, |_| {}));
         }
         for (s, n) in &short {
-            g.content(|ui| need_row(ui, icon::CIRCLE_DASHED, pal::WARN, &item_name(s), Some(have(s)), u64::from(*n), None, |ui| get.button(ui, s)));
+            g.content(|ui| need_row(ui, icon::CIRCLE_DASHED, pal::warn(), &item_name(s), Some(have(s)), u64::from(*n), None, |ui| get.button(ui, s)));
             // Where to get it, right under its row.
             if get.is_open(s) {
                 g.content(|ui| goto = get.panel(ui, gs, src, s));
@@ -523,7 +523,7 @@ fn needs(ui: &mut Ui, gs: &GameState, inv: &HashMap<String, i64>, need: &[(Strin
                 };
                 if crate::widgets::disclosure(ui, show_have, &label) {
                     for (s, n) in &enough {
-                        need_row(ui, icon::CHECK_CIRCLE, pal::GOOD, &item_name(s), Some(have(s)), u64::from(*n), None, |_| {});
+                        need_row(ui, icon::CHECK_CIRCLE, pal::good(), &item_name(s), Some(have(s)), u64::from(*n), None, |_| {});
                     }
                 }
             });
@@ -543,25 +543,25 @@ fn need_row(ui: &mut Ui, glyph: &str, tint: Color32, name: &str, have: Option<u6
             trailing(ui);
             match have {
                 Some(h) if h < need => {
-                    ui.label(RichText::new(format!("{} more", need - h)).color(pal::WARN));
-                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::DIM));
+                    ui.label(RichText::new(format!("{} more", need - h)).color(pal::warn()));
+                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::dim()));
                 }
                 Some(h) => {
-                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::DIM));
+                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::dim()));
                 }
                 None => {
-                    ui.label(RichText::new(format!("{need} needed")).color(pal::DIM));
+                    ui.label(RichText::new(format!("{need} needed")).color(pal::dim()));
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| match note {
                 Some(n) => {
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(RichText::new(name).color(pal::TEXT)).truncate());
-                        ui.add(egui::Label::new(RichText::new(n).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(name).color(pal::text())).truncate());
+                        ui.add(egui::Label::new(RichText::new(n).size(size::FOOTNOTE).color(pal::dim())).wrap());
                     });
                 }
                 None => {
-                    ui.add(egui::Label::new(RichText::new(name).color(pal::TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).color(pal::text())).truncate());
                 }
             });
         });
@@ -573,12 +573,12 @@ fn recipes(ui: &mut Ui, bp: &Blueprint) {
     let merc = bp.is_merc();
     Grid::new("recipes").num_columns(if merc { 3 } else { 2 }).spacing([14.0, 6.0]).max_col_width(ui.available_width()).show(ui, |ui| {
         for (grade, ings) in (1u8..).zip(&bp.grades).filter(|(_, g)| !g.is_empty()) {
-            ui.label(RichText::new(format!("G{grade}")).font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new(format!("G{grade}")).font(display(size::FOOTNOTE)).color(pal::dim()));
             if merc {
-                ui.label(RichText::new(format!("{} {}", icon::COINS, bp.merc_coins_for(grade))).color(pal::DIM));
+                ui.label(RichText::new(format!("{} {}", icon::COINS, bp.merc_coins_for(grade))).color(pal::dim()));
             }
             let list: Vec<String> = ings.iter().map(|i| if i.count == 1 { i.name() } else { format!("{} × {}", i.count, i.name()) }).collect();
-            ui.add(egui::Label::new(RichText::new(list.join(", ")).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(list.join(", ")).color(pal::text())).wrap());
             ui.end_row();
         }
     });
@@ -635,7 +635,7 @@ fn engineer_row(g: &mut crate::widgets::Group<'_>, gs: &GameState, e: &eng::Engi
     g.row(&e.name, &detail, |ui| {
         if listed {
             let (text, tint) = standing(gs, e);
-            let status = ui.label(RichText::new(text).color(if unlocked(gs, e) { tint } else { pal::DIM }));
+            let status = ui.label(RichText::new(text).color(if unlocked(gs, e) { tint } else { pal::dim() }));
             if let Some(next) = next {
                 status.on_hover_text(next);
             }
@@ -647,7 +647,7 @@ fn engineer_row(g: &mut crate::widgets::Group<'_>, gs: &GameState, e: &eng::Engi
 /// same blueprint at the same grade is one row (four hull reinforcement packages), added as one plan for all of them.
 fn from_your_ship(ui: &mut Ui, gs: &GameState, wishlist: &mut Vec<WishItem>, rolls: [u32; 5]) -> bool {
     let Some(ship) = gs.fleet.current() else {
-        ui.label(RichText::new("No ship loadout yet.").color(pal::DIM));
+        ui.label(RichText::new("No ship loadout yet.").color(pal::dim()));
         return false;
     };
     // (name, module type, blueprint, grade it has, how many)
@@ -672,7 +672,7 @@ fn from_your_ship(ui: &mut Ui, gs: &GameState, wishlist: &mut Vec<WishItem>, rol
         }
     }
     if upgrades.is_empty() {
-        ui.label(RichText::new("Every engineered module on this ship is at its top grade.").color(pal::DIM));
+        ui.label(RichText::new("Every engineered module on this ship is at its top grade.").color(pal::dim()));
         return false;
     }
     let mut changed = false;
@@ -745,7 +745,7 @@ fn shopping_list(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Hash
         }
     }
     if need.is_empty() {
-        ui.label(RichText::new("Nothing needed yet.").color(pal::DIM));
+        ui.label(RichText::new("Nothing needed yet.").color(pal::dim()));
         return None;
     }
     let goto = needs(ui, gs, inv, &need, coins, &mut st.show_list_have, &mut st.get_list, src);
@@ -769,7 +769,7 @@ fn shopping_list(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Hash
         crate::widgets::group(ui, |g| {
             for u in &plan.unresolved {
                 g.row(&item_name(&u.symbol), "", |ui| {
-                    ui.label(RichText::new(format!("{} more", u.qty)).color(pal::WARN));
+                    ui.label(RichText::new(format!("{} more", u.qty)).color(pal::warn()));
                 });
             }
         });
@@ -840,11 +840,11 @@ fn material_row(ui: &mut Ui, name: &str, grade: u8, n: i64, stripe: bool) {
             ui.scope(|ui| {
                 ui.set_width(bar_w);
                 let full = cap > 0 && n >= cap;
-                bar(ui, if cap > 0 { n as f32 / cap as f32 } else { 0.0 }, if full { pal::WARN } else { pal::ACCENT }, 12.0, Some(&if cap > 0 { format!("{n}/{cap}") } else { n.to_string() }));
+                bar(ui, if cap > 0 { n as f32 / cap as f32 } else { 0.0 }, if full { pal::warn() } else { pal::accent() }, 12.0, Some(&if cap > 0 { format!("{n}/{cap}") } else { n.to_string() }));
             });
-            ui.label(RichText::new(if grade > 0 { format!("G{grade}") } else { String::new() }).small().color(pal::PURPLE));
+            ui.label(RichText::new(if grade > 0 { format!("G{grade}") } else { String::new() }).small().color(pal::purple()));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(name).color(if n == 0 { pal::FAINT } else { pal::TEXT })).truncate());
+                ui.add(egui::Label::new(RichText::new(name).color(if n == 0 { pal::faint() } else { pal::text() })).truncate());
             });
         });
     });
@@ -870,13 +870,13 @@ fn standing_order(progress: Option<&str>) -> u8 {
 fn standing(gs: &GameState, e: &Engineer) -> (String, Color32) {
     match progress(gs, e) {
         Some("Unlocked") => match gs.cmdr.engineers.get(&e.id).and_then(|s| s.rank) {
-            Some(r) if e.kind == EngineerKind::Ship => (format!("Unlocked · G{r}"), pal::GOOD),
-            _ => ("Unlocked".into(), pal::GOOD),
+            Some(r) if e.kind == EngineerKind::Ship => (format!("Unlocked · G{r}"), pal::good()),
+            _ => ("Unlocked".into(), pal::good()),
         },
-        Some("Barred") => ("Barred".into(), pal::BAD),
-        Some(p) => (p.to_string(), if p == "Known" { pal::WARN } else { pal::ACCENT_SOFT }),
-        None if gs.cmdr.engineers.is_empty() => ("—".into(), pal::FAINT),
-        None => ("Not known yet".into(), pal::FAINT),
+        Some("Barred") => ("Barred".into(), pal::bad()),
+        Some(p) => (p.to_string(), if p == "Known" { pal::warn() } else { pal::accent_soft() }),
+        None if gs.cmdr.engineers.is_empty() => ("—".into(), pal::faint()),
+        None => ("Not known yet".into(), pal::faint()),
     }
 }
 
@@ -994,10 +994,10 @@ fn engineers_table(ui: &mut Ui, gs: &GameState, list: &[&'static Engineer], st: 
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.add(egui::Label::new(first).truncate());
-                        ui.add(egui::Label::new(second.size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                        ui.add(egui::Label::new(second.size(size::FOOTNOTE).color(pal::dim())).truncate());
                     });
                 };
-                row.col(|ui| two_lines(ui, RichText::new(&e.name).color(pal::TEXT), RichText::new(engineer_kind(e))));
+                row.col(|ui| two_lines(ui, RichText::new(&e.name).color(pal::text()), RichText::new(engineer_kind(e))));
                 row.col(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
@@ -1008,21 +1008,21 @@ fn engineers_table(ui: &mut Ui, gs: &GameState, list: &[&'static Engineer], st: 
                             Some(here) => format!("{:.0} ly · {}", e.distance_to(here), e.base),
                             None => e.base.clone(),
                         };
-                        ui.add(egui::Label::new(RichText::new(place).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(place).size(size::FOOTNOTE).color(pal::dim())).truncate());
                     });
                 });
                 row.col(|ui| {
                     let (text, tint) = standing(gs, e);
                     if p != Some("Barred") && !gs.cmdr.engineers.is_empty() {
                         let done = next.map_or(Step::ALL.len(), |s| s as usize);
-                        crate::widgets::step_dots(ui, Step::ALL.len(), done, pal::ACCENT);
+                        crate::widgets::step_dots(ui, Step::ALL.len(), done, pal::accent());
                     }
                     ui.add(egui::Label::new(RichText::new(text).color(tint)).truncate());
                 });
                 row.col(|ui| match next {
-                    _ if p == Some("Barred") => two_lines(ui, RichText::new("Your journal says they've barred you.").color(pal::BAD), RichText::new("Barred")),
-                    Some(s) => two_lines(ui, RichText::new(e.step(s)).color(pal::TEXT), RichText::new(s.label())),
-                    None => two_lines(ui, RichText::new(works_on(e).join(" · ")).color(pal::TEXT), RichText::new("Works on")),
+                    _ if p == Some("Barred") => two_lines(ui, RichText::new("Your journal says they've barred you.").color(pal::bad()), RichText::new("Barred")),
+                    Some(s) => two_lines(ui, RichText::new(e.step(s)).color(pal::text()), RichText::new(s.label())),
+                    None => two_lines(ui, RichText::new(works_on(e).join(" · ")).color(pal::text()), RichText::new("Works on")),
                 });
                 if row.response().clicked() {
                     clicked = Some(e.id);
@@ -1047,17 +1047,17 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
         }
     };
     crate::widgets::card_with(ui, &e.name, close, |ui| {
-        ui.label(RichText::new(engineer_kind(e)).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(engineer_kind(e)).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(icon::MAP_PIN).color(pal::DIM));
+            ui.label(RichText::new(icon::MAP_PIN).color(pal::dim()));
             if ui.link(&e.system).on_hover_text("Click to copy").clicked() {
                 ui.ctx().copy_text(e.system.clone());
             }
             let body = if e.body.trim().is_empty() { String::new() } else { format!(", {}", e.body.trim()) };
             let far = gs.location.star_pos.map(|p| format!(" · {:.0} ly", e.distance_to(p))).unwrap_or_default();
-            ui.label(RichText::new(format!("{}{body}{far}", e.base)).color(pal::DIM));
+            ui.label(RichText::new(format!("{}{body}{far}", e.base)).color(pal::dim()));
         });
         ui.add_space(4.0);
         let (text, tint) = standing(gs, e);
@@ -1076,23 +1076,23 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
         crate::widgets::group(ui, |g| {
             for s in Step::ALL {
                 let (glyph, tint) = match next {
-                    _ if p == Some("Barred") => (icon::PROHIBIT, pal::BAD),
-                    Some(n) if s == n => (icon::ARROW_CIRCLE_RIGHT, pal::ACCENT),
-                    Some(n) if s > n => (icon::CIRCLE_DASHED, pal::FAINT),
-                    _ => (icon::CHECK_CIRCLE, pal::GOOD),
+                    _ if p == Some("Barred") => (icon::PROHIBIT, pal::bad()),
+                    Some(n) if s == n => (icon::ARROW_CIRCLE_RIGHT, pal::accent()),
+                    Some(n) if s > n => (icon::CIRCLE_DASHED, pal::faint()),
+                    _ => (icon::CHECK_CIRCLE, pal::good()),
                 };
                 g.content(|ui| {
                     ui.horizontal_top(|ui| {
                         ui.label(RichText::new(glyph).size(size::HEADLINE).color(tint));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(s.label()).font(display(size::FOOTNOTE)).color(if next == Some(s) { pal::TEXT } else { pal::DIM }));
-                            ui.add(egui::Label::new(RichText::new(e.step(s)).color(pal::TEXT)).wrap());
+                            ui.label(RichText::new(s.label()).font(display(size::FOOTNOTE)).color(if next == Some(s) { pal::text() } else { pal::dim() }));
+                            ui.add(egui::Label::new(RichText::new(e.step(s)).color(pal::text())).wrap());
                             // Hearing of them is the step: where the commander stands with the engineer who refers them.
                             if s == Step::Learn && next == Some(Step::Learn) && !gs.cmdr.engineers.is_empty() {
                                 let you: Vec<String> = e.referred_by.iter().filter_map(|by| eng::engineer_by_name(by)).map(|r| referrer_standing(gs, r)).collect();
                                 if !you.is_empty() {
-                                    ui.add(egui::Label::new(RichText::new(you.join(" ")).size(size::FOOTNOTE).color(pal::ACCENT_SOFT)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(you.join(" ")).size(size::FOOTNOTE).color(pal::accent_soft())).wrap());
                                 }
                             }
                         });
@@ -1117,7 +1117,7 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
         let offers = works_on(e);
         if !offers.is_empty() {
             crate::widgets::section(ui, "Works on");
-            ui.add(egui::Label::new(RichText::new(offers.join(" · ")).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(offers.join(" · ")).color(pal::text())).wrap());
         }
     });
 }
@@ -1162,7 +1162,7 @@ fn odyssey(ui: &mut Ui, gs: &GameState) {
             c.add(|ui| {
                 card(ui, title, |ui| {
                 for item in eng::odyssey_items().iter().filter(|i| i.kind == kind) {
-                    egui::CollapsingHeader::new(RichText::new(item.name).color(pal::TEXT)).id_salt(item.symbol).show(ui, |ui| {
+                    egui::CollapsingHeader::new(RichText::new(item.name).color(pal::text())).id_salt(item.symbol).show(ui, |ui| {
                         crate::widgets::section(ui, "Upgrades");
                         crate::widgets::group(ui, |g| {
                             for grade in 2..=5u8 {
@@ -1224,14 +1224,14 @@ fn recipe_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &st
         .show_header(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match short {
-                    0 => ui.label(RichText::new(format!("{} Ready", icon::CHECK_CIRCLE)).color(pal::GOOD)),
-                    1 => ui.label(RichText::new("Short of 1 material").color(pal::WARN)),
-                    n => ui.label(RichText::new(format!("Short of {n} materials")).color(pal::WARN)),
+                    0 => ui.label(RichText::new(format!("{} Ready", icon::CHECK_CIRCLE)).color(pal::good())),
+                    1 => ui.label(RichText::new("Short of 1 material").color(pal::warn())),
+                    n => ui.label(RichText::new(format!("Short of {n} materials")).color(pal::warn())),
                 };
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(name).color(pal::TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).color(pal::text())).truncate());
                     if !detail.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::dim())).truncate());
                     }
                 });
             });
@@ -1242,7 +1242,7 @@ fn recipe_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &st
             for i in rows {
                 let h = u64::try_from(have(&i.symbol)).unwrap_or(0);
                 let ok = h >= u64::from(i.count);
-                let (glyph, tint) = if ok { (icon::CHECK_CIRCLE, pal::GOOD) } else { (icon::CIRCLE_DASHED, pal::WARN) };
+                let (glyph, tint) = if ok { (icon::CHECK_CIRCLE, pal::good()) } else { (icon::CIRCLE_DASHED, pal::warn()) };
                 need_row(ui, glyph, tint, &i.name(), Some(h), u64::from(i.count), None, |_| {});
             }
         });

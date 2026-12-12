@@ -569,15 +569,15 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     // Scan tours live with the activity they serve; their routes come back here.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Looking for something to scan? Plan a tour in").size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new("Looking for something to scan? Plan a tour in").size(size::FOOTNOTE).color(pal::dim()));
         if ui.link(RichText::new("Exploration › Find valuable bodies").size(size::FOOTNOTE)).clicked() {
             st.goto = Some(Goto::Exploration);
         }
-        ui.label(RichText::new("or").size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new("or").size(size::FOOTNOTE).color(pal::dim()));
         if ui.link(RichText::new("Exobiology › Find planets").size(size::FOOTNOTE)).clicked() {
             st.goto = Some(Goto::Exobiology);
         }
-        ui.label(RichText::new("and it shows up here.").size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new("and it shows up here.").size(size::FOOTNOTE).color(pal::dim()));
     });
     ui.add_space(GAP);
     let now = Timestamp::now();
@@ -660,11 +660,11 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             if for_carrier {
                 field(ui, "From", &mut st.carrier_from, "Where your carrier is");
-                ui.label(RichText::new(icon::ARROW_RIGHT).size(16.0).color(pal::DIM));
+                ui.label(RichText::new(icon::ARROW_RIGHT).size(16.0).color(pal::dim()));
                 field(ui, "To", &mut st.carrier_to, "Destination system");
             } else {
                 field(ui, "From", &mut st.from, "Where you are");
-                ui.label(RichText::new(icon::ARROW_RIGHT).size(16.0).color(pal::DIM));
+                ui.label(RichText::new(icon::ARROW_RIGHT).size(16.0).color(pal::dim()));
                 field(ui, "To", &mut st.to, "Destination system");
             }
             let request = (for_carrier || st.ship_to_carrier).then(|| {
@@ -716,7 +716,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
         };
         if !hint.is_empty() {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(hint).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(hint).size(size::FOOTNOTE).color(pal::dim())).wrap());
         }
         // Everything the Spansh website offers, in view.
         match st.planner {
@@ -812,10 +812,10 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             && let Some(Err(e)) = &st.job.last
         {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
 }
 
@@ -848,19 +848,19 @@ fn system_pos(gs: &GameState, address: u64) -> Option<[f64; 3]> {
 /// The carrier's card: where it is, how far from you, and a route for your ship to it.
 fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierKind>) {
     let Some(kind) = kind else {
-        card_tinted(ui, icon::ANCHOR, "Your carrier", pal::INDIGO, |ui| {
-            ui.label(RichText::new("No fleet carrier in your journal").font(display(size::TITLE3)).color(pal::TEXT));
+        card_tinted(ui, icon::ANCHOR, "Your carrier", pal::indigo(), |ui| {
+            ui.label(RichText::new("No fleet carrier in your journal").font(display(size::TITLE3)).color(pal::text()));
             note(ui, "Your carrier shows here once the game reports it: it does when you log in, and when you open the carrier management screen. The planner below still works without one: Spansh works out the tritium an empty carrier needs.");
         });
         return;
     };
     let c = gs.carrier_of(kind);
     let now = Timestamp::now();
-    card_tinted(ui, icon::ANCHOR, kind.label(), pal::INDIGO, |ui| {
+    card_tinted(ui, icon::ANCHOR, kind.label(), pal::indigo(), |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(crate::pages::carrier::carrier_name(kind, c)).font(display(size::HEADLINE)).color(pal::TEXT));
+            ui.label(RichText::new(crate::pages::carrier::carrier_name(kind, c)).font(display(size::HEADLINE)).color(pal::text()));
             if !c.callsign.is_empty() && c.callsign != c.name {
-                ui.label(RichText::new(&c.callsign).color(pal::DIM));
+                ui.label(RichText::new(&c.callsign).color(pal::dim()));
             }
         });
         let Some(sys) = c.system.clone() else {
@@ -868,8 +868,8 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(icon::MAP_PIN).size(20.0).color(pal::INDIGO));
-            if ui.link(RichText::new(&sys).font(display(size::TITLE)).color(pal::TEXT)).on_hover_text("Click to copy").clicked() {
+            ui.label(RichText::new(icon::MAP_PIN).size(20.0).color(pal::indigo()));
+            if ui.link(RichText::new(&sys).font(display(size::TITLE)).color(pal::text())).on_hover_text("Click to copy").clicked() {
                 ui.ctx().copy_text(sys.clone());
             }
         });
@@ -912,10 +912,10 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
             ui.add_space(14.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(28.0, 10.0);
-                widgets::stat(ui, "Tritium in the tank", format!("{} t", c.fuel), pal::CYAN);
-                widgets::stat(ui, "Cargo", format!("{} t", c.space.cargo), pal::TEXT);
+                widgets::stat(ui, "Tritium in the tank", format!("{} t", c.fuel), pal::cyan());
+                widgets::stat(ui, "Cargo", format!("{} t", c.space.cargo), pal::text());
                 if c.jump_range_curr > 0.0 {
-                    widgets::stat(ui, "Jump range now", format!("{:.0} ly", c.jump_range_curr), pal::TEXT);
+                    widgets::stat(ui, "Jump range now", format!("{:.0} ly", c.jump_range_curr), pal::text());
                 }
             });
             ui.add_space(2.0);
@@ -928,7 +928,7 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
 /// there for your ship or the carrier.
 fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierKind>, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) {
     let carrier = kind.map(|k| gs.carrier_of(k)).filter(|c| c.system.is_some());
-    card_tinted(ui, icon::BUILDINGS, ADMIN, pal::TEAL, |ui| {
+    card_tinted(ui, icon::BUILDINGS, ADMIN, pal::teal(), |ui| {
         if let Some(c) = carrier {
             let label = format!("Near {}", crate::pages::carrier::carrier_name(kind.unwrap_or_default(), c));
             widgets::segmented(ui, &mut st.admin.near, &[(Near::Carrier, label.as_str()), (Near::Me, "Near me")]);
@@ -951,7 +951,7 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
         if st.admin.job.busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(format!("Asking Spansh for the stations nearest {reference}…")).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new(format!("Asking Spansh for the stations nearest {reference}…")).size(size::FOOTNOTE).color(pal::dim()));
             });
         }
         // After an error or a local answer, the search can be asked again.
@@ -964,7 +964,7 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
         let list = match &st.admin.job.last {
             None => return,
             Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
                 retry(ui, st);
                 return;
             }
@@ -1037,21 +1037,21 @@ fn admin_row(ui: &mut Ui, a: &AdminStation, picked: bool) -> egui::Response {
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if picked {
-            p.rect_filled(rect, egui::CornerRadius::same(8), pal::ACCENT.gamma_multiply(0.14));
+            p.rect_filled(rect, egui::CornerRadius::same(8), pal::accent().gamma_multiply(0.14));
         } else if resp.hovered() {
             p.rect_filled(rect, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(10));
         }
         let right = a.distance.map(|d| format!("{} ly", widgets::grouped(d, 1))).unwrap_or_default();
-        let right = p.layout_no_wrap(right, egui::FontId::proportional(size::CALLOUT), pal::DIM);
+        let right = p.layout_no_wrap(right, egui::FontId::proportional(size::CALLOUT), pal::dim());
         let pad = if a.large_pad == Some(false) { " · no large pad" } else { "" };
         let kind = a.kind.as_deref().map(|k| format!(" · {k}")).unwrap_or_default();
         let mut job = egui::text::LayoutJob::default();
-        job.append(&a.name, 0.0, egui::TextFormat::simple(display(size::CALLOUT), if picked { pal::ACCENT_SOFT } else { pal::TEXT }));
-        job.append(&format!("  {}{kind}{pad}", a.system), 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::FOOTNOTE), pal::DIM));
+        job.append(&a.name, 0.0, egui::TextFormat::simple(display(size::CALLOUT), if picked { pal::accent_soft() } else { pal::text() }));
+        job.append(&format!("  {}{kind}{pad}", a.system), 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::FOOTNOTE), pal::dim()));
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - right.size().x - 30.0).max(40.0));
         let left = p.layout_job(job);
-        p.galley(egui::pos2(rect.left() + 10.0, rect.center().y - left.size().y / 2.0), left, pal::TEXT);
-        p.galley(egui::pos2(rect.right() - 10.0 - right.size().x, rect.center().y - right.size().y / 2.0), right, pal::DIM);
+        p.galley(egui::pos2(rect.left() + 10.0, rect.center().y - left.size().y / 2.0), left, pal::text());
+        p.galley(egui::pos2(rect.right() - 10.0 - right.size().x, rect.center().y - right.size().y / 2.0), right, pal::dim());
     }
     resp
 }
@@ -1109,26 +1109,26 @@ fn carrier_timer(ui: &mut Ui, gs: &GameState, kind: CarrierKind, st: &NavUi) {
     let title = format!("{} jump", kind.label());
     cards(ui, if route.is_some() { 2 } else { 1 }, 300.0, |col| {
         col.add(|ui| {
-            card_tinted(ui, icon::TIMER, &title, pal::ACCENT, |ui| crate::pages::carrier::jump_timer(ui, kind, c));
+            card_tinted(ui, icon::TIMER, &title, pal::accent(), |ui| crate::pages::carrier::jump_timer(ui, kind, c));
         });
         let Some(route) = route else { return };
         col.add(|ui| {
-            card_tinted(ui, icon::PATH, "Carrier route", pal::BLUE, |ui| {
+            card_tinted(ui, icon::PATH, "Carrier route", pal::blue(), |ui| {
                 let jumps: u32 = route.iter().map(|w| w.jumps.max(1)).sum();
                 let next = &route[0];
                 let eta = c.route_estimate(Timestamp::now(), &next.system, jumps);
                 let eta_label = if eta == 0 { "Awaiting arrival confirmation".into() } else { format!("ETA ≈ {}", widgets::duration(eta)) };
-                ui.label(RichText::new(eta_label).font(display(size::TITLE)).color(pal::TEXT)).on_hover_text(
+                ui.label(RichText::new(eta_label).font(display(size::TITLE)).color(pal::text())).on_hover_text(
                     "An estimate, and a minimum: the countdown or cooldown running now, then a 15-minute countdown for each jump and a 5-minute cooldown between jumps (Frontier's figures). Busy servers set later departures and each jump takes a little time, so the trip usually takes longer.",
                 );
-                ui.add(egui::Label::new(RichText::new(format!("to {} · {jumps} {} left", route.last().map(|w| w.system.as_str()).unwrap_or("?"), if jumps == 1 { "jump" } else { "jumps" })).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("to {} · {jumps} {} left", route.last().map(|w| w.system.as_str()).unwrap_or("?"), if jumps == 1 { "jump" } else { "jumps" })).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Next leg").color(pal::DIM));
-                    copy_route_system(ui, &next.system, pal::ACCENT);
+                    ui.label(RichText::new("Next leg").color(pal::dim()));
+                    copy_route_system(ui, &next.system, pal::accent());
                 });
                 if let Some(p) = c.pending_jump.as_ref().filter(|p| !p.system.eq_ignore_ascii_case(&next.system)) {
-                    ui.add(egui::Label::new(RichText::new(format!("{} The scheduled jump goes to {}, not the route's next stop.", icon::WARNING, p.system)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} The scheduled jump goes to {}, not the route's next stop.", icon::WARNING, p.system)).size(size::FOOTNOTE).color(pal::warn())).wrap());
                 }
             });
         });
@@ -1139,7 +1139,7 @@ fn carrier_timer(ui: &mut Ui, gs: &GameState, kind: CarrierKind, st: &NavUi) {
 fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(RichText::new(label).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(label).size(size::FOOTNOTE).color(pal::dim()));
         ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(230.0).margin(egui::Margin::symmetric(10, 6)));
     });
 }
@@ -1158,7 +1158,7 @@ pub(crate) fn neutron_summary(waypoints: usize, jumps: u32, neutrons: usize, boo
 
 /// Secondary text in a card.
 fn note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
 }
 
 type PlanFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<PlannedRoute, String>> + Send>>;
@@ -1273,7 +1273,7 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     let route = active_route(gs, st.planned.as_ref());
     if let Some(p) = &st.planned {
         ui.horizontal_wrapped(|ui| {
-            badge(ui, p.kind, pal::CYAN);
+            badge(ui, p.kind, pal::cyan());
             ui.label(RichText::new(&p.summary).font(display(size::HEADLINE)));
             if !p.web_url.is_empty() {
                 ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &p.web_url);
@@ -1285,16 +1285,16 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                 empty(ui, icon::FLAG_CHECKERED, "Route complete", "You've reached every stop. Plot a route in the galaxy map and it shows here, or plan another one above.");
                 return;
             }
-            ui.add(egui::Label::new(RichText::new(format!("{} Tour complete, showing the route plotted in the game.", icon::FLAG_CHECKERED)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} Tour complete, showing the route plotted in the game.", icon::FLAG_CHECKERED)).size(size::FOOTNOTE).color(pal::dim())).wrap());
             ui.add_space(8.0);
         }
     } else if !route.is_empty() {
         // Where an in-game route comes from.
         ui.horizontal_wrapped(|ui| {
-            badge(ui, "In-game", pal::CYAN);
+            badge(ui, "In-game", pal::cyan());
             ui.label(RichText::new("The route plotted in the game's galaxy map").font(display(size::HEADLINE)));
         });
-        ui.add(egui::Label::new(RichText::new("It follows the game: plot or clear a route there and this changes with it.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new("It follows the game: plot or clear a route there and this changes with it.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         ui.add_space(8.0);
     }
     if route.is_empty() {
@@ -1325,44 +1325,44 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     };
     cards(ui, 4, 190.0, |c| {
         c.add(|ui| {
-            card_tinted(ui, icon::FLAG_CHECKERED, "Destination", pal::TEAL, |ui| {
-                big(ui, route.last().map(|w| w.system.clone()).unwrap_or_else(|| "?".into()), pal::TEXT);
+            card_tinted(ui, icon::FLAG_CHECKERED, "Destination", pal::teal(), |ui| {
+                big(ui, route.last().map(|w| w.system.clone()).unwrap_or_else(|| "?".into()), pal::text());
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::PATH, "Remaining", pal::BLUE, |ui| {
+            card_tinted(ui, icon::PATH, "Remaining", pal::blue(), |ui| {
                 if legs.iter().all(Option::is_some) {
-                    big(ui, format!("{total:.0} ly"), pal::TEXT);
+                    big(ui, format!("{total:.0} ly"), pal::text());
                 } else if legs.iter().any(Option::is_some) {
-                    big(ui, format!("{total:.0} ly in known legs"), pal::TEXT);
-                    note(ui, "Total distance unknown".into(), pal::DIM);
+                    big(ui, format!("{total:.0} ly in known legs"), pal::text());
+                    note(ui, "Total distance unknown".into(), pal::dim());
                 } else {
-                    big(ui, "Distance unknown".into(), pal::DIM);
+                    big(ui, "Distance unknown".into(), pal::dim());
                 }
-                note(ui, format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")), pal::DIM);
+                note(ui, format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")), pal::dim());
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::GAS_PUMP, "Fuel stars", pal::GOOD, |ui| {
+            card_tinted(ui, icon::GAS_PUMP, "Fuel stars", pal::good(), |ui| {
                 let summary = if fuel.unknown > 0 && fuel.scoopable == 0 {
                     "Scoopable stars unconfirmed".to_string()
                 } else {
                     format!("{} confirmed scoopable", fuel.scoopable)
                 };
-                big(ui, summary, pal::TEXT);
-                note(ui, format!("{} confirmed non-scoopable · {} unknown", fuel.non_scoopable, fuel.unknown), pal::DIM);
+                big(ui, summary, pal::text());
+                note(ui, format!("{} confirmed non-scoopable · {} unknown", fuel.non_scoopable, fuel.unknown), pal::dim());
                 if fuel.unknown > 0 {
-                    note(ui, "Fuel evidence is incomplete".into(), pal::WARN);
+                    note(ui, "Fuel evidence is incomplete".into(), pal::warn());
                 }
                 let worst = fuel.longest_non_scoopable;
                 if worst >= 3 {
-                    note(ui, format!("{} {worst} confirmed non-scoopable in a row", icon::WARNING), pal::WARN);
+                    note(ui, format!("{} {worst} confirmed non-scoopable in a row", icon::WARNING), pal::warn());
                 }
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::LIGHTNING, "Neutron stars", pal::CYAN, |ui| {
-                big(ui, format!("{neutrons} on route"), if neutrons > 0 { pal::TEXT } else { pal::DIM });
+            card_tinted(ui, icon::LIGHTNING, "Neutron stars", pal::cyan(), |ui| {
+                big(ui, format!("{neutrons} on route"), if neutrons > 0 { pal::text() } else { pal::dim() });
             });
         });
     });
@@ -1391,49 +1391,49 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                 let w = &route[i];
                 row.set_selected(i == 0);
                 row.col(|ui| {
-                    ui.label(RichText::new((i + 1).to_string()).color(pal::FAINT));
+                    ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
                 });
                 row.col(|ui| {
-                    copy_route_system(ui, &w.system, if i == 0 { pal::ACCENT } else { pal::TEXT });
+                    copy_route_system(ui, &w.system, if i == 0 { pal::accent() } else { pal::text() });
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
                         if let Some(c) = &w.star_class {
-                            let col = if is_scoopable(c) { pal::GOOD } else if matches!(c.as_str(), "N" | "H") || c.starts_with('D') { pal::WARN } else { pal::DIM };
+                            let col = if is_scoopable(c) { pal::good() } else if matches!(c.as_str(), "N" | "H") || c.starts_with('D') { pal::warn() } else { pal::dim() };
                             ui.label(RichText::new(star_description(c)).color(col));
                         } else {
-                            ui.label(RichText::new("Class unknown").color(pal::DIM));
+                            ui.label(RichText::new("Class unknown").color(pal::dim()));
                         }
                         if w.neutron {
-                            badge(ui, "neutron", pal::CYAN);
+                            badge(ui, "neutron", pal::cyan());
                         }
                         if w.refuel {
-                            badge(ui, "refuel", pal::GOOD);
+                            badge(ui, "refuel", pal::good());
                         }
                     });
                 });
                 row.col(|ui| {
                     let (text, color) = match w.scoopable {
-                        Some(true) => ("Scoopable", pal::GOOD),
-                        Some(false) => ("Non-scoopable", pal::DIM),
-                        None => ("Fuel unknown", pal::WARN),
+                        Some(true) => ("Scoopable", pal::good()),
+                        Some(false) => ("Non-scoopable", pal::dim()),
+                        None => ("Fuel unknown", pal::warn()),
                     };
                     ui.label(RichText::new(text).color(color));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(w.jumps.max(1).to_string()).color(pal::DIM));
+                    ui.label(RichText::new(w.jumps.max(1).to_string()).color(pal::dim()));
                 });
                 row.col(|ui| {
                     let distance = legs[i].map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"));
-                    ui.label(RichText::new(distance).color(pal::DIM));
+                    ui.label(RichText::new(distance).color(pal::dim()));
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
                         if let Some(v) = w.value.filter(|v| *v > 0) {
-                            ui.label(RichText::new(short_credits(v as i64)).color(pal::GOLD));
+                            ui.label(RichText::new(short_credits(v as i64)).color(pal::gold()));
                         }
                         if !w.note.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&w.note).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&w.note).size(size::FOOTNOTE).color(pal::dim())).truncate());
                         }
                     });
                 });

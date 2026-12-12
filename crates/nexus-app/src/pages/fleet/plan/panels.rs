@@ -95,7 +95,7 @@ pub fn pips(ui: &mut Ui, pips: &mut Pips) -> bool {
             }
             if ui.is_rect_visible(rect) {
                 let p = ui.painter();
-                let lit = if resp.hovered() { pal::ACCENT_SOFT } else { pal::ACCENT };
+                let lit = if resp.hovered() { pal::accent_soft() } else { pal::accent() };
                 // Four pips from the bottom up, each empty, half or full.
                 for j in 0..4 {
                     let y = rect.bottom() - 16.0 - (j as f32 + 1.0) * 8.0;
@@ -107,7 +107,7 @@ pub fn pips(ui: &mut Ui, pips: &mut Pips) -> bool {
                         p.rect_filled(lit_rect, CornerRadius::same(2), lit);
                     }
                 }
-                p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(size::CAPTION), pal::DIM);
+                p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(size::CAPTION), pal::dim());
             }
         }
         if widgets::button(ui, "Reset").on_hover_text("Two pips each").clicked() && *pips != Pips::default() {
@@ -138,7 +138,7 @@ fn diff(now: f64, was: Option<f64>, decimals: usize, more_is_better: bool, unit:
         return None;
     }
     let good = (d > 0.0) == more_is_better;
-    Some((format!("{}{d:.prec$}{unit}", if d > 0.0 { "+" } else { "" }, prec = decimals), if good { pal::GOOD } else { pal::BAD }))
+    Some((format!("{}{d:.prec$}{unit}", if d > 0.0 { "+" } else { "" }, prec = decimals), if good { pal::good() } else { pal::bad() }))
 }
 
 /// The main figures as tiles: how each changed against `before` (the commander's ship when `owned`, else the hull as a
@@ -157,29 +157,29 @@ pub fn overview(ui: &mut Ui, hull: &Hull, f: &Figures, before: Option<&Figures>,
             } else {
                 ("Unavailable".into(), vec!["Requires a supported, powered frame shift drive and known ship mass.".into()])
             };
-            tile(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, &range, None, compared, &lines);
+            tile(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::accent(), &range, None, compared, &lines);
         });
         c.add(|ui| {
             let (speed, warning) = selected_speed(f, f.speed_by_pips[4]);
             let detail = if warning.is_empty() { boost_line(f, f.speed_by_pips[4], f.boost_carrying) } else { warning };
-            tile(ui, icon::GAUGE, "Speed", pal::CYAN, &speed, None, compared, &[detail, "Four engine pips at the selected payload".into()]);
+            tile(ui, icon::GAUGE, "Speed", pal::cyan(), &speed, None, compared, &[detail, "Four engine pips at the selected payload".into()]);
         });
         c.add(|ui| match f.shield {
-            Some(s) => tile(ui, icon::SHIELD, "Shields", pal::BLUE, &format!("{:.0} MJ", s.strength), diff(s.strength, before.and_then(|b| b.shield).map(|b| b.strength), 0, true, " MJ"), compared, &[
+            Some(s) => tile(ui, icon::SHIELD, "Shields", pal::blue(), &format!("{:.0} MJ", s.strength), diff(s.strength, before.and_then(|b| b.shield).map(|b| b.strength), 0, true, " MJ"), compared, &[
                 res_line(&s.res, false),
                 if s.cells > 0.0 { format!("Shield cells add {:.0} MJ", s.cells) } else { String::new() },
             ]),
-            None => tile(ui, icon::SHIELD, "Shields", pal::BLUE, "None", None, compared, &["No shield generator fitted, or it's switched off".into()]),
+            None => tile(ui, icon::SHIELD, "Shields", pal::blue(), "None", None, compared, &["No shield generator fitted, or it's switched off".into()]),
         });
         c.add(|ui| {
-            tile(ui, icon::SHIELD_CHEVRON, "Armour", pal::GRAY, &format!("{:.0}", f.armour), diff(f.armour, before.map(|b| b.armour), 0, true, ""), compared, &[
+            tile(ui, icon::SHIELD_CHEVRON, "Armour", pal::gray(), &format!("{:.0}", f.armour), diff(f.armour, before.map(|b| b.armour), 0, true, ""), compared, &[
                 res_line(&f.hull_res, false),
                 if f.module_protection > 0.0 { format!("Modules protected {:.0} %", f.module_protection * 100.0) } else { format!("Hardness {:.0}", hull.hardness) },
             ]);
         });
         c.add(|ui| power_tile(ui, f));
         c.add(|ui| {
-            tile(ui, icon::SCALES, "Mass", pal::MINT, &format!("{:.1} t", f.unladen_mass), diff(f.unladen_mass, before.map(|b| b.unladen_mass), 1, false, " t"), compared, &[
+            tile(ui, icon::SCALES, "Mass", pal::mint(), &format!("{:.1} t", f.unladen_mass), diff(f.unladen_mass, before.map(|b| b.unladen_mass), 1, false, " t"), compared, &[
                 format!("Selected {:.1} t · full tanks and hold {:.1} t", f.selected_mass, f.full_payload_mass),
                 format!("Cargo {:.0} t · fuel {:.0} t{}", f.cargo, f.fuel, if f.passengers > 0.0 { format!(" · {:.0} passengers", f.passengers) } else { String::new() }),
                 game.map(|g| says(g.mass, " t", 1)).unwrap_or_default(),
@@ -189,14 +189,14 @@ pub fn overview(ui: &mut Ui, hull: &Hull, f: &Figures, before: Option<&Figures>,
             c.add(|ui| {
                 let sdps: f64 = f.weapons.iter().map(|w| w.sustained_dps).sum();
                 let was = before.map(|b| b.weapons.iter().map(|w| w.sustained_dps).sum::<f64>());
-                tile(ui, icon::CROSSHAIR, "Firepower", pal::BAD, &format!("{sdps:.1} DPS"), diff(sdps, was, 1, true, ""), compared, &[
+                tile(ui, icon::CROSSHAIR, "Firepower", pal::bad(), &format!("{sdps:.1} DPS"), diff(sdps, was, 1, true, ""), compared, &[
                     format!("{} weapons · {:.1} DPS while the clips last", f.weapons.len(), f.weapons.iter().map(|w| w.dps).sum::<f64>()),
                     drain_line(f),
                 ]);
             });
         }
         c.add(|ui| {
-            tile(ui, icon::COINS, "Cost", pal::GOLD, &short_credits(f.total_cost() as i64), diff(f.total_cost() / 1e6, before.map(|b| b.total_cost() / 1e6), 1, false, " M"), compared, &[
+            tile(ui, icon::COINS, "Cost", pal::gold(), &short_credits(f.total_cost() as i64), diff(f.total_cost() / 1e6, before.map(|b| b.total_cost() / 1e6), 1, false, " M"), compared, &[
                 format!("Hull {} · modules {}{}", short_credits(f.hull_cost as i64), short_credits(f.modules_cost as i64), if f.setup.discount > 0.0 { format!(", {:.0}\u{a0}% off", f.setup.discount * 100.0) } else { String::new() }),
                 format!("Rebuy {}{}", short_credits(f.rebuy() as i64), if f.ammo_cost > 0.0 { format!(" · ammunition {}", short_credits(f.ammo_cost as i64)) } else { String::new() }),
                 // What the commander paid can differ from list prices.
@@ -255,7 +255,7 @@ fn res_line(r: &Resistances, caustic: bool) -> String {
 fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
     egui::Grid::new(id).num_columns(2).spacing([16.0, 5.0]).max_col_width(ui.available_width()).show(ui, |ui| {
         for (k, v) in rows {
-            ui.label(RichText::new(*k).color(pal::DIM));
+            ui.label(RichText::new(*k).color(pal::dim()));
             ui.label(v);
             ui.end_row();
         }
@@ -268,28 +268,28 @@ fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
 fn tile(ui: &mut Ui, glyph: &str, title: &str, tint: Color32, value: &str, change: Option<(String, Color32)>, compared: &str, lines: &[String]) {
     card_tinted(ui, glyph, title, tint, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(value).font(display(24.0)).color(pal::TEXT));
+            ui.label(RichText::new(value).font(display(24.0)).color(pal::text()));
             if let Some((text, col)) = change {
                 ui.label(RichText::new(text).font(display(size::CALLOUT)).color(col)).on_hover_text(compared);
             }
         });
         for l in lines.iter().filter(|l| !l.is_empty()) {
-            ui.add(Label::new(RichText::new(l).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(Label::new(RichText::new(l).size(size::FOOTNOTE).color(pal::dim())).wrap());
         }
     });
 }
 
 /// Power: what's drawn against what the power plant makes, retracted and deployed.
 fn power_tile(ui: &mut Ui, f: &Figures) {
-    card_tinted(ui, icon::LIGHTNING, "Power", pal::WARN, |ui| {
+    card_tinted(ui, icon::LIGHTNING, "Power", pal::warn(), |ui| {
         let plant = f.power_generated.max(0.01);
         let over = f.power_deployed > f.power_generated + 1e-9;
-        ui.label(RichText::new(format!("{:.1} / {:.1} MW", f.power_deployed, f.power_generated)).font(display(24.0)).color(if over { pal::BAD } else { pal::TEXT }));
-        let col = if over { pal::BAD } else if f.power_deployed / plant > 0.9 { pal::WARN } else { pal::GOOD };
+        ui.label(RichText::new(format!("{:.1} / {:.1} MW", f.power_deployed, f.power_generated)).font(display(24.0)).color(if over { pal::bad() } else { pal::text() }));
+        let col = if over { pal::bad() } else if f.power_deployed / plant > 0.9 { pal::warn() } else { pal::good() };
         widgets::bar(ui, (f.power_deployed / plant) as f32, col, 8.0, None);
-        ui.add(Label::new(RichText::new(format!("Deployed {:.0} % · retracted {:.0} %", f.power_deployed / plant * 100.0, f.power_retracted / plant * 100.0)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new(format!("Deployed {:.0} % · retracted {:.0} %", f.power_deployed / plant * 100.0, f.power_retracted / plant * 100.0)).size(size::FOOTNOTE).color(pal::dim())).wrap());
         if over {
-            ui.add(Label::new(RichText::new("More than the power plant makes: the lowest priority groups switch off when you deploy hardpoints. See Power & heat.").size(size::FOOTNOTE).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new("More than the power plant makes: the lowest priority groups switch off when you deploy hardpoints. See Power & heat.").size(size::FOOTNOTE).color(pal::bad())).wrap());
         }
     });
 }
@@ -303,8 +303,8 @@ pub fn defence(ui: &mut Ui, f: &Figures) {
         c.add(|ui| match f.shield {
             Some(s) => shields_card(ui, f, &s),
             None => {
-                card_tinted(ui, icon::SHIELD, "Shields", pal::BLUE, |ui| {
-                    ui.label(RichText::new("No shield generator fitted, or it's switched off.").color(pal::DIM));
+                card_tinted(ui, icon::SHIELD, "Shields", pal::blue(), |ui| {
+                    ui.label(RichText::new("No shield generator fitted, or it's switched off.").color(pal::dim()));
                 });
             }
         });
@@ -313,7 +313,7 @@ pub fn defence(ui: &mut Ui, f: &Figures) {
 }
 
 fn shields_card(ui: &mut Ui, f: &Figures, s: &Shield) {
-    card_tinted(ui, icon::SHIELD, "Shields", pal::BLUE, |ui| {
+    card_tinted(ui, icon::SHIELD, "Shields", pal::blue(), |ui| {
         ui.label(RichText::new(format!("{:.0} MJ", s.strength)).font(display(24.0)));
         let mut parts = vec![format!("generator {:.0}", s.generator)];
         if s.boosters > 0.0 {
@@ -325,7 +325,7 @@ fn shields_card(ui: &mut Ui, f: &Figures, s: &Shield) {
         if s.cells > 0.0 {
             parts.push(format!("and {:.0} MJ of shield cells", s.cells));
         }
-        ui.add(Label::new(RichText::new(capitalise(&parts.join(" · "))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new(capitalise(&parts.join(" · "))).size(size::FOOTNOTE).color(pal::dim())).wrap());
         ui.add_space(8.0);
         let sys = pips_text(f.setup.pips.sys);
         damage_grid(ui, "plan-shield-types", &[
@@ -336,14 +336,14 @@ fn shields_card(ui: &mut Ui, f: &Figures, s: &Shield) {
         ], &format!("MJ to break at {sys} systems pips"));
         ui.add_space(6.0);
         let when = |t: Option<f64>| t.map_or_else(|| "never at these pips".to_string(), |t| format!("{t:.0} s"));
-        ui.add(Label::new(RichText::new(format!("Regenerates {:.1} MJ/s, {:.1} MJ/s while broken", s.regen, s.broken_regen)).color(pal::TEXT)).wrap());
-        ui.add(Label::new(RichText::new(format!("Half to full in {} · broken back to half in {}", when(s.recharge), when(s.recover))).color(pal::TEXT)).wrap());
+        ui.add(Label::new(RichText::new(format!("Regenerates {:.1} MJ/s, {:.1} MJ/s while broken", s.regen, s.broken_regen)).color(pal::text())).wrap());
+        ui.add(Label::new(RichText::new(format!("Half to full in {} · broken back to half in {}", when(s.recharge), when(s.recover))).color(pal::text())).wrap());
         footnote(ui, &format!("At {sys} systems pips: they harden the shields by {:.0} % on top of their resistances and refill the systems capacitor the shields regenerate from. Coming back from broken takes 16 seconds before it starts.", s.sys_res * 100.0));
     });
 }
 
 fn armour_card(ui: &mut Ui, f: &Figures) {
-    card_tinted(ui, icon::SHIELD_CHEVRON, "Armour", pal::GRAY, |ui| {
+    card_tinted(ui, icon::SHIELD_CHEVRON, "Armour", pal::gray(), |ui| {
         ui.label(RichText::new(format!("{:.0}", f.armour)).font(display(24.0)));
         let r = f.hull_res;
         let against = |res: f64| if res < 1.0 { f.armour / (1.0 - res) } else { f64::INFINITY };
@@ -360,7 +360,7 @@ fn armour_card(ui: &mut Ui, f: &Figures) {
             lines.push(format!("Module reinforcements take {:.0} % of the damage to modules, {:.0} in all", f.module_protection * 100.0, f.module_armour));
         }
         for l in lines {
-            ui.add(Label::new(RichText::new(l).color(pal::TEXT)).wrap());
+            ui.add(Label::new(RichText::new(l).color(pal::text())).wrap());
         }
     });
 }
@@ -374,7 +374,7 @@ fn damage_grid(ui: &mut Ui, id: &str, rows: &[(&str, f64, f64)], what: &str) {
         ui.end_row();
         for (name, res, total) in rows {
             ui.label(*name);
-            ui.label(RichText::new(format!("{:.1} %", res * 100.0)).color(if *res < 0.0 { pal::BAD } else { pal::TEXT }));
+            ui.label(RichText::new(format!("{:.1} %", res * 100.0)).color(if *res < 0.0 { pal::bad() } else { pal::text() }));
             ui.label(if total.is_finite() { format!("{total:.0}") } else { "all of it".into() });
             ui.end_row();
         }
@@ -395,7 +395,7 @@ fn capitalise(s: &str) -> String {
 pub fn weapons(ui: &mut Ui, f: &Figures, target: &mut String, chosen: Option<(&str, &Figures)>, options: &[Choice]) -> Option<(Pick, String)> {
     if f.weapons.is_empty() {
         card(ui, "Weapons", |ui| {
-            ui.label(RichText::new("No weapons fitted.").color(pal::DIM));
+            ui.label(RichText::new("No weapons fitted.").color(pal::dim()));
         });
         return None;
     }
@@ -403,33 +403,33 @@ pub fn weapons(ui: &mut Ui, f: &Figures, target: &mut String, chosen: Option<(&s
     let dps: f64 = f.weapons.iter().map(|w| w.dps).sum();
     let share = |pick: fn(&fitting::DamageDist) -> f64| f.weapons.iter().map(|w| w.sustained_dps * pick(&w.dist)).sum::<f64>();
     let parts = [
-        (share(|d| d.kinetic), pal::BLUE, "kinetic"),
-        (share(|d| d.thermal), pal::WARN, "thermal"),
-        (share(|d| d.explosive), pal::BAD, "explosive"),
-        (share(|d| d.absolute), pal::PURPLE, "absolute"),
-        (share(|d| d.caustic), pal::MINT, "caustic"),
+        (share(|d| d.kinetic), pal::blue(), "kinetic"),
+        (share(|d| d.thermal), pal::warn(), "thermal"),
+        (share(|d| d.explosive), pal::bad(), "explosive"),
+        (share(|d| d.absolute), pal::purple(), "absolute"),
+        (share(|d| d.caustic), pal::mint(), "caustic"),
     ];
     widgets::cards(ui, 2, 220.0, |c| {
         c.add(|ui| {
-            card_tinted(ui, icon::CROSSHAIR, "Firepower", pal::BAD, |ui| {
+            card_tinted(ui, icon::CROSSHAIR, "Firepower", pal::bad(), |ui| {
                 ui.label(RichText::new(format!("{sdps:.1} DPS")).font(display(24.0)));
-                ui.add(Label::new(RichText::new(format!("Over time, reloads included; {dps:.1} DPS while the clips last")).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(format!("Over time, reloads included; {dps:.1} DPS while the clips last")).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(4.0);
                 let bars: Vec<(f64, Color32)> = parts.iter().filter(|p| p.0 > 0.0).map(|p| (p.0, p.1)).collect();
                 widgets::share_bar(ui, &bars, 8.0);
                 let text: Vec<String> = parts.iter().filter(|p| p.0 > 0.0).map(|p| format!("{} {:.0} %", p.2, p.0 / sdps.max(1e-9) * 100.0)).collect();
-                ui.add(Label::new(RichText::new(capitalise(&text.join(" · "))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(capitalise(&text.join(" · "))).size(size::FOOTNOTE).color(pal::dim())).wrap());
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::BATTERY_HIGH, "Weapons capacitor", pal::WARN, |ui| {
+            card_tinted(ui, icon::BATTERY_HIGH, "Weapons capacitor", pal::warn(), |ui| {
                 let w = f.wep;
                 let lasts = match w.time_to_empty {
                     Some(t) => format!("{t:.0} s"),
                     None => "Keeps up".into(),
                 };
                 ui.label(RichText::new(lasts).font(display(24.0)));
-                ui.add(Label::new(RichText::new(format!("{:.0} MJ, refilling {:.1} MJ/s at {} weapon pips; all firing draws {:.1} MJ/s", w.capacity, w.recharge, pips_text(f.setup.pips.wep), w.drain)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(format!("{:.0} MJ, refilling {:.1} MJ/s at {} weapon pips; all firing draws {:.1} MJ/s", w.capacity, w.recharge, pips_text(f.setup.pips.wep), w.drain)).size(size::FOOTNOTE).color(pal::dim())).wrap());
             });
         });
     });
@@ -461,7 +461,7 @@ pub fn weapons(ui: &mut Ui, f: &Figures, target: &mut String, chosen: Option<(&s
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.add(Label::new(top).truncate());
-                                ui.add(Label::new(RichText::new(under).size(size::CAPTION).color(pal::DIM)).truncate());
+                                ui.add(Label::new(RichText::new(under).size(size::CAPTION).color(pal::dim())).truncate());
                             })
                             .response
                         };
@@ -531,7 +531,7 @@ fn span(secs: f64) -> String {
 fn against_card(ui: &mut Ui, f: &Figures, text: &mut String, chosen: Option<(&str, &Figures)>, options: &[Choice]) -> Option<(Pick, String)> {
     let mut picked = None;
     card(ui, "Against a target", |ui| {
-        ui.add(Label::new(RichText::new("Pick a ship as a shipyard sells it, a saved build or one of yours: how long your weapons take to break its shields and destroy its hull.").color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("Pick a ship as a shipyard sells it, a saved build or one of yours: how long your weapons take to break its shields and destroy its hull.").color(pal::dim())).wrap());
         ui.add_space(6.0);
         let width = (ui.available_width() - 44.0).clamp(200.0, 380.0);
         let hint = chosen.map_or("A ship: Anaconda, Python, Federal Corvette…", |(label, _)| label);
@@ -605,9 +605,9 @@ pub enum PowerEdit {
 /// Power by priority group, and every module's draw, group and switch; then heat. Returns a change made.
 pub fn power(ui: &mut Ui, plan: &Plan, f: &Figures) -> Option<PowerEdit> {
     let mut edit = None;
-    card_tinted(ui, icon::LIGHTNING, "Power by priority", pal::WARN, |ui| {
+    card_tinted(ui, icon::LIGHTNING, "Power by priority", pal::warn(), |ui| {
         let plant = f.power_generated.max(0.01);
-        ui.add(Label::new(RichText::new(format!("The power plant makes {:.1} MW. When the ship draws more, the highest-numbered groups switch off first, so give what you can't lose a low number. Each group counts what it and the groups before it draw.", f.power_generated)).color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new(format!("The power plant makes {:.1} MW. When the ship draws more, the highest-numbered groups switch off first, so give what you can't lose a low number. Each group counts what it and the groups before it draw.", f.power_generated)).color(pal::dim())).wrap());
         ui.add_space(6.0);
         // One row a group: its number, what it and the groups before draw deployed as a bar of the plant's output, and
         // the figures retracted and deployed.
@@ -620,20 +620,20 @@ pub fn power(ui: &mut Ui, plan: &Plan, f: &Figures) -> Option<PowerEdit> {
             ui.end_row();
             for (i, g) in f.power_groups.iter().enumerate() {
                 let over = g.deployed > f.power_generated + 1e-9;
-                let col = if over { pal::BAD } else if g.deployed / plant > 0.9 { pal::WARN } else { pal::GOOD };
-                ui.label(RichText::new(format!("{}", i + 1)).color(pal::DIM));
+                let col = if over { pal::bad() } else if g.deployed / plant > 0.9 { pal::warn() } else { pal::good() };
+                ui.label(RichText::new(format!("{}", i + 1)).color(pal::dim()));
                 ui.allocate_ui(egui::vec2(bar_w, 18.0), |ui| {
                     ui.set_width(bar_w);
                     widgets::bar(ui, (g.deployed / plant).min(1.0) as f32, col, 8.0, None);
                 });
                 ui.label(format!("{:.1}\u{a0}MW", g.retracted));
-                ui.label(RichText::new(format!("{:.1}\u{a0}MW", g.deployed)).color(if over { pal::BAD } else { pal::TEXT }));
+                ui.label(RichText::new(format!("{:.1}\u{a0}MW", g.deployed)).color(if over { pal::bad() } else { pal::text() }));
                 ui.end_row();
             }
         });
         if f.power_deployed > f.power_generated + 1e-9 {
             let first_off = f.power_groups.iter().position(|g| g.deployed > f.power_generated + 1e-9).map_or(5, |i| i + 1);
-            ui.add(Label::new(RichText::new(format!("Deployed, the ship draws more than the plant makes: groups {first_off} to 5 switch off.")).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new(format!("Deployed, the ship draws more than the plant makes: groups {first_off} to 5 switch off.")).color(pal::bad())).wrap());
         }
     });
     ui.add_space(widgets::GAP);
@@ -662,8 +662,8 @@ pub fn power(ui: &mut Ui, plan: &Plan, f: &Figures) -> Option<PowerEdit> {
                         row.col(|ui| {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(Label::new(RichText::new(name).color(if *on { pal::TEXT } else { pal::FAINT })).truncate());
-                                ui.label(RichText::new(outfitting::slot_display(slot)).size(size::CAPTION).color(pal::DIM));
+                                ui.add(Label::new(RichText::new(name).color(if *on { pal::text() } else { pal::faint() })).truncate());
+                                ui.label(RichText::new(outfitting::slot_display(slot)).size(size::CAPTION).color(pal::dim()));
                             });
                         });
                         row.col(|ui| {
@@ -679,7 +679,7 @@ pub fn power(ui: &mut Ui, plan: &Plan, f: &Figures) -> Option<PowerEdit> {
                         row.col(|ui| {
                             // Core modules stay on: a ship without them doesn't fly.
                             if outfitting::slot_kind(slot) == outfitting::SlotKind::Core {
-                                ui.label(RichText::new("Always").color(pal::FAINT)).on_hover_text("Core modules stay on");
+                                ui.label(RichText::new("Always").color(pal::faint())).on_hover_text("Core modules stay on");
                                 return;
                             }
                             let mut v = *on;
@@ -698,7 +698,7 @@ pub fn power(ui: &mut Ui, plan: &Plan, f: &Figures) -> Option<PowerEdit> {
 
 fn heat_card(ui: &mut Ui, f: &Figures) {
     let h = f.heat;
-    card_tinted(ui, icon::THERMOMETER, "Heat", pal::BAD, |ui| {
+    card_tinted(ui, icon::THERMOMETER, "Heat", pal::bad(), |ui| {
         ui.label(RichText::new(format!("Holds {:.0}", h.capacity)).font(display(24.0)));
         let share = |x: f64| if h.capacity > 0.0 { format!(", {:.1} % of what it holds", x / h.capacity * 100.0) } else { String::new() };
         let mut lines = vec![format!("The power plant makes {:.1} heat a second retracted, {:.1} deployed (what's drawn × its heat efficiency)", h.plant_retracted, h.plant_deployed)];
@@ -712,7 +712,7 @@ fn heat_card(ui: &mut Ui, f: &Figures) {
             lines.push(format!("{} heat sinks to vent it", h.sinks));
         }
         for l in lines {
-            ui.add(Label::new(RichText::new(l).color(pal::TEXT)).wrap());
+            ui.add(Label::new(RichText::new(l).color(pal::text())).wrap());
         }
         footnote(ui, "How fast a hull sheds heat isn't in this data, so the heat level over time and the time to overheat aren't worked out.");
     });
@@ -736,13 +736,13 @@ fn selected_speed(f: &Figures, speed: f64) -> (String, String) {
 pub fn travel(ui: &mut Ui, f: &Figures) {
     widgets::cards(ui, 2, 240.0, |c| {
         c.add(|ui| {
-            card_tinted(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::ACCENT, |ui| {
+            card_tinted(ui, icon::ARROW_FAT_RIGHT, "Jump range", pal::accent(), |ui| {
                 if !f.jump_available {
                     ui.label("Requires a supported, powered frame shift drive and known ship mass.");
                     return;
                 }
                 ui.label(RichText::new(format!("{:.2} ly", f.range_carrying)).font(display(24.0)));
-                ui.add(Label::new(RichText::new(format!("With {:.0} t of cargo and {:.1} t of fuel", f.selected_cargo, f.selected_fuel)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(format!("With {:.0} t of cargo and {:.1} t of fuel", f.selected_cargo, f.selected_fuel)).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);
                 facts(ui, "plan-jump", &[
                     ("The game's maximum", format!("{:.2} ly", f.max_range)),
@@ -782,7 +782,7 @@ pub fn travel(ui: &mut Ui, f: &Figures) {
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::GAUGE, "Speed", pal::CYAN, |ui| {
+            card_tinted(ui, icon::GAUGE, "Speed", pal::cyan(), |ui| {
                 let eng = f.setup.pips.eng;
                 let at = |p: f64| {
                     let lo = f.speed_by_pips[p.floor().clamp(0.0, 4.0) as usize];
@@ -796,7 +796,7 @@ pub fn travel(ui: &mut Ui, f: &Figures) {
                     footnote(ui, &warning);
                     return;
                 }
-                ui.add(Label::new(RichText::new(format!("At {} engine pips, with what's carried", pips_text(eng))).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new(format!("At {} engine pips, with what's carried", pips_text(eng))).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);
                 // Narrow columns: a grid's default least width would push six of them past the card.
                 egui::Grid::new("plan-speed-pips").num_columns(6).spacing([10.0, 4.0]).min_col_width(26.0).show(ui, |ui| {
@@ -805,21 +805,21 @@ pub fn travel(ui: &mut Ui, f: &Figures) {
                         widgets::th(ui, &p.to_string());
                     }
                     ui.end_row();
-                    ui.label(RichText::new("m/s").color(pal::DIM));
+                    ui.label(RichText::new("m/s").color(pal::dim()));
                     for s in f.speed_by_pips {
                         ui.label(format!("{s:.0}"));
                     }
                     ui.end_row();
                 });
                 ui.add_space(4.0);
-                ui.add(Label::new(RichText::new(boost_line(f, f.speed_by_pips[4], f.boost_carrying)).color(pal::TEXT)).wrap());
-                ui.add(Label::new(RichText::new(format!("Turns: pitch {:.1}°/s, yaw {:.1}°/s, roll {:.1}°/s", f.pitch, f.yaw, f.roll)).color(pal::TEXT)).wrap());
+                ui.add(Label::new(RichText::new(boost_line(f, f.speed_by_pips[4], f.boost_carrying)).color(pal::text())).wrap());
+                ui.add(Label::new(RichText::new(format!("Turns: pitch {:.1}°/s, yaw {:.1}°/s, roll {:.1}°/s", f.pitch, f.yaw, f.roll)).color(pal::text())).wrap());
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::SCALES, "Mass and hold", pal::MINT, |ui| {
+            card_tinted(ui, icon::SCALES, "Mass and hold", pal::mint(), |ui| {
                 ui.label(RichText::new(format!("{:.1} t", f.unladen_mass)).font(display(24.0)));
-                ui.add(Label::new(RichText::new("Unladen: hull and modules, no fuel or cargo").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                ui.add(Label::new(RichText::new("Unladen: hull and modules, no fuel or cargo").size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);
                 facts(ui, "plan-mass", &[
                     ("The hull alone", format!("{:.1} t", f.hull_mass)),

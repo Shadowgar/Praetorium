@@ -1,4 +1,5 @@
 use super::{Draft, Id, MAX_TEXT, Memory, Outcome, Status, validate_text};
+use crate::presentation::{StepState, TimelineStep};
 use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -223,12 +224,22 @@ pub(super) struct Accepted {
 const CARGO_ATTRIBUTION_INTERRUPTED: &str =
     "Cargo attribution is interrupted. Review the hold and journal before abandoning this mission and planning another.";
 
+#[derive(Clone)]
+pub(crate) struct RewardRow {
+    pub label: &'static str,
+    pub value: String,
+    pub basis: String,
+}
+
 pub(crate) struct MissionView {
     pub status: String,
     pub completed: bool,
     pub action: Option<String>,
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
+    pub reward_rows: Vec<RewardRow>,
+    pub timeline: Vec<TimelineStep>,
+    pub analyses: Vec<(String, Timestamp)>,
     pub finish_early: bool,
     pub collection: Option<String>,
 }
@@ -424,11 +435,20 @@ impl Memory {
             Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices.".into()),
             _ => None,
         };
+        let timeline = plan.timeline();
+        let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
         Some(MissionView {
             status: plan.headline(),
             completed: plan.state == Lifecycle::Completed,
             action,
-            progress: plan.progress_lines(),
+            progress,
+            reward_rows: if route.is_none() { outcome::reward_rows(plan) } else { Vec::new() },
+            timeline,
+            analyses: plan.analyses().filter_map(|event| {
+                let species = event.observation.species.as_deref()?;
+                let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
+                Some((name.to_owned(), event.at))
+            }).collect(),
             rewards: match route {
                 Some(route) => plan.commercial_receipts(route),
                 None => outcome::lines(plan),
@@ -783,8 +803,25 @@ impl Accepted {
     }
 
     fn progress_lines(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+        self.timeline().into_iter().flat_map(|step| step.evidence).collect()
+    }
+
+    fn timeline(&self) -> Vec<TimelineStep> {
+        let mut timeline = Vec::new();
+        let mut first_incomplete = true;
         for step in &self.steps {
+            let stage = if step.completed_at.is_some() {
+                StepState::Completed
+            } else if std::mem::take(&mut first_incomplete) {
+                match self.state {
+                    Lifecycle::Running => StepState::Current,
+                    Lifecycle::Blocked => StepState::Blocked,
+                    _ => StepState::Pending,
+                }
+            } else {
+                StepState::Pending
+            };
+            let mut lines = Vec::new();
             let state = if let Some(at) = step.completed_at {
                 format!("Verified {}", at.to_local_string("%d %b %Y, %H:%M:%S"))
             } else if let Some(last) = step.evidence.last()
@@ -822,8 +859,9 @@ impl Accepted {
             } else {
                 lines.push(format!("{} · {state}", self.step_label(step.task)));
             }
+            timeline.push(TimelineStep { title: self.step_label(step.task), state: stage, evidence: lines });
         }
-        lines
+        timeline
     }
 }
 

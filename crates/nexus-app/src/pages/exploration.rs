@@ -131,9 +131,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
             let ex = &gs.exploration;
             let unsold = ex.unsold().count();
             if unsold > 0 {
-                ui.label(RichText::new(format!("{unsold} unsold · {}", short_credits(ex.unsold_value()))).font(display(size::CALLOUT)).color(pal::GOLD));
+                ui.label(RichText::new(format!("{unsold} unsold · {}", short_credits(ex.unsold_value()))).font(display(size::CALLOUT)).color(pal::gold()));
             } else if let Some(s) = ex.last_sale() {
-                ui.label(RichText::new(format!("All sold · last sale {} · {}", s.ts.to_local_string("%d %b"), short_credits(s.earnings))).font(display(size::CALLOUT)).color(pal::DIM));
+                ui.label(RichText::new(format!("All sold · last sale {} · {}", s.ts.to_local_string("%d %b"), short_credits(s.earnings))).font(display(size::CALLOUT)).color(pal::dim()));
             }
         });
     });
@@ -178,8 +178,8 @@ fn nothing_scanned(ui: &mut Ui, gs: &GameState, sys: Option<&SystemScan>, st: &m
         )
     };
     if sys.is_some_and(|s| !s.signals.is_empty()) {
-        card_tinted(ui, icon::PLANET, &title, pal::TEAL, |ui| {
-            ui.add(egui::Label::new(RichText::new(&hint).color(pal::DIM)).wrap());
+        card_tinted(ui, icon::PLANET, &title, pal::teal(), |ui| {
+            ui.add(egui::Label::new(RichText::new(&hint).color(pal::dim())).wrap());
             ui.add_space(8.0);
             if widgets::primary_button(ui, &format!("{} Find valuable bodies", icon::MAGNIFYING_GLASS)).clicked() {
                 st.tab = Tab::Find;
@@ -197,18 +197,18 @@ fn nothing_scanned(ui: &mut Ui, gs: &GameState, sys: Option<&SystemScan>, st: &m
 
 fn status_badge(ui: &mut Ui, s: &SystemScan) -> egui::Response {
     match s.status() {
-        DataStatus::Unsold => badge(ui, "Unsold", pal::GOLD),
-        DataStatus::Sold(ts) => badge(ui, &format!("Sold {}", ts.to_local_string("%d %b")), pal::GOOD),
-        DataStatus::SoldThenUnsold(ts) => badge(ui, "Partly sold", pal::GOLD).on_hover_text(format!(
+        DataStatus::Unsold => badge(ui, "Unsold", pal::gold()),
+        DataStatus::Sold(ts) => badge(ui, &format!("Sold {}", ts.to_local_string("%d %b")), pal::good()),
+        DataStatus::SoldThenUnsold(ts) => badge(ui, "Partly sold", pal::gold()).on_hover_text(format!(
             "Sold on {}. What you scanned or mapped here since isn't sold yet: about {}, and only that counts as unsold. Value is the whole system's.",
             ts.to_local_string("%d %b"),
             short_credits(s.unsold_value())
         )),
-        DataStatus::SoldThenLost(ts) => badge(ui, &format!("Sold {}", ts.to_local_string("%d %b")), pal::GOOD)
+        DataStatus::SoldThenLost(ts) => badge(ui, &format!("Sold {}", ts.to_local_string("%d %b")), pal::good())
             .on_hover_text("What you scanned or mapped here after that sale was lost when the ship was destroyed."),
-        DataStatus::NotSellable => badge(ui, "Not sellable", pal::WARN)
+        DataStatus::NotSellable => badge(ui, "Not sellable", pal::warn())
             .on_hover_text("Scanned before a sale that Universal Cartographics didn't buy. The game keeps refusing it, so it's left out of unsold totals."),
-        DataStatus::Lost => badge(ui, "Lost", pal::BAD).on_hover_text("Unsold when the ship was destroyed."),
+        DataStatus::Lost => badge(ui, "Lost", pal::bad()).on_hover_text("Unsold when the ship was destroyed."),
     }
 }
 
@@ -225,7 +225,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
         ui.label(
             RichText::new(format!("{} systems scanned · {} sales · {} earned", all.len(), ex.sales.len(), short_credits(ex.sold_total)))
                 .font(display(size::HEADLINE))
-                .color(pal::GOLD),
+                .color(pal::gold()),
         );
     });
     ui.add_space(6.0);
@@ -277,13 +277,13 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
                     ui.label(s.scanned_bodies().to_string());
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(short_credits(s.value())).color(pal::GOLD));
+                    ui.label(RichText::new(short_credits(s.value())).color(pal::gold()));
                 });
                 row.col(|ui| {
                     status_badge(ui, s);
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::DIM));
+                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
                 });
                 if row.response().clicked() {
                     st.system = Some(s.address);
@@ -308,11 +308,11 @@ fn keep(f: HistoryFilter, s: DataStatus) -> bool {
 fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<PlannedRoute> {
     tours::follow_range(&mut f.range, &mut f.auto_range, gs);
     let mut follow = None;
-    card_tinted(ui, icon::COINS, "Find valuable bodies", pal::GOLD, |ui| {
+    card_tinted(ui, icon::COINS, "Find valuable bodies", pal::gold(), |ui| {
         ui.add(
             egui::Label::new(
                 RichText::new("A tour of systems with bodies worth scanning: Earth-likes, water and ammonia worlds, terraformables (Spansh's Road to Riches). Spansh skips populated systems, so from the bubble the search widens until it finds some.")
-                    .color(pal::DIM),
+                    .color(pal::dim()),
             )
             .wrap(),
         );
@@ -385,7 +385,7 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
         match &f.job.last {
             None => {}
             Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             }
             Some(Ok(t)) if t.is_empty() => {
                 empty(
@@ -398,7 +398,7 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
             Some(Ok(t)) => follow = tour_results(ui, t, f.mapping),
         }
         ui.add_space(2.0);
-        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::FAINT));
+        ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
     });
     follow
 }
@@ -418,7 +418,7 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
                 t.route.total_jumps()
             ))
             .font(display(size::HEADLINE))
-            .color(pal::GOLD),
+            .color(pal::gold()),
         );
         if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Shows it on the Navigation page and copies the next system after every jump").clicked() {
             follow = Some(t.planned("Road to riches"));
@@ -426,7 +426,7 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
         ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &t.web_url);
     });
     if let Some(asked) = t.widened_from {
-        ui.add(egui::Label::new(RichText::new(format!("{} Nothing within {asked} ly (Spansh skips populated systems), so the search was widened to {} ly.", icon::INFO, t.radius)).color(pal::WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("{} Nothing within {asked} ly (Spansh skips populated systems), so the search was widened to {} ly.", icon::INFO, t.radius)).color(pal::warn())).wrap());
     }
     ui.add_space(6.0);
     // The wrapping column goes last: a grid gives the last column the width that's left.
@@ -436,19 +436,19 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
         }
         ui.end_row();
         for (i, s) in stops.iter().enumerate() {
-            ui.label(RichText::new((i + 1).to_string()).color(pal::FAINT));
-            if ui.link(RichText::new(&s.name).color(pal::TEXT)).on_hover_text("Click to copy").clicked() {
+            ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
+            if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
                 ui.ctx().copy_text(s.name.clone());
             }
-            ui.label(RichText::new(s.jumps.max(1).to_string()).color(pal::DIM));
-            ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::GOLD));
+            ui.label(RichText::new(s.jumps.max(1).to_string()).color(pal::dim()));
+            ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for b in &s.bodies {
                     let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
                     let kind = b.subtype.as_deref().unwrap_or("Body");
                     let terra = if b.is_terraformable { " (terraformable)" } else { "" };
-                    ui.add(egui::Label::new(RichText::new(format!("{short} · {kind}{terra} · {:.0} ls · {}", b.distance_to_arrival, short_credits(b.exploration_value() as i64))).color(pal::DIM)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{short} · {kind}{terra} · {:.0} ls · {}", b.distance_to_arrival, short_credits(b.exploration_value() as i64))).color(pal::dim())).wrap());
                 }
             });
             ui.end_row();
@@ -464,7 +464,7 @@ fn systems_list(ui: &mut Ui, mut list: Vec<&SystemScan>, st: &mut ExplorationUi,
     }
     list.sort_by_key(|s| std::cmp::Reverse(s.unsold_value()));
     let total: i64 = list.iter().map(|s| s.unsold_value()).sum();
-    ui.label(RichText::new(format!("{} systems · {}", list.len(), short_credits(total))).font(display(size::HEADLINE)).color(pal::GOLD));
+    ui.label(RichText::new(format!("{} systems · {}", list.len(), short_credits(total))).font(display(size::HEADLINE)).color(pal::gold()));
     if list.iter().any(|s| s.sold_at.is_some()) {
         footnote(
             ui,
@@ -497,13 +497,13 @@ fn systems_list(ui: &mut Ui, mut list: Vec<&SystemScan>, st: &mut ExplorationUi,
                     ui.label(s.unsold_bodies().to_string());
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(short_credits(s.unsold_value())).color(pal::GOLD));
+                    ui.label(RichText::new(short_credits(s.unsold_value())).color(pal::gold()));
                 });
                 row.col(|ui| {
                     ui.label(short_credits(s.unsold_potential_value()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::DIM));
+                    ui.label(RichText::new(s.last_visit.to_local_string("%d %b %H:%M")).color(pal::dim()));
                 });
                 if row.response().clicked() {
                     st.system = Some(s.address);
@@ -530,23 +530,23 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
         ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE3)).color(color)).wrap());
     };
     let note = |ui: &mut Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(pal::dim())).wrap());
     };
     let mut back = false;
     cards(ui, 4, 190.0, |c| {
         c.add(|ui| {
-            card_tinted(ui, icon::PLANET, "System", pal::TEAL, |ui| {
-                big(ui, sys.name.clone(), pal::TEXT);
+            card_tinted(ui, icon::PLANET, "System", pal::teal(), |ui| {
+                big(ui, sys.name.clone(), pal::text());
                 if st.system.is_some() && Some(sys.address) != gs.exploration.current && widgets::button(ui, "Back to the current system").clicked() {
                     back = true;
                 }
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::BROADCAST, "FSS progress", pal::BLUE, |ui| {
-                big(ui, if total > 0 { format!("{scanned} / {total} bodies") } else { format!("{scanned} bodies") }, pal::TEXT);
+            card_tinted(ui, icon::BROADCAST, "FSS progress", pal::blue(), |ui| {
+                big(ui, if total > 0 { format!("{scanned} / {total} bodies") } else { format!("{scanned} bodies") }, pal::text());
                 if total > 0 {
-                    bar(ui, scanned as f32 / total as f32, if sys.all_bodies_found { pal::GOOD } else { pal::BLUE }, 6.0, None);
+                    bar(ui, scanned as f32 / total as f32, if sys.all_bodies_found { pal::good() } else { pal::blue() }, 6.0, None);
                 }
                 if let Some(n) = sys.fss_non_body_count {
                     note(ui, format!("{n} non-body signals"));
@@ -554,16 +554,16 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::COINS, "Value", pal::GOLD, |ui| {
-                big(ui, short_credits(sys.value()), pal::GOLD);
+            card_tinted(ui, icon::COINS, "Value", pal::gold(), |ui| {
+                big(ui, short_credits(sys.value()), pal::gold());
                 note(ui, format!("{} if all mapped", short_credits(sys.potential_value())));
             });
         });
         c.add(|ui| {
-            card_tinted(ui, icon::PLANT, "Signals", pal::GOOD, |ui| {
+            card_tinted(ui, icon::PLANT, "Signals", pal::good(), |ui| {
                 let bio = sys.bio_signal_total();
                 let geo: u32 = sys.bodies.values().map(|b| b.geo_signals).sum();
-                big(ui, format!("{bio} bio · {geo} geo"), pal::TEXT);
+                big(ui, format!("{bio} bio · {geo} geo"), pal::text());
                 if !sys.signals.is_empty() {
                     note(ui, format!("{} stations, carriers and other signal sources, listed below", sys.signals.len()));
                 }
@@ -704,14 +704,14 @@ impl SignalKind {
 
     fn tint(self) -> egui::Color32 {
         match self {
-            SignalKind::Station => pal::TEAL,
-            SignalKind::Installation | SignalKind::Megaship => pal::CYAN,
-            SignalKind::Combat | SignalKind::Titan => pal::BAD,
-            SignalKind::Extraction => pal::GOLD,
-            SignalKind::Unidentified => pal::WARN,
-            SignalKind::Beacon | SignalKind::Other => pal::GRAY,
-            SignalKind::SquadronCarrier => pal::PURPLE,
-            SignalKind::FleetCarrier => pal::INDIGO,
+            SignalKind::Station => pal::teal(),
+            SignalKind::Installation | SignalKind::Megaship => pal::cyan(),
+            SignalKind::Combat | SignalKind::Titan => pal::bad(),
+            SignalKind::Extraction => pal::gold(),
+            SignalKind::Unidentified => pal::warn(),
+            SignalKind::Beacon | SignalKind::Other => pal::gray(),
+            SignalKind::SquadronCarrier => pal::purple(),
+            SignalKind::FleetCarrier => pal::indigo(),
         }
     }
 }
@@ -777,11 +777,11 @@ fn signals_panel(ui: &mut Ui, sys: &SystemScan, here: bool) {
     let n = sys.signals.len();
     ui.add_space(GAP + 4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(icon::BROADCAST).size(20.0).color(pal::BLUE));
-        ui.label(RichText::new(format!("Signals in {}", sys.name)).font(display(size::TITLE3)).color(pal::TEXT));
+        ui.label(RichText::new(icon::BROADCAST).size(20.0).color(pal::blue()));
+        ui.label(RichText::new(format!("Signals in {}", sys.name)).font(display(size::TITLE3)).color(pal::text()));
         let visit = if here { "this visit" } else { "your last visit" };
         let seen = if earlier > 0 { format!("{n} signal sources · {} seen {visit}", n - earlier) } else { format!("{n} signal sources") };
-        ui.label(RichText::new(seen).color(pal::DIM));
+        ui.label(RichText::new(seen).color(pal::dim()));
     });
     let older = if earlier > 0 {
         let time = if here { "this time" } else { "on your last visit" };
@@ -869,13 +869,13 @@ fn signal_cell(ui: &mut Ui, rect: egui::Rect, s: &FssSignal, kind: SignalKind, s
         p.rect_filled(rect, egui::CornerRadius::same(6), egui::Color32::from_white_alpha(10));
     }
     let mut job = egui::text::LayoutJob::default();
-    job.append(&title, 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::CALLOUT), if fresh { pal::TEXT } else { pal::DIM }));
+    job.append(&title, 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::CALLOUT), if fresh { pal::text() } else { pal::dim() }));
     if !detail.is_empty() {
-        job.append(&format!("  {detail}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::FOOTNOTE), if fresh { pal::DIM } else { pal::FAINT }));
+        job.append(&format!("  {detail}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(size::FOOTNOTE), if fresh { pal::dim() } else { pal::faint() }));
     }
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
     let galley = p.layout_job(job);
-    p.galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, pal::TEXT);
+    p.galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, pal::text());
 }
 
 /// Root-first chain of body IDs (parents reversed, then self) — sorts bodies into tree order.
@@ -903,12 +903,12 @@ fn type_label(b: &Body) -> String {
 
 fn interest_color(i: Interest) -> egui::Color32 {
     match i {
-        Interest::EarthLike | Interest::WaterWorld | Interest::AmmoniaWorld | Interest::HighValue => pal::GOLD,
-        Interest::Terraformable | Interest::GasGiantLife => pal::ACCENT,
-        Interest::FirstDiscovery | Interest::FirstFootfallOpportunity => pal::PURPLE,
-        Interest::BioSignals | Interest::GeoSignals => pal::GOOD,
-        Interest::GuardianOrThargoid => pal::BAD,
-        _ => pal::CYAN,
+        Interest::EarthLike | Interest::WaterWorld | Interest::AmmoniaWorld | Interest::HighValue => pal::gold(),
+        Interest::Terraformable | Interest::GasGiantLife => pal::accent(),
+        Interest::FirstDiscovery | Interest::FirstFootfallOpportunity => pal::purple(),
+        Interest::BioSignals | Interest::GeoSignals => pal::good(),
+        Interest::GuardianOrThargoid => pal::bad(),
+        _ => pal::cyan(),
     }
 }
 
@@ -943,52 +943,52 @@ fn body_table(ui: &mut Ui, sys: &SystemScan, bodies: &[&Body], st: &mut Explorat
                     let prefix = if depth(b) > 0 { format!("{} ", icon::ARROW_ELBOW_DOWN_RIGHT) } else { String::new() };
                     let mut t = RichText::new(format!("{indent}{prefix}{}", b.short_name(&sys.name)));
                     if b.mapped {
-                        t = t.color(pal::GOOD);
+                        t = t.color(pal::good());
                     }
                     ui.label(t);
                 });
                 row.col(|ui| {
                     let mut t = RichText::new(type_label(b));
                     if b.is_terraformable() {
-                        t = t.color(pal::ACCENT);
+                        t = t.color(pal::accent());
                     }
                     ui.label(t);
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(format!("{:.0} ls", b.distance_ls)).color(pal::DIM));
+                    ui.label(RichText::new(format!("{:.0} ls", b.distance_ls)).color(pal::dim()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(short_credits(b.value.current)).color(if b.value.current >= high_value { pal::GOLD } else { pal::TEXT }));
+                    ui.label(RichText::new(short_credits(b.value.current)).color(if b.value.current >= high_value { pal::gold() } else { pal::text() }));
                 });
                 row.col(|ui| {
                     if b.kind == BodyKind::Planet {
-                        let col = if b.value.mapped >= high_value { pal::GOLD } else { pal::DIM };
+                        let col = if b.value.mapped >= high_value { pal::gold() } else { pal::dim() };
                         ui.label(RichText::new(short_credits(b.value.mapped)).color(col));
                     }
                 });
                 row.col(|ui| {
                     if let Some(g) = b.gravity_g() {
-                        let col = if g > 2.5 { pal::BAD } else if g > 1.5 { pal::WARN } else { pal::DIM };
+                        let col = if g > 2.5 { pal::bad() } else if g > 1.5 { pal::warn() } else { pal::dim() };
                         ui.label(RichText::new(format!("{g:.2} g")).color(col));
                     }
                 });
                 row.col(|ui| {
                     if let Some(t) = b.temperature_k {
-                        ui.label(RichText::new(format!("{t:.0} K")).color(pal::DIM));
+                        ui.label(RichText::new(format!("{t:.0} K")).color(pal::dim()));
                     }
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
                         if b.landable {
-                            ui.label(RichText::new(icon::FOOTPRINTS).color(if b.footfall { pal::GOOD } else { pal::DIM })).on_hover_text("Landable");
+                            ui.label(RichText::new(icon::FOOTPRINTS).color(if b.footfall { pal::good() } else { pal::dim() })).on_hover_text("Landable");
                         }
                         if b.bio_signals > 0 {
                             let v = b.predicted_value(false);
                             let label = if v > 0 { format!("{} {} ≈{} base", icon::PLANT, b.bio_signals, nexus_data::names::compact_credits(v)) } else { format!("{} {}", icon::PLANT, b.bio_signals) };
-                            badge(ui, &label, pal::GOOD).on_hover_text(b.likely_species().iter().map(|p| format!("{} (species score {:.0}/100)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
+                            badge(ui, &label, pal::good()).on_hover_text(b.likely_species().iter().map(|p| format!("{} (species score {:.0}/100)", p.species, p.likelihood * 100.0)).collect::<Vec<_>>().join("\n"));
                         }
                         if b.geo_signals > 0 {
-                            badge(ui, &format!("{} {}", icon::MOUNTAINS, b.geo_signals), pal::WARN);
+                            badge(ui, &format!("{} {}", icon::MOUNTAINS, b.geo_signals), pal::warn());
                         }
                         for t in tags.iter().filter(|t| !matches!(t, Interest::BioSignals | Interest::GeoSignals)).take(3) {
                             badge(ui, t.label(), interest_color(*t));
@@ -1013,7 +1013,7 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
                 }
             });
         });
-        ui.label(RichText::new(type_label(b)).color(pal::ACCENT_SOFT));
+        ui.label(RichText::new(type_label(b)).color(pal::accent_soft()));
         ui.horizontal_wrapped(|ui| {
             for t in interesting(b, sys) {
                 badge(ui, t.label(), interest_color(t));
@@ -1021,7 +1021,7 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
         });
         ui.add_space(4.0);
         Grid::new("bodydetail").max_col_width(ui.available_width()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
-            kv(ui, "Value now", RichText::new(short_credits(b.value.current)).color(pal::GOLD));
+            kv(ui, "Value now", RichText::new(short_credits(b.value.current)).color(pal::gold()));
             if b.kind == BodyKind::Planet {
                 kv(ui, "If mapped", short_credits(b.value.mapped));
             }
@@ -1063,16 +1063,16 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
                 kv(ui, "Eccentricity", format!("{e:.3}"));
             }
             let disc = match b.was_discovered {
-                Some(false) => RichText::new("First discovery!").color(pal::PURPLE),
-                Some(true) => RichText::new("Already discovered").color(pal::DIM),
-                None => RichText::new("?").color(pal::DIM),
+                Some(false) => RichText::new("First discovery!").color(pal::purple()),
+                Some(true) => RichText::new("Already discovered").color(pal::dim()),
+                None => RichText::new("?").color(pal::dim()),
             };
             kv(ui, "Discovery", disc);
             if b.landable {
                 let ff = match (b.was_footfalled, b.footfall) {
-                    (_, true) => RichText::new("You have walked here").color(pal::GOOD),
-                    (Some(false), _) => RichText::new("Nobody has set foot here").color(pal::PURPLE),
-                    _ => RichText::new("Visited before").color(pal::DIM),
+                    (_, true) => RichText::new("You have walked here").color(pal::good()),
+                    (Some(false), _) => RichText::new("Nobody has set foot here").color(pal::purple()),
+                    _ => RichText::new("Visited before").color(pal::dim()),
                 };
                 kv(ui, "Footfall", ff);
             }
@@ -1086,58 +1086,58 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
         });
         if !b.signals.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Signals").font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new("Signals").font(display(size::FOOTNOTE)).color(pal::dim()));
             for (k, n) in &b.signals {
                 ui.label(format!("{n} × {k}"));
             }
         }
         if !b.genuses.is_empty() || !b.organics.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Biology").font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new("Biology").font(display(size::FOOTNOTE)).color(pal::dim()));
             for g in &b.genuses {
                 let found = b.organics.iter().find(|o| o.genus.eq_ignore_ascii_case(g));
                 match found {
-                    Some(o) => ui.label(RichText::new(format!("{} — {} ({}/3)", g, o.species, o.samples)).color(if o.analysed { pal::GOOD } else { pal::TEXT })),
-                    None => ui.label(RichText::new(g).color(pal::DIM)),
+                    Some(o) => ui.label(RichText::new(format!("{} — {} ({}/3)", g, o.species, o.samples)).color(if o.analysed { pal::good() } else { pal::text() })),
+                    None => ui.label(RichText::new(g).color(pal::dim())),
                 };
             }
         }
         if !b.predictions.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Predicted species").font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new("Predicted species").font(display(size::FOOTNOTE)).color(pal::dim()));
             for p in b.predictions.iter().filter(|p| p.likelihood >= 0.05).take(10) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{:>3.0}/100", p.likelihood * 100.0)).monospace().color(pal::DIM)).on_hover_text("Rule-based species score");
-                    ui.label(RichText::new(&p.species).color(pal::TEXT));
-                    ui.label(RichText::new(format!("{} base", short_credits(p.value))).color(pal::GOLD));
-                    ui.label(RichText::new(format!("{} if first logged", short_credits(nexus_data::bio_predict::payout(p.value, true)))).color(pal::DIM));
+                    ui.label(RichText::new(format!("{:>3.0}/100", p.likelihood * 100.0)).monospace().color(pal::dim())).on_hover_text("Rule-based species score");
+                    ui.label(RichText::new(&p.species).color(pal::text()));
+                    ui.label(RichText::new(format!("{} base", short_credits(p.value))).color(pal::gold()));
+                    ui.label(RichText::new(format!("{} if first logged", short_credits(nexus_data::bio_predict::payout(p.value, true)))).color(pal::dim()));
                     if let Some(v) = &p.variant {
-                        ui.label(RichText::new(v).small().color(pal::DIM));
+                        ui.label(RichText::new(v).small().color(pal::dim()));
                     }
-                    ui.label(RichText::new(format!("{} m", p.colony_range_m)).small().color(pal::DIM));
+                    ui.label(RichText::new(format!("{} m", p.colony_range_m)).small().color(pal::dim()));
                 });
             }
             footnote(ui, "First-logged eligibility is confirmed by a sale.");
         }
         if !b.materials.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Materials").font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new("Materials").font(display(size::FOOTNOTE)).color(pal::dim()));
             ui.horizontal_wrapped(|ui| {
                 for (m, p) in &b.materials {
                     let jump = matches!(m.as_str(), "arsenic" | "germanium" | "niobium" | "polonium" | "vanadium" | "yttrium" | "cadmium");
                     let txt = RichText::new(format!("{} {:.1}%", nexus_data::names::split_camel(m), p));
-                    ui.label(if jump { txt.color(pal::CYAN) } else { txt.color(pal::DIM) });
+                    ui.label(if jump { txt.color(pal::cyan()) } else { txt.color(pal::dim()) });
                 }
             });
         }
         if !b.rings.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Rings").font(display(size::FOOTNOTE)).color(pal::DIM));
+            ui.label(RichText::new("Rings").font(display(size::FOOTNOTE)).color(pal::dim()));
             for r in &b.rings {
                 let class = r.class.trim_start_matches("eRingClass_");
                 ui.label(format!("{} — {}", r.name.strip_prefix(&sys.name).unwrap_or(&r.name).trim(), class));
                 for (k, n) in &r.signals {
-                    ui.label(RichText::new(format!("   {n} × {k} hotspot")).color(pal::GOLD));
+                    ui.label(RichText::new(format!("   {n} × {k} hotspot")).color(pal::gold()));
                 }
             }
         }
@@ -1168,10 +1168,10 @@ fn codex(ui: &mut Ui, gs: &GameState) {
             body.rows(30.0, list.len(), |mut row| {
                 let c = &list[list.len() - 1 - row.index()];
                 row.col(|ui| {
-                    ui.label(RichText::new(c.ts.to_local_string("%d %b %H:%M")).color(pal::DIM));
+                    ui.label(RichText::new(c.ts.to_local_string("%d %b %H:%M")).color(pal::dim()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&c.name).color(if c.new_entry { pal::PURPLE } else { pal::TEXT }));
+                    ui.label(RichText::new(&c.name).color(if c.new_entry { pal::purple() } else { pal::text() }));
                 });
                 row.col(|ui| {
                     ui.label(&c.sub_category);
@@ -1180,7 +1180,7 @@ fn codex(ui: &mut Ui, gs: &GameState) {
                     ui.label(&c.system);
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&c.region).color(pal::DIM));
+                    ui.label(RichText::new(&c.region).color(pal::dim()));
                 });
             });
         });

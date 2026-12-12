@@ -4,6 +4,17 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- DESIGN-02A-R6 reflows Dashboard readings, mission evidence and conversation tables. Accessibility adds 80%, custom app zoom and reset. The existing alpha.15 playable build predates this correction.
+
+- Organize Settings around a persistent section index, a compact picker, and a live appearance preview. Accounts & Sync shows Frontier connection state and record availability beside existing service preferences.
+- Share journal-backed cards, comparisons, timelines and evidence between Ask and Objectives. Label balance history with exact credits and dates, distinguish held biological estimates from observed and attributed sales, and expand the shared composer as you type.
+
+## [0.1.0-alpha.15] - 2026-12-11
+
+- Introduce workspace navigation with expandable groups, rail flyouts, a narrow drawer, and a commander account menu. Appearance includes System, Dark and Light with seven accent choices and Orange as the default.
+- Lead Dashboard with the active objective, ship, and contextual Ask composer. Keep commander, session, location, system, holdings and activity detail on Dashboard.
+- Add an appearance and section index to Settings, and update the Accounts & Sync, Ask and Objectives presentation. Objectives uses Mission and Conversation views at narrow widths.
+
 ## [0.1.0-alpha.14] - 2026-12-11
 
 - Combat and Ask explain Law & Disorder crime tiers, jurisdiction, bounty vouchers, debt clearance and ship notoriety. Current service searches retire Interstellar Factors, and current equipment recommendations retire the Kill Warrant Scanner.

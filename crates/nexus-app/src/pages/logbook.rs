@@ -51,8 +51,8 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             table(ui, &["When", "Event", "Details"], rows.len(), |i, col, ui| {
                 let r = rows[i];
                 match col {
-                    0 => ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M:%S")).color(pal::FAINT)),
-                    1 => ui.label(RichText::new(&r.event).color(pal::ACCENT_SOFT)),
+                    0 => ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M:%S")).color(pal::faint())),
+                    1 => ui.label(RichText::new(&r.event).color(pal::accent_soft())),
                     _ => ui.label(&r.text),
                 };
             });
@@ -62,15 +62,15 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             let h = &gs.history;
             card(ui, "", |ui| {
                 ui.horizontal(|ui| {
-                    crate::widgets::stat(ui, "jumps", h.jumps.len().to_string(), pal::TEXT);
+                    crate::widgets::stat(ui, "jumps", h.jumps.len().to_string(), pal::text());
                     ui.add_space(16.0);
-                    crate::widgets::stat(ui, "distance", format!("{:.0} ly", h.total_distance_ly), pal::ACCENT);
+                    crate::widgets::stat(ui, "distance", format!("{:.0} ly", h.total_distance_ly), pal::accent());
                     ui.add_space(16.0);
-                    crate::widgets::stat(ui, "systems visited", h.visited_count().to_string(), pal::TEXT);
+                    crate::widgets::stat(ui, "systems visited", h.visited_count().to_string(), pal::text());
                     ui.add_space(16.0);
                     let far = h.visits_for_display().filter_map(|v| v.pos.map(|p| (v, nexus_model::location::distance(p, [0.0, 0.0, 0.0])))).max_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((v, d)) = far {
-                        crate::widgets::stat(ui, &format!("farthest from Sol ({})", v.name), format!("{d:.0} ly"), pal::PURPLE);
+                        crate::widgets::stat(ui, &format!("farthest from Sol ({})", v.name), format!("{d:.0} ly"), pal::purple());
                     }
                 });
             });
@@ -79,10 +79,10 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             table(ui, &["When", "System", "Distance", "Fuel used"], rows.len(), |i, col, ui| {
                 let j = rows[i];
                 match col {
-                    0 => ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::FAINT)),
+                    0 => ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
                     1 => ui.label(if j.carrier { format!("{} {}", icon::ANCHOR, j.system) } else { j.system.clone() }),
-                    2 => ui.label(RichText::new(format!("{:.2} ly", j.dist)).color(pal::DIM)),
-                    _ => ui.label(RichText::new(format!("{:.2} t", j.fuel_used)).color(pal::DIM)),
+                    2 => ui.label(RichText::new(format!("{:.2} ly", j.dist)).color(pal::dim())),
+                    _ => ui.label(RichText::new(format!("{:.2} t", j.fuel_used)).color(pal::dim())),
                 };
             });
         }
@@ -91,9 +91,9 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             table(ui, &["When", "Station", "Type", "System"], rows.len(), |i, col, ui| {
                 let d = rows[i];
                 match col {
-                    0 => ui.label(RichText::new(d.ts.to_local_string("%d %b %H:%M")).color(pal::FAINT)),
+                    0 => ui.label(RichText::new(d.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
                     1 => ui.label(&d.station),
-                    2 => ui.label(RichText::new(&d.station_type).color(pal::DIM)),
+                    2 => ui.label(RichText::new(&d.station_type).color(pal::dim())),
                     _ => ui.label(&d.system),
                 };
             });
@@ -103,9 +103,9 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             table(ui, &["When", "Category", "Amount", "Note"], rows.len(), |i, col, ui| {
                 let e = rows[i];
                 match col {
-                    0 => ui.label(RichText::new(e.ts.to_local_string("%d %b %H:%M")).color(pal::FAINT)),
-                    1 => ui.label(RichText::new(e.category.label()).color(pal::ACCENT_SOFT)),
-                    2 => ui.label(RichText::new(short_credits(e.amount)).color(if e.amount >= 0 { pal::GOOD } else { pal::BAD })),
+                    0 => ui.label(RichText::new(e.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
+                    1 => ui.label(RichText::new(e.category.label()).color(pal::accent_soft())),
+                    2 => ui.label(RichText::new(short_credits(e.amount)).color(if e.amount >= 0 { pal::good() } else { pal::bad() })),
                     _ => ui.label(&e.note),
                 };
             });
@@ -178,7 +178,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         _ => (0..idx.len()).rev().collect(),
     };
     rows.retain(|&i| idx.entries.get(i).is_some_and(|e| st.event.is_none_or(|id| e.name == id)));
-    ui.label(RichText::new(format!("{} events", rows.len())).small().color(pal::DIM));
+    ui.label(RichText::new(format!("{} events", rows.len())).small().color(pal::dim()));
     let detail_w = 460.0;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
@@ -203,14 +203,14 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
                         let e = idx.entries[i];
                         row.set_selected(st.selected == Some(i));
                         row.col(|ui| {
-                            ui.label(RichText::new(Timestamp(e.ts).to_local_string("%Y-%m-%d %H:%M:%S")).color(pal::FAINT));
+                            ui.label(RichText::new(Timestamp(e.ts).to_local_string("%Y-%m-%d %H:%M:%S")).color(pal::faint()));
                         });
                         row.col(|ui| {
-                            ui.label(RichText::new(idx.name(e.name)).color(pal::ACCENT_SOFT));
+                            ui.label(RichText::new(idx.name(e.name)).color(pal::accent_soft()));
                         });
                         row.col(|ui| {
                             let f = idx.files.get(e.file as usize).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(RichText::new(f).small().color(pal::DIM));
+                            ui.label(RichText::new(f).small().color(pal::dim()));
                         });
                         if row.response().clicked() {
                             st.selected = Some(i);
@@ -234,14 +234,14 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
                             ui.ctx().copy_text(text.clone());
                         }
                         egui::ScrollArea::vertical().id_salt("jsondetail").max_height(ui.available_height() - 40.0).show(ui, |ui| {
-                            ui.label(RichText::new(text).monospace().size(12.0).color(pal::TEXT));
+                            ui.label(RichText::new(text).monospace().size(12.0).color(pal::text()));
                         });
                     });
                 }
             } else {
                 card(ui, "Event details", |ui| {
-                    ui.label(RichText::new("Select an event to see its full JSON.").color(pal::DIM));
-                    ui.label(RichText::new(format!("{} events indexed from {} journal files.", idx.len(), idx.files.len())).font(display(13.0)).color(pal::FAINT));
+                    ui.label(RichText::new("Select an event to see its full JSON.").color(pal::dim()));
+                    ui.label(RichText::new(format!("{} events indexed from {} journal files.", idx.len(), idx.files.len())).font(display(13.0)).color(pal::faint()));
                 });
             }
         });

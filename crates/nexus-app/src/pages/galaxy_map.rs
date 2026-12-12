@@ -310,7 +310,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         for (kind, c) in gs.carriers(nexus_journal::Timestamp::now()) {
             let Some(p) = c.system.as_deref().and_then(pos_of) else { continue };
             let name = crate::pages::carrier::carrier_name(kind, c);
-            let colr = if kind == nexus_model::carrier::CarrierKind::Squadron { pal::PURPLE } else { pal::GOOD };
+            let colr = if kind == nexus_model::carrier::CarrierKind::Squadron { pal::purple() } else { pal::good() };
             let label = if c.callsign.is_empty() || c.callsign == name { name.clone() } else { format!("{name} {}", c.callsign) };
             carriers.push((picks.len(), colr, name));
             picks.push(Pick { name: label, detail: format!("{} · {}", c.system.as_deref().unwrap_or_default(), kind.label()), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Carrier });
@@ -448,7 +448,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 && (rect.contains(l) || rect.contains(s))
                 && l.distance(s) > 0.5
             {
-                p.line_segment([l, s], Stroke::new(1.2, pal::ACCENT.gamma_multiply(0.45)));
+                p.line_segment([l, s], Stroke::new(1.2, pal::accent().gamma_multiply(0.45)));
             }
             last = Some(s);
         }
@@ -481,10 +481,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         for (n, &pick) in route_picks.iter().enumerate() {
             let s = cam.to_screen(picks[pick].pos);
             if let Some(a) = prev {
-                p.extend(egui::Shape::dashed_line(&[a, s], Stroke::new(2.0, pal::CYAN), 6.0, 4.0));
+                p.extend(egui::Shape::dashed_line(&[a, s], Stroke::new(2.0, pal::cyan()), 6.0, 4.0));
             }
             let r = if n == 0 { 5.5 } else { 4.0 };
-            p.circle(s, r, if n == 0 { pal::CYAN } else { SPACE }, Stroke::new(2.0, pal::CYAN));
+            p.circle(s, r, if n == 0 { pal::cyan() } else { SPACE }, Stroke::new(2.0, pal::cyan()));
             markers.push(ScreenMarker { center: s, pick });
             prev = Some(s);
         }
@@ -502,7 +502,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         pins.push((*pick, icon::ANCHOR, *color, name.as_str()));
     }
     if let Some(&pick) = route_picks.last() {
-        pins.push((pick, icon::FLAG_CHECKERED, pal::TEAL, picks[pick].name.as_str()));
+        pins.push((pick, icon::FLAG_CHECKERED, pal::teal(), picks[pick].name.as_str()));
     }
     let mut drawn = Vec::new();
     for (pick, glyph, color, name) in pins {
@@ -520,16 +520,16 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         if center != origin {
             p.line_segment([origin, center], Stroke::new(1.0, Color32::from_white_alpha(90)));
         }
-        drawn.push((center, icon::ROCKET, pal::PURPLE, picks[pick].name.as_str(), pick));
+        drawn.push((center, icon::ROCKET, pal::purple(), picks[pick].name.as_str(), pick));
     }
     for pick in landmarks {
         let s = cam.to_screen(picks[pick].pos);
         if rect.expand(60.0).contains(s) {
             let d = 5.0;
-            p.add(egui::Shape::convex_polygon(vec![s + vec2(0.0, -d), s + vec2(d, 0.0), s + vec2(0.0, d), s + vec2(-d, 0.0)], pal::GOLD, Stroke::new(1.0, Color32::from_black_alpha(120))));
+            p.add(egui::Shape::convex_polygon(vec![s + vec2(0.0, -d), s + vec2(d, 0.0), s + vec2(0.0, d), s + vec2(-d, 0.0)], pal::gold(), Stroke::new(1.0, Color32::from_black_alpha(120))));
             markers.push(ScreenMarker { center: s, pick });
             if st.show_labels {
-                label(&p, &mut labels, s + vec2(0.0, 9.0), &picks[pick].name, pal::GOLD);
+                label(&p, &mut labels, s + vec2(0.0, 9.0), &picks[pick].name, pal::gold());
             }
         }
     }
@@ -537,7 +537,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         pin(&p, at, glyph, color);
         markers.push(ScreenMarker { center: at, pick });
         if st.show_labels {
-            label(&p, &mut labels, at + vec2(0.0, 16.0), name, pal::TEXT);
+            label(&p, &mut labels, at + vec2(0.0, 16.0), name, pal::text());
         }
     }
     if let Some((h, pick)) = here_s.zip(here_pick) {
@@ -594,7 +594,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     if st.show_layers {
         ui2.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             glass_panel(ui, 230.0, |ui| {
-                ui.label(egui::RichText::new("Show on the map").font(display(size::FOOTNOTE)).color(pal::DIM));
+                ui.label(egui::RichText::new("Show on the map").font(display(size::FOOTNOTE)).color(pal::dim()));
                 crate::widgets::toggle(ui, &mut st.show_route, "Travels and route");
                 crate::widgets::toggle(ui, &mut st.show_assets, "Carrier and ships");
                 crate::widgets::toggle(ui, &mut st.show_landmarks, "Landmarks");
@@ -605,10 +605,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     scale_bar(&p, &cam);
     legend(&p, rect, gs, st);
     if here_xyz.is_none() {
-        p.text(rect.right_bottom() - vec2(20.0, 45.0), Align2::RIGHT_BOTTOM, "Current coordinates unknown", display(size::CAPTION), pal::DIM);
+        p.text(rect.right_bottom() - vec2(20.0, 45.0), Align2::RIGHT_BOTTOM, "Current coordinates unknown", display(size::CAPTION), pal::dim());
     }
     if resp.has_focus() {
-        p.rect_stroke(visible, radius, Stroke::new(2.0, pal::ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(visible, radius, Stroke::new(2.0, pal::accent()), egui::StrokeKind::Inside);
     }
 
     let ship_picker = if has_overflow { ships.as_slice() } else { &[] };
@@ -622,7 +622,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Min)));
         glass_panel(&mut cu, 300.0, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&sel.name).font(display(size::HEADLINE)).color(pal::TEXT)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(&sel.name).font(display(size::HEADLINE)).color(pal::text())).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::widgets::icon_button(ui, icon::X, "Close map selection").clicked() {
                         st.selected = None;
@@ -639,7 +639,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 lines.push(sel.distance_from(here_xyz).map_or_else(|| "Distance from you unknown".into(), |d| format!("{d:.1} ly from you")));
             }
             for l in lines {
-                ui.label(egui::RichText::new(l).size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(egui::RichText::new(l).size(size::FOOTNOTE).color(pal::dim()));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -806,10 +806,10 @@ fn grid(p: &egui::Painter, cam: &Camera) {
 
 /// The blue "you are here" dot with a white ring and a soft halo (static: no idle repaints).
 fn you_are_here(p: &egui::Painter, s: Pos2) {
-    p.circle_filled(s, 18.0, pal::BLUE.gamma_multiply(0.16));
+    p.circle_filled(s, 18.0, pal::blue().gamma_multiply(0.16));
     p.circle_filled(s + vec2(0.0, 1.0), 9.0, Color32::from_black_alpha(80));
     p.circle_filled(s, 8.5, Color32::WHITE);
-    p.circle_filled(s, 6.5, pal::BLUE);
+    p.circle_filled(s, 6.5, pal::blue());
 }
 
 /// A map pin: a coloured disc with a white rim and a glyph.
@@ -842,8 +842,8 @@ fn tooltip(p: &egui::Painter, s: Pos2, pick: &Pick, here: Option<[f64; 3]>) {
         let distance = pick.distance_from(here).map_or_else(|| "Distance unknown".into(), |d| format!("{d:.1} ly away"));
         sub = if sub.is_empty() { distance } else { format!("{sub} · {distance}") };
     }
-    let title = p.layout_no_wrap(pick.name.clone(), display(size::CALLOUT), pal::TEXT);
-    let detail = p.layout_no_wrap(sub, FontId::proportional(size::CAPTION), pal::DIM);
+    let title = p.layout_no_wrap(pick.name.clone(), display(size::CALLOUT), pal::text());
+    let detail = p.layout_no_wrap(sub, FontId::proportional(size::CAPTION), pal::dim());
     let w = title.size().x.max(detail.size().x) + 24.0;
     let h = title.size().y + detail.size().y + 16.0;
     let r = Rect::from_min_size(s + vec2(14.0, -h - 10.0), vec2(w, h));
@@ -851,8 +851,8 @@ fn tooltip(p: &egui::Painter, s: Pos2, pick: &Pick, here: Option<[f64; 3]>) {
     p.rect_filled(r, CornerRadius::same(10), Color32::from_rgb(48, 48, 52));
     p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
     let th = title.size().y;
-    p.galley(r.min + vec2(12.0, 8.0), title, pal::TEXT);
-    p.galley(r.min + vec2(12.0, 8.0 + th), detail, pal::DIM);
+    p.galley(r.min + vec2(12.0, 8.0), title, pal::text());
+    p.galley(r.min + vec2(12.0, 8.0 + th), detail, pal::dim());
 }
 
 /// Distance scale, bottom right, Apple Maps style.
@@ -878,10 +878,10 @@ fn legend(p: &egui::Painter, rect: Rect, gs: &GameState, st: &MapUi) {
         return;
     }
     let text = format!("{} systems visited · {} ly travelled", gs.history.visited_count(), nexus_data::names::group_digits(gs.history.total_distance_ly as i64));
-    let g = p.layout_no_wrap(text, FontId::proportional(size::CAPTION), pal::DIM);
+    let g = p.layout_no_wrap(text, FontId::proportional(size::CAPTION), pal::dim());
     let r = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - g.size().y - 10.0), g.size() + vec2(20.0, 10.0));
     p.rect_filled(r, CornerRadius::same(255), Color32::from_black_alpha(140));
-    p.galley(r.min + vec2(10.0, 5.0), g, pal::DIM);
+    p.galley(r.min + vec2(10.0, 5.0), g, pal::dim());
 }
 
 fn round_button(ui: &mut Ui, glyph: &str, tip: &str, selected: Option<bool>) -> egui::Response {
@@ -893,9 +893,9 @@ fn round_button(ui: &mut Ui, glyph: &str, tip: &str, selected: Option<bool>) -> 
     let p = ui.painter();
     p.add(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(rect, CornerRadius::same(18)));
     p.rect_filled(rect, CornerRadius::same(18), if resp.hovered() || selected == Some(true) { Color32::from_rgb(64, 64, 68) } else { Color32::from_rgb(44, 44, 48) });
-    let border = if resp.has_focus() { Stroke::new(2.0, pal::ACCENT) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
+    let border = if resp.has_focus() { Stroke::new(2.0, pal::accent()) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
     p.rect_stroke(rect, CornerRadius::same(18), border, egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), pal::TEXT);
+    p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), pal::text());
     resp.on_hover_text(tip)
 }
 
@@ -924,10 +924,10 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
         .shadow(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(pal::DIM));
+                ui.label(egui::RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(pal::dim()));
                 let response = ui.add_sized([220.0, 36.0], egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::new()).hint_text("Search your galaxy").vertical_align(egui::Align::Center));
                 if response.has_focus() {
-                    ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.0, pal::ACCENT), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.0, pal::accent()), egui::StrokeKind::Inside);
                 }
                 response
             })
@@ -960,10 +960,10 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
         .show(ui.ctx(), |ui| {
             glass_panel(ui, below.width().max(280.0), |ui| {
                 if hits.is_empty() {
-                    ui.label(egui::RichText::new("No matching places").color(pal::DIM));
+                    ui.label(egui::RichText::new("No matching places").color(pal::dim()));
                 }
                 for h in &hits {
-                    let r = ui.add(egui::Button::new(egui::RichText::new(&h.name).color(pal::TEXT)).frame(false));
+                    let r = ui.add(egui::Button::new(egui::RichText::new(&h.name).color(pal::text())).frame(false));
                     if r.clicked() {
                         chosen = Some(h.clone());
                     }

@@ -14,6 +14,7 @@ mod finder;
 mod folders;
 mod frontier;
 mod follow;
+mod game_media;
 mod game_process;
 mod gpu;
 mod icon;
@@ -26,6 +27,7 @@ mod notices;
 mod objectives;
 mod overlay;
 mod pages;
+mod presentation;
 mod runplan;
 mod screenshots;
 mod secrets;
@@ -260,6 +262,19 @@ fn main() -> eframe::Result {
         mute: isolated || args.iter().any(|a| a == "--mute"),
         tab: arg("--tab"),
         demo: args.iter().any(|a| a == "--demo"),
+        shot_appearance: screenshot_mode.then(|| {
+            let theme = match arg("--shot-theme").as_deref() {
+                Some("dark") => egui::ThemePreference::Dark,
+                Some("light") => egui::ThemePreference::Light,
+                _ => egui::ThemePreference::System,
+            };
+            let collapsed = match arg("--shot-sidebar").as_deref() {
+                Some("collapsed") => Some(true),
+                Some("expanded") => Some(false),
+                _ => None,
+            };
+            theme::Appearance { theme, collapsed, ..Default::default() }
+        }).filter(|_| arg("--shot-theme").is_some() || arg("--shot-sidebar").is_some()),
         overlay_demo: arg("--overlay"),
         overlay_see_through: see_through,
         updated_from: restarted_from,
@@ -275,7 +290,7 @@ fn main() -> eframe::Result {
         .with_title(identity::NAME)
         .with_app_id(identity::APP_ID)
         .with_inner_size(size.unwrap_or([1480.0, 920.0]))
-        .with_min_inner_size([880.0, 600.0])
+        .with_min_inner_size([720.0, 600.0])
         .with_icon(app_icon());
     if screenshot_mode {
         // Render far outside the desktop, unfocused and without a taskbar button: UI checks must

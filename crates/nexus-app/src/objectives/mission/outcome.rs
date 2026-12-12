@@ -477,9 +477,17 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
     lines
 }
 
-fn collection_lines(plan: &Accepted) -> Vec<String> {
-    let Some(track) = &plan.outcome else { return Vec::new() };
-    let mut lines = Vec::new();
+struct CollectionSummary<'a> {
+    held: usize,
+    held_base: Option<u64>,
+    unknown: usize,
+    lost: usize,
+    redeemed: usize,
+    gross: Option<u64>,
+    latest: Option<&'a SampleSettlement>,
+}
+
+fn collection_summary<'a>(plan: &Accepted, track: &'a Track) -> CollectionSummary<'a> {
     let mut held = 0;
     let mut held_base = Some(0_u64);
     let mut unknown = 0;
@@ -502,12 +510,20 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
             None if !track.gap && plan.state != Lifecycle::Suspended => {
                 held += 1;
                 held_base = held_base.and_then(|amount| {
-                    amount.checked_add(u64::try_from(nexus_data::exobio::species(species)?.value).ok()?)
+                    amount.checked_add(estimated_species_base(species)?)
                 });
             }
             None => unknown += 1,
         }
     }
+    CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest }
+}
+
+fn collection_lines(plan: &Accepted) -> Vec<String> {
+    let Some(track) = &plan.outcome else { return Vec::new() };
+    let mut lines = Vec::new();
+    let CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest } =
+        collection_summary(plan, track);
     if held > 0 {
         lines.push(format!("Biology reward · held {held} · {} estimated base",
             held_base.map_or_else(|| "unknown".into(), credits)));
@@ -540,6 +556,80 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
         ));
     }
     lines
+}
+
+pub(super) fn reward_rows(plan: &Accepted) -> Vec<super::RewardRow> {
+    use super::RewardRow;
+    let Some(track) = &plan.outcome else { return Vec::new() };
+    let mut rows = Vec::new();
+    if matches!(plan.choice.activity, Activity::Mapping | Activity::Survey | Activity::SurveyAndSample) {
+        if let Some(Estimate::MappingAdded(value)) = plan.choice.estimate.as_ref() {
+            rows.push(RewardRow {
+                label: "Accepted cartographic estimate",
+                value: credits(*value),
+                basis: "Estimated value added by mapping".into(),
+            });
+        }
+        let sale = track.mapping.as_ref().filter(|record| record.result == ResultKind::UnattributedSale);
+        rows.push(observed_sale("Observed cartographic sale", "Universal Cartographics", sale.map(|record| record.at)));
+        rows.push(RewardRow {
+            label: "Objective-attributed cartographic payout",
+            value: "Unknown".into(),
+            basis: if sale.is_some() { "Batch sale cannot be attributed to this objective" }
+                else { "No verified attributed amount" }.into(),
+        });
+    }
+    if plan.choice.activity == Activity::SurveyAndSample {
+        let (held, attributed) = if plan.choice.collection().is_some() {
+            let summary = collection_summary(plan, track);
+            ((summary.held > 0).then_some(summary.held_base).flatten(),
+                (summary.redeemed > 0).then_some(summary.gross).flatten())
+        } else {
+            let held = if track.organic.is_none() && !track.gap && plan.state != Lifecycle::Suspended {
+                acquired(&plan.steps, Kind::Analyse)
+                    .and_then(|event| event.observation.species.as_deref())
+                    .and_then(estimated_species_base)
+            } else {
+                None
+            };
+            let attributed = track.organic.as_ref().and_then(|receipt| match receipt.result {
+                ResultKind::Redeemed { base, bonus } => base.checked_add(bonus),
+                _ => None,
+            });
+            (held, attributed)
+        };
+        let is_sale = |result| matches!(result, ResultKind::Redeemed { .. } | ResultKind::UnattributedSale);
+        let last_sale = track.organic.iter().filter(|record| is_sale(record.result)).map(|record| record.at)
+            .chain(track.samples.iter().filter(|record| is_sale(record.result)).map(|record| record.at))
+            .max();
+        rows.push(RewardRow {
+            label: "Held biological data estimate",
+            value: held.map_or_else(|| "Unknown".into(), credits),
+            basis: if held.is_some() { "Estimated base for verified held specimens" }
+                else { "Held value unavailable" }.into(),
+        });
+        rows.push(observed_sale("Observed Vista sale", "Vista Genomics", last_sale));
+        rows.push(RewardRow {
+            label: "Objective-attributed Vista payout",
+            value: attributed.map_or_else(|| "Unknown".into(), credits),
+            basis: if attributed.is_some() { "Matched Vista journal receipts" }
+                else { "No verified attributed amount" }.into(),
+        });
+    }
+    rows
+}
+
+fn observed_sale(label: &'static str, outlet: &str, at: Option<Timestamp>) -> super::RewardRow {
+    super::RewardRow {
+        label,
+        value: if at.is_some() { "See journal evidence" } else { "—" }.into(),
+        basis: at.map_or_else(|| format!("No {outlet} sale in available mission evidence"),
+            |at| format!("{outlet} journal · {}", at.to_local_string("%d %b %Y, %H:%M:%S"))),
+    }
+}
+
+fn estimated_species_base(species: &str) -> Option<u64> {
+    u64::try_from(nexus_data::exobio::species(species)?.value).ok()
 }
 
 fn reward_line(

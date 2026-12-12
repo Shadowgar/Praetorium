@@ -272,7 +272,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
         if !figures.unknown.is_empty() {
             let names: Vec<String> = figures.unknown.iter().map(|s| outfitting::display_name(s)).collect();
             ui.add_space(6.0);
-            ui.add(Label::new(RichText::new(format!("{} No figures for {}: newer than this version's data, so their mass, power and the rest aren't counted.", icon::WARNING, names.join(", "))).color(pal::WARN)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} No figures for {}: newer than this version's data, so their mass, power and the rest aren't counted.", icon::WARNING, names.join(", "))).color(pal::warn())).wrap());
         }
         ui.add_space(widgets::GAP);
         let (base, owned, source, game) = (st.base.clone(), st.owned(), st.source.clone(), st.game);
@@ -371,7 +371,7 @@ fn start(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
     }
     ui.add_space(widgets::GAP);
     card(ui, "Every hull", |ui| {
-        ui.add(Label::new(RichText::new("Sort them by price, speed, shields, armour, mass or slots; a ship's name starts a plan from it as a shipyard sells it.").color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("Sort them by price, speed, shields, armour, mass or slots; a ship's name starts a plan from it as a shipyard sells it.").color(pal::dim())).wrap());
         ui.add_space(6.0);
         if let Some(h) = hulls::table(ui) {
             st.start_stock(h);
@@ -383,11 +383,11 @@ fn start(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
 fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
     card(ui, "Your saved builds", |ui| {
         if let Some(p) = &st.builds.problem {
-            ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
             ui.add_space(4.0);
         }
         if let Some(n) = &st.builds.notice {
-            ui.add(Label::new(RichText::new(format!("{} {n}", icon::INFO)).color(pal::WARN)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {n}", icon::INFO)).color(pal::warn())).wrap());
             ui.add_space(4.0);
         }
         let (mut open, mut rename, mut delete, mut cancel) = (None, None, None, false);
@@ -421,7 +421,7 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
                                 }
                             }
                             _ => {
-                                ui.add(Label::new(RichText::new(&b.name).color(pal::TEXT)).truncate());
+                                ui.add(Label::new(RichText::new(&b.name).color(pal::text())).truncate());
                             }
                         });
                         row.col(|ui| {
@@ -429,7 +429,7 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
                             ui.add(Label::new(b.hull()).truncate()).on_hover_text(format!("{}{mine}", b.hull()));
                         });
                         row.col(|ui| {
-                            ui.label(RichText::new(nexus_journal::Timestamp(b.saved).to_local_string("%d %b %Y")).color(pal::DIM));
+                            ui.label(RichText::new(nexus_journal::Timestamp(b.saved).to_local_string("%d %b %Y")).color(pal::dim()));
                         });
                         row.col(|ui| {
                             ui.horizontal(|ui| {
@@ -476,7 +476,7 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
             st.renaming = None;
         }
         if let Some(p) = &st.rename_problem {
-            ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::WARN)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::warn())).wrap());
         }
         footnote(ui, "Saved on this computer, in Praetorium's data folder (builds.json), with the engineering planned for each.");
         if let Some((i, name)) = rename {
@@ -507,7 +507,7 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
 /// Where to start: a new hull, one of your ships, or a pasted build.
 fn start_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
     card(ui, "Plan a loadout", |ui| {
-        ui.add(Label::new(RichText::new("Plan a ship's modules and see what they come to as you change them: jump range, speed, shields, armour, power, mass and cost. Then find the stations that sell what you'd buy.").color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("Plan a ship's modules and see what they come to as you change them: jump range, speed, shields, armour, power, mass and cost. Then find the stations that sell what you'd buy.").color(pal::dim())).wrap());
         ui.add_space(10.0);
         ui.label(RichText::new("Start from a new hull").font(display(size::CALLOUT)));
         ui.add_space(4.0);
@@ -569,7 +569,7 @@ fn start_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
         }
         if let Some(e) = &st.error {
             ui.add_space(4.0);
-            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
         }
     });
 }
@@ -582,7 +582,7 @@ fn header(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: &Plan
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
         ui.label(RichText::new(&hull.name).font(display(22.0)));
-        badge(ui, &format!("{} pad", hull.pad), pal::GRAY);
+        badge(ui, &format!("{} pad", hull.pad), pal::gray());
         let mut what = Vec::new();
         if let Some(name) = &st.saved_as {
             what.push(format!("\u{201c}{name}\u{201d}"));
@@ -593,7 +593,7 @@ fn header(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: &Plan
             what.push(st.source.clone());
         }
         what.push(short_credits(f.total_cost() as i64));
-        ui.label(RichText::new(what.join(" · ")).color(pal::DIM));
+        ui.label(RichText::new(what.join(" · ")).color(pal::dim()));
     });
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -694,7 +694,7 @@ fn picked<'a>(choices: &'a [Choice], label: &str) -> Option<&'a Choice> {
 fn compare_panel(ui: &mut Ui, hull: &Hull, figures: &Figures, with: &CompareWith, others: &[Choice], setup: &Setup, text: &mut String) -> Option<(Pick, String)> {
     let mut picked_now = None;
     card(ui, "Compare with", |ui| {
-        ui.add(Label::new(RichText::new("Put the plan beside your ship as it is, the hull as a shipyard sells it, a saved build or another of your ships.").color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("Put the plan beside your ship as it is, the hull as a shipyard sells it, a saved build or another of your ships.").color(pal::dim())).wrap());
         ui.add_space(6.0);
         let width = (ui.available_width() - 44.0).clamp(200.0, 420.0);
         let done = ui
@@ -716,13 +716,13 @@ fn compare_panel(ui: &mut Ui, hull: &Hull, figures: &Figures, with: &CompareWith
                 Some(h) if !h.symbol.eq_ignore_ascii_case(&hull.symbol) && !with.label.contains(&h.name) => format!("{} ({})", with.label, h.name),
                 _ => with.label.clone(),
             };
-            ui.add(Label::new(RichText::new(format!("This plan beside {}", lower_first(&label))).color(pal::DIM)).wrap());
+            ui.add(Label::new(RichText::new(format!("This plan beside {}", lower_first(&label))).color(pal::dim())).wrap());
             ui.add_space(4.0);
             compare::table(ui, figures, &label, &with.short, &theirs);
             footnote(ui, "Green where this plan does better, red where it does worse. Both at the same pips, cargo, fuel and discount.");
         }
         None => {
-            ui.label(RichText::new("This version of Praetorium has no figures for that hull.").color(pal::DIM));
+            ui.label(RichText::new("This version of Praetorium has no figures for that hull.").color(pal::dim()));
         }
     });
     picked_now
@@ -742,7 +742,7 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-        ui.label(RichText::new("Save as").color(pal::DIM));
+        ui.label(RichText::new("Save as").color(pal::dim()));
         let edit = ui.add(egui::TextEdit::singleline(name).hint_text("A name for this build").desired_width(260.0));
         save = edit.lost_focus() && ui.input(|k| k.key_pressed(egui::Key::Enter));
         let ok = !name.trim().is_empty();
@@ -758,7 +758,7 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
     let Some(name) = st.save_name.clone() else { return };
     let taken = st.builds.find(&name).is_some();
     if taken && st.saved_as.as_ref().is_some_and(|current| current.eq_ignore_ascii_case(name.trim())) {
-        ui.label(RichText::new(format!("{} Saving replaces your saved build \u{201c}{}\u{201d}.", icon::INFO, name.trim())).size(size::FOOTNOTE).color(pal::WARN));
+        ui.label(RichText::new(format!("{} Saving replaces your saved build \u{201c}{}\u{201d}.", icon::INFO, name.trim())).size(size::FOOTNOTE).color(pal::warn()));
     }
     let mut failed = None;
     if save && taken && st.saved_as.as_ref().is_none_or(|current| !current.eq_ignore_ascii_case(name.trim())) {
@@ -778,7 +778,7 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
         }
     }
     if let Some(p) = failed.or_else(|| st.builds.problem.clone().filter(|_| st.save_name.is_some())) {
-        ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::BAD)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
     }
 }
 
@@ -788,7 +788,7 @@ fn share_menu(ui: &mut Ui, loadout: &str) {
     let button = widgets::button(ui, &format!("{} Share {}", icon::SHARE_NETWORK, icon::CARET_DOWN)).on_hover_text("Open this build in EDSY or Coriolis, or copy it");
     egui::Popup::menu(&button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
         ui.set_min_width(250.0);
-        let item = |ui: &mut Ui, glyph: &str, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(size::CALLOUT).color(pal::TEXT)).frame(false).min_size(egui::vec2(0.0, 30.0))).on_hover_text(tip);
+        let item = |ui: &mut Ui, glyph: &str, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(size::CALLOUT).color(pal::text())).frame(false).min_size(egui::vec2(0.0, 30.0))).on_hover_text(tip);
         if item(ui, icon::ARROW_SQUARE_OUT, "Open in EDSY", "Opens edsy.org in your browser with this build").clicked()
             && let Some(url) = crate::export::edsy_url(loadout)
         {
@@ -808,7 +808,7 @@ fn share_menu(ui: &mut Ui, loadout: &str) {
             ui.ctx().copy_text(text);
         }
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new("With the engineering on its modules, and the engineering planned here at the rolls you set, as the game writes engineering.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new("With the engineering on its modules, and the engineering planned here at the rolls you set, as the game writes engineering.").size(size::FOOTNOTE).color(pal::dim())).wrap());
     });
 }
 
@@ -907,17 +907,17 @@ fn slots(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: &Plan,
 /// A row that opens what's under it: a caption over a value, and a caret.
 fn disclosure_row(ui: &mut Ui, caption: &str, value: &str, open: bool) -> egui::Response {
     egui::Frame::new()
-        .fill(if open { pal::CARD_HI } else { Color32::TRANSPARENT })
+        .fill(if open { pal::card_hi() } else { Color32::TRANSPARENT })
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }).color(pal::DIM));
+                    ui.label(RichText::new(if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }).color(pal::dim()));
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(caption).size(size::CAPTION).color(pal::DIM));
+                        ui.label(RichText::new(caption).size(size::CAPTION).color(pal::dim()));
                         ui.add(Label::new(value).truncate());
                     });
                 })
@@ -942,47 +942,47 @@ fn slot_label(s: &SlotDef) -> String {
 /// One slot: what's in it, its main figure, and whether it's new.
 fn slot_row(ui: &mut Ui, s: &SlotDef, fitted: Option<&Fitted>, before: Option<&Fitted>, open: bool) -> egui::Response {
     let new = fitted.map(|f| f.item.as_str()) != before.map(|f| f.item.as_str()) && fitted.is_some();
-    let frame = egui::Frame::new().fill(if open { pal::CARD_HI } else { Color32::TRANSPARENT }).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7));
+    let frame = egui::Frame::new().fill(if open { pal::card_hi() } else { Color32::TRANSPARENT }).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7));
     frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // The caret at the right first, so the slot's text takes the rest and truncates in it. (In a row: a
             // right-to-left layout straight in a column centres in all the height left.)
             ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }).color(pal::DIM));
+                ui.label(RichText::new(if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }).color(pal::dim()));
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(slot_label(s)).size(size::CAPTION).color(pal::DIM));
+                    ui.label(RichText::new(slot_label(s)).size(size::CAPTION).color(pal::dim()));
                     match fitted {
                         Some(f) => {
                             let data = fitting::module(&f.item);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let name = RichText::new(outfitting::display_name(&f.item)).color(if f.on { pal::TEXT } else { pal::FAINT });
+                                let name = RichText::new(outfitting::display_name(&f.item)).color(if f.on { pal::text() } else { pal::faint() });
                                 ui.label(name);
                                 if new {
-                                    badge(ui, "New", pal::ACCENT);
+                                    badge(ui, "New", pal::accent());
                                 }
                                 match (&f.goal, &f.blueprint) {
                                     (Some(g), _) => {
                                         let tip = if fitting::has_figures(&f.item, &g.blueprint, g.grade) { "Planned engineering: the figures include it, rolled as set" } else { "Planned engineering: this version's data has no figures for it, so it adds up its materials but doesn't change the figures" };
-                                        badge(ui, &format!("Plan: G{} {}", g.grade, nexus_data::engineering::blueprint_name(&f.item, &g.blueprint)), pal::ACCENT).on_hover_text(tip);
+                                        badge(ui, &format!("Plan: G{} {}", g.grade, nexus_data::engineering::blueprint_name(&f.item, &g.blueprint)), pal::accent()).on_hover_text(tip);
                                     }
                                     (None, Some((bp, grade))) => {
-                                        badge(ui, &format!("G{grade} {}", nexus_data::engineering::blueprint_name(&f.item, bp)), pal::PURPLE).on_hover_text("Engineered, as the game reported it: the figures use its engineered values. A different module here would be plain.");
+                                        badge(ui, &format!("G{grade} {}", nexus_data::engineering::blueprint_name(&f.item, bp)), pal::purple()).on_hover_text("Engineered, as the game reported it: the figures use its engineered values. A different module here would be plain.");
                                     }
                                     (None, None) => {}
                                 }
                                 if data.is_none() {
-                                    badge(ui, "No figures", pal::WARN).on_hover_text("This module is newer than the figures in this version of Praetorium: its mass, power and the rest aren't counted.");
+                                    badge(ui, "No figures", pal::warn()).on_hover_text("This module is newer than the figures in this version of Praetorium: its mass, power and the rest aren't counted.");
                                 }
                             });
                             if let Some(m) = data {
-                                ui.add(Label::new(RichText::new(figure_line(&Live::new(f, m))).size(size::CAPTION).color(pal::DIM)).truncate());
+                                ui.add(Label::new(RichText::new(figure_line(&Live::new(f, m))).size(size::CAPTION).color(pal::dim())).truncate());
                             }
                         }
                         None => {
-                            ui.label(RichText::new("Empty").color(pal::FAINT));
+                            ui.label(RichText::new("Empty").color(pal::faint()));
                         }
                     }
                 });
@@ -1066,7 +1066,7 @@ fn goal_picker(ui: &mut Ui, gs: &GameState, item: &str, goal: Option<&Goal>, don
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        ui.label(RichText::new("To grade").color(pal::DIM));
+        ui.label(RichText::new("To grade").color(pal::dim()));
         let labels: Vec<String> = (bp.min_grade()..=bp.max_grade()).map(|n| format!("G{n}")).collect();
         let options: Vec<(u8, &str)> = (bp.min_grade()..=bp.max_grade()).zip(labels.iter().map(String::as_str)).collect();
         // A new grade, roll or effect works its figures out afresh: values typed in for the old one go.
@@ -1075,7 +1075,7 @@ fn goal_picker(ui: &mut Ui, gs: &GameState, item: &str, goal: Option<&Goal>, don
             edit = Some(Some(Goal { grade, exact: Vec::new(), ..g.clone() }));
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("Rolled").color(pal::DIM)).on_hover_text("How far through the grade's range its rolls get: 100 % is a full roll, the most the grade gives");
+        ui.label(RichText::new("Rolled").color(pal::dim())).on_hover_text("How far through the grade's range its rolls get: 100 % is a full roll, the most the grade gives");
         let mut pct = (g.roll * 100.0).round();
         if widgets::number(ui, &mut pct, 0.0..=100.0, widgets::Steps::Through(&[0.0, 25.0, 50.0, 75.0, 100.0]), 0, " %").changed() {
             edit = Some(Some(Goal { roll: (pct / 100.0).clamp(0.0, 1.0), exact: Vec::new(), ..g.clone() }));
@@ -1087,7 +1087,7 @@ fn goal_picker(ui: &mut Ui, gs: &GameState, item: &str, goal: Option<&Goal>, don
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            ui.label(RichText::new("Experimental").color(pal::DIM));
+            ui.label(RichText::new("Experimental").color(pal::dim()));
             if widgets::pill(ui, g.experimental.is_none(), "None").clicked() && g.experimental.is_some() {
                 edit = Some(Some(Goal { experimental: None, exact: Vec::new(), ..g.clone() }));
             }
@@ -1101,11 +1101,11 @@ fn goal_picker(ui: &mut Ui, gs: &GameState, item: &str, goal: Option<&Goal>, don
     }
     if !fitting::has_figures(item, &g.blueprint, g.grade) {
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new(format!("{} This version's data has no figures for this blueprint at this grade: it adds up its materials, but the figures stay as they are.", icon::INFO)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} This version's data has no figures for this blueprint at this grade: it adds up its materials, but the figures stay as they are.", icon::INFO)).size(size::FOOTNOTE).color(pal::warn())).wrap());
     } else if let Some(x) = g.experimental.as_deref().filter(|x| !fitting::effect_has_figures(x)) {
         let name = nexus_data::engineering::experimental(x).map_or_else(|| x.to_string(), |e| e.name.clone());
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new(format!("{} {name} changes what the figures here don't show (how the weapon behaves), so it adds up its materials only.", icon::INFO)).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(Label::new(RichText::new(format!("{} {name} changes what the figures here don't show (how the weapon behaves), so it adds up its materials only.", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).wrap());
     }
     if let Some(e) = exact_figures(ui, item, g) {
         edit = Some(Some(e));
@@ -1176,11 +1176,11 @@ fn exact_figures(ui: &mut Ui, item: &str, g: &Goal) -> Option<Goal> {
     }
     let mut out = None;
     ui.add_space(6.0);
-    ui.label(RichText::new("Its figures").color(pal::DIM)).on_hover_text("As rolled. Type a module's real values, as the game shows them, to plan from it: a value typed replaces what the roll works out, until the blueprint, grade, roll or effect changes.");
+    ui.label(RichText::new("Its figures").color(pal::dim())).on_hover_text("As rolled. Type a module's real values, as the game shows them, to plan from it: a value typed replaces what the roll works out, until the blueprint, grade, roll or effect changes.");
     egui::Grid::new(("plan-goal-figures", item)).num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
         for (k, v, base, (name, scale, decimals, unit)) in &figures {
             let typed = g.exact.iter().any(|(x, _)| x == k);
-            ui.label(RichText::new(*name).color(if typed { pal::ACCENT_SOFT } else { pal::DIM }));
+            ui.label(RichText::new(*name).color(if typed { pal::accent_soft() } else { pal::dim() }));
             let mut shown = v * scale;
             if widgets::number(ui, &mut shown, -1e9..=1e9, widgets::Steps::By(10f64.powi(-(*decimals as i32))), *decimals, unit).changed() && shown.is_finite() {
                 let mut exact: Vec<(String, f64)> = g.exact.iter().filter(|(x, _)| x != k).cloned().collect();
@@ -1188,7 +1188,7 @@ fn exact_figures(ui: &mut Ui, item: &str, g: &Goal) -> Option<Goal> {
                 out = Some(Goal { exact, ..g.clone() });
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("from {:.*}{unit}", *decimals, base * scale)).size(size::FOOTNOTE).color(pal::FAINT));
+                ui.label(RichText::new(format!("from {:.*}{unit}", *decimals, base * scale)).size(size::FOOTNOTE).color(pal::faint()));
                 if typed && widgets::icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Back to the roll's value").clicked() {
                     out = Some(Goal { exact: g.exact.iter().filter(|(x, _)| x != k).cloned().collect(), ..g.clone() });
                 }
@@ -1216,9 +1216,9 @@ fn engineers_line(ui: &mut Ui, gs: &GameState, bp: &nexus_data::engineering::Blu
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-        ui.label(RichText::new(format!("G{grade} from")).color(pal::DIM));
+        ui.label(RichText::new(format!("G{grade} from")).color(pal::dim()));
         if who.is_empty() {
-            ui.label(RichText::new("no engineer this version knows of").color(pal::WARN));
+            ui.label(RichText::new("no engineer this version knows of").color(pal::warn()));
             return;
         }
         for (i, e) in who.iter().enumerate() {
@@ -1230,9 +1230,9 @@ fn engineers_line(ui: &mut Ui, gs: &GameState, bp: &nexus_data::engineering::Blu
                 (None, _) => ": not met yet".to_string(),
             };
             let (mark, col, below) = match standing(&e.engineer) {
-                0 => (format!("{} ", icon::CHECK), pal::GOOD, String::new()),
-                1 => (String::new(), pal::WARN, format!(" (G{} for you)", status(&e.engineer).and_then(|s| s.rank).unwrap_or(0))),
-                _ => (String::new(), pal::TEXT, String::new()),
+                0 => (format!("{} ", icon::CHECK), pal::good(), String::new()),
+                1 => (String::new(), pal::warn(), format!(" (G{} for you)", status(&e.engineer).and_then(|s| s.rank).unwrap_or(0))),
+                _ => (String::new(), pal::text(), String::new()),
             };
             let text = format!("{mark}{}{below}{}", e.engineer, if i + 1 < who.len() { "," } else { "" });
             ui.label(RichText::new(text).color(col)).on_hover_text(format!("{}{place}{how}", e.engineer));
@@ -1244,7 +1244,7 @@ fn engineers_line(ui: &mut Ui, gs: &GameState, bp: &nexus_data::engineering::Blu
 #[allow(clippy::too_many_arguments)]
 fn module_list(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: &Plan, s: &SlotDef, fitted: Option<&Fitted>, out: &mut Option<PlanOut>) -> Option<SlotEdit> {
     let mut pick = None;
-    egui::Frame::new().fill(pal::FIELD).corner_radius(10).inner_margin(10).show(ui, |ui| {
+    egui::Frame::new().fill(pal::field()).corner_radius(10).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if let Some(f) = fitted
             && let Some(goal) = goal_picker(ui, gs, &f.item, f.goal.as_ref(), f.blueprint.as_ref(), f.experimental.as_deref())
@@ -1277,7 +1277,7 @@ fn module_list(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: 
         // By kind of module, then biggest and best first.
         list.sort_by(|a, b| kind_name(a).cmp(&kind_name(b)).then(b.class.cmp(&a.class)).then(a.rating.cmp(&b.rating)).then(a.mount.cmp(&b.mount)));
         if list.is_empty() {
-            ui.label(RichText::new("Nothing that fits here matches.").color(pal::DIM));
+            ui.label(RichText::new("Nothing that fits here matches.").color(pal::dim()));
             return;
         }
         // The outer planner can scroll to the list even when the viewport ends here.
@@ -1292,7 +1292,7 @@ fn module_list(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: 
                 }
                 let current = fitted.is_some_and(|f| f.item == m.symbol);
                 let r = egui::Frame::new()
-                    .fill(if current { pal::ACCENT_BG } else { Color32::TRANSPARENT })
+                    .fill(if current { pal::accent_bg() } else { Color32::TRANSPARENT })
                     .corner_radius(8)
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
@@ -1300,14 +1300,14 @@ fn module_list(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: 
                         // Name and price on one line, its figures under it.
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(short_credits(m.cost as i64)).color(pal::GOLD));
+                                ui.label(RichText::new(short_credits(m.cost as i64)).color(pal::gold()));
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(Label::new(RichText::new(m.display_name()).color(if current { pal::ACCENT_SOFT } else { pal::TEXT })).truncate());
+                                    ui.add(Label::new(RichText::new(m.display_name()).color(if current { pal::accent_soft() } else { pal::text() })).truncate());
                                 });
                             });
                         });
                         let plain = Fitted::new(&s.name, &m.symbol);
-                        ui.add(Label::new(RichText::new(figure_line(&Live::new(&plain, m))).size(size::CAPTION).color(pal::DIM)).truncate());
+                        ui.add(Label::new(RichText::new(figure_line(&Live::new(&plain, m))).size(size::CAPTION).color(pal::dim())).truncate());
                     })
                     .response
                     .interact(Sense::click())
@@ -1343,15 +1343,15 @@ fn materials_card(ui: &mut Ui, gs: &GameState, plan: &Plan) {
     card(ui, "Materials for the engineering", |ui| {
         let short = need.iter().filter(|(s, n)| have(s) < *n).count();
         let summary = if short == 0 { format!("You have all {} materials", need.len()) } else { format!("Short of {short} of {} materials", need.len()) };
-        ui.label(RichText::new(summary).font(display(size::CALLOUT)).color(if short == 0 { pal::GOOD } else { pal::WARN }));
+        ui.label(RichText::new(summary).font(display(size::CALLOUT)).color(if short == 0 { pal::good() } else { pal::warn() }));
         ui.add_space(4.0);
         egui::Grid::new("plan-materials").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
             for (symbol, n) in &need {
                 let h = have(symbol);
                 ui.label(nexus_data::engineering::Ingredient { symbol: symbol.clone(), count: *n }.name());
-                ui.label(RichText::new(format!("{h} / {n}")).color(if h >= *n { pal::GOOD } else { pal::TEXT }));
+                ui.label(RichText::new(format!("{h} / {n}")).color(if h >= *n { pal::good() } else { pal::text() }));
                 if h < *n {
-                    ui.label(RichText::new(format!("{} short", n - h)).color(pal::WARN));
+                    ui.label(RichText::new(format!("{} short", n - h)).color(pal::warn()));
                 } else {
                     ui.label("");
                 }
@@ -1401,14 +1401,14 @@ fn whats_new(ui: &mut Ui, hull: &Hull, reference: Option<&Plan>, owned: bool, so
         },
         |ui| {
             if !anything && left.is_empty() {
-                ui.label(RichText::new("No other modules yet: open a slot and pick one.").color(pal::DIM));
+                ui.label(RichText::new("No other modules yet: open a slot and pick one.").color(pal::dim()));
                 return;
             }
             let row = |ui: &mut Ui, name: String, price: f64| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::PLUS).color(pal::GOOD));
+                    ui.label(RichText::new(icon::PLUS).color(pal::good()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(short_credits(price as i64)).color(pal::GOLD));
+                        ui.label(RichText::new(short_credits(price as i64)).color(pal::gold()));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(Label::new(name).truncate());
                         });
@@ -1417,8 +1417,8 @@ fn whats_new(ui: &mut Ui, hull: &Hull, reference: Option<&Plan>, owned: bool, so
             };
             let gone = |ui: &mut Ui, name: String| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::MINUS).color(pal::DIM));
-                    ui.add(Label::new(RichText::new(name).color(pal::DIM)).truncate());
+                    ui.label(RichText::new(icon::MINUS).color(pal::dim()));
+                    ui.add(Label::new(RichText::new(name).color(pal::dim())).truncate());
                 });
             };
             let mut total = 0.0;
@@ -1444,7 +1444,7 @@ fn whats_new(ui: &mut Ui, hull: &Hull, reference: Option<&Plan>, owned: bool, so
             if anything {
                 ui.add_space(4.0);
                 let at = if discount > 0.0 { format!("{:.0}\u{a0}% off list prices", discount * 100.0) } else { "list prices".into() };
-                ui.label(RichText::new(format!("{} at {at}", short_credits(total as i64))).font(display(size::CALLOUT)).color(pal::GOLD));
+                ui.label(RichText::new(format!("{} at {at}", short_credits(total as i64))).font(display(size::CALLOUT)).color(pal::gold()));
             }
             footnote(
                 ui,

@@ -1,6 +1,6 @@
 # DESIGN-01S — Permanent application design system
 
-Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is at independent oversight and owner visual review. The [governing sequence](../../../AGENTS.md#current-owner-approved-sequence--2026-12-11) holds DESIGN-02 for a separate assignment.
+Praetorium’s approved dashboard at `fc1011884d0d0ce39def7238f212614d52f87a7d` anchors these application-wide standards for alpha.14. DESIGN-01S is approved and integrated through PR #59 at `8e5433a09ef8f7217aff6ab4ef0889ed898bc5ae`. The owner authorized [DESIGN-02A](DESIGN-02A_PARITY.md) for the first two native tranches and the alpha.15 checkpoint.
 
 The final correction sets Orange as the default accent and captures the alpha.14 same-page functionality baseline. The representative mockups show how to present information. All existing detail, controls and interactions stay on their original page and keep their baseline visibility and access, subject to explicit owner approval for material changes.
 
@@ -10,6 +10,17 @@ The final correction sets Orange as the default accent and captures the alpha.14
 - [Ask and Objectives](CONVERSATION.md)
 - [Settings, gameplay overlays, iPad and VR](PLATFORMS_AND_SETTINGS.md)
 - [DESIGN-02 implementation plan and owner decisions](IMPLEMENTATION_PLAN.md)
+
+## DESIGN-02A native visual disposition
+
+On December 11, 2026, the owner accepted the native Dashboard at
+`6ed2247d9569a34b06f0a2aa2f389042f444c375` and provisionally accepted the sidebar.
+Both are locked for DESIGN-02A-R3. Sidebar refinements are deferred to a future
+authorized assignment. The owner authorized Ask and Objectives together for the
+existing draft PR #60 at alpha.15. The R3 review captured both workspaces.
+
+The owner subsequently accepted the R4 intelligent presentation foundation at `9ad8cd1ad9413797338edb90a124489842c72345` and provisionally accepted and locked Ask and Objectives for R5. The [R3 visual review](design-02a-recovery-r3/README.md) and [R4 evidence](DESIGN-02A_PARITY.md#design-02a-r4-presentation-and-parity) record their native states and remaining acceptance obligations. R5 covers Settings and Accounts & Sync.
+
 
 ## DESIGN-01S previews
 
@@ -55,7 +66,7 @@ The objective leads with a large progress count and a recommendation tied to the
 
 The objective-led layout, tall readiness card, compact destination split, session chart and full-width Ask composer establish a different information hierarchy from the inherited equal-column dashboard. Both neutral themes use Orange by default and support Neutral, Violet, Blue, Green, Gold and Rose. The objective composer carries visible context into Ask, and **Why this?** leads to the supporting evidence. Completed species analyses and individual samples are distinct measures. Text and quantities carry progress and status alongside color.
 
-The ship art is labeled **Illustrative schematic** and **Generic hull**. The repository review identified no ship artwork with documented clearance for this use. Any future class-accurate illustration needs a verified ship match, documented usage rights and attribution. The body portrait is illustrative and conveys no orbit, position, distance or scale. Its name, mapped state and objective relevance would come from attributed evidence in the application.
+The historical preview uses the schematic ship and body artwork to demonstrate layout. The [authentic imagery directive](DESIGN_SYSTEM.md#authentic-game-imagery) governs implementation. Native graphics use verified and authorized game images matched to the journal model or class. Accurate text carries recorded identity and context where no suitable image is available.
 
 ## Navigation and controls
 

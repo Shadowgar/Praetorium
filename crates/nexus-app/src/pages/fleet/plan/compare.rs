@@ -171,7 +171,7 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
             .header(30.0, |mut h| {
                 for (t, tip) in [("", ""), ("This plan", "This plan"), (short, label), ("Difference", "This plan less the other")] {
                     h.col(|ui| {
-                        let r = ui.add(Label::new(RichText::new(t).font(display(size::FOOTNOTE)).color(pal::DIM)).truncate());
+                        let r = ui.add(Label::new(RichText::new(t).font(display(size::FOOTNOTE)).color(pal::dim())).truncate());
                         if !tip.is_empty() {
                             r.on_hover_text(tip);
                         }
@@ -183,7 +183,7 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
                     let i = row.index();
                     let Some(r) = rows.get(i) else { return };
                     row.col(|ui| {
-                        let name = ui.add(Label::new(RichText::new(r.name).color(pal::DIM)).truncate());
+                        let name = ui.add(Label::new(RichText::new(r.name).color(pal::dim())).truncate());
                         if let Some(tip) = tips.get(i).filter(|t| !t.is_empty()) {
                             name.on_hover_text(*tip);
                         }
@@ -206,13 +206,13 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
                         }
                         let d = r.ours - r.theirs;
                         if !d.is_finite() || r.unit.same(d) {
-                            ui.label(RichText::new("Same").color(pal::FAINT));
+                            ui.label(RichText::new("Same").color(pal::faint()));
                             return;
                         }
                         let col = match r.more_is_better {
-                            Some(more) if (d > 0.0) == more => pal::GOOD,
-                            Some(_) => pal::BAD,
-                            None => pal::TEXT,
+                            Some(more) if (d > 0.0) == more => pal::good(),
+                            Some(_) => pal::bad(),
+                            None => pal::text(),
                         };
                         ui.label(RichText::new(r.unit.change(d)).color(col));
                     });

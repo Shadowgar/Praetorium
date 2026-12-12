@@ -2,7 +2,17 @@
 
 Praetorium is an independently maintained modified version of [Elite Nexus](https://github.com/uruskan/EliteNexus), created by [CMDR Alka Uruskan](https://github.com/uruskan) and its contributors. The journal reader, gameplay model, desktop views, integrations, assistant and local MCP interface described here are inherited systems. This register credits Praetorium only for the specific corrections, extensions and fork decisions documented below. Earlier entries retain the Gen2 development-era terminology and stable ENX identifiers for historical traceability; they do not imply an official successor or endorsement. The comparison starts at [the audited upstream commit, `e70f3ddf6b66e5c449412e1e592a9d957f41fedd`](https://github.com/uruskan/EliteNexus/commit/e70f3ddf6b66e5c449412e1e592a9d957f41fedd).
 
+[DESIGN-02A-R6](design/unified-command-workspace/design-02a-r6/README.md) extends the existing Rust interface with measured groups, adaptive Dashboard ordering, inline timeline evidence, responsive response tables and saved custom application zoom. Visual and integration gates remain open.
+
 The [changelog](../CHANGELOG.md) describes user-facing changes. The [architecture notes](ARCHITECTURE.md) describe the current design. This register preserves implementation history, evidence and upstream applicability as the design evolves.
+
+## DESIGN-02A native command workspace
+
+The first two native tranches apply the approved DESIGN-01S presentation through the inherited egui theme, widgets and page routing. Appearance preferences use the existing window-state storage. The [page parity record](design/unified-command-workspace/DESIGN-02A_PARITY.md) tracks source continuity and the outstanding interaction checks.
+
+R4 separates ordered presentation data and supported navigation descriptors from egui. It projects the same existing journal and mission results into Ask and Objectives, including matched biological receipts and ambiguous cartographic sales. This extension is specific to Praetorium's shared assistant and objective workspaces. The parity record captures verification and the remaining acceptance gates.
+
+R5 organizes Settings and Accounts & Sync around existing preferences, consent and service observations. It shares the provider form between Settings and Ask and shows Frontier connection, endpoint availability and receipt age in the dedicated accounts workspace. The [R5 reconciliation](design/unified-command-workspace/DESIGN-02A_PARITY.md#design-02a-r5-settings-and-accounts--sync) links the baseline and native evidence.
 
 ## ED-4500-B Law & Disorder compatibility
 

@@ -1,5 +1,7 @@
 # Working on Praetorium
 
+Start with the [current checkpoint](docs/CURRENT.md) and only the applicable source inventory and contracts. It supersedes earlier sequencing and authorization summaries below. [G1](docs/design/unified-command-workspace/DESIGN_SYSTEM.md#responsive-verification-g1) is mandatory for every workspace and subordinate state.
+
 ## Current owner-approved sequence — 2026-12-11
 
 1. **AUDIT-181** — complete on the alpha.14 planning baseline.
@@ -12,7 +14,9 @@
 8. **Release qualification.**
 9. **Public distribution** — separately authorized.
 
-See the [unified command workspace](docs/design/unified-command-workspace/README.md). Earlier checkpoint instructions are historical where they differ. Preserve all 181 requirements, prior evidence, remaining Core and gameplay acceptance, existing provider restrictions, STR-14 deferral, DIFF-01–07 and all release gates. The historical experiment branch remains dormant, and PR #58 remains rejected visual evidence. This design checkpoint grants no implementation, executable, version, migration, device or distribution authority.
+See the [unified command workspace](docs/design/unified-command-workspace/README.md). Earlier checkpoint instructions are historical where they differ. Preserve all 181 requirements, prior evidence, remaining Core and gameplay acceptance, existing provider restrictions, STR-14 deferral, DIFF-01–07 and all release gates. The historical experiment branch remains dormant, and PR #58 remains rejected visual evidence. DESIGN-02A authorizes the scoped interface changes and one alpha.15 Windows Release candidate after focused verification. Migration, device work and distribution require separate authorization.
+
+The owner accepted the DESIGN-02A-R4 shared intelligent presentation foundation at `9ad8cd1ad9413797338edb90a124489842c72345` and provisionally locked Ask and Objectives. Dashboard remains approved and sidebar refinements are deferred. R5 authorizes Settings and Accounts & Sync on draft PR #60 through independent oversight and owner visual acceptance. The acceptance applies to the R4 foundation and leaves the existing technical, gameplay and release obligations in force.
 
 ## Historical development checkpoint — 2026-12-07
 
@@ -88,6 +92,9 @@ Praetorium is a single-owner development alpha. Prioritize functional intelligen
 ## Mandatory design and visual acceptance
 
 - Preserve every existing page's information, functionality and interactions on that same page throughout DESIGN-02 and subsequent interface work. Keep baseline tabs, default-visible details, tooltips and actions accessible. Additional navigation, additional interaction steps or a material loss of visibility require explicit owner approval. Representative mockups guide presentation. The [mandatory UI parity register](docs/design/unified-command-workspace/UI_PARITY_REGISTER.md) defines the baseline and review obligations.
+- Apply the [intelligent presentation contract](docs/design/unified-command-workspace/DESIGN_SYSTEM.md#intelligent-presentation) across workspaces. Reuse the same scoped decisions, evidence, application actions and authentic game-media catalogue. Objectives adapts its sections to the activity and available evidence. Keep presentation data and the supported action vocabulary independent of the widget toolkit.
+- Record six product-quality dimensions for each applicable assignment. Review visual quality, intelligence, functionality, accuracy, performance and usability against representative states. Include evidence and unresolved obligations for each applicable dimension.
+- Record acceptance separately for development, visual, technical, gameplay and public release. Development checks scoped deliverables, parity and local evidence. Visual acceptance requires independent review and owner disposition. Technical acceptance requires the applicable exact-head hosted checks and independent review. Gameplay acceptance requires representative use and the existing owner and per-ID gates. Public release requires all existing qualification gates and separate publication authorization. Evidence for one gate cannot substitute for another. The 181 requirements, specialist order, Cognitive Core architecture and release sequence remain authoritative.
 - Before implementing a page, complete its source-grounded inventory and map every item to an in-page placement. After implementation, reconcile every item at the exact reviewed head with evidence of visibility and operational behavior. Record missing and unverified items and any explicit owner dispositions. Unauthorized omissions block acceptance. The overseer must be able to repeat the checks. A build verifies compilation only.
 - Before editing a player-facing workflow, read [the design standards](docs/DESIGN.md), inspect `theme.rs` and `widgets.rs`, and compare the established screens the player will move between. Use the existing navigation, shared components and theme tokens. Keep supporting evidence behind progressive disclosure and preserve usable results and scroll position during updates.
 - Every specialist package and Core UI correction requires representative visual review alongside functional verification. Use the existing screenshot tooling where practical at narrow and standard widths, check gameplay and loading or failure states, and attach representative captures at the next authorized playable checkpoint. Record any uninspected states and justified deviations for overseer and owner review. Compilation alone cannot satisfy visual acceptance. The historical experiment branch stays dormant.

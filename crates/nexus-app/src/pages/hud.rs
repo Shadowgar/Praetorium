@@ -307,7 +307,7 @@ fn colours(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: boo
                     if !worries.is_empty() {
                         ui.add_space(6.0);
                         for w in worries {
-                            ui.add(egui::Label::new(RichText::new(format!("{}  {w}", icon::WARNING)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+                            ui.add(egui::Label::new(RichText::new(format!("{}  {w}", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
                         }
                     }
                 },
@@ -331,26 +331,26 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
             Ok(None) => {
                 ui.horizontal(|ui| {
                     dot(ui, colour(&HudMatrix::IDENTITY, palette::ORANGE.rgb), 7.0);
-                    ui.label(RichText::new("Standard orange").font(display(size::BODY)).color(pal::TEXT));
+                    ui.label(RichText::new("Standard orange").font(display(size::BODY)).color(pal::text()));
                 });
             }
             Ok(Some(m)) => {
                 ui.horizontal(|ui| {
                     dot(ui, colour(m, palette::ORANGE.rgb), 7.0);
                     let name = presets::ALL.iter().find(|p| p.matrix.approx_eq(m)).map(|p| p.name).or_else(|| themes.iter().find(|t| t.matrix.approx_eq(m)).map(|t| t.name.as_str())).unwrap_or("Your own colours");
-                    ui.label(RichText::new(name).font(display(size::BODY)).color(pal::TEXT));
+                    ui.label(RichText::new(name).font(display(size::BODY)).color(pal::text()));
                 });
             }
             Err(e) => {
-                ui.add(egui::Label::new(RichText::new(format!("{}  {e}", icon::WARNING)).color(pal::BAD)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("{}  {e}", icon::WARNING)).color(pal::bad())).wrap());
                 if matches!(st.file, Some(Ok(_))) {
-                    ui.add(egui::Label::new(RichText::new("The game most likely ignores a file it can't read, too. Praetorium won't change it: fix or delete it, then reload.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+                    ui.add(egui::Label::new(RichText::new("The game most likely ignores a file it can't read, too. Praetorium won't change it: fix or delete it, then reload.").size(size::FOOTNOTE).color(pal::dim())).wrap());
                 }
             }
         }
         if let Some(Ok(f)) = &st.file {
             let path = f.path.display().to_string();
-            ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::DIM)).truncate()).on_hover_text(path);
+            ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::dim())).truncate()).on_hover_text(path);
         }
         if let Some(g) = st.edhm() {
             ui.add_space(4.0);
@@ -362,7 +362,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
                         g.store
                     ))
                     .size(size::FOOTNOTE)
-                    .color(pal::WARN),
+                    .color(pal::warn()),
                 )
                 .wrap(),
             )
@@ -381,7 +381,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
                     st.status = None;
                 }
             } else if can_save {
-                ui.label(RichText::new("Pick a theme or adjust the colours, then apply them here.").size(size::FOOTNOTE).color(pal::DIM));
+                ui.label(RichText::new("Pick a theme or adjust the colours, then apply them here.").size(size::FOOTNOTE).color(pal::dim()));
             }
             if widgets::icon_button(ui, icon::ARROW_CLOCKWISE, "Read the file again").clicked() {
                 st.load();
@@ -389,16 +389,16 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
             }
         });
         if let Some((ok, msg)) = &st.status {
-            ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::GOOD } else { pal::BAD })).wrap());
+            ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::good() } else { pal::bad() })).wrap());
         } else if unsaved && can_save {
-            ui.label(RichText::new("Not applied yet.").size(size::FOOTNOTE).color(pal::WARN));
+            ui.label(RichText::new("Not applied yet.").size(size::FOOTNOTE).color(pal::warn()));
         }
         let restart = if playing { "The game is running: it reads these colours only when it starts, so they appear after you quit to the desktop and start it again." } else { "The game reads these colours when it starts." };
-        ui.add(egui::Label::new(RichText::new(restart).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(restart).size(size::FOOTNOTE).color(pal::dim())).wrap());
         if let Some(Ok(f)) = &st.file
             && f.backup_path().exists() {
                 let b = f.backup_path().display().to_string();
-                ui.add(egui::Label::new(RichText::new("Your file as it was before Praetorium first changed it is kept next to it.").size(size::FOOTNOTE).color(pal::DIM)).wrap()).on_hover_text(b);
+                ui.add(egui::Label::new(RichText::new("Your file as it was before Praetorium first changed it is kept next to it.").size(size::FOOTNOTE).color(pal::dim())).wrap()).on_hover_text(b);
             }
         ui.add_space(8.0);
         protect_controls(ui, st);
@@ -493,7 +493,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
                         st.paste.clear();
                     }
                 if !st.paste.trim().is_empty() && parsed.is_none() {
-                    ui.label(RichText::new("No <MatrixRed>-style lines with three numbers found.").size(size::FOOTNOTE).color(pal::WARN));
+                    ui.label(RichText::new("No <MatrixRed>-style lines with three numbers found.").size(size::FOOTNOTE).color(pal::warn()));
                 }
             });
         }
@@ -503,7 +503,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
 
 /// Hue, saturation and brightness on top of the theme picked under "Start from".
 fn simple(ui: &mut Ui, st: &mut HudUi) {
-    ui.label(RichText::new("Colour").color(pal::TEXT));
+    ui.label(RichText::new("Colour").color(pal::text()));
     hue_strip(ui, st);
     ui.add_space(6.0);
     group(ui, |g| {
@@ -561,7 +561,7 @@ fn protect_controls(ui: &mut Ui, st: &mut HudUi) {
         return;
     }
     if st.protect.on && !st.hook_hud_ready {
-        ui.add(egui::Label::new(RichText::new(format!("{} Not calibrated yet: until the Cockpit lights tab has calibrated the graphics hook, the game has no HUD fix to load and your theme still colours every HUD colour.", egui_phosphor::regular::WARNING)).size(size::FOOTNOTE).color(pal::WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("{} Not calibrated yet: until the Cockpit lights tab has calibrated the graphics hook, the game has no HUD fix to load and your theme still colours every HUD colour.", egui_phosphor::regular::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
     }
     let mut busy = false;
     widgets::disclosure(ui, &mut st.protect_options, "Options");
@@ -583,7 +583,7 @@ fn protect_controls(ui: &mut Ui, st: &mut HudUi) {
         st.save_protect();
     }
     if let Some((ok, msg)) = &st.protect_status {
-        ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::GOOD } else { pal::BAD })).wrap());
+        ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::good() } else { pal::bad() })).wrap());
     }
 }
 
@@ -592,8 +592,8 @@ fn protect_controls(ui: &mut Ui, st: &mut HudUi) {
 fn why_not(g: &mut Group, title: &str, detail: &str, button: bool) -> bool {
     g.content(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add(egui::Label::new(RichText::new(title).size(size::BODY).color(pal::TEXT)).wrap());
-        ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(title).size(size::BODY).color(pal::text())).wrap());
+        ui.add(egui::Label::new(RichText::new(detail).size(size::FOOTNOTE).color(pal::dim())).wrap());
         if !button {
             return false;
         }
@@ -636,7 +636,7 @@ fn hue_strip(ui: &mut Ui, st: &mut HudUi) {
         let x1 = bar.left() + bar.width() * (i + 1) as f32 / n as f32 + 0.5;
         clip.rect_filled(Rect::from_x_y_ranges(x0..=x1, bar.y_range()), 0.0, rgb(at(360.0 * (i as f32 + 0.5) / n as f32)));
     }
-    p.rect_stroke(bar.expand(0.5), CornerRadius::same(8), Stroke::new(2.0, pal::CARD), egui::StrokeKind::Outside);
+    p.rect_stroke(bar.expand(0.5), CornerRadius::same(8), Stroke::new(2.0, pal::card()), egui::StrokeKind::Outside);
     let x = bar.left() + bar.width() * st.adjust.hue / 360.0;
     let knob = pos2(x, rect.center().y);
     p.circle_filled(knob, 10.0, rgb(at(st.adjust.hue)));
@@ -646,7 +646,7 @@ fn hue_strip(ui: &mut Ui, st: &mut HudUi) {
 
 /// The nine numbers, for exact themes.
 fn matrix_grid(ui: &mut Ui, st: &mut HudUi) {
-    ui.add(egui::Label::new(RichText::new("Each row says where one colour of the standard HUD goes: how much of it is shown as red, green and blue.").size(size::FOOTNOTE).color(pal::DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new("Each row says where one colour of the standard HUD goes: how much of it is shown as red, green and blue.").size(size::FOOTNOTE).color(pal::dim())).wrap());
     ui.add_space(4.0);
     let mut m = st.edit();
     let mut touched = false;
@@ -657,7 +657,7 @@ fn matrix_grid(ui: &mut Ui, st: &mut HudUi) {
         }
         ui.end_row();
         for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
-            ui.label(RichText::new(format!("{name} {}", HudMatrix::ROW_NAMES[i])).color(pal::DIM)).on_hover_text(format!("<{}> in the file", HudMatrix::ROW_NAMES[i]));
+            ui.label(RichText::new(format!("{name} {}", HudMatrix::ROW_NAMES[i])).color(pal::dim())).on_hover_text(format!("<{}> in the file", HudMatrix::ROW_NAMES[i]));
             for v in m.row_mut(i).iter_mut() {
                 touched |= ui.add(egui::DragValue::new(v).range(-2.0..=2.0).speed(0.005).fixed_decimals(2)).changed();
             }
@@ -680,7 +680,7 @@ fn limits_card(ui: &mut Ui) {
             "The game reads it only at launch; there is no way to reload it while playing.",
         ];
         for l in lines {
-            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::text())).wrap());
         }
         section(ui, "Elsewhere on this page");
         let more = [
@@ -689,7 +689,7 @@ fn limits_card(ui: &mut Ui) {
             "Colours for single HUD elements: the game's setting can't do them. Praetorium's graphics hook can keep hostile red, friendly green and shield blue out of a theme (the switch under In the game), but can't yet give one element, such as the scanner, a colour of its own.",
         ];
         for l in more {
-            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("•  {l}")).color(pal::dim())).wrap());
         }
     });
 }
@@ -715,8 +715,8 @@ fn chip(ui: &mut Ui, text: &str, c: Color32, selected: bool) -> egui::Response {
     let mut job = LayoutJob::default();
     job.append("●  ", 0.0, TextFormat { font_id: FontId::proportional(size::CALLOUT), color: c, ..Default::default() });
     let font = if selected { display(size::CALLOUT) } else { FontId::proportional(size::CALLOUT) };
-    job.append(text, 0.0, TextFormat { font_id: font, color: pal::TEXT, ..Default::default() });
-    let fill = if selected { pal::CONTROL } else { pal::CARD_HI };
+    job.append(text, 0.0, TextFormat { font_id: font, color: pal::text(), ..Default::default() });
+    let fill = if selected { pal::control() } else { pal::card_hi() };
     let stroke = if selected { Stroke::new(1.5, c) } else { Stroke::NONE };
     ui.add(egui::Button::new(job).fill(fill).stroke(stroke).corner_radius(CornerRadius::same(255)).min_size(vec2(0.0, 30.0)))
 }
@@ -726,15 +726,15 @@ fn swatches(ui: &mut Ui, m: &HudMatrix, protect: Option<&Protect>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(16.0, 6.0);
         for s in palette::ALL {
-            let label = ui.painter().layout_no_wrap(s.name.to_string(), FontId::proportional(size::FOOTNOTE), pal::DIM);
+            let label = ui.painter().layout_no_wrap(s.name.to_string(), FontId::proportional(size::FOOTNOTE), pal::dim());
             let size = vec2(14.0 + 18.0 + 14.0 + 8.0 + label.size().x, 18.0);
             let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
             let p = ui.painter();
             let y = rect.center().y;
             p.circle_filled(pos2(rect.left() + 7.0, y), 7.0, rgb(s.rgb));
-            p.text(pos2(rect.left() + 14.0 + 9.0, y), Align2::CENTER_CENTER, icon::ARROW_RIGHT, FontId::proportional(size::CAPTION), pal::FAINT);
+            p.text(pos2(rect.left() + 14.0 + 9.0, y), Align2::CENTER_CENTER, icon::ARROW_RIGHT, FontId::proportional(size::CAPTION), pal::faint());
             p.circle_filled(pos2(rect.left() + 14.0 + 18.0 + 7.0, y), 7.0, rgb(m.apply_srgb_protected(s.rgb, protect)));
-            p.galley(pos2(rect.left() + 46.0 + 8.0, y - label.size().y / 2.0), label, pal::DIM);
+            p.galley(pos2(rect.left() + 46.0 + 8.0, y - label.size().y / 2.0), label, pal::dim());
             resp.on_hover_text(s.used_for);
         }
     });
@@ -891,7 +891,7 @@ fn arc(p: &egui::Painter, at: Pos2, r: f32, s: Stroke) {
 
 /// A settings-row slider with its value on the left.
 fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
-    ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.0}{suffix}", *value)).color(pal::DIM)));
+    ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.0}{suffix}", *value)).color(pal::dim())));
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
 

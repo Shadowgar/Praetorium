@@ -81,15 +81,15 @@ pub fn table(ui: &mut Ui) -> Option<&'static Hull> {
                     row.col(|ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            let name = ui.add(Label::new(RichText::new(&h.name).color(pal::ACCENT_SOFT)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Plan a {} from the modules a shipyard sells it with", h.name));
+                            let name = ui.add(Label::new(RichText::new(&h.name).color(pal::accent_soft())).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Plan a {} from the modules a shipyard sells it with", h.name));
                             if name.clicked() {
                                 picked = Some(h);
                             }
-                            ui.add(Label::new(RichText::new(format!("{} · {} pad", h.manufacturer, h.pad)).size(size::CAPTION).color(pal::DIM)).truncate());
+                            ui.add(Label::new(RichText::new(format!("{} · {} pad", h.manufacturer, h.pad)).size(size::CAPTION).color(pal::dim())).truncate());
                         });
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(short_credits(shipyard_price(h) as i64)).color(pal::GOLD));
+                        ui.label(RichText::new(short_credits(shipyard_price(h) as i64)).color(pal::gold()));
                     });
                     row.col(|ui| {
                         ui.label(format!("{:.0} / {:.0}", h.speed, h.boost)).on_hover_text("Top speed and boost the hull is rated for, m/s");

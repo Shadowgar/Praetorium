@@ -24,6 +24,8 @@ Each source's licence text and exact commit are kept next to the data in `data/*
 | reqwest / rustls / aws-lc-rs | HTTPS | MIT / Apache-2.0 / ISC | |
 | egui / eframe / wgpu, tokio and other crates | UI and runtime | MIT / Apache-2.0 | See `cargo tree` / crate licences. |
 
+The optional [Elite Dangerous media collection](assets/game-media/README.md) contains Frontier Developments plc artwork under Frontier's published noncommercial media rules. The collection carries its own provenance, attribution and reuse terms.
+
 Not bundled on purpose: EDSY's data (CC BY-NC). Elite Nexus links to EDSY instead.
 
 *Elite Dangerous is a trademark of Frontier Developments plc. Elite Nexus is an unofficial, community-made tool and is not

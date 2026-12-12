@@ -96,10 +96,10 @@ fn fact(ui: &mut Ui, label: &str, value: &str) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.scope(|ui| {
                 ui.set_max_width(room * 0.66);
-                ui.add(egui::Label::new(RichText::new(value).color(pal::TEXT)).truncate());
+                ui.add(egui::Label::new(RichText::new(value).color(pal::text())).truncate());
             });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(label).color(pal::DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(label).color(pal::dim())).truncate());
             });
         });
     });
@@ -107,9 +107,9 @@ fn fact(ui: &mut Ui, label: &str, value: &str) {
 
 /// A headline figure and what it is.
 fn headline(ui: &mut Ui, value: &str, caption: &str) {
-    ui.add(egui::Label::new(RichText::new(value).font(display(size::TITLE)).color(pal::TEXT)).truncate());
+    ui.add(egui::Label::new(RichText::new(value).font(display(size::TITLE)).color(pal::text())).truncate());
     if !caption.is_empty() {
-        ui.add(egui::Label::new(RichText::new(caption).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(caption).size(size::FOOTNOTE).color(pal::dim())).wrap());
     }
 }
 
@@ -117,7 +117,7 @@ fn headline(ui: &mut Ui, value: &str, caption: &str) {
 fn rank(ui: &mut Ui, gs: &GameState, kind: RankKind, tint: Color32) {
     let r = gs.cmdr.ranks.get(kind);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} rank", kind.label())).size(size::FOOTNOTE).color(pal::DIM));
+        ui.label(RichText::new(format!("{} rank", kind.label())).size(size::FOOTNOTE).color(pal::dim()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(kind.name_of(r)).font(display(size::FOOTNOTE)).color(tint));
         });
@@ -129,7 +129,7 @@ fn rank(ui: &mut Ui, gs: &GameState, kind: RankKind, tint: Color32) {
         let next = kind.name_of(r + 1);
         match gs.cmdr.rank_progress(kind) {
             Some(p) => bar(ui, p as f32 / 100.0, tint, 5.0, None).on_hover_text(format!("{p}% of the way to {next}")),
-            None => bar(ui, 0.0, pal::FAINT, 5.0, None).on_hover_text("Promoted since the game last reported your progress: it does again when you next log in."),
+            None => bar(ui, 0.0, pal::faint(), 5.0, None).on_hover_text("Promoted since the game last reported your progress: it does again when you next log in."),
         };
     }
     ui.add_space(4.0);
@@ -167,10 +167,10 @@ fn breakdown(ui: &mut Ui, parts: &[Part], rows: usize) {
             let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.5, colour);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new(share(amount, total)).size(size::FOOTNOTE).color(pal::DIM)));
-                ui.label(RichText::new(short_credits(amount)).font(display(size::CALLOUT)).color(pal::TEXT));
+                ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new(share(amount, total)).size(size::FOOTNOTE).color(pal::dim())));
+                ui.label(RichText::new(short_credits(amount)).font(display(size::CALLOUT)).color(pal::text()));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(label).color(pal::TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(label).color(pal::text())).truncate());
                 });
             });
         });
@@ -180,7 +180,7 @@ fn breakdown(ui: &mut Ui, parts: &[Part], rows: usize) {
     }
     if parts.len() > rows {
         let rest: i64 = parts[rows..].iter().map(|p| p.amount).sum();
-        line(ui, pal::FAINT, &format!("{} more", parts.len() - rows), rest);
+        line(ui, pal::faint(), &format!("{} more", parts.len() - rows), rest);
     }
 }
 
@@ -192,10 +192,10 @@ fn bars(ui: &mut Ui, items: &[(String, String, i64)], tint: Color32) {
             ui.set_min_height(20.0);
             ui.allocate_ui_with_layout(egui::vec2(118.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_width(118.0);
-                ui.add(egui::Label::new(RichText::new(label).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(label).size(size::FOOTNOTE).color(pal::dim())).truncate());
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_sized([52.0, 18.0], egui::Label::new(RichText::new(value).size(size::FOOTNOTE).color(pal::TEXT)));
+                ui.add_sized([52.0, 18.0], egui::Label::new(RichText::new(value).size(size::FOOTNOTE).color(pal::text())));
                 ui.add_space(4.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     bar(ui, *amount as f32 / max as f32, tint, 6.0, None);
@@ -211,10 +211,10 @@ fn compared(now: f64, before: f64) -> Option<(String, Color32)> {
         return None;
     }
     if before == 0.0 {
-        return Some((format!("{} none in the period before", icon::TREND_UP), pal::DIM));
+        return Some((format!("{} none in the period before", icon::TREND_UP), pal::dim()));
     }
     let pct = (now - before) / before.abs() * 100.0;
-    let (glyph, colour) = if pct >= 0.0 { (icon::TREND_UP, pal::GOOD) } else { (icon::TREND_DOWN, pal::BAD) };
+    let (glyph, colour) = if pct >= 0.0 { (icon::TREND_UP, pal::good()) } else { (icon::TREND_DOWN, pal::bad()) };
     let pct = if pct.abs() >= 1_000.0 { format!("{:.0}×", now / before) } else { format!("{:.0}%", pct.abs()) };
     Some((format!("{glyph} {pct} on the period before"), colour))
 }
@@ -229,33 +229,33 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// The colour each earning keeps on the page.
 fn earning_colour(e: Earning) -> Color32 {
     match e {
-        Earning::Trade => pal::GOLD,
-        Earning::Mining => pal::ACCENT,
-        Earning::Exploration => pal::CYAN,
-        Earning::Exobiology => pal::GOOD,
-        Earning::Bounties => pal::PINK,
-        Earning::CombatBonds => pal::BAD,
-        Earning::Assassinations => pal::PURPLE,
-        Earning::BlackMarkets => pal::GRAY,
-        Earning::SearchAndRescue => pal::MINT,
-        Earning::Multicrew => pal::BLUE,
-        Earning::Cqc => pal::INDIGO,
+        Earning::Trade => pal::gold(),
+        Earning::Mining => pal::accent(),
+        Earning::Exploration => pal::cyan(),
+        Earning::Exobiology => pal::good(),
+        Earning::Bounties => pal::pink(),
+        Earning::CombatBonds => pal::bad(),
+        Earning::Assassinations => pal::purple(),
+        Earning::BlackMarkets => pal::gray(),
+        Earning::SearchAndRescue => pal::mint(),
+        Earning::Multicrew => pal::blue(),
+        Earning::Cqc => pal::indigo(),
     }
 }
 
 fn expense_colour(e: Expense) -> Color32 {
     match e {
-        Expense::Ships => pal::BLUE,
-        Expense::Outfitting => pal::TEAL,
-        Expense::CrewWages => pal::PURPLE,
-        Expense::Rebuys => pal::BAD,
-        Expense::Repairs => pal::WARN,
-        Expense::Ammo => pal::ACCENT,
-        Expense::Fuel => pal::CYAN,
-        Expense::OnFoot => pal::MINT,
-        Expense::Engineering => pal::INDIGO,
-        Expense::PremiumStock => pal::GOLD,
-        Expense::Shuttles => pal::GRAY,
+        Expense::Ships => pal::blue(),
+        Expense::Outfitting => pal::teal(),
+        Expense::CrewWages => pal::purple(),
+        Expense::Rebuys => pal::bad(),
+        Expense::Repairs => pal::warn(),
+        Expense::Ammo => pal::accent(),
+        Expense::Fuel => pal::cyan(),
+        Expense::OnFoot => pal::mint(),
+        Expense::Engineering => pal::indigo(),
+        Expense::PremiumStock => pal::gold(),
+        Expense::Shuttles => pal::gray(),
     }
 }
 
@@ -285,22 +285,22 @@ fn career_tab(ui: &mut Ui, gs: &GameState) {
         cs.add(|ui| {
             let mut lines = Vec::new();
             if hours >= 1.0 && earned > 0 {
-                lines.push((format!("about {} an hour, by the game's totals", short_credits((earned as f64 / hours) as i64)), pal::DIM));
+                lines.push((format!("about {} an hour, by the game's totals", short_credits((earned as f64 / hours) as i64)), pal::dim()));
             }
-            tile(ui, icon::CLOCK, "Time in the game", pal::PURPLE, &career::duration(get("Exploration", "Time_Played") as i64), pal::TEXT, &lines);
+            tile(ui, icon::CLOCK, "Time in the game", pal::purple(), &career::duration(get("Exploration", "Time_Played") as i64), pal::text(), &lines);
         });
         cs.add(|ui| {
             let wealth = c.int("Bank_Account", "Current_Wealth");
-            tile(ui, icon::VAULT, "Wealth", pal::GOLD, &short_credits(wealth), pal::GOLD, &[("your credits and what you own, as the game counts it".into(), pal::DIM)]);
+            tile(ui, icon::VAULT, "Wealth", pal::gold(), &short_credits(wealth), pal::gold(), &[("your credits and what you own, as the game counts it".into(), pal::dim())]);
         });
         cs.add(|ui| {
             let per = if jumps > 0.0 { format!("{} jumps · {:.1} ly a jump", group_digits(jumps as i64), ly / jumps) } else { String::new() };
-            tile(ui, icon::PATH, "Distance jumped", pal::CYAN, &career::show(ly, Unit::Ly), pal::TEXT, &[(per, pal::DIM)]);
+            tile(ui, icon::PATH, "Distance jumped", pal::cyan(), &career::show(ly, Unit::Ly), pal::text(), &[(per, pal::dim())]);
         });
         cs.add(|ui| {
             let far = get("Exploration", "Greatest_Distance_From_Start");
             let line = if far > 0.0 { format!("farthest {} from where you started", career::show(far, Unit::Ly)) } else { String::new() };
-            tile(ui, icon::GLOBE_HEMISPHERE_WEST, "Systems visited", pal::TEAL, &group_digits(get("Exploration", "Systems_Visited") as i64), pal::TEXT, &[(line, pal::DIM)]);
+            tile(ui, icon::GLOBE_HEMISPHERE_WEST, "Systems visited", pal::teal(), &group_digits(get("Exploration", "Systems_Visited") as i64), pal::text(), &[(line, pal::dim())]);
         });
     });
     let when = as_of(gs);
@@ -321,10 +321,10 @@ fn career_money(ui: &mut Ui, c: &Career) {
     let spent: Vec<Part> = c.spending().into_iter().map(|(e, v)| Part { label: e.label().into(), amount: v, colour: expense_colour(e) }).collect();
     cards(ui, 2, 340.0, |cs| {
         cs.add(|ui| {
-            card_tinted(ui, icon::HAND_COINS, "Where your credits came from", pal::GOOD, |ui| {
+            card_tinted(ui, icon::HAND_COINS, "Where your credits came from", pal::good(), |ui| {
                 let total: i64 = earned.iter().map(|p| p.amount).sum();
                 if total <= 0 {
-                    ui.label(RichText::new("This snapshot supplies no supported earnings figures.").color(pal::DIM));
+                    ui.label(RichText::new("This snapshot supplies no supported earnings figures.").color(pal::dim()));
                     return;
                 }
                 headline(ui, &short_credits(total), "earnings in the reported categories");
@@ -334,10 +334,10 @@ fn career_money(ui: &mut Ui, c: &Career) {
             });
         });
         cs.add(|ui| {
-            card_tinted(ui, icon::RECEIPT, "Where they went", pal::ACCENT, |ui| {
+            card_tinted(ui, icon::RECEIPT, "Where they went", pal::accent(), |ui| {
                 let total: i64 = spent.iter().map(|p| p.amount).sum();
                 if total <= 0 {
-                    ui.label(RichText::new("The game hasn't counted any spending yet.").color(pal::DIM));
+                    ui.label(RichText::new("The game hasn't counted any spending yet.").color(pal::dim()));
                     return;
                 }
                 headline(ui, &short_credits(total), "spent in your career, by the game's totals");
@@ -399,7 +399,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     };
     let mut list: Vec<Activity> = Vec::new();
 
-    let mut a = Activity::new(icon::SCALES, "Trade", pal::GOLD);
+    let mut a = Activity::new(icon::SCALES, "Trade", pal::gold());
     a.rank = Some(RankKind::Trade);
     head(&mut a, get("Trading", "Market_Profits"), Unit::Credits, "profit from trade");
     fig(&mut a, "Trading", "Resources_Traded");
@@ -409,7 +409,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Smuggling", "Resources_Smuggled");
     list.push(a);
 
-    let mut a = Activity::new(icon::CROSSHAIR, "Combat", pal::PINK);
+    let mut a = Activity::new(icon::CROSSHAIR, "Combat", pal::pink());
     a.rank = Some(RankKind::Combat);
     let combat = get("Combat", "Bounty_Hunting_Profit") + get("Combat", "Combat_Bond_Profits") + get("Combat", "Assassination_Profits");
     head(&mut a, combat, Unit::Credits, "earned from bounties, combat bonds and assassinations");
@@ -428,7 +428,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Combat", "Settlement_Conquered");
     list.push(a);
 
-    let mut a = Activity::new(icon::COMPASS, "Exploration", pal::CYAN);
+    let mut a = Activity::new(icon::COMPASS, "Exploration", pal::cyan());
     a.rank = Some(RankKind::Explore);
     head(&mut a, get("Exploration", "Exploration_Profits"), Unit::Credits, "earned from exploration data");
     fig(&mut a, "Exploration", "Planets_Scanned_To_Level_3");
@@ -437,7 +437,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Exploration", "Fuel_Scooped");
     list.push(a);
 
-    let mut a = Activity::new(icon::PLANT, "Exobiology", pal::GOOD);
+    let mut a = Activity::new(icon::PLANT, "Exobiology", pal::good());
     a.rank = Some(RankKind::Exobiologist);
     head(&mut a, get("Exobiology", "Organic_Data_Profits"), Unit::Credits, "earned from organic data");
     pair(&mut a, "Species logged first", get("Exobiology", "First_Logged"), get("Exobiology", "First_Logged_Profits"));
@@ -450,12 +450,12 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Exobiology", "Organic_Planets");
     list.push(a);
 
-    let mut a = Activity::new(icon::DIAMONDS_FOUR, "Mining", pal::ACCENT);
+    let mut a = Activity::new(icon::DIAMONDS_FOUR, "Mining", pal::accent());
     head(&mut a, get("Mining", "Mining_Profits"), Unit::Credits, "profit from mining");
     fig(&mut a, "Mining", "Quantity_Mined");
     list.push(a);
 
-    let mut a = Activity::new(icon::USERS_THREE, "Passengers", pal::PURPLE);
+    let mut a = Activity::new(icon::USERS_THREE, "Passengers", pal::purple());
     head(&mut a, get("Passengers", "Passengers_Missions_Delivered"), Unit::Count, "passengers delivered");
     fig(&mut a, "Passengers", "Passengers_Missions_Accepted");
     fig(&mut a, "Passengers", "Passengers_Missions_Ejected");
@@ -466,13 +466,13 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
         let items: Vec<(String, String, i64)> = kinds.iter().filter(|(_, d, _)| *d > 0).take(4).map(|(k, d, _)| (k.to_string(), group_digits(*d), *d)).collect();
         a.extra = Some(Box::new(move |ui: &mut Ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Who you carried most").size(size::FOOTNOTE).color(pal::DIM));
-            bars(ui, &items, pal::PURPLE);
+            ui.label(RichText::new("Who you carried most").size(size::FOOTNOTE).color(pal::dim()));
+            bars(ui, &items, pal::purple());
         }));
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::PERSON_SIMPLE_WALK, "On foot", pal::MINT);
+    let mut a = Activity::new(icon::PERSON_SIMPLE_WALK, "On foot", pal::mint());
     a.rank = Some(RankKind::Soldier);
     head(&mut a, get("Exploration", "OnFoot_Distance_Travelled"), Unit::Metres, "walked");
     fig(&mut a, "Exploration", "Planet_Footfalls");
@@ -489,7 +489,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Exploration", "Shuttle_Journeys");
     list.push(a);
 
-    let mut a = Activity::new(icon::WRENCH, "Engineering", pal::BLUE);
+    let mut a = Activity::new(icon::WRENCH, "Engineering", pal::blue());
     head(&mut a, get("Crafting", "Recipes_Generated"), Unit::Count, "engineering rolls");
     fig(&mut a, "Crafting", "Count_Of_Used_Engineers");
     let (trades, traded) = (get("Material_Trader_Stats", "Trades_Completed"), get("Material_Trader_Stats", "Materials_Traded"));
@@ -507,13 +507,13 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
         let items: Vec<(String, String, i64)> = grades.iter().enumerate().map(|(i, g)| (format!("Grade {}", i + 1), group_digits(*g), *g)).collect();
         a.extra = Some(Box::new(move |ui: &mut Ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Rolls by grade").size(size::FOOTNOTE).color(pal::DIM));
-            bars(ui, &items, pal::BLUE);
+            ui.label(RichText::new("Rolls by grade").size(size::FOOTNOTE).color(pal::dim()));
+            bars(ui, &items, pal::blue());
         }));
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::ROCKET_LAUNCH, "Fleet and crew", pal::INDIGO);
+    let mut a = Activity::new(icon::ROCKET_LAUNCH, "Fleet and crew", pal::indigo());
     head(&mut a, get("Bank_Account", "Owned_Ship_Count"), Unit::Count, "ships owned");
     pair(&mut a, "Ships lost and bought back", get("Bank_Account", "Insurance_Claims"), get("Bank_Account", "Spent_On_Insurance"));
     fig(&mut a, "Crew", "NpcCrew_TotalWages");
@@ -523,7 +523,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Multicrew", "Multicrew_Credits_Total");
     list.push(a);
 
-    let mut a = Activity::new(icon::ANCHOR, "Fleet carrier", pal::TEAL);
+    let mut a = Activity::new(icon::ANCHOR, "Fleet carrier", pal::teal());
     head(&mut a, get("FLEETCARRIER", "FLEETCARRIER_DISTANCE_TRAVELLED"), Unit::Ly, "the carrier jumped");
     fig(&mut a, "FLEETCARRIER", "FLEETCARRIER_TOTAL_JUMPS");
     fig(&mut a, "FLEETCARRIER", "FLEETCARRIER_TRADEPROFIT_TOTAL");
@@ -535,7 +535,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "FLEETCARRIER", "FLEETCARRIER_SHIPYARD_PROFIT");
     list.push(a);
 
-    let mut a = Activity::new(icon::ALIEN, "Thargoids", pal::MINT);
+    let mut a = Activity::new(icon::ALIEN, "Thargoids", pal::mint());
     head(&mut a, get("TG_ENCOUNTERS", "TG_ENCOUNTER_TOTAL"), Unit::Count, "encounters");
     fig(&mut a, "TG_ENCOUNTERS", "TG_ENCOUNTER_WAKES");
     let last = [c.text("TG_ENCOUNTERS", "TG_ENCOUNTER_TOTAL_LAST_SYSTEM"), c.text("TG_ENCOUNTERS", "TG_ENCOUNTER_TOTAL_LAST_SHIP")];
@@ -545,7 +545,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::SIREN, "Crime", pal::BAD);
+    let mut a = Activity::new(icon::SIREN, "Crime", pal::bad());
     head(&mut a, get("Crime", "Total_Fines"), Unit::Credits, "in fines");
     fig(&mut a, "Crime", "Fines");
     pair(&mut a, "Bounties put on you", get("Crime", "Bounties_Received"), get("Crime", "Total_Bounties"));
@@ -555,7 +555,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "Crime", "Total_Stolen");
     list.push(a);
 
-    let mut a = Activity::new(icon::GAME_CONTROLLER, "CQC", pal::INDIGO);
+    let mut a = Activity::new(icon::GAME_CONTROLLER, "CQC", pal::indigo());
     a.rank = (gs.cmdr.ranks.get(RankKind::Cqc) > 0).then_some(RankKind::Cqc);
     head(&mut a, get("CQC", "CQC_Credits_Earned"), Unit::Credits, "earned in CQC");
     fig(&mut a, "CQC", "CQC_Time_Played");
@@ -563,7 +563,7 @@ fn career_activities(ui: &mut Ui, gs: &GameState, c: &Career) {
     fig(&mut a, "CQC", "CQC_KD");
     list.push(a);
 
-    let mut a = Activity::new(icon::FLAG_BANNER, "Squadron", pal::BLUE);
+    let mut a = Activity::new(icon::FLAG_BANNER, "Squadron", pal::blue());
     for f in c.figures("Squadron").into_iter().filter(|f| !f.is_zero()) {
         a.facts.push((f.label.clone(), f.shown()));
     }
@@ -614,12 +614,12 @@ fn records_grid(ui: &mut Ui, c: &Career, r: &Records, since: Option<Timestamp>) 
     let mut tiles: Vec<Tile> = Vec::new();
     for (rec, v) in c.records() {
         let (glyph, tint) = match rec {
-            Record::BestTrade => (icon::SCALES, pal::GOLD),
-            Record::BestExplorationPayout => (icon::COMPASS, pal::CYAN),
-            Record::BestCombatReward => (icon::CROSSHAIR, pal::PINK),
-            Record::FarthestFromStart => (icon::GLOBE_HEMISPHERE_WEST, pal::TEAL),
-            Record::BestBlackMarketSale => (icon::SCALES, pal::GRAY),
-            Record::HighestBounty => (icon::SIREN, pal::BAD),
+            Record::BestTrade => (icon::SCALES, pal::gold()),
+            Record::BestExplorationPayout => (icon::COMPASS, pal::cyan()),
+            Record::BestCombatReward => (icon::CROSSHAIR, pal::pink()),
+            Record::FarthestFromStart => (icon::GLOBE_HEMISPHERE_WEST, pal::teal()),
+            Record::BestBlackMarketSale => (icon::SCALES, pal::gray()),
+            Record::HighestBounty => (icon::SIREN, pal::bad()),
         };
         tiles.push(Tile { glyph, label: rec.label(), tint, value: career::show(v, rec.unit()), detail: "career best".into() });
     }
@@ -631,14 +631,14 @@ fn records_grid(ui: &mut Ui, c: &Career, r: &Records, since: Option<Timestamp>) 
         }
     };
     let money = |v: f64| short_credits(v.round() as i64);
-    feat(&r.best_day, icon::CALENDAR_CHECK, "Best day", pal::GOOD, &money);
-    feat(&r.biggest_payment, icon::HAND_COINS, "Biggest single payment", pal::GOLD, &money);
-    feat(&r.best_mission, icon::TARGET, "Best mission reward", pal::PURPLE, &money);
-    feat(&r.best_find, icon::PLANET, "Most valuable body scanned", pal::CYAN, &money);
-    feat(&r.longest_jump, icon::LIGHTNING, "Longest jump", pal::CYAN, &|v| format!("{v:.2} ly"));
-    feat(&r.farthest_from_sol, icon::MAP_PIN, "Farthest from Sol", pal::TEAL, &|v| career::show(v, Unit::Ly));
-    feat(&r.busiest_day, icon::PATH, "Most jumps in a day", pal::CYAN, &|v| format!("{v:.0}"));
-    feat(&r.longest_session, icon::CLOCK, "Longest session", pal::PURPLE, &|v| career::duration(v as i64));
+    feat(&r.best_day, icon::CALENDAR_CHECK, "Best day", pal::good(), &money);
+    feat(&r.biggest_payment, icon::HAND_COINS, "Biggest single payment", pal::gold(), &money);
+    feat(&r.best_mission, icon::TARGET, "Best mission reward", pal::purple(), &money);
+    feat(&r.best_find, icon::PLANET, "Most valuable body scanned", pal::cyan(), &money);
+    feat(&r.longest_jump, icon::LIGHTNING, "Longest jump", pal::cyan(), &|v| format!("{v:.2} ly"));
+    feat(&r.farthest_from_sol, icon::MAP_PIN, "Farthest from Sol", pal::teal(), &|v| career::show(v, Unit::Ly));
+    feat(&r.busiest_day, icon::PATH, "Most jumps in a day", pal::cyan(), &|v| format!("{v:.0}"));
+    feat(&r.longest_session, icon::CLOCK, "Longest session", pal::purple(), &|v| career::duration(v as i64));
     if tiles.is_empty() {
         return;
     }
@@ -646,8 +646,8 @@ fn records_grid(ui: &mut Ui, c: &Career, r: &Records, since: Option<Timestamp>) 
         for t in &tiles {
             cs.add(|ui| {
                 card_tinted(ui, t.glyph, t.label, t.tint, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&t.value).font(display(size::TITLE3)).color(pal::TEXT)).truncate());
-                    ui.add(egui::Label::new(RichText::new(&t.detail).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&t.value).font(display(size::TITLE3)).color(pal::text())).truncate());
+                    ui.add(egui::Label::new(RichText::new(&t.detail).size(size::FOOTNOTE).color(pal::dim())).truncate());
                 });
             });
         }
@@ -657,10 +657,10 @@ fn records_grid(ui: &mut Ui, c: &Career, r: &Records, since: Option<Timestamp>) 
 }
 
 fn milestones(ui: &mut Ui, c: &Career) {
-    card_tinted(ui, icon::FLAG_CHECKERED, "Milestones within reach", pal::ACCENT, |ui| {
+    card_tinted(ui, icon::FLAG_CHECKERED, "Milestones within reach", pal::accent(), |ui| {
         let list = c.milestones();
         if list.is_empty() {
-            ui.label(RichText::new("Your career counters are all at zero so far.").color(pal::DIM));
+            ui.label(RichText::new("Your career counters are all at zero so far.").color(pal::dim()));
             return;
         }
         for m in list.iter().take(5) {
@@ -668,13 +668,13 @@ fn milestones(ui: &mut Ui, c: &Career) {
             let show = |v: f64| if m.unit == Unit::Seconds { format!("{} h", group_digits((v / 3_600.0).round() as i64)) } else { career::show(v, m.unit) };
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(m.label).color(pal::TEXT));
+                ui.label(RichText::new(m.label).color(pal::text()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} to go", show(m.target - m.value))).size(size::FOOTNOTE).color(pal::DIM));
+                    ui.label(RichText::new(format!("{} to go", show(m.target - m.value))).size(size::FOOTNOTE).color(pal::dim()));
                 });
             });
-            bar(ui, m.progress() as f32, pal::ACCENT, 6.0, None);
-            ui.label(RichText::new(format!("{} of {}", show(m.value), show(m.target))).size(size::FOOTNOTE).color(pal::DIM));
+            bar(ui, m.progress() as f32, pal::accent(), 6.0, None);
+            ui.label(RichText::new(format!("{} of {}", show(m.value), show(m.target))).size(size::FOOTNOTE).color(pal::dim()));
         }
     });
 }
@@ -743,7 +743,7 @@ fn historical_smuggling(ui: &mut Ui, gs: &GameState) {
     if figures.peek().is_none() {
         return;
     }
-    card_tinted(ui, icon::SCALES, "Historical black-market statistics", pal::GRAY, |ui| {
+    card_tinted(ui, icon::SCALES, "Historical black-market statistics", pal::gray(), |ui| {
         footnote(ui, "Last reported values from earlier game snapshots. Current smuggling totals have separate coverage.");
         for (key, value, at) in figures {
             let (label, unit) = career::describe("Smuggling", key);
@@ -781,38 +781,38 @@ fn activity_tab(ui: &mut Ui, gs: &GameState) {
             let earned = s.money.earned();
             let mut lines = Vec::new();
             if s.play_secs >= 600 && earned > 0 {
-                lines.push((format!("{} an hour in the game", short_credits((earned as f64 / (s.play_secs as f64 / 3_600.0)) as i64)), pal::DIM));
+                lines.push((format!("{} an hour in the game", short_credits((earned as f64 / (s.play_secs as f64 / 3_600.0)) as i64)), pal::dim()));
             }
             lines.extend(before(|x| x.money.earned() as f64));
             if earned == 0 && lines.is_empty() {
-                lines.push(("nothing sold, cashed in or handed in".into(), pal::DIM));
+                lines.push(("nothing sold, cashed in or handed in".into(), pal::dim()));
             }
             let sign = if earned > 0 { "+" } else { "" };
-            tile(ui, icon::HAND_COINS, "Earned", pal::GOOD, &format!("{sign}{}", short_credits(earned)), if earned >= 0 { pal::GOOD } else { pal::BAD }, &lines);
+            tile(ui, icon::HAND_COINS, "Earned", pal::good(), &format!("{sign}{}", short_credits(earned)), if earned >= 0 { pal::good() } else { pal::bad() }, &lines);
         });
         cs.add(|ui| {
             let mut lines = Vec::new();
             if s.sessions > 0 {
-                lines.push((format!("{} over {}", plural(s.sessions, "session", "sessions"), plural(s.days_played, "day", "days")), pal::DIM));
+                lines.push((format!("{} over {}", plural(s.sessions, "session", "sessions"), plural(s.days_played, "day", "days")), pal::dim()));
             }
             lines.extend(before(|x| x.play_secs as f64));
-            tile(ui, icon::CLOCK, "Time in the game", pal::PURPLE, &career::duration(s.play_secs), pal::TEXT, &lines);
+            tile(ui, icon::CLOCK, "Time in the game", pal::purple(), &career::duration(s.play_secs), pal::text(), &lines);
         });
         cs.add(|ui| {
-            let mut lines = vec![(format!("{:.0} ly · {} · {} new", s.ly, plural(s.systems, "system", "systems"), group_digits(s.first_visits as i64)), pal::DIM)];
+            let mut lines = vec![(format!("{:.0} ly · {} · {} new", s.ly, plural(s.systems, "system", "systems"), group_digits(s.first_visits as i64)), pal::dim())];
             lines.extend(before(|x| x.jumps as f64));
-            tile(ui, icon::PATH, "Jumps", pal::CYAN, &group_digits(s.jumps as i64), pal::TEXT, &lines);
+            tile(ui, icon::PATH, "Jumps", pal::cyan(), &group_digits(s.jumps as i64), pal::text(), &lines);
         });
         cs.add(|ui| {
             let steps = credit_steps(&h.credit_samples, start.0, now.0, gs.cmdr.credits);
             let line = match (steps.first(), steps.last()) {
                 (Some(a), Some(b)) => {
                     let c = b.1 - a.1;
-                    (format!("{}{} in {span}", if c > 0 { "+" } else { "" }, short_credits(c)), if c >= 0 { pal::GOOD } else { pal::BAD })
+                    (format!("{}{} in {span}", if c > 0 { "+" } else { "" }, short_credits(c)), if c >= 0 { pal::good() } else { pal::bad() })
                 }
-                _ => ("no balance recorded in this period".into(), pal::DIM),
+                _ => ("no balance recorded in this period".into(), pal::dim()),
             };
-            tile(ui, icon::WALLET, "Balance", pal::GOLD, &short_credits(gs.cmdr.credits), pal::GOLD, &[line]);
+            tile(ui, icon::WALLET, "Balance", pal::gold(), &short_credits(gs.cmdr.credits), pal::gold(), &[line]);
         });
     });
     ui.add_space(GAP);
@@ -845,7 +845,7 @@ fn credits_chart(ui: &mut Ui, gs: &GameState, days: u32, start: i64, now: i64) {
         },
         |ui| {
             if steps.len() < 2 {
-                ui.label(RichText::new("Your journals hold no balance for this period.").color(pal::DIM));
+                ui.label(RichText::new("Your journals hold no balance for this period.").color(pal::dim()));
                 return;
             }
             let log = log.get();
@@ -877,7 +877,7 @@ fn credits_chart(ui: &mut Ui, gs: &GameState, days: u32, start: i64, now: i64) {
                     Some(format!("{}\n{} Cr", LocalDays::instant(x).to_local_string("%d %b %H:%M"), group_digits(credits(v).round() as i64)))
                 })
                 .show(ui, |p| {
-                    p.line(Line::new("Credits", PlotPoints::from(shown)).color(pal::GOLD).width(2.0));
+                    p.line(Line::new("Credits", PlotPoints::from(shown)).color(pal::gold()).width(2.0));
                 });
         },
     );
@@ -886,25 +886,25 @@ fn credits_chart(ui: &mut Ui, gs: &GameState, days: u32, start: i64, now: i64) {
 /// The colour each ledger category keeps on the page.
 fn ledger_colour(c: LedgerCategory) -> Color32 {
     match c {
-        LedgerCategory::Trade => pal::GOLD,
-        LedgerCategory::Mining => pal::ACCENT,
-        LedgerCategory::Exploration => pal::CYAN,
-        LedgerCategory::Exobiology => pal::GOOD,
-        LedgerCategory::Bounties => pal::PINK,
-        LedgerCategory::CombatBonds => pal::BAD,
-        LedgerCategory::Missions => pal::PURPLE,
-        LedgerCategory::Ships => pal::BLUE,
-        LedgerCategory::Outfitting => pal::TEAL,
-        LedgerCategory::Repairs => pal::WARN,
-        LedgerCategory::Fuel => pal::MINT,
-        LedgerCategory::Ammo => pal::ACCENT_SOFT,
-        LedgerCategory::Fines => pal::BAD,
-        LedgerCategory::Rebuy => pal::PINK,
-        LedgerCategory::Carrier => pal::INDIGO,
-        LedgerCategory::Colonisation => pal::MINT,
-        LedgerCategory::Materials => pal::GRAY,
-        LedgerCategory::Taxi => pal::GRAY,
-        LedgerCategory::Transfer | LedgerCategory::CargoSales | LedgerCategory::Other => pal::FAINT,
+        LedgerCategory::Trade => pal::gold(),
+        LedgerCategory::Mining => pal::accent(),
+        LedgerCategory::Exploration => pal::cyan(),
+        LedgerCategory::Exobiology => pal::good(),
+        LedgerCategory::Bounties => pal::pink(),
+        LedgerCategory::CombatBonds => pal::bad(),
+        LedgerCategory::Missions => pal::purple(),
+        LedgerCategory::Ships => pal::blue(),
+        LedgerCategory::Outfitting => pal::teal(),
+        LedgerCategory::Repairs => pal::warn(),
+        LedgerCategory::Fuel => pal::mint(),
+        LedgerCategory::Ammo => pal::accent_soft(),
+        LedgerCategory::Fines => pal::bad(),
+        LedgerCategory::Rebuy => pal::pink(),
+        LedgerCategory::Carrier => pal::indigo(),
+        LedgerCategory::Colonisation => pal::mint(),
+        LedgerCategory::Materials => pal::gray(),
+        LedgerCategory::Taxi => pal::gray(),
+        LedgerCategory::Transfer | LedgerCategory::CargoSales | LedgerCategory::Other => pal::faint(),
     }
 }
 
@@ -937,14 +937,14 @@ fn ledger_label(c: LedgerCategory, earned: bool) -> &'static str {
 
 fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     let m = &p.now.money;
-    card_tinted(ui, icon::COINS, "Money in and out", pal::GOLD, |ui| {
+    card_tinted(ui, icon::COINS, "Money in and out", pal::gold(), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 26.0;
-            widgets::stat(ui, "in", format!("+{}", short_credits(m.income_total())), pal::GOOD);
-            widgets::stat(ui, "out", format!("-{}", short_credits(m.spending_total())), pal::BAD);
+            widgets::stat(ui, "in", format!("+{}", short_credits(m.income_total())), pal::good());
+            widgets::stat(ui, "out", format!("-{}", short_credits(m.spending_total())), pal::bad());
             let net = m.net();
-            widgets::stat(ui, "estimated net", format!("{}{}", if net > 0 { "+" } else { "" }, short_credits(net)), if net >= 0 { pal::GOOD } else { pal::BAD });
-            widgets::stat(ui, "recorded cash net", format!("{}{}", if m.recorded_net > 0 { "+" } else { "" }, short_credits(m.recorded_net)), pal::TEXT);
+            widgets::stat(ui, "estimated net", format!("{}{}", if net > 0 { "+" } else { "" }, short_credits(net)), if net >= 0 { pal::good() } else { pal::bad() });
+            widgets::stat(ui, "recorded cash net", format!("{}{}", if m.recorded_net > 0 { "+" } else { "" }, short_credits(m.recorded_net)), pal::text());
         });
         ui.add_space(8.0);
         let parts = |flows: &[nexus_model::period::Flow], earned: bool| -> Vec<Part> {
@@ -952,16 +952,16 @@ fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
         };
         let mut out = parts(&m.spending, false);
         if m.unsold_cargo > 0 {
-            out.push(Part { label: "Cargo purchase adjustment (estimate)".into(), amount: m.unsold_cargo, colour: pal::GOLD });
+            out.push(Part { label: "Cargo purchase adjustment (estimate)".into(), amount: m.unsold_cargo, colour: pal::gold() });
             out.sort_by_key(|p| std::cmp::Reverse(p.amount));
         }
         if m.income.is_empty() && out.is_empty() {
-            ui.label(RichText::new(none_in(gs, p.window, &format!("Nothing earned or spent in {span}."))).color(pal::DIM));
+            ui.label(RichText::new(none_in(gs, p.window, &format!("Nothing earned or spent in {span}."))).color(pal::dim()));
         } else {
             for (title, list, earned) in [("In", parts(&m.income, true), true), ("Out", out, false)] {
-                ui.label(RichText::new(title).font(display(size::FOOTNOTE)).color(pal::DIM));
+                ui.label(RichText::new(title).font(display(size::FOOTNOTE)).color(pal::dim()));
                 if list.is_empty() {
-                    ui.label(RichText::new(if earned { "Nothing sold, cashed in or handed in." } else { "Nothing spent." }).color(pal::DIM));
+                    ui.label(RichText::new(if earned { "Nothing sold, cashed in or handed in." } else { "Nothing spent." }).color(pal::dim()));
                 } else {
                     breakdown(ui, &list, 5);
                 }
@@ -970,7 +970,7 @@ fn period_money(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
         }
         if m.moved != 0 {
             let what = if m.moved < 0 { format!("{} moved to your fleet carrier", short_credits(-m.moved)) } else { format!("{} taken from your fleet carrier", short_credits(m.moved)) };
-            ui.add(egui::Label::new(RichText::new(format!("{what} isn't counted: it stays yours.")).size(size::FOOTNOTE).color(pal::DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{what} isn't counted: it stays yours.")).size(size::FOOTNOTE).color(pal::dim())).wrap());
         }
         footnote(
             ui,
@@ -1009,18 +1009,18 @@ fn by_day(ui: &mut Ui, gs: &GameState, p: &Period, days: u32) {
             let what = ["No jumps", "No jumps", "Nothing earned", "No time in the game"][usize::from(metric.min(3))];
             let days_of = &p.now.days;
             if !days_of.values().any(|d| value(d) != 0.0) {
-                ui.label(RichText::new(none_in(gs, p.window, &format!("{what} in this period."))).color(pal::DIM));
+                ui.label(RichText::new(none_in(gs, p.window, &format!("{what} in this period."))).color(pal::dim()));
                 return;
             }
             // Days are the commander's calendar days (local time), for the bars, the axis and the tooltip alike.
             let mut calendar = LocalDays::default();
-            let colour = [pal::CYAN, pal::TEAL, pal::GOOD, pal::PURPLE][usize::from(metric.min(3))];
+            let colour = [pal::cyan(), pal::teal(), pal::good(), pal::purple()][usize::from(metric.min(3))];
             let bars: Vec<Bar> = days_of
                 .iter()
                 .filter(|(_, d)| value(d) != 0.0)
                 .map(|(day, d)| {
                     let v = value(d);
-                    Bar::new(*day as f64 + 0.5, v).width(0.8).fill(if v < 0.0 { pal::BAD } else { colour })
+                    Bar::new(*day as f64 + 0.5, v).width(0.8).fill(if v < 0.0 { pal::bad() } else { colour })
                 })
                 .collect();
             let unit = match metric {
@@ -1077,7 +1077,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     let n = |v: usize| group_digits(v as i64);
     let mut list: Vec<Activity> = Vec::new();
 
-    let mut a = Activity::new(icon::PATH, "Travel", pal::CYAN);
+    let mut a = Activity::new(icon::PATH, "Travel", pal::cyan());
     if s.jumps > 0 || s.carrier_jumps > 0 || s.docks > 0 {
         a.headline = Some((format!("{:.0} ly", s.ly), plural(s.jumps, "jump in your own ships", "jumps in your own ships")));
         if s.systems > 0 {
@@ -1092,7 +1092,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::SCALES, "Trade", pal::GOLD);
+    let mut a = Activity::new(icon::SCALES, "Trade", pal::gold());
     if s.sales > 0 {
         a.headline = Some((format!("{}{}", if s.trade_profit > 0 { "+" } else { "" }, short_credits(s.trade_profit)), "profit on cargo sold".into()));
         a.facts.push(("Sales".into(), format!("{} · {} t", n(s.sales), group_digits(s.tonnes_sold))));
@@ -1110,7 +1110,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::CROSSHAIR, "Combat", pal::PINK);
+    let mut a = Activity::new(icon::CROSSHAIR, "Combat", pal::pink());
     if s.kills > 0 || s.deaths > 0 {
         a.headline = Some((n(s.kills), if s.kills == 1 { "kill for a bounty or a combat bond" } else { "kills for bounties and combat bonds" }.into()));
         if s.kill_rewards > 0 {
@@ -1127,7 +1127,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::COMPASS, "Exploration", pal::CYAN);
+    let mut a = Activity::new(icon::COMPASS, "Exploration", pal::cyan());
     if s.scanned > 0 || s.mapped > 0 || s.data_sold > 0 {
         a.headline = Some((n(s.scanned), "stars and planets scanned".into()));
         if s.first_discoveries > 0 {
@@ -1148,7 +1148,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::PLANT, "Exobiology", pal::GOOD);
+    let mut a = Activity::new(icon::PLANT, "Exobiology", pal::good());
     if s.organics > 0 || s.organic_sold > 0 {
         a.headline = Some((n(s.organics), "species analysed".into()));
         if s.organic_value > 0 {
@@ -1163,7 +1163,7 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::DIAMONDS_FOUR, "Mining", pal::ACCENT);
+    let mut a = Activity::new(icon::DIAMONDS_FOUR, "Mining", pal::accent());
     if s.refined > 0 || s.prospected > 0 || s.cracked > 0 || s.mined_sold > 0 {
         a.headline = Some((format!("{} t", group_digits(s.refined)), "refined".into()));
         if s.mining_sessions > 0 {
@@ -1181,14 +1181,14 @@ fn period_activities(ui: &mut Ui, gs: &GameState, p: &Period, span: &str) {
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::BUILDINGS, "Colonisation", pal::ACCENT);
+    let mut a = Activity::new(icon::BUILDINGS, "Colonisation", pal::accent());
     if s.colonisation_claims > 0 || s.construction_tonnes > 0 {
         a.facts.push(("New claims".into(), n(s.colonisation_claims)));
         a.facts.push(("Delivered to construction".into(), format!("{} t", group_digits(s.construction_tonnes))));
     }
     list.push(a);
 
-    let mut a = Activity::new(icon::TARGET, "Missions", pal::PURPLE);
+    let mut a = Activity::new(icon::TARGET, "Missions", pal::purple());
     if s.missions_completed + s.missions_failed + s.missions_abandoned > 0 {
         a.headline = Some((n(s.missions_completed), "completed".into()));
         if s.mission_rewards > 0 {
@@ -1272,21 +1272,21 @@ fn ships_tab(ui: &mut Ui, gs: &GameState) {
     let top = |f: &dyn Fn(&ShipSummary) -> f64| ships.iter().copied().filter(|r| f(&r.s) > 0.0).max_by(|a, b| f(&a.s).total_cmp(&f(&b.s)));
     tile_row(ui, |cs| {
         cs.add(|ui| match top(&|s| s.play_secs as f64) {
-            Some(r) => tile(ui, icon::CLOCK, "Most time in", pal::PURPLE, &r.title, pal::TEXT, &[(career::duration(r.s.play_secs), pal::DIM)]),
-            None => tile(ui, icon::CLOCK, "Most time in", pal::PURPLE, "—", pal::DIM, &[]),
+            Some(r) => tile(ui, icon::CLOCK, "Most time in", pal::purple(), &r.title, pal::text(), &[(career::duration(r.s.play_secs), pal::dim())]),
+            None => tile(ui, icon::CLOCK, "Most time in", pal::purple(), "—", pal::dim(), &[]),
         });
         cs.add(|ui| match top(&|s| s.earned() as f64) {
-            Some(r) => tile(ui, icon::HAND_COINS, "Earned most", pal::GOOD, &r.title, pal::TEXT, &[(format!("+{}", short_credits(r.s.earned())), pal::GOOD)]),
-            None => tile(ui, icon::HAND_COINS, "Earned most", pal::GOOD, "—", pal::DIM, &[("nothing earned in a ship".into(), pal::DIM)]),
+            Some(r) => tile(ui, icon::HAND_COINS, "Earned most", pal::good(), &r.title, pal::text(), &[(format!("+{}", short_credits(r.s.earned())), pal::good())]),
+            None => tile(ui, icon::HAND_COINS, "Earned most", pal::good(), "—", pal::dim(), &[("nothing earned in a ship".into(), pal::dim())]),
         });
         cs.add(|ui| match top(&|s| s.ly) {
-            Some(r) => tile(ui, icon::PATH, "Jumped farthest", pal::CYAN, &r.title, pal::TEXT, &[(format!("{:.0} ly in {}", r.s.ly, plural(r.s.jumps, "jump", "jumps")), pal::DIM)]),
-            None => tile(ui, icon::PATH, "Jumped farthest", pal::CYAN, "—", pal::DIM, &[("no jumps in your ships".into(), pal::DIM)]),
+            Some(r) => tile(ui, icon::PATH, "Jumped farthest", pal::cyan(), &r.title, pal::text(), &[(format!("{:.0} ly in {}", r.s.ly, plural(r.s.jumps, "jump", "jumps")), pal::dim())]),
+            None => tile(ui, icon::PATH, "Jumped farthest", pal::cyan(), "—", pal::dim(), &[("no jumps in your ships".into(), pal::dim())]),
         });
         cs.add(|ui| {
             let gone = ships.iter().filter(|r| !r.owned).count();
             let line = if gone > 0 { format!("{} no longer in your fleet", group_digits(gone as i64)) } else { format!("of the {} in your fleet", group_digits(gs.fleet.ships.len() as i64)) };
-            tile(ui, icon::ROCKET_LAUNCH, "Ships flown", pal::INDIGO, &group_digits(ships.len() as i64), pal::TEXT, &[(line, pal::DIM)]);
+            tile(ui, icon::ROCKET_LAUNCH, "Ships flown", pal::indigo(), &group_digits(ships.len() as i64), pal::text(), &[(line, pal::dim())]);
         });
     });
     ui.add_space(GAP);
@@ -1369,43 +1369,43 @@ fn ships_table(ui: &mut Ui, rows: &[ShipRow], selected: Option<u64>) -> Option<O
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(&r.title).color(if out { pal::DIM } else { pal::TEXT })).truncate());
+                            ui.add(egui::Label::new(RichText::new(&r.title).color(if out { pal::dim() } else { pal::text() })).truncate());
                             if r.sold.is_some() {
-                                widgets::badge(ui, "sold", pal::GRAY);
+                                widgets::badge(ui, "sold", pal::gray());
                             } else if !r.owned {
-                                widgets::badge(ui, "gone", pal::GRAY).on_hover_text("No longer in your fleet, and your journals don't show it sold");
+                                widgets::badge(ui, "gone", pal::gray()).on_hover_text("No longer in your fleet, and your journals don't show it sold");
                             }
                         });
                         if !r.detail.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&r.detail).size(size::FOOTNOTE).color(pal::DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&r.detail).size(size::FOOTNOTE).color(pal::dim())).truncate());
                         }
                     });
                 });
                 // A dash, in grey, for nothing.
                 let num = |ui: &mut Ui, text: String, colour: Color32| {
-                    let colour = if text == "—" { pal::FAINT } else { colour };
+                    let colour = if text == "—" { pal::faint() } else { colour };
                     ui.label(RichText::new(text).color(colour));
                 };
                 let blank_or = |v: bool, text: String| if v { text } else { "—".into() };
-                row.col(|ui| num(ui, blank_or(r.s.play_secs > 0, career::duration(r.s.play_secs)), pal::TEXT));
-                row.col(|ui| num(ui, blank_or(r.s.jumps > 0, group_digits(r.s.jumps as i64)), pal::TEXT));
-                row.col(|ui| num(ui, blank_or(r.s.ly > 0.0, format!("{:.0} ly", r.s.ly)), pal::TEXT));
-                row.col(|ui| num(ui, blank_or(r.s.earned() != 0, short_credits(r.s.earned())), if r.s.earned() >= 0 { pal::GOOD } else { pal::BAD }));
-                row.col(|ui| num(ui, blank_or(r.s.kills > 0, group_digits(r.s.kills as i64)), pal::TEXT));
-                row.col(|ui| num(ui, blank_or(r.s.deaths > 0, group_digits(r.s.deaths as i64)), if r.s.deaths > 0 { pal::BAD } else { pal::TEXT }));
-                row.col(|ui| num(ui, blank_or(r.s.costs() > 0, short_credits(r.s.costs())), pal::DIM));
+                row.col(|ui| num(ui, blank_or(r.s.play_secs > 0, career::duration(r.s.play_secs)), pal::text()));
+                row.col(|ui| num(ui, blank_or(r.s.jumps > 0, group_digits(r.s.jumps as i64)), pal::text()));
+                row.col(|ui| num(ui, blank_or(r.s.ly > 0.0, format!("{:.0} ly", r.s.ly)), pal::text()));
+                row.col(|ui| num(ui, blank_or(r.s.earned() != 0, short_credits(r.s.earned())), if r.s.earned() >= 0 { pal::good() } else { pal::bad() }));
+                row.col(|ui| num(ui, blank_or(r.s.kills > 0, group_digits(r.s.kills as i64)), pal::text()));
+                row.col(|ui| num(ui, blank_or(r.s.deaths > 0, group_digits(r.s.deaths as i64)), if r.s.deaths > 0 { pal::bad() } else { pal::text() }));
+                row.col(|ui| num(ui, blank_or(r.s.costs() > 0, short_credits(r.s.costs())), pal::dim()));
                 if wide {
                     // Dates the journals hold; a ship bought before them says so on hover.
                     let date = |t: Option<Timestamp>| t.map(|t| t.to_local_string("%d %b %Y"));
                     row.col(|ui| match (date(r.bought), out) {
-                        (Some(d), _) => num(ui, d, pal::DIM),
-                        (None, true) => num(ui, String::new(), pal::DIM),
+                        (Some(d), _) => num(ui, d, pal::dim()),
+                        (None, true) => num(ui, String::new(), pal::dim()),
                         (None, false) => {
-                            ui.label(RichText::new("—").color(pal::FAINT))
+                            ui.label(RichText::new("—").color(pal::faint()))
                                 .on_hover_text("No purchase in your journals: bought before them, or a ship you didn't buy (the one you started with, a free one after a rebuy you couldn't pay)");
                         }
                     });
-                    row.col(|ui| num(ui, date(r.sold).unwrap_or_default(), pal::DIM));
+                    row.col(|ui| num(ui, date(r.sold).unwrap_or_default(), pal::dim()));
                 }
                 if row.response().clicked() {
                     clicked = Some(r.s.ship);
@@ -1420,7 +1420,7 @@ fn ships_table(ui: &mut Ui, rows: &[ShipRow], selected: Option<u64>) -> Option<O
 fn ship_detail(ui: &mut Ui, gs: &GameState, r: &ShipRow) {
     let s = &r.s;
     let title = if r.detail.is_empty() { r.title.clone() } else { format!("{} · {}", r.title, r.detail) };
-    card_tinted(ui, if s.ship.is_some() { icon::ROCKET_LAUNCH } else { icon::PERSON_SIMPLE_WALK }, &title, pal::INDIGO, |ui| {
+    card_tinted(ui, if s.ship.is_some() { icon::ROCKET_LAUNCH } else { icon::PERSON_SIMPLE_WALK }, &title, pal::indigo(), |ui| {
         if let Some(id) = s.ship {
             let rec = gs.history.ships.get(&id);
             let mut life = Vec::new();
@@ -1434,17 +1434,17 @@ fn ship_detail(ui: &mut Ui, gs: &GameState, r: &ShipRow) {
                 None if r.owned => life.push("in your fleet now".into()),
                 None => life.push("no longer in your fleet".into()),
             }
-            ui.label(RichText::new(life.join(", ")).color(pal::DIM));
+            ui.label(RichText::new(life.join(", ")).color(pal::dim()));
             ui.add_space(6.0);
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 26.0;
-            widgets::stat(ui, "in the game", career::duration(s.play_secs), pal::TEXT);
-            widgets::stat(ui, "jumps", group_digits(s.jumps as i64), pal::TEXT);
-            widgets::stat(ui, "light years", format!("{:.0}", s.ly), pal::CYAN);
+            widgets::stat(ui, "in the game", career::duration(s.play_secs), pal::text());
+            widgets::stat(ui, "jumps", group_digits(s.jumps as i64), pal::text());
+            widgets::stat(ui, "light years", format!("{:.0}", s.ly), pal::cyan());
             let (earned, costs) = (s.earned(), s.costs());
-            widgets::stat(ui, "earned", if earned > 0 { format!("+{}", short_credits(earned)) } else { short_credits(earned) }, if earned >= 0 { pal::GOOD } else { pal::BAD });
-            widgets::stat(ui, "costs", if costs > 0 { format!("-{}", short_credits(costs)) } else { short_credits(0) }, if costs > 0 { pal::BAD } else { pal::DIM });
+            widgets::stat(ui, "earned", if earned > 0 { format!("+{}", short_credits(earned)) } else { short_credits(earned) }, if earned >= 0 { pal::good() } else { pal::bad() });
+            widgets::stat(ui, "costs", if costs > 0 { format!("-{}", short_credits(costs)) } else { short_credits(0) }, if costs > 0 { pal::bad() } else { pal::dim() });
         });
         ui.add_space(10.0);
         // The parts above zero, biggest first.
@@ -1454,14 +1454,14 @@ fn ship_detail(ui: &mut Ui, gs: &GameState, r: &ShipRow) {
             v
         };
         let earned = parts(&[
-            ("Trade profit", s.trade, pal::GOLD),
-            ("Bounties and bonds, at the kill", s.combat, pal::PINK),
-            ("Exploration data", s.exploration, pal::CYAN),
-            ("Exobiology data", s.exobiology, pal::GOOD),
-            ("Mined and found cargo", s.mining, pal::ACCENT),
-            ("Mission rewards", s.missions, pal::PURPLE),
+            ("Trade profit", s.trade, pal::gold()),
+            ("Bounties and bonds, at the kill", s.combat, pal::pink()),
+            ("Exploration data", s.exploration, pal::cyan()),
+            ("Exobiology data", s.exobiology, pal::good()),
+            ("Mined and found cargo", s.mining, pal::accent()),
+            ("Mission rewards", s.missions, pal::purple()),
         ]);
-        let costs = parts(&[("Rebuys", s.rebuys, pal::BAD), ("Repairs", s.repairs, pal::WARN), ("Fuel", s.fuel, pal::MINT), ("Ammunition, limpets and restocking", s.ammo, pal::ACCENT_SOFT), ("Trade at a loss", -s.trade, pal::GOLD)]);
+        let costs = parts(&[("Rebuys", s.rebuys, pal::bad()), ("Repairs", s.repairs, pal::warn()), ("Fuel", s.fuel, pal::mint()), ("Ammunition, limpets and restocking", s.ammo, pal::accent_soft()), ("Trade at a loss", -s.trade, pal::gold())]);
         let mut did: Vec<(String, String)> = Vec::new();
         let count = |n: usize| group_digits(n as i64);
         if s.kills > 0 {
@@ -1487,23 +1487,23 @@ fn ship_detail(ui: &mut Ui, gs: &GameState, r: &ShipRow) {
             0.5,
             300.0,
             |ui| {
-                ui.label(RichText::new("Where its credits came from").font(display(size::FOOTNOTE)).color(pal::DIM));
+                ui.label(RichText::new("Where its credits came from").font(display(size::FOOTNOTE)).color(pal::dim()));
                 if earned.is_empty() {
-                    ui.label(RichText::new("Nothing earned in it in this period.").color(pal::DIM));
+                    ui.label(RichText::new("Nothing earned in it in this period.").color(pal::dim()));
                 } else {
                     breakdown(ui, &earned, 6);
                 }
             },
             |ui| {
-                ui.label(RichText::new("What it cost").font(display(size::FOOTNOTE)).color(pal::DIM));
+                ui.label(RichText::new("What it cost").font(display(size::FOOTNOTE)).color(pal::dim()));
                 if costs.is_empty() {
-                    ui.label(RichText::new("Nothing paid for it in this period.").color(pal::DIM));
+                    ui.label(RichText::new("Nothing paid for it in this period.").color(pal::dim()));
                 } else {
                     breakdown(ui, &costs, 4);
                 }
                 if !did.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("What it did").font(display(size::FOOTNOTE)).color(pal::DIM));
+                    ui.label(RichText::new("What it did").font(display(size::FOOTNOTE)).color(pal::dim()));
                     for (label, value) in &did {
                         fact(ui, label, value);
                     }
@@ -1579,7 +1579,7 @@ fn all_tab(ui: &mut Ui, gs: &GameState) {
             }
             if !zeros && *zero > 0 {
                 ui.add_space(2.0);
-                ui.label(RichText::new(format!("and {zero} at zero")).size(size::FOOTNOTE).color(pal::FAINT));
+                ui.label(RichText::new(format!("and {zero} at zero")).size(size::FOOTNOTE).color(pal::faint()));
             }
         });
     });

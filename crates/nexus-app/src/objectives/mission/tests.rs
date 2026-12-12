@@ -404,6 +404,10 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         let held = update(&mut store, &journal, 1, None);
         assert_eq!(held.memory.missions[0].state, Lifecycle::Completed);
         assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("Biology reward · held"));
+        let view = held.memory.mission_view(id).unwrap();
+        let row = view.reward_rows.iter().find(|row| row.label == "Held biological data estimate").unwrap();
+        assert_eq!(row.value, crate::widgets::credits(reference.value));
+        assert!(view.reward_rows.iter().filter(|row| row.label.starts_with("Observed")).all(|row| row.value == "—"));
         assert_eq!(held.memory.objective(id).unwrap().progress, accepted.memory.objective(id).unwrap().progress);
         drop(store);
         if case == "legacy checkpoint" {
@@ -452,6 +456,10 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("redeemed 150 Cr (120 Cr base, 30 Cr bonus)"), "{lines}");
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
+                let view = settled.memory.mission_view(id).unwrap();
+                assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "150 Cr"));
+                assert!(view.reward_rows.iter().any(|row| row.label == "Observed Vista sale" && row.basis.starts_with("Vista Genomics journal")));
+                assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.value == "—"));
                 journal.write("", 2, json!({"event":"Died"}));
                 let after_uncertainty = update(&mut store, &journal, 2, None);
                 let history = after_uncertainty.memory.mission_lines(id).unwrap().join("\n");
@@ -511,6 +519,36 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
     let plan = input.generate(1).unwrap();
     assert!(input.is_current(&plan));
+    {
+        use crate::assistant::{AssistantService, mission};
+        use crate::presentation::Block;
+        let mut assistant = AssistantService::default();
+        assistant.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let context = mission::Context {
+            snapshot: Some((&memory, 1)), model: &model, live: true, plan: Some(input), searches: Some(&searches),
+        };
+        for question in ["What are the alternatives?", "What should I do next?"] {
+            assistant.submit_conversation(question.into(), mission::Target::Objectives(Some(1)), context,
+                |_, _, _| panic!("the fixture has verified native decision evidence"));
+        }
+        let mission = plan.mission.as_ref().unwrap();
+        let alternatives = &assistant.exchanges[0];
+        let [Block::Text { text, .. }, Block::Table(table)] = alternatives.presentation.blocks.as_slice() else {
+            panic!("expected an ordered answer and comparison");
+        };
+        assert!(text.contains(&mission.opportunity_summary()));
+        assert!(mission.options().iter().all(|line| text.contains(line)));
+        assert!(table.rows.len() > 1);
+        assert!(table.rows.iter().zip(mission.ranked_opportunities()).all(|(row, option)| row[0] == option.destination && row[1] == option.action));
+        let recommendation = &assistant.exchanges[1];
+        let [Block::Recommendation(next), Block::Evidence(evidence), Block::Action(_)] = recommendation.presentation.blocks.as_slice() else {
+            panic!("expected a recommendation with the selected candidate's evidence");
+        };
+        let ranked = mission.ranked_opportunities();
+        assert!(next.text.contains(&ranked[0].destination));
+        assert!(evidence.source.contains(&ranked[0].evidence));
+        assert_eq!(assistant.session_usage(), (0, 0));
+    }
     let mut choices = input.mission_choices(&plan).into_iter();
     let choice = choices.next().expect("selected mission is first in preview");
     assert_eq!(choice.opportunity_id(), selected);
@@ -526,6 +564,7 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let _lock = crate::lock_instance(profile).unwrap();
     offline(profile, StorageAction::InitializeV3).unwrap();
     let mut journal = Journal::new(profile);
+    journal.write("F100", 1, json!({"event":"LoadGame","Commander":"Fixture Explorer","FID":"F100","Credits":1000}));
     journal.write("F100", 1, json!({"event":"Died"}));
     let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
@@ -579,13 +618,17 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
         assert_eq!(plan.analyses().count(), index + 1);
         assert_eq!(progress.memory.has_current_mission(id), index < 7);
         if index == 0 {
-            assert_eq!(progress.memory.mission_view(id).unwrap().collection.as_deref(),
-                Some("1 of 8 species analysed · 7 outstanding"));
+            let view = progress.memory.mission_view(id).unwrap();
+            assert_eq!(view.collection.as_deref(), Some("1 of 8 species analysed · 7 outstanding"));
+            assert!(view.timeline.iter().any(|step| matches!(step.state, StepState::Completed)));
+            assert!(view.timeline.iter().any(|step| matches!(step.state, StepState::Current)));
         }
     }
     let held = update(&mut store, &journal, None);
     assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
     assert!(held.memory.awaiting_collection_redemption(id));
+    assert!(held.memory.mission_view(id).unwrap().reward_rows.iter()
+        .any(|row| row.label == "Held biological data estimate" && row.value == "67,709,100 Cr"));
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
@@ -607,6 +650,10 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert!(lines.contains("holding mission samples · 416 Cr"), "{lines}");
     assert!(lines.contains("1 h 23 min 37 s"), "{lines}");
     assert!(lines.contains("Mapping reward · unknown attribution") && !lines.contains("1,198,918 Cr"), "{lines}");
+    let view = settled.memory.mission_view(id).unwrap();
+    assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.basis.starts_with("Universal Cartographics journal")));
+    assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed cartographic payout" && row.value == "Unknown"));
+    assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "67,709,100 Cr"));
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert!(!settled.memory.has_current_mission(id));
     assert!(!settled.memory.awaiting_collection_redemption(id));

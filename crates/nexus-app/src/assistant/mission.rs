@@ -3,6 +3,7 @@ use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Select
 use crate::objectives::plan::PlanInput;
 use crate::objectives::{AskMemory, Draft, Id, Memory, Status};
 use crate::pages::exobio::evidence::SearchEvidence;
+use crate::presentation::{Action, Block, Evidence, Recommendation, project};
 use nexus_journal::Timestamp;
 use nexus_model::Model;
 
@@ -228,13 +229,16 @@ impl<'a> Context<'a> {
             .collect()
     }
 
-    pub(super) fn answer(self, id: Id, intent: Intent) -> Option<String> {
+    pub(super) fn answer(self, id: Id, intent: Intent) -> Option<(String, Vec<Block>)> {
         let (memory, _) = self.snapshot?;
         let objective = memory.objective(id)?;
         let active = memory.active == Some(id);
         let mission = memory.mission_view(id);
         let running = memory.has_current_mission(id);
         let mut lines = Vec::new();
+        let mut blocks = Vec::new();
+        let mut recommend = false;
+        let mut next_evidence = None;
         if let Some(view) = &mission
             && !matches!(intent, Intent::Rewards)
             && (!matches!(intent, Intent::Next) || running)
@@ -304,9 +308,11 @@ impl<'a> Context<'a> {
                 if !active {
                     lines.push("This selected objective is inactive. Its saved mission details are historical.".into());
                 } else if let Some(view) = mission.as_ref().filter(|_| running) {
+                    recommend = view.action.is_some();
                     lines.extend(view.action.clone());
                     lines.extend(self.plan.and_then(|input| input.recovery_line(id)));
                 } else if let Some(plan) = generate() {
+                    recommend = true;
                     use crate::objectives::executive::Decision;
                     match plan.executive_decision() {
                         Some(Decision::Conditional {
@@ -316,6 +322,7 @@ impl<'a> Context<'a> {
                             lines.push("Preparation or verification required.".into());
                             lines.push(candidate.line());
                             lines.extend(preparation.as_ref().map(|step| step.action.clone()));
+                            next_evidence = Some(candidate.evidence.clone());
                         }
                         Some(Decision::Insufficient(gap)) => {
                             lines.push(gap.message().into());
@@ -329,6 +336,7 @@ impl<'a> Context<'a> {
                         _ => {
                             if let Some(candidate) = plan.ranked_opportunities().first() {
                                 lines.push(candidate.line());
+                                next_evidence = Some(candidate.evidence.clone());
                                 if let Some(advice) = plan.strategic_advice() {
                                     if advice.rationale() != candidate.outcome {
                                         lines.push(advice.rationale().into());
@@ -345,6 +353,10 @@ impl<'a> Context<'a> {
                 {
                     lines.extend(assessment.evidence_notice());
                     if assessment.guidance.is_some() || assessment.evidence_notice().is_none() {
+                        recommend = assessment.evidence_notice().is_none();
+                        if recommend && mission.is_none() {
+                            lines.push(assessment.progress_text());
+                        }
                         lines.push(assessment.next_text());
                     }
                 } else {
@@ -352,11 +364,24 @@ impl<'a> Context<'a> {
                         "There is insufficient current journal evidence for the next step.".into(),
                     );
                 }
+                if mission.is_some() || recommend {
+                    if let Some(view) = mission.as_ref().filter(|_| !running) {
+                        blocks.push(Block::text(&view.status));
+                    }
+                    blocks.push(Block::Action(Action::OpenObjective(id)));
+                }
             }
             Intent::Progress => {
                 if let Some(view) = mission {
                     lines.extend(view.collection);
                     lines.extend(view.progress);
+                    if !view.timeline.is_empty() {
+                        blocks.push(Block::Card { title: "Mission progress".into(), body: vec![Block::Timeline(view.timeline)] });
+                    }
+                    blocks.extend(view.analyses.into_iter().map(|(name, at)| Block::Card {
+                        title: name, body: vec![project::recorded("Journal-confirmed analysis", at)],
+                    }));
+                    blocks.push(Block::Action(Action::OpenObjective(id)));
                 } else {
                     lines.push(
                         "There is no accepted mission with recorded progress for this objective."
@@ -384,6 +409,12 @@ impl<'a> Context<'a> {
                     } else {
                         lines.extend(view.rewards);
                     }
+                    if !view.reward_rows.is_empty() {
+                        blocks.push(Block::Card { title: "Rewards and evidence".into(), body: vec![
+                            Block::Table(project::rewards(&view.reward_rows)),
+                        ] });
+                    }
+                    blocks.push(Block::Action(Action::OpenObjective(id)));
                 } else {
                     lines.push(
                         "There is no accepted mission with recorded rewards for this objective."
@@ -421,6 +452,10 @@ impl<'a> Context<'a> {
                 } else if let Some(plan) = generate() {
                     lines.push(plan.opportunity_summary());
                     let options = plan.options();
+                    let ranked = plan.ranked_opportunities();
+                    if active && ranked.len() > 1 {
+                        blocks.push(Block::Table(project::comparison(ranked)));
+                    }
                     if options.is_empty() {
                         lines.push(
                             "There are no comparable alternatives in the available evidence."
@@ -442,6 +477,18 @@ impl<'a> Context<'a> {
                 }.into());
             }
         }
-        Some(lines.join("\n"))
+        let mut text = lines.join("\n");
+        if recommend {
+            blocks.insert(0, Block::Recommendation(Recommendation { title: "Next action".into(), text: text.clone() }));
+            if let Some(source) = next_evidence.filter(|source| !source.is_empty()) {
+                let source = format!("Evidence · {source}");
+                text.push('\n');
+                text.push_str(&source);
+                blocks.insert(1, Block::Evidence(Evidence { source, observed_at: None }));
+            }
+        } else if !blocks.is_empty() {
+            blocks.insert(0, Block::text(text.clone()));
+        }
+        Some((text, blocks))
     }
 }

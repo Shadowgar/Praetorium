@@ -388,6 +388,11 @@ mod tests {
         .unwrap();
         let mut plan = plan;
         plan.state = Lifecycle::Blocked;
+        let mut blocked_memory = memory.clone();
+        blocked_memory.missions[0] = plan.clone();
+        let blocked = blocked_memory.mission_view(1).unwrap();
+        assert!(blocked.status.contains(Lifecycle::Blocked.label()));
+        assert!(blocked.timeline.iter().any(|step| matches!(step.state, crate::presentation::StepState::Blocked)));
         event(&mut model, 1_767_348_120, "Loadout", DSS);
         let captured = AssessmentEvidence::capture(&model, true).with_searches(Some(&searches));
         let inputs = Inputs::capture(&plan, captured).unwrap();
