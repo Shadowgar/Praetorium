@@ -90,6 +90,10 @@ routing algorithm and neutron or injection choices. Elsewhere, advanced settings
 
 ## Pages
 
+In Navigation, the first marker is your next waypoint. Check the fuel evidence before leaving. In Galaxy map, select an itinerary stop to inspect it and move the camera. **Plot route** uses the existing Navigation planner.
+
+In Exploration, filter the current survey by body or class, biological signals and terraformability. Click a column heading to sort, reverse and return to system order. Select a body for its readings. In Exobiology, search the local queue and select a body for predictions and analysis counts. A species score is a prediction. Three samples complete an analysis. The unsold estimate is separate from proceeds recorded at Vista Genomics.
+
 | Page | What it's for | Tips |
 |---|---|---|
 | Ask | Optional AI assistant for the current commander, available market observations and built-in game guidance | Open Ask settings and expand **Provider and model** to choose Gemini, Claude, Local, OpenAI (Responses) or an OpenAI-compatible Custom service. Local can connect without a key and uses local tools. **What I can see and do** lists permitted tools. Journal search uses records attributed to the verified commander in the selected source. Route proposals require local confirmation in Ask. **Stop** retires a pending answer. **New conversation** clears the conversation. Changing provider, model, credentials, commander or journal source starts a fresh conversation. |

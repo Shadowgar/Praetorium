@@ -1,0 +1,810 @@
+Index	Source	Alpha14 line	Destination scope	Source comparison	Candidate line matches
+NAVIGATION	pages/navigation.rs	84	carrier	same line text	84
+NAVIGATION	pages/navigation.rs	85	carrier	same line text	85
+NAVIGATION	pages/navigation.rs	137	advance_for	same line text	137
+NAVIGATION	pages/navigation.rs	287	new	same line text	287,287
+NAVIGATION	pages/navigation.rs	288	new	same line text	288,288
+NAVIGATION	pages/navigation.rs	289	new	same line text	289,289
+NAVIGATION	pages/navigation.rs	292	new	same line text	292,292
+NAVIGATION	pages/navigation.rs	408	overcharges	same line text	408
+NAVIGATION	pages/navigation.rs	418	algorithm_label	same line text	418
+NAVIGATION	pages/navigation.rs	419	algorithm_label	same line text	419
+NAVIGATION	pages/navigation.rs	420	algorithm_label	same line text	420
+NAVIGATION	pages/navigation.rs	421	algorithm_label	same line text	421
+NAVIGATION	pages/navigation.rs	422	algorithm_label	same line text	422
+NAVIGATION	pages/navigation.rs	475	class_fuel_evidence	same line text	475
+NAVIGATION	pages/navigation.rs	476	class_fuel_evidence	same line text	476
+NAVIGATION	pages/navigation.rs	477	class_fuel_evidence	same line text	477
+NAVIGATION	pages/navigation.rs	478	class_fuel_evidence	same line text	478
+NAVIGATION	pages/navigation.rs	544	show	same line text	544
+NAVIGATION	pages/navigation.rs	554	page	same line text	563
+NAVIGATION	pages/navigation.rs	556	page	same line text	565
+NAVIGATION	pages/navigation.rs	557	page	same line text	566
+NAVIGATION	pages/navigation.rs	559	page	same line text	568
+NAVIGATION	pages/navigation.rs	560	page	same line text	569
+NAVIGATION	pages/navigation.rs	561	page	same line text	570
+NAVIGATION	pages/navigation.rs	562	page	same line text	571
+NAVIGATION	pages/navigation.rs	563	page	same line text	572
+NAVIGATION	pages/navigation.rs	565	page	review by group
+NAVIGATION	pages/navigation.rs	572	page	same line text	582
+NAVIGATION	pages/navigation.rs	573	page	same line text	583
+NAVIGATION	pages/navigation.rs	576	page	same line text	586
+NAVIGATION	pages/navigation.rs	577	page	same line text	587
+NAVIGATION	pages/navigation.rs	580	page	same line text	590
+NAVIGATION	pages/navigation.rs	596	page	same line text	606
+NAVIGATION	pages/navigation.rs	607	page	same line text	617
+NAVIGATION	pages/navigation.rs	612	page	same line text	622
+NAVIGATION	pages/navigation.rs	618	next_system_clipboard	same line text	628
+NAVIGATION	pages/navigation.rs	621	next_system_clipboard	same line text	631
+NAVIGATION	pages/navigation.rs	623	next_system_clipboard	same line text	633
+NAVIGATION	pages/navigation.rs	625	next_system_clipboard	same line text	635
+NAVIGATION	pages/navigation.rs	633	copy_route_system	same line text	643
+NAVIGATION	pages/navigation.rs	634	copy_route_system	same line text	644
+NAVIGATION	pages/navigation.rs	635	copy_route_system	same line text	645
+NAVIGATION	pages/navigation.rs	653	planner_form	same line text	663
+NAVIGATION	pages/navigation.rs	654	planner_form	same line text	664
+NAVIGATION	pages/navigation.rs	655	planner_form	same line text	665
+NAVIGATION	pages/navigation.rs	662	planner_form	same line text	672
+NAVIGATION	pages/navigation.rs	663	planner_form	same line text	673,677
+NAVIGATION	pages/navigation.rs	664	planner_form	same line text	674
+NAVIGATION	pages/navigation.rs	666	planner_form	same line text	676
+NAVIGATION	pages/navigation.rs	667	planner_form	same line text	673,677
+NAVIGATION	pages/navigation.rs	668	planner_form	same line text	678
+NAVIGATION	pages/navigation.rs	672	planner_form	same line text	682,798
+NAVIGATION	pages/navigation.rs	687	planner_form	same line text	697
+NAVIGATION	pages/navigation.rs	690	planner_form	same line text	700
+NAVIGATION	pages/navigation.rs	692	planner_form	same line text	702
+NAVIGATION	pages/navigation.rs	699	planner_form	same line text	709
+NAVIGATION	pages/navigation.rs	700	planner_form	same line text	710
+NAVIGATION	pages/navigation.rs	703	planner_form	same line text	713
+NAVIGATION	pages/navigation.rs	704	planner_form	same line text	714
+NAVIGATION	pages/navigation.rs	709	planner_form	same line text	719
+NAVIGATION	pages/navigation.rs	710	planner_form	same line text	720
+NAVIGATION	pages/navigation.rs	711	planner_form	same line text	721
+NAVIGATION	pages/navigation.rs	713	planner_form	same line text	723
+NAVIGATION	pages/navigation.rs	719	planner_form	same line text	729
+NAVIGATION	pages/navigation.rs	726	planner_form	same line text	736
+NAVIGATION	pages/navigation.rs	729	planner_form	same line text	739
+NAVIGATION	pages/navigation.rs	731	planner_form	same line text	741
+NAVIGATION	pages/navigation.rs	734	planner_form	same line text	744
+NAVIGATION	pages/navigation.rs	735	planner_form	same line text	745
+NAVIGATION	pages/navigation.rs	743	planner_form	same line text	753
+NAVIGATION	pages/navigation.rs	744	planner_form	same line text	754
+NAVIGATION	pages/navigation.rs	746	planner_form	same line text	756
+NAVIGATION	pages/navigation.rs	750	planner_form	same line text	760
+NAVIGATION	pages/navigation.rs	751	planner_form	same line text	761
+NAVIGATION	pages/navigation.rs	752	planner_form	same line text	762
+NAVIGATION	pages/navigation.rs	753	planner_form	same line text	763
+NAVIGATION	pages/navigation.rs	754	planner_form	same line text	764
+NAVIGATION	pages/navigation.rs	755	planner_form	same line text	765
+NAVIGATION	pages/navigation.rs	775	planner_form	same line text	785
+NAVIGATION	pages/navigation.rs	788	planner_form	same line text	682,798
+NAVIGATION	pages/navigation.rs	800	planner_form	same line text	810
+NAVIGATION	pages/navigation.rs	802	planner_form	same line text	812
+NAVIGATION	pages/navigation.rs	809	planner_form	same line text	819
+NAVIGATION	pages/navigation.rs	818	planner_form	same line text	828
+NAVIGATION	pages/navigation.rs	851	carrier_card	same line text	861
+NAVIGATION	pages/navigation.rs	852	carrier_card	same line text	862
+NAVIGATION	pages/navigation.rs	853	carrier_card	same line text	863
+NAVIGATION	pages/navigation.rs	859	carrier_card	same line text	869
+NAVIGATION	pages/navigation.rs	861	carrier_card	same line text	871
+NAVIGATION	pages/navigation.rs	863	carrier_card	same line text	873
+NAVIGATION	pages/navigation.rs	867	carrier_card	same line text	877
+NAVIGATION	pages/navigation.rs	871	carrier_card	same line text	881
+NAVIGATION	pages/navigation.rs	872	carrier_card	same line text	882
+NAVIGATION	pages/navigation.rs	873	carrier_card	same line text	883,917
+NAVIGATION	pages/navigation.rs	878	carrier_card	same line text	888
+NAVIGATION	pages/navigation.rs	879	carrier_card	same line text	889
+NAVIGATION	pages/navigation.rs	881	carrier_card	same line text	891
+NAVIGATION	pages/navigation.rs	882	carrier_card	same line text	892
+NAVIGATION	pages/navigation.rs	883	carrier_card	same line text	893
+NAVIGATION	pages/navigation.rs	885	carrier_card	same line text	895
+NAVIGATION	pages/navigation.rs	887	carrier_card	same line text	897
+NAVIGATION	pages/navigation.rs	891	carrier_card	same line text	901
+NAVIGATION	pages/navigation.rs	895	carrier_card	same line text	905
+NAVIGATION	pages/navigation.rs	896	carrier_card	same line text	906
+NAVIGATION	pages/navigation.rs	902	carrier_card	same line text	912
+NAVIGATION	pages/navigation.rs	906	carrier_card	same line text	916
+NAVIGATION	pages/navigation.rs	907	carrier_card	same line text	883,917
+NAVIGATION	pages/navigation.rs	915	carrier_card	same line text	925
+NAVIGATION	pages/navigation.rs	916	carrier_card	same line text	926
+NAVIGATION	pages/navigation.rs	918	carrier_card	same line text	928
+NAVIGATION	pages/navigation.rs	922	carrier_card	same line text	932
+NAVIGATION	pages/navigation.rs	930	admin_card	same line text	940
+NAVIGATION	pages/navigation.rs	931	admin_card	same line text	941
+NAVIGATION	pages/navigation.rs	933	admin_card	same line text	943
+NAVIGATION	pages/navigation.rs	934	admin_card	same line text	944
+NAVIGATION	pages/navigation.rs	953	admin_card	same line text	963
+NAVIGATION	pages/navigation.rs	954	admin_card	same line text	964
+NAVIGATION	pages/navigation.rs	959	admin_card	same line text	969
+NAVIGATION	pages/navigation.rs	974	admin_card	same line text	984
+NAVIGATION	pages/navigation.rs	975	admin_card	same line text	985
+NAVIGATION	pages/navigation.rs	976	admin_card	same line text	986
+NAVIGATION	pages/navigation.rs	996	admin_card	same line text	1006
+NAVIGATION	pages/navigation.rs	997	admin_card	same line text	1007
+NAVIGATION	pages/navigation.rs	1004	admin_card	same line text	1014
+NAVIGATION	pages/navigation.rs	1005	admin_card	same line text	1015
+NAVIGATION	pages/navigation.rs	1010	admin_card	same line text	1020
+NAVIGATION	pages/navigation.rs	1011	admin_card	same line text	1021
+NAVIGATION	pages/navigation.rs	1020	admin_card	same line text	1030
+NAVIGATION	pages/navigation.rs	1023	admin_card	same line text	1033
+NAVIGATION	pages/navigation.rs	1029	admin_card	same line text	1039
+NAVIGATION	pages/navigation.rs	1046	admin_row	same line text	1056
+NAVIGATION	pages/navigation.rs	1050	admin_row	same line text	1060
+NAVIGATION	pages/navigation.rs	1085	find_admin	same line text	1095
+NAVIGATION	pages/navigation.rs	1088	find_admin	same line text	1098
+NAVIGATION	pages/navigation.rs	1090	find_admin	same line text	1100
+NAVIGATION	pages/navigation.rs	1093	find_admin	same line text	1103
+NAVIGATION	pages/navigation.rs	1096	find_admin	same line text	1106
+NAVIGATION	pages/navigation.rs	1108	carrier_timer	same line text	1118
+NAVIGATION	pages/navigation.rs	1109	carrier_timer	same line text	1119
+NAVIGATION	pages/navigation.rs	1112	carrier_timer	same line text	1122
+NAVIGATION	pages/navigation.rs	1116	carrier_timer	same line text	1126
+NAVIGATION	pages/navigation.rs	1120	carrier_timer	same line text	1130
+NAVIGATION	pages/navigation.rs	1121	carrier_timer	same line text	1131
+NAVIGATION	pages/navigation.rs	1122	carrier_timer	same line text	1132
+NAVIGATION	pages/navigation.rs	1124	carrier_timer	same line text	1134
+NAVIGATION	pages/navigation.rs	1127	carrier_timer	same line text	1137
+NAVIGATION	pages/navigation.rs	1130	carrier_timer	same line text	1140
+NAVIGATION	pages/navigation.rs	1131	carrier_timer	same line text	1141
+NAVIGATION	pages/navigation.rs	1139	field	same line text	1149
+NAVIGATION	pages/navigation.rs	1142	field	same line text	1152
+NAVIGATION	pages/navigation.rs	1143	field	same line text	1153
+NAVIGATION	pages/navigation.rs	1149	count	same line text	1159
+NAVIGATION	pages/navigation.rs	1155	neutron_summary	same line text	1165
+NAVIGATION	pages/navigation.rs	1156	neutron_summary	same line text	1166
+NAVIGATION	pages/navigation.rs	1160	note	same line text	1170
+NAVIGATION	pages/navigation.rs	1161	note	same line text	1171
+NAVIGATION	pages/navigation.rs	1209	make_request	same line text	1219
+NAVIGATION	pages/navigation.rs	1217	make_request	same line text	1227
+NAVIGATION	pages/navigation.rs	1230	make_request	same line text	1240
+NAVIGATION	pages/navigation.rs	1231	make_request	same line text	1241
+NAVIGATION	pages/navigation.rs	1233	make_request	same line text	1243
+NAVIGATION	pages/navigation.rs	1234	make_request	same line text	1244
+NAVIGATION	pages/navigation.rs	1237	make_request	same line text	1247
+NAVIGATION	pages/navigation.rs	1250	make_request	same line text	1260
+NAVIGATION	pages/navigation.rs	1262	make_request	same line text	1272
+NAVIGATION	pages/navigation.rs	1272	route_view	same line text	1282
+NAVIGATION	pages/navigation.rs	1276	route_view	same line text	1286
+NAVIGATION	pages/navigation.rs	1277	route_view	same line text	1287
+NAVIGATION	pages/navigation.rs	1279	route_view	same line text	1289
+NAVIGATION	pages/navigation.rs	1285	route_view	same line text	1295
+NAVIGATION	pages/navigation.rs	1288	route_view	same line text	1298
+NAVIGATION	pages/navigation.rs	1294	route_view	same line text	1304
+NAVIGATION	pages/navigation.rs	1295	route_view	same line text	1305
+NAVIGATION	pages/navigation.rs	1297	route_view	same line text	1307
+NAVIGATION	pages/navigation.rs	1302	route_view	same line text	1312
+NAVIGATION	pages/navigation.rs	1303	route_view	same line text	1313
+NAVIGATION	pages/navigation.rs	1305	route_view	review by group
+NAVIGATION	pages/navigation.rs	1318	route_view	same line text	1335
+NAVIGATION	pages/navigation.rs	1321	route_view	review by group
+NAVIGATION	pages/navigation.rs	1324	route_view	review by group
+NAVIGATION	pages/navigation.rs	1328	route_view	review by group
+NAVIGATION	pages/navigation.rs	1333	route_view	review by group
+NAVIGATION	pages/navigation.rs	1335	route_view	review by group
+NAVIGATION	pages/navigation.rs	1337	route_view	review by group
+NAVIGATION	pages/navigation.rs	1338	route_view	review by group
+NAVIGATION	pages/navigation.rs	1340	route_view	review by group
+NAVIGATION	pages/navigation.rs	1342	route_view	review by group
+NAVIGATION	pages/navigation.rs	1346	route_view	review by group
+NAVIGATION	pages/navigation.rs	1348	route_view	review by group
+NAVIGATION	pages/navigation.rs	1350	route_view	review by group
+NAVIGATION	pages/navigation.rs	1353	route_view	review by group
+NAVIGATION	pages/navigation.rs	1355	route_view	review by group
+NAVIGATION	pages/navigation.rs	1359	route_view	review by group
+NAVIGATION	pages/navigation.rs	1364	route_view	review by group
+NAVIGATION	pages/navigation.rs	1365	route_view	review by group
+NAVIGATION	pages/navigation.rs	1371	route_view	review by group
+NAVIGATION	pages/navigation.rs	1376	route_view	review by group
+NAVIGATION	pages/navigation.rs	1377	route_view	review by group
+NAVIGATION	pages/navigation.rs	1378	route_view	review by group
+NAVIGATION	pages/navigation.rs	1379	route_view	review by group
+NAVIGATION	pages/navigation.rs	1380	route_view	review by group
+NAVIGATION	pages/navigation.rs	1381	route_view	review by group
+NAVIGATION	pages/navigation.rs	1382	route_view	review by group
+NAVIGATION	pages/navigation.rs	1383	route_view	review by group
+NAVIGATION	pages/navigation.rs	1384	route_view	review by group
+NAVIGATION	pages/navigation.rs	1385	route_view	review by group
+NAVIGATION	pages/navigation.rs	1393	route_view	review by group
+NAVIGATION	pages/navigation.rs	1394	route_view	review by group
+NAVIGATION	pages/navigation.rs	1396	route_view	review by group
+NAVIGATION	pages/navigation.rs	1399	route_view	review by group
+NAVIGATION	pages/navigation.rs	1403	route_view	review by group
+NAVIGATION	pages/navigation.rs	1405	route_view	review by group
+NAVIGATION	pages/navigation.rs	1408	route_view	review by group
+NAVIGATION	pages/navigation.rs	1411	route_view	review by group
+NAVIGATION	pages/navigation.rs	1415	route_view	review by group
+NAVIGATION	pages/navigation.rs	1417	route_view	same line text	1416
+NAVIGATION	pages/navigation.rs	1418	route_view	same line text	1417
+NAVIGATION	pages/navigation.rs	1419	route_view	same line text	1418
+NAVIGATION	pages/navigation.rs	1421	route_view	review by group
+NAVIGATION	pages/navigation.rs	1423	route_view	review by group
+NAVIGATION	pages/navigation.rs	1424	route_view	review by group
+NAVIGATION	pages/navigation.rs	1426	route_view	review by group
+NAVIGATION	pages/navigation.rs	1427	route_view	review by group
+NAVIGATION	pages/navigation.rs	1428	route_view	review by group
+NAVIGATION	pages/navigation.rs	1430	route_view	review by group
+NAVIGATION	pages/navigation.rs	1432	route_view	same line text	1425
+NAVIGATION	pages/navigation.rs	1433	route_view	review by group
+NAVIGATION	pages/navigation.rs	1436	route_view	review by group
+EXPLORATION	pages/exploration.rs	109	new	same line text	115
+EXPLORATION	pages/exploration.rs	110	new	same line text	116
+EXPLORATION	pages/exploration.rs	111	new	same line text	117
+EXPLORATION	pages/exploration.rs	124	show	same line text	130
+EXPLORATION	pages/exploration.rs	134	show	same line text	140
+EXPLORATION	pages/exploration.rs	136	show	same line text	142
+EXPLORATION	pages/exploration.rs	145	show	same line text	151
+EXPLORATION	pages/exploration.rs	151	show	same line text	157
+EXPLORATION	pages/exploration.rs	153	show	same line text	159
+EXPLORATION	pages/exploration.rs	168	nothing_scanned	same line text	174
+EXPLORATION	pages/exploration.rs	169	nothing_scanned	same line text	175
+EXPLORATION	pages/exploration.rs	173	nothing_scanned	same line text	179
+EXPLORATION	pages/exploration.rs	175	nothing_scanned	same line text	181
+EXPLORATION	pages/exploration.rs	176	nothing_scanned	same line text	182
+EXPLORATION	pages/exploration.rs	181	nothing_scanned	same line text	187
+EXPLORATION	pages/exploration.rs	182	nothing_scanned	same line text	188
+EXPLORATION	pages/exploration.rs	184	nothing_scanned	same line text	190,198
+EXPLORATION	pages/exploration.rs	190	nothing_scanned	same line text	196
+EXPLORATION	pages/exploration.rs	192	nothing_scanned	same line text	190,198
+EXPLORATION	pages/exploration.rs	198	status_badge	same line text	204
+EXPLORATION	pages/exploration.rs	200	status_badge	same line text	206
+EXPLORATION	pages/exploration.rs	201	status_badge	same line text	207
+EXPLORATION	pages/exploration.rs	202	status_badge	same line text	208
+EXPLORATION	pages/exploration.rs	203	status_badge	same line text	209
+EXPLORATION	pages/exploration.rs	204	status_badge	same line text	210
+EXPLORATION	pages/exploration.rs	207	status_badge	same line text	213
+EXPLORATION	pages/exploration.rs	208	status_badge	same line text	214
+EXPLORATION	pages/exploration.rs	209	status_badge	same line text	215
+EXPLORATION	pages/exploration.rs	210	status_badge	same line text	216
+EXPLORATION	pages/exploration.rs	211	status_badge	same line text	217
+EXPLORATION	pages/exploration.rs	220	history	same line text	226
+EXPLORATION	pages/exploration.rs	223	history	same line text	229
+EXPLORATION	pages/exploration.rs	225	history	same line text	231
+EXPLORATION	pages/exploration.rs	226	history	same line text	232
+EXPLORATION	pages/exploration.rs	233	history	same line text	239
+EXPLORATION	pages/exploration.rs	234	history	same line text	240
+EXPLORATION	pages/exploration.rs	235	history	same line text	241
+EXPLORATION	pages/exploration.rs	236	history	same line text	242
+EXPLORATION	pages/exploration.rs	240	history	same line text	246
+EXPLORATION	pages/exploration.rs	243	history	same line text	249
+EXPLORATION	pages/exploration.rs	245	history	same line text	251
+EXPLORATION	pages/exploration.rs	248	history	same line text	254
+EXPLORATION	pages/exploration.rs	251	history	same line text	257
+EXPLORATION	pages/exploration.rs	255	history	same line text	262
+EXPLORATION	pages/exploration.rs	260	history	same line text	267
+EXPLORATION	pages/exploration.rs	261	history	same line text	268
+EXPLORATION	pages/exploration.rs	262	history	same line text	269
+EXPLORATION	pages/exploration.rs	263	history	same line text	270
+EXPLORATION	pages/exploration.rs	264	history	same line text	271
+EXPLORATION	pages/exploration.rs	265	history	same line text	272
+EXPLORATION	pages/exploration.rs	266	history	same line text	273
+EXPLORATION	pages/exploration.rs	267	history	same line text	274
+EXPLORATION	pages/exploration.rs	273	history	same line text	280,283,286,289,292
+EXPLORATION	pages/exploration.rs	274	history	same line text	281
+EXPLORATION	pages/exploration.rs	276	history	same line text	280,283,286,289,292
+EXPLORATION	pages/exploration.rs	277	history	same line text	284
+EXPLORATION	pages/exploration.rs	279	history	same line text	280,283,286,289,292
+EXPLORATION	pages/exploration.rs	280	history	same line text	287
+EXPLORATION	pages/exploration.rs	282	history	same line text	280,283,286,289,292
+EXPLORATION	pages/exploration.rs	283	history	same line text	290
+EXPLORATION	pages/exploration.rs	285	history	same line text	280,283,286,289,292
+EXPLORATION	pages/exploration.rs	286	history	same line text	293
+EXPLORATION	pages/exploration.rs	311	find_bodies	same line text	319
+EXPLORATION	pages/exploration.rs	313	find_bodies	same line text	321
+EXPLORATION	pages/exploration.rs	314	find_bodies	same line text	322
+EXPLORATION	pages/exploration.rs	325	find_bodies	same line text	333
+EXPLORATION	pages/exploration.rs	326	find_bodies	same line text	334
+EXPLORATION	pages/exploration.rs	327	find_bodies	same line text	335
+EXPLORATION	pages/exploration.rs	328	find_bodies	same line text	336
+EXPLORATION	pages/exploration.rs	331	find_bodies	same line text	339
+EXPLORATION	pages/exploration.rs	335	find_bodies	same line text	343
+EXPLORATION	pages/exploration.rs	337	find_bodies	same line text	345
+EXPLORATION	pages/exploration.rs	340	find_bodies	same line text	348
+EXPLORATION	pages/exploration.rs	343	find_bodies	same line text	351
+EXPLORATION	pages/exploration.rs	347	find_bodies	same line text	355
+EXPLORATION	pages/exploration.rs	354	find_bodies	same line text	362
+EXPLORATION	pages/exploration.rs	357	find_bodies	same line text	365
+EXPLORATION	pages/exploration.rs	358	find_bodies	same line text	366
+EXPLORATION	pages/exploration.rs	391	find_bodies	same line text	399
+EXPLORATION	pages/exploration.rs	394	find_bodies	same line text	402
+EXPLORATION	pages/exploration.rs	395	find_bodies	same line text	403
+EXPLORATION	pages/exploration.rs	401	find_bodies	same line text	409
+EXPLORATION	pages/exploration.rs	409	tour_results	same line text	417
+EXPLORATION	pages/exploration.rs	411	tour_results	same line text	419
+EXPLORATION	pages/exploration.rs	413	tour_results	same line text	421
+EXPLORATION	pages/exploration.rs	417	tour_results	same line text	425
+EXPLORATION	pages/exploration.rs	423	tour_results	same line text	431
+EXPLORATION	pages/exploration.rs	424	tour_results	same line text	432
+EXPLORATION	pages/exploration.rs	426	tour_results	same line text	434
+EXPLORATION	pages/exploration.rs	429	tour_results	same line text	437
+EXPLORATION	pages/exploration.rs	433	tour_results	same line text	441
+EXPLORATION	pages/exploration.rs	434	tour_results	same line text	442
+EXPLORATION	pages/exploration.rs	439	tour_results	same line text	447
+EXPLORATION	pages/exploration.rs	440	tour_results	same line text	448
+EXPLORATION	pages/exploration.rs	441	tour_results	same line text	449
+EXPLORATION	pages/exploration.rs	443	tour_results	same line text	451
+EXPLORATION	pages/exploration.rs	444	tour_results	same line text	452
+EXPLORATION	pages/exploration.rs	448	tour_results	same line text	456
+EXPLORATION	pages/exploration.rs	449	tour_results	same line text	457
+EXPLORATION	pages/exploration.rs	450	tour_results	same line text	458
+EXPLORATION	pages/exploration.rs	451	tour_results	same line text	459
+EXPLORATION	pages/exploration.rs	462	systems_list	same line text	471
+EXPLORATION	pages/exploration.rs	467	systems_list	same line text	476
+EXPLORATION	pages/exploration.rs	469	systems_list	same line text	478
+EXPLORATION	pages/exploration.rs	471	systems_list	same line text	480
+EXPLORATION	pages/exploration.rs	480	systems_list	same line text	490
+EXPLORATION	pages/exploration.rs	481	systems_list	same line text	491
+EXPLORATION	pages/exploration.rs	482	systems_list	same line text	492,493
+EXPLORATION	pages/exploration.rs	483	systems_list	same line text	492,493
+EXPLORATION	pages/exploration.rs	484	systems_list	same line text	494
+EXPLORATION	pages/exploration.rs	485	systems_list	same line text	495
+EXPLORATION	pages/exploration.rs	486	systems_list	same line text	496
+EXPLORATION	pages/exploration.rs	487	systems_list	same line text	497
+EXPLORATION	pages/exploration.rs	493	systems_list	same line text	503,506,509,512,515
+EXPLORATION	pages/exploration.rs	494	systems_list	same line text	504
+EXPLORATION	pages/exploration.rs	496	systems_list	same line text	503,506,509,512,515
+EXPLORATION	pages/exploration.rs	497	systems_list	same line text	507
+EXPLORATION	pages/exploration.rs	499	systems_list	same line text	503,506,509,512,515
+EXPLORATION	pages/exploration.rs	500	systems_list	same line text	510
+EXPLORATION	pages/exploration.rs	502	systems_list	same line text	503,506,509,512,515
+EXPLORATION	pages/exploration.rs	503	systems_list	same line text	513
+EXPLORATION	pages/exploration.rs	505	systems_list	same line text	503,506,509,512,515
+EXPLORATION	pages/exploration.rs	506	systems_list	same line text	516
+EXPLORATION	pages/exploration.rs	520	system_view	same line text	531
+EXPLORATION	pages/exploration.rs	530	system_view	review by group
+EXPLORATION	pages/exploration.rs	533	system_view	review by group
+EXPLORATION	pages/exploration.rs	538	system_view	review by group
+EXPLORATION	pages/exploration.rs	540	system_view	same line text	548
+EXPLORATION	pages/exploration.rs	546	system_view	review by group
+EXPLORATION	pages/exploration.rs	547	system_view	review by group
+EXPLORATION	pages/exploration.rs	552	system_view	review by group
+EXPLORATION	pages/exploration.rs	557	system_view	review by group
+EXPLORATION	pages/exploration.rs	559	system_view	review by group
+EXPLORATION	pages/exploration.rs	563	system_view	review by group
+EXPLORATION	pages/exploration.rs	566	system_view	review by group
+EXPLORATION	pages/exploration.rs	568	system_view	review by group
+EXPLORATION	pages/exploration.rs	578	system_view	same line text	588
+EXPLORATION	pages/exploration.rs	600	system_view	same line text	615
+EXPLORATION	pages/exploration.rs	645	of	same line text	660
+EXPLORATION	pages/exploration.rs	646	of	same line text	661
+EXPLORATION	pages/exploration.rs	647	of	same line text	662
+EXPLORATION	pages/exploration.rs	648	of	same line text	663
+EXPLORATION	pages/exploration.rs	649	of	same line text	664
+EXPLORATION	pages/exploration.rs	650	of	same line text	665
+EXPLORATION	pages/exploration.rs	651	of	same line text	666
+EXPLORATION	pages/exploration.rs	652	of	same line text	667
+EXPLORATION	pages/exploration.rs	653	of	same line text	668
+EXPLORATION	pages/exploration.rs	654	of	same line text	669
+EXPLORATION	pages/exploration.rs	668	label	same line text	683
+EXPLORATION	pages/exploration.rs	670	label	same line text	685
+EXPLORATION	pages/exploration.rs	671	label	same line text	686
+EXPLORATION	pages/exploration.rs	672	label	same line text	687
+EXPLORATION	pages/exploration.rs	673	label	same line text	688
+EXPLORATION	pages/exploration.rs	674	label	same line text	689
+EXPLORATION	pages/exploration.rs	675	label	same line text	690
+EXPLORATION	pages/exploration.rs	676	label	same line text	691
+EXPLORATION	pages/exploration.rs	677	label	same line text	692
+EXPLORATION	pages/exploration.rs	678	label	same line text	693
+EXPLORATION	pages/exploration.rs	679	label	same line text	694
+EXPLORATION	pages/exploration.rs	680	label	same line text	695
+EXPLORATION	pages/exploration.rs	732	station_kind	same line text	747
+EXPLORATION	pages/exploration.rs	734	station_kind	same line text	749
+EXPLORATION	pages/exploration.rs	735	station_kind	same line text	750
+EXPLORATION	pages/exploration.rs	736	station_kind	same line text	751
+EXPLORATION	pages/exploration.rs	737	station_kind	same line text	752
+EXPLORATION	pages/exploration.rs	738	station_kind	same line text	753
+EXPLORATION	pages/exploration.rs	745	signal_text	same line text	760
+EXPLORATION	pages/exploration.rs	750	signal_text	same line text	765
+EXPLORATION	pages/exploration.rs	752	signal_text	same line text	767
+EXPLORATION	pages/exploration.rs	753	signal_text	same line text	768
+EXPLORATION	pages/exploration.rs	776	signals_panel	same line text	791
+EXPLORATION	pages/exploration.rs	780	signals_panel	same line text	795
+EXPLORATION	pages/exploration.rs	781	signals_panel	same line text	796
+EXPLORATION	pages/exploration.rs	782	signals_panel	same line text	797
+EXPLORATION	pages/exploration.rs	783	signals_panel	same line text	798
+EXPLORATION	pages/exploration.rs	784	signals_panel	same line text	799
+EXPLORATION	pages/exploration.rs	787	signals_panel	same line text	802
+EXPLORATION	pages/exploration.rs	788	signals_panel	same line text	803
+EXPLORATION	pages/exploration.rs	792	signals_panel	same line text	807
+EXPLORATION	pages/exploration.rs	794	signals_panel	same line text	809
+EXPLORATION	pages/exploration.rs	846	signal_cell	same line text	861
+EXPLORATION	pages/exploration.rs	848	signal_cell	same line text	863
+EXPLORATION	pages/exploration.rs	850	signal_cell	same line text	865
+EXPLORATION	pages/exploration.rs	851	signal_cell	same line text	866
+EXPLORATION	pages/exploration.rs	852	signal_cell	same line text	867
+EXPLORATION	pages/exploration.rs	853	signal_cell	same line text	868
+EXPLORATION	pages/exploration.rs	855	signal_cell	same line text	870
+EXPLORATION	pages/exploration.rs	857	signal_cell	same line text	872
+EXPLORATION	pages/exploration.rs	864	signal_cell	same line text	879
+EXPLORATION	pages/exploration.rs	865	signal_cell	same line text	880
+EXPLORATION	pages/exploration.rs	874	signal_cell	same line text	889
+EXPLORATION	pages/exploration.rs	890	depth	same line text	905
+EXPLORATION	pages/exploration.rs	897	type_label	same line text	912
+EXPLORATION	pages/exploration.rs	898	type_label	same line text	913
+EXPLORATION	pages/exploration.rs	899	type_label	same line text	914
+EXPLORATION	pages/exploration.rs	900	type_label	same line text	915
+EXPLORATION	pages/exploration.rs	917	body_table	review by group
+EXPLORATION	pages/exploration.rs	923	body_table	review by group
+EXPLORATION	pages/exploration.rs	924	body_table	review by group
+EXPLORATION	pages/exploration.rs	925	body_table	review by group
+EXPLORATION	pages/exploration.rs	926	body_table	review by group
+EXPLORATION	pages/exploration.rs	927	body_table	review by group
+EXPLORATION	pages/exploration.rs	928	body_table	review by group
+EXPLORATION	pages/exploration.rs	929	body_table	review by group
+EXPLORATION	pages/exploration.rs	930	body_table	review by group
+EXPLORATION	pages/exploration.rs	931	body_table	review by group
+EXPLORATION	pages/exploration.rs	932	body_table	review by group
+EXPLORATION	pages/exploration.rs	933	body_table	review by group
+EXPLORATION	pages/exploration.rs	941	body_table	review by group
+EXPLORATION	pages/exploration.rs	944	body_table	review by group
+EXPLORATION	pages/exploration.rs	948	body_table	review by group
+EXPLORATION	pages/exploration.rs	950	body_table	review by group
+EXPLORATION	pages/exploration.rs	955	body_table	review by group
+EXPLORATION	pages/exploration.rs	957	body_table	review by group
+EXPLORATION	pages/exploration.rs	958	body_table	review by group
+EXPLORATION	pages/exploration.rs	960	body_table	review by group
+EXPLORATION	pages/exploration.rs	963	body_table	review by group
+EXPLORATION	pages/exploration.rs	966	body_table	review by group
+EXPLORATION	pages/exploration.rs	969	body_table	review by group
+EXPLORATION	pages/exploration.rs	972	body_table	same line text	978
+EXPLORATION	pages/exploration.rs	975	body_table	review by group
+EXPLORATION	pages/exploration.rs	977	body_table	review by group
+EXPLORATION	pages/exploration.rs	980	body_table	review by group
+EXPLORATION	pages/exploration.rs	983	body_table	same line text	987
+EXPLORATION	pages/exploration.rs	987	body_table	same line text	991
+EXPLORATION	pages/exploration.rs	988	body_table	same line text	992
+EXPLORATION	pages/exploration.rs	993	body_table	same line text	997
+EXPLORATION	pages/exploration.rs	994	body_table	same line text	998
+EXPLORATION	pages/exploration.rs	1007	body_detail	same line text	1013
+EXPLORATION	pages/exploration.rs	1009	body_detail	review by group
+EXPLORATION	pages/exploration.rs	1011	body_detail	review by group
+EXPLORATION	pages/exploration.rs	1016	body_detail	same line text	1019
+EXPLORATION	pages/exploration.rs	1019	body_detail	same line text	1022
+EXPLORATION	pages/exploration.rs	1023	body_detail	same line text	1026
+EXPLORATION	pages/exploration.rs	1024	body_detail	same line text	1027
+EXPLORATION	pages/exploration.rs	1026	body_detail	same line text	1029
+EXPLORATION	pages/exploration.rs	1028	body_detail	same line text	1031
+EXPLORATION	pages/exploration.rs	1030	body_detail	same line text	1033
+EXPLORATION	pages/exploration.rs	1033	body_detail	same line text	1036
+EXPLORATION	pages/exploration.rs	1036	body_detail	same line text	1039
+EXPLORATION	pages/exploration.rs	1039	body_detail	same line text	1042
+EXPLORATION	pages/exploration.rs	1042	body_detail	same line text	1045
+EXPLORATION	pages/exploration.rs	1044	body_detail	same line text	1047
+EXPLORATION	pages/exploration.rs	1045	body_detail	same line text	1048
+EXPLORATION	pages/exploration.rs	1048	body_detail	same line text	1051
+EXPLORATION	pages/exploration.rs	1051	body_detail	same line text	1054
+EXPLORATION	pages/exploration.rs	1054	body_detail	same line text	1057
+EXPLORATION	pages/exploration.rs	1057	body_detail	same line text	1060
+EXPLORATION	pages/exploration.rs	1060	body_detail	same line text	1063
+EXPLORATION	pages/exploration.rs	1063	body_detail	same line text	1066
+EXPLORATION	pages/exploration.rs	1066	body_detail	same line text	1069
+EXPLORATION	pages/exploration.rs	1067	body_detail	same line text	1070
+EXPLORATION	pages/exploration.rs	1070	body_detail	same line text	1073
+EXPLORATION	pages/exploration.rs	1073	body_detail	same line text	1076
+EXPLORATION	pages/exploration.rs	1074	body_detail	same line text	1077
+EXPLORATION	pages/exploration.rs	1075	body_detail	same line text	1078
+EXPLORATION	pages/exploration.rs	1077	body_detail	same line text	1080
+EXPLORATION	pages/exploration.rs	1081	body_detail	same line text	1084
+EXPLORATION	pages/exploration.rs	1082	body_detail	same line text	1085
+EXPLORATION	pages/exploration.rs	1084	body_detail	same line text	1087
+EXPLORATION	pages/exploration.rs	1089	body_detail	same line text	1092
+EXPLORATION	pages/exploration.rs	1096	body_detail	same line text	1099
+EXPLORATION	pages/exploration.rs	1101	body_detail	same line text	1104
+EXPLORATION	pages/exploration.rs	1107	body_detail	same line text	1110
+EXPLORATION	pages/exploration.rs	1108	body_detail	same line text	1111
+EXPLORATION	pages/exploration.rs	1110	body_detail	same line text	1113
+EXPLORATION	pages/exploration.rs	1111	body_detail	same line text	1114
+EXPLORATION	pages/exploration.rs	1112	body_detail	same line text	1115
+EXPLORATION	pages/exploration.rs	1113	body_detail	same line text	1116
+EXPLORATION	pages/exploration.rs	1115	body_detail	same line text	1118
+EXPLORATION	pages/exploration.rs	1117	body_detail	same line text	1120
+EXPLORATION	pages/exploration.rs	1120	body_detail	same line text	1123
+EXPLORATION	pages/exploration.rs	1124	body_detail	same line text	1127
+EXPLORATION	pages/exploration.rs	1127	body_detail	same line text	1130
+EXPLORATION	pages/exploration.rs	1128	body_detail	same line text	1131
+EXPLORATION	pages/exploration.rs	1135	body_detail	same line text	1138
+EXPLORATION	pages/exploration.rs	1137	body_detail	same line text	1140
+EXPLORATION	pages/exploration.rs	1140	body_detail	same line text	1143
+EXPLORATION	pages/exploration.rs	1150	codex	same line text	1153
+EXPLORATION	pages/exploration.rs	1157	codex	same line text	1161
+EXPLORATION	pages/exploration.rs	1158	codex	same line text	1162
+EXPLORATION	pages/exploration.rs	1159	codex	same line text	1163
+EXPLORATION	pages/exploration.rs	1160	codex	same line text	1164
+EXPLORATION	pages/exploration.rs	1161	codex	same line text	1165
+EXPLORATION	pages/exploration.rs	1162	codex	same line text	1166
+EXPLORATION	pages/exploration.rs	1163	codex	same line text	1167
+EXPLORATION	pages/exploration.rs	1164	codex	same line text	1168
+EXPLORATION	pages/exploration.rs	1170	codex	same line text	1174,1177,1180,1183,1186
+EXPLORATION	pages/exploration.rs	1171	codex	same line text	1175
+EXPLORATION	pages/exploration.rs	1173	codex	same line text	1174,1177,1180,1183,1186
+EXPLORATION	pages/exploration.rs	1176	codex	same line text	1174,1177,1180,1183,1186
+EXPLORATION	pages/exploration.rs	1177	codex	same line text	1181
+EXPLORATION	pages/exploration.rs	1179	codex	same line text	1174,1177,1180,1183,1186
+EXPLORATION	pages/exploration.rs	1180	codex	same line text	1184
+EXPLORATION	pages/exploration.rs	1182	codex	same line text	1174,1177,1180,1183,1186
+EXPLORATION	pages/exploration.rs	1183	codex	same line text	1187
+EXPLORATION	tours.rs	24	jump_range	same line text	24
+EXPLORATION	tours.rs	57	planned	same line text	57
+EXPLORATION	tours.rs	58	planned	same line text	58
+EXPLORATION	tours.rs	66	wider_radii	same line text	66
+EXPLORATION	tours.rs	84	widening	same line text	84
+EXOBIOLOGY	pages/exobio.rs	128	default	same line text	129,129
+EXOBIOLOGY	pages/exobio.rs	178	new	same line text	181
+EXOBIOLOGY	pages/exobio.rs	179	new	same line text	182
+EXOBIOLOGY	pages/exobio.rs	180	new	same line text	183
+EXOBIOLOGY	pages/exobio.rs	199	show	same line text	202
+EXOBIOLOGY	pages/exobio.rs	211	show	same line text	214
+EXOBIOLOGY	pages/exobio.rs	213	show	same line text	216
+EXOBIOLOGY	pages/exobio.rs	216	show	same line text	219
+EXOBIOLOGY	pages/exobio.rs	217	show	same line text	220
+EXOBIOLOGY	pages/exobio.rs	234	bonus_hunt	same line text	237
+EXOBIOLOGY	pages/exobio.rs	239	bonus_hunt	same line text	242
+EXOBIOLOGY	pages/exobio.rs	241	bonus_hunt	same line text	244
+EXOBIOLOGY	pages/exobio.rs	244	bonus_hunt	same line text	247
+EXOBIOLOGY	pages/exobio.rs	248	bonus_hunt	same line text	251
+EXOBIOLOGY	pages/exobio.rs	249	bonus_hunt	same line text	252
+EXOBIOLOGY	pages/exobio.rs	262	bonus_hunt	same line text	265
+EXOBIOLOGY	pages/exobio.rs	282	bonus_hunt	same line text	285
+EXOBIOLOGY	pages/exobio.rs	288	bonus_hunt	same line text	291
+EXOBIOLOGY	pages/exobio.rs	296	bonus_hunt	same line text	299
+EXOBIOLOGY	pages/exobio.rs	301	bonus_hunt	same line text	304
+EXOBIOLOGY	pages/exobio.rs	304	bonus_hunt	same line text	307
+EXOBIOLOGY	pages/exobio.rs	306	bonus_hunt	same line text	309
+EXOBIOLOGY	pages/exobio.rs	308	bonus_hunt	same line text	311
+EXOBIOLOGY	pages/exobio.rs	312	bonus_hunt	same line text	315
+EXOBIOLOGY	pages/exobio.rs	314	bonus_hunt	same line text	317
+EXOBIOLOGY	pages/exobio.rs	315	bonus_hunt	same line text	318
+EXOBIOLOGY	pages/exobio.rs	325	bonus_hunt	same line text	328
+EXOBIOLOGY	pages/exobio.rs	337	funnel	same line text	340
+EXOBIOLOGY	pages/exobio.rs	341	funnel	same line text	344
+EXOBIOLOGY	pages/exobio.rs	343	funnel	same line text	346
+EXOBIOLOGY	pages/exobio.rs	354	funnel	same line text	357
+EXOBIOLOGY	pages/exobio.rs	355	funnel	same line text	358
+EXOBIOLOGY	pages/exobio.rs	356	funnel	same line text	359
+EXOBIOLOGY	pages/exobio.rs	359	funnel	same line text	362
+EXOBIOLOGY	pages/exobio.rs	360	funnel	same line text	363
+EXOBIOLOGY	pages/exobio.rs	361	funnel	same line text	364
+EXOBIOLOGY	pages/exobio.rs	362	funnel	same line text	365
+EXOBIOLOGY	pages/exobio.rs	363	funnel	same line text	366
+EXOBIOLOGY	pages/exobio.rs	365	funnel	same line text	368
+EXOBIOLOGY	pages/exobio.rs	368	funnel	same line text	371
+EXOBIOLOGY	pages/exobio.rs	371	funnel	same line text	374
+EXOBIOLOGY	pages/exobio.rs	373	funnel	same line text	376
+EXOBIOLOGY	pages/exobio.rs	379	bonus_filters	same line text	382
+EXOBIOLOGY	pages/exobio.rs	383	bonus_filters	same line text	386
+EXOBIOLOGY	pages/exobio.rs	384	bonus_filters	same line text	387
+EXOBIOLOGY	pages/exobio.rs	385	bonus_filters	same line text	388
+EXOBIOLOGY	pages/exobio.rs	390	bonus_filters	same line text	393
+EXOBIOLOGY	pages/exobio.rs	392	bonus_filters	same line text	395
+EXOBIOLOGY	pages/exobio.rs	395	bonus_filters	same line text	398
+EXOBIOLOGY	pages/exobio.rs	396	bonus_filters	same line text	399
+EXOBIOLOGY	pages/exobio.rs	397	bonus_filters	same line text	400
+EXOBIOLOGY	pages/exobio.rs	399	bonus_filters	same line text	402
+EXOBIOLOGY	pages/exobio.rs	406	candidates_table	same line text	410
+EXOBIOLOGY	pages/exobio.rs	407	candidates_table	same line text	411
+EXOBIOLOGY	pages/exobio.rs	414	candidates_table	same line text	418
+EXOBIOLOGY	pages/exobio.rs	415	candidates_table	same line text	419
+EXOBIOLOGY	pages/exobio.rs	416	candidates_table	same line text	420
+EXOBIOLOGY	pages/exobio.rs	419	candidates_table	same line text	423
+EXOBIOLOGY	pages/exobio.rs	420	candidates_table	review by group
+EXOBIOLOGY	pages/exobio.rs	426	candidates_table	same line text	430
+EXOBIOLOGY	pages/exobio.rs	427	candidates_table	same line text	431
+EXOBIOLOGY	pages/exobio.rs	428	candidates_table	same line text	432
+EXOBIOLOGY	pages/exobio.rs	430	candidates_table	same line text	434
+EXOBIOLOGY	pages/exobio.rs	431	candidates_table	same line text	435
+EXOBIOLOGY	pages/exobio.rs	433	candidates_table	same line text	437
+EXOBIOLOGY	pages/exobio.rs	436	candidates_table	same line text	440
+EXOBIOLOGY	pages/exobio.rs	437	candidates_table	same line text	441
+EXOBIOLOGY	pages/exobio.rs	438	candidates_table	same line text	442
+EXOBIOLOGY	pages/exobio.rs	439	candidates_table	same line text	443
+EXOBIOLOGY	pages/exobio.rs	440	candidates_table	same line text	444
+EXOBIOLOGY	pages/exobio.rs	442	candidates_table	same line text	446
+EXOBIOLOGY	pages/exobio.rs	443	candidates_table	same line text	447
+EXOBIOLOGY	pages/exobio.rs	445	candidates_table	same line text	449
+EXOBIOLOGY	pages/exobio.rs	463	bonus_tour	same line text	468
+EXOBIOLOGY	pages/exobio.rs	464	bonus_tour	same line text	469
+EXOBIOLOGY	pages/exobio.rs	466	bonus_tour	same line text	471
+EXOBIOLOGY	pages/exobio.rs	471	bonus_tour	same line text	476
+EXOBIOLOGY	pages/exobio.rs	472	bonus_tour	same line text	477
+EXOBIOLOGY	pages/exobio.rs	479	known_species	same line text	484
+EXOBIOLOGY	pages/exobio.rs	483	known_species	same line text	488
+EXOBIOLOGY	pages/exobio.rs	484	known_species	same line text	489
+EXOBIOLOGY	pages/exobio.rs	485	known_species	same line text	490
+EXOBIOLOGY	pages/exobio.rs	486	known_species	same line text	491
+EXOBIOLOGY	pages/exobio.rs	487	known_species	same line text	492
+EXOBIOLOGY	pages/exobio.rs	488	known_species	same line text	493
+EXOBIOLOGY	pages/exobio.rs	490	known_species	same line text	495
+EXOBIOLOGY	pages/exobio.rs	493	known_species	same line text	498
+EXOBIOLOGY	pages/exobio.rs	497	known_species	same line text	502
+EXOBIOLOGY	pages/exobio.rs	500	known_species	same line text	505
+EXOBIOLOGY	pages/exobio.rs	501	known_species	same line text	506
+EXOBIOLOGY	pages/exobio.rs	502	known_species	same line text	507
+EXOBIOLOGY	pages/exobio.rs	503	known_species	same line text	508
+EXOBIOLOGY	pages/exobio.rs	504	known_species	same line text	509
+EXOBIOLOGY	pages/exobio.rs	506	known_species	same line text	511
+EXOBIOLOGY	pages/exobio.rs	536	known_species	same line text	541
+EXOBIOLOGY	pages/exobio.rs	539	known_species	same line text	544
+EXOBIOLOGY	pages/exobio.rs	541	known_species	same line text	546
+EXOBIOLOGY	pages/exobio.rs	542	known_species	same line text	547
+EXOBIOLOGY	pages/exobio.rs	546	known_species	same line text	551
+EXOBIOLOGY	pages/exobio.rs	547	known_species	same line text	552
+EXOBIOLOGY	pages/exobio.rs	549	known_species	same line text	554
+EXOBIOLOGY	pages/exobio.rs	552	known_species	same line text	557
+EXOBIOLOGY	pages/exobio.rs	556	known_species	same line text	562
+EXOBIOLOGY	pages/exobio.rs	557	known_species	same line text	563
+EXOBIOLOGY	pages/exobio.rs	562	known_species	same line text	568
+EXOBIOLOGY	pages/exobio.rs	563	known_species	same line text	569
+EXOBIOLOGY	pages/exobio.rs	564	known_species	same line text	570
+EXOBIOLOGY	pages/exobio.rs	566	known_species	same line text	572
+EXOBIOLOGY	pages/exobio.rs	570	known_species	same line text	576
+EXOBIOLOGY	pages/exobio.rs	572	known_species	same line text	578
+EXOBIOLOGY	pages/exobio.rs	573	known_species	same line text	579
+EXOBIOLOGY	pages/exobio.rs	582	known_species	same line text	589
+EXOBIOLOGY	pages/exobio.rs	596	show_page	review by group
+EXOBIOLOGY	pages/exobio.rs	599	show_page	same line text	612
+EXOBIOLOGY	pages/exobio.rs	600	show_page	review by group
+EXOBIOLOGY	pages/exobio.rs	610	show_page	same line text	622
+EXOBIOLOGY	pages/exobio.rs	615	unlisted_note	same line text	627
+EXOBIOLOGY	pages/exobio.rs	617	unlisted_note	same line text	629
+EXOBIOLOGY	pages/exobio.rs	619	unlisted_note	same line text	631
+EXOBIOLOGY	pages/exobio.rs	620	unlisted_note	same line text	632
+EXOBIOLOGY	pages/exobio.rs	622	unlisted_note	same line text	634
+EXOBIOLOGY	pages/exobio.rs	631	clear_question	same line text	643
+EXOBIOLOGY	pages/exobio.rs	632	clear_question	same line text	644
+EXOBIOLOGY	pages/exobio.rs	640	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	645	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	647	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	649	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	650	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	655	unsold	same line text	670
+EXOBIOLOGY	pages/exobio.rs	656	unsold	same line text	671
+EXOBIOLOGY	pages/exobio.rs	661	unsold	same line text	676
+EXOBIOLOGY	pages/exobio.rs	662	unsold	same line text	677
+EXOBIOLOGY	pages/exobio.rs	667	unsold	same line text	682
+EXOBIOLOGY	pages/exobio.rs	668	unsold	same line text	683
+EXOBIOLOGY	pages/exobio.rs	671	unsold	same line text	686
+EXOBIOLOGY	pages/exobio.rs	675	unsold	same line text	690
+EXOBIOLOGY	pages/exobio.rs	679	unsold	same line text	694
+EXOBIOLOGY	pages/exobio.rs	684	unsold	same line text	699
+EXOBIOLOGY	pages/exobio.rs	685	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	687	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	688	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	689	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	690	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	691	unsold	same line text	707
+EXOBIOLOGY	pages/exobio.rs	692	unsold	review by group
+EXOBIOLOGY	pages/exobio.rs	700	unsold	same line text	715
+EXOBIOLOGY	pages/exobio.rs	707	sampling	same line text	722
+EXOBIOLOGY	pages/exobio.rs	709	sampling	review by group
+EXOBIOLOGY	pages/exobio.rs	713	sampling	same line text	728
+EXOBIOLOGY	pages/exobio.rs	723	sampling	same line text	738
+EXOBIOLOGY	pages/exobio.rs	727	sampling	same line text	742
+EXOBIOLOGY	pages/exobio.rs	730	sampling	same line text	745
+EXOBIOLOGY	pages/exobio.rs	734	sampling	same line text	749
+EXOBIOLOGY	pages/exobio.rs	741	sampling	same line text	756
+EXOBIOLOGY	pages/exobio.rs	742	sampling	same line text	757
+EXOBIOLOGY	pages/exobio.rs	746	sampling	same line text	761
+EXOBIOLOGY	pages/exobio.rs	806	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	808	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	811	bio_bodies + species	same line text	837
+EXOBIOLOGY	pages/exobio.rs	813	bio_bodies + species	same line text	842
+EXOBIOLOGY	pages/exobio.rs	821	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	822	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	823	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	824	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	825	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	826	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	827	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	828	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	829	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	835	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	836	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	838	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	839	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	841	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	843	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	846	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	848	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	851	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	852	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	854	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	859	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	862	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	881	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	882	bio_bodies + species	review by group
+EXOBIOLOGY	pages/exobio.rs	893	bio_bodies + species	same line text	889
+EXOBIOLOGY	pages/exobio.rs	894	bio_bodies + species	same line text	890
+EXOBIOLOGY	pages/exobio.rs	895	bio_bodies + species	same line text	891
+EXOBIOLOGY	pages/exobio.rs	896	bio_bodies + species	same line text	892
+EXOBIOLOGY	pages/exobio.rs	897	bio_bodies + species	same line text	893
+EXOBIOLOGY	pages/exobio/evidence.rs	128	provenance	same line text	128
+EXOBIOLOGY	pages/exobio/evidence.rs	129	provenance	same line text	129
+EXOBIOLOGY	pages/exobio/evidence.rs	130	provenance	same line text	130
+EXOBIOLOGY	pages/exobio/evidence.rs	133	provenance	same line text	133
+EXOBIOLOGY	pages/exobio/evidence.rs	137	provenance	same line text	137
+EXOBIOLOGY	pages/exobio/evidence.rs	142	provenance	same line text	142
+EXOBIOLOGY	pages/exobio/evidence.rs	186	income_report	same line text	186
+EXOBIOLOGY	pages/exobio/evidence.rs	189	income_report	same line text	189
+EXOBIOLOGY	pages/exobio/evidence.rs	190	income_report	same line text	190
+EXOBIOLOGY	pages/exobio/evidence.rs	192	income_report	same line text	192
+EXOBIOLOGY	pages/exobio/evidence.rs	194	income_report	same line text	194
+EXOBIOLOGY	pages/exobio/evidence.rs	271	regional	same line text	271
+EXOBIOLOGY	pages/exobio/evidence.rs	275	regional	same line text	275
+EXOBIOLOGY	pages/exobio/evidence.rs	299	searches	same line text	299
+EXOBIOLOGY	pages/exobio/evidence.rs	316	regional_request	same line text	316
+EXOBIOLOGY	pages/exobio/evidence.rs	470	finite_position	same line text	470
+EXOBIOLOGY	pages/exobio/evidence.rs	493	recorded	same line text	493
+EXOBIOLOGY	pages/exobio/evidence.rs	522	recorded	same line text	522
+EXOBIOLOGY	pages/exobio/evidence.rs	545	recorded	same line text	545
+EXOBIOLOGY	pages/exobio/evidence.rs	547	recorded	same line text	547
+EXOBIOLOGY	pages/exobio/evidence.rs	559	recorded	same line text	559
+EXOBIOLOGY	pages/exobio/evidence.rs	597	regional_search	same line text	597
+EXOBIOLOGY	pages/exobio/evidence.rs	616	mapping	same line text	616
+EXOBIOLOGY	pages/exobio/evidence.rs	621	mapping	same line text	621
+EXOBIOLOGY	pages/exobio/evidence.rs	652	predicted	same line text	652
+EXOBIOLOGY	pages/exobio/evidence.rs	655	predicted	same line text	655
+EXOBIOLOGY	pages/exobio/evidence.rs	657	predicted	same line text	657
+EXOBIOLOGY	pages/exobio/evidence.rs	658	predicted	same line text	658
+EXOBIOLOGY	pages/exobio/evidence.rs	670	predicted	same line text	670
+EXOBIOLOGY	pages/exobio/evidence.rs	673	predicted	same line text	673
+EXOBIOLOGY	pages/exobio/evidence.rs	674	predicted	same line text	674
+EXOBIOLOGY	pages/exobio/evidence.rs	675	predicted	same line text	675
+EXOBIOLOGY	pages/exobio/evidence.rs	676	predicted	same line text	676
+EXOBIOLOGY	pages/exobio/evidence.rs	680	predicted	same line text	680,685
+EXOBIOLOGY	pages/exobio/evidence.rs	685	predicted	same line text	680,685
+GALAXY_MAP	pages/galaxy_map.rs	18	Declarations and enclosing branches	same line text	19
+GALAXY_MAP	pages/galaxy_map.rs	19	Declarations and enclosing branches	same line text	20
+GALAXY_MAP	pages/galaxy_map.rs	20	Declarations and enclosing branches	same line text	21
+GALAXY_MAP	pages/galaxy_map.rs	21	Declarations and enclosing branches	same line text	22
+GALAXY_MAP	pages/galaxy_map.rs	22	Declarations and enclosing branches	same line text	23
+GALAXY_MAP	pages/galaxy_map.rs	290	show	same line text	302
+GALAXY_MAP	pages/galaxy_map.rs	303	show	same line text	315
+GALAXY_MAP	pages/galaxy_map.rs	314	show	same line text	326
+GALAXY_MAP	pages/galaxy_map.rs	325	show	same line text	337
+GALAXY_MAP	pages/galaxy_map.rs	327	show	same line text	339
+GALAXY_MAP	pages/galaxy_map.rs	532	show	review by group
+GALAXY_MAP	pages/galaxy_map.rs	540	show	review by group
+GALAXY_MAP	pages/galaxy_map.rs	569	show	same line text	582
+GALAXY_MAP	pages/galaxy_map.rs	572	show	same line text	585
+GALAXY_MAP	pages/galaxy_map.rs	578	show	same line text	591
+GALAXY_MAP	pages/galaxy_map.rs	582	show	same line text	595
+GALAXY_MAP	pages/galaxy_map.rs	586	show	same line text	599
+GALAXY_MAP	pages/galaxy_map.rs	589	show	same line text	602
+GALAXY_MAP	pages/galaxy_map.rs	597	show	same line text	613
+GALAXY_MAP	pages/galaxy_map.rs	598	show	same line text	614
+GALAXY_MAP	pages/galaxy_map.rs	599	show	same line text	615
+GALAXY_MAP	pages/galaxy_map.rs	600	show	same line text	616
+GALAXY_MAP	pages/galaxy_map.rs	601	show	same line text	617
+GALAXY_MAP	pages/galaxy_map.rs	608	show	review by group
+GALAXY_MAP	pages/galaxy_map.rs	625	show	review by group
+GALAXY_MAP	pages/galaxy_map.rs	627	show	review by group
+GALAXY_MAP	pages/galaxy_map.rs	634	show	same line text	654
+GALAXY_MAP	pages/galaxy_map.rs	639	show	same line text	659
+GALAXY_MAP	pages/galaxy_map.rs	642	show	same line text	662
+GALAXY_MAP	pages/galaxy_map.rs	646	show	same line text	666
+GALAXY_MAP	pages/galaxy_map.rs	647	show	same line text	667
+GALAXY_MAP	pages/galaxy_map.rs	653	show	same line text	673
+GALAXY_MAP	pages/galaxy_map.rs	680	travel_points	same line text	741
+GALAXY_MAP	pages/galaxy_map.rs	725	overflow_ships	same line text	786
+GALAXY_MAP	pages/galaxy_map.rs	730	overflow_ships	same line text	791
+GALAXY_MAP	pages/galaxy_map.rs	741	overflow_ships	same line text	802
+GALAXY_MAP	pages/galaxy_map.rs	747	overflow_ships	same line text	808
+GALAXY_MAP	pages/galaxy_map.rs	751	overflow_ships	same line text	812
+GALAXY_MAP	pages/galaxy_map.rs	824	label	same line text	885
+GALAXY_MAP	pages/galaxy_map.rs	837	tooltip	same line text	898
+GALAXY_MAP	pages/galaxy_map.rs	838	tooltip	same line text	899
+GALAXY_MAP	pages/galaxy_map.rs	842	tooltip	same line text	903
+GALAXY_MAP	pages/galaxy_map.rs	843	tooltip	same line text	904
+GALAXY_MAP	pages/galaxy_map.rs	871	scale_bar	same line text	935
+GALAXY_MAP	pages/galaxy_map.rs	880	legend	same line text	944
+GALAXY_MAP	pages/galaxy_map.rs	889	round_button	same line text	953
+GALAXY_MAP	pages/galaxy_map.rs	899	round_button	same line text	963
+GALAXY_MAP	pages/galaxy_map.rs	927	search_box	same line text	991
+GALAXY_MAP	pages/galaxy_map.rs	928	search_box	review by group
+GALAXY_MAP	pages/galaxy_map.rs	943	search_box	same line text	1007
+GALAXY_MAP	pages/galaxy_map.rs	945	search_box	same line text	1009
+GALAXY_MAP	pages/galaxy_map.rs	946	search_box	same line text	1010
+GALAXY_MAP	pages/galaxy_map.rs	957	search_box	same line text	1021
+GALAXY_MAP	pages/galaxy_map.rs	963	search_box	same line text	1027
+GALAXY_MAP	pages/galaxy_map.rs	985	ensure_galaxy	same line text	1049
+GALAXY_MAP	pages/galaxy_map.rs	992	ensure_galaxy	same line text	1056
