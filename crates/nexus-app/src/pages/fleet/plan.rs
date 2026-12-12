@@ -592,12 +592,14 @@ fn header(ui: &mut Ui, gs: &GameState, st: &mut PlanUi, hull: &Hull, plan: &Plan
         } else if st.saved_as.is_none() {
             what.push(st.source.clone());
         }
-        what.push(short_credits(f.total_cost() as i64));
-        ui.label(RichText::new(what.join(" · ")).color(pal::dim()));
+        if !what.is_empty() {
+            ui.add(egui::Label::new(RichText::new(what.join(" · ")).color(pal::dim())).wrap());
+        }
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        badge(ui, &short_credits(f.total_cost() as i64), pal::gold());
         let loadout = plan.to_loadout().to_string();
         if widgets::primary_button(ui, &format!("{} Where to buy it", icon::STOREFRONT)).on_hover_text("Find the nearest stations that sell what you'd buy for this build: what you don't have already, on a ship of yours of this type or in your storage").clicked() {
             out = Some(PlanOut::Buy { loadout: loadout.clone(), source: format!("planned ({})", st.saved_as.clone().unwrap_or_else(|| st.source.clone())) });
@@ -1509,5 +1511,50 @@ mod phase01dd_plan_tests {
         ui.start_pasted(&plan.to_loadout().to_string()).unwrap();
         assert!(ui.saved_as.is_none());
         assert_eq!(ui.setup.cargo, 5.0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_edit_import_compare_and_source() {
+    let gs = GameState::default();
+    let mut st = PlanUi::default();
+    st.start_new("python");
+    let hull = fitting::hull("python").unwrap();
+    let original = st.plan.clone().unwrap();
+    let mut screen = crate::interaction::Screen::new(530.0, 1800.0);
+    let mut edited = None;
+    let mut draw = |ui: &mut Ui| {
+        if let Some(plan) = slots(ui, &gs, &mut st, hull, &original, None, &mut None) {
+            edited = Some(plan);
+        }
+    };
+    screen.settle(&mut draw);
+    screen.click("Reinforced Alloy", &mut draw);
+    let plan = edited.unwrap();
+    assert_ne!(plan.bulkheads, original.bulkheads);
+    let saved = SavedBuild::from_plan("Long distance survey", &plan, None);
+    st.open_saved(&gs, &saved);
+    assert_eq!(st.plan.as_ref(), Some(&plan));
+    let f = fitting::figures_with(&plan, &st.setup).unwrap();
+    let mut result = None;
+    let mut draw = |ui: &mut Ui| {
+        if let Some(out) = header(ui, &gs, &mut st, hull, &plan, &f) {
+            result = Some(out);
+        }
+    };
+    screen.settle(&mut draw);
+    screen.click("Where to buy it", &mut draw);
+    let Some(PlanOut::Buy { loadout, source }) = result else { panic!("missing sourcing request") };
+    assert!(source.contains("Long distance survey"));
+    st.start_pasted(&loadout).unwrap();
+    assert_eq!(st.plan.as_ref().unwrap().bulkheads, plan.bulkheads);
+    let stock = fitting::figures_with(&original, &st.setup).unwrap();
+    for w in [360.0, 548.0, 720.0] {
+        screen.size.x = w;
+        screen.settle(|ui| compare::table(ui, &f, "Stock Python", "Stock", &stock));
+        screen.whole("Jump range (max)");
+        screen.whole("Rebuy");
+        assert!(screen.labels().iter().any(|s| s.starts_with('+') && s.ends_with("Cr")));
     }
 }

@@ -1,5 +1,5 @@
 use crate::theme::{display, pal, size};
-use crate::widgets::{ago, badge, bar, card, duration, empty, kv, short_credits, GAP};
+use crate::widgets::{ago, badge, bar, card, duration, empty, facts, card_tinted, short_credits, GAP};
 use egui::{Color32, Grid, RichText, Ui};
 use egui_phosphor::regular as icon;
 use nexus_journal::Timestamp;
@@ -221,7 +221,7 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
     let mut action = None;
     crate::widgets::cards(ui, 2, 300.0, |col| {
         col.add(|ui| {
-            card(ui, kind.label(), |ui| {
+            card_tinted(ui, icon::ANCHOR, kind.label(), pal::accent_soft(), |ui| {
                 ui.label(RichText::new(carrier_name(kind, c)).font(display(24.0)));
                 if !c.callsign.is_empty() && c.callsign != c.name {
                     ui.label(RichText::new(&c.callsign).font(display(16.0)).color(pal::accent()));
@@ -276,7 +276,7 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             });
         });
         col.add(|ui| {
-            card(ui, "Jump", |ui| jump_timer(ui, kind, c));
+            card_tinted(ui, icon::PATH, "Jump", pal::accent_soft(), |ui| jump_timer(ui, kind, c));
         });
     });
     ui.add_space(8.0);
@@ -291,12 +291,16 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
     }
     crate::widgets::cards(ui, 2, 300.0, |col| {
         col.add(|ui| {
-            card(ui, "Tritium", |ui| {
+            card_tinted(ui, icon::GAUGE, "Tritium", pal::cyan(), |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(RichText::new(format!("{} t", c.fuel)).font(display(24.0)).color(pal::cyan()));
                 if !squadron {
                     bar(ui, c.fuel as f32 / PERSONAL_TANK_T, pal::cyan(), 10.0, None);
                 }
-                ui.label(RichText::new(format!("Jump range {:.0} / {:.0} ly", c.jump_range_curr, c.jump_range_max)).color(pal::dim()));
+                facts(ui, &[
+                    ("Jump range", format!("{:.0} ly", c.jump_range_curr), pal::text()),
+                    ("Maximum", format!("{:.0} ly", c.jump_range_max), pal::dim()),
+                ]);
                 if ui
                     .link(RichText::new(format!("{} Plan jumps with this tritium and cargo", icon::PATH)).size(size::FOOTNOTE))
                     .on_hover_text("Navigation › Fleet carrier plans the carrier's jumps (Spansh).")
@@ -307,15 +311,20 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             });
         });
         col.add(|ui| {
-            card(ui, "Finance", |ui| {
-                ui.label(RichText::new(short_credits(c.finance.carrier_balance)).font(display(24.0)).color(pal::gold()));
-                Grid::new("cfin").max_col_width(ui.available_width()).num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
-                    kv(ui, "Available", short_credits(c.finance.available_balance));
-                    kv(ui, "Reserved", short_credits(c.finance.reserve_balance));
-                    if let Some(p) = c.finance.reserve_percent {
-                        kv(ui, "Reserve %", format!("{p:.0}%"));
-                    }
-                });
+            card_tinted(ui, icon::COINS, "Finance", pal::gold(), |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                let f = &c.finance;
+                let credits = |v| format!("{} Cr", nexus_data::names::group_digits(v));
+                ui.label(RichText::new(credits(f.carrier_balance)).font(display(24.0)).color(pal::gold()));
+                ui.separator();
+                let mut balances = vec![
+                    ("Available", credits(f.available_balance), pal::text()),
+                    ("Reserved", credits(f.reserve_balance), pal::text()),
+                ];
+                if let Some(p) = f.reserve_percent {
+                    balances.push(("Reserve %", format!("{p:.0}%"), pal::dim()));
+                }
+                facts(ui, &balances);
             });
         });
     });
@@ -325,7 +334,8 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             card(ui, "Capacity", |ui| {
                 let s = &c.space;
                 let total = s.total_capacity.max(1) as f32;
-                Grid::new("cspace").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.scope(|ui| {
                     for (label, v, colr) in [
                         ("Cargo", s.cargo, pal::accent()),
                         ("Reserved for orders", s.cargo_space_reserved, pal::warn()),
@@ -334,9 +344,16 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                         ("Module packs", s.module_packs, pal::purple()),
                         ("Free", s.free_space, pal::good()),
                     ] {
-                        ui.label(RichText::new(label).color(pal::dim()));
-                        bar(ui, v as f32 / total, colr, 12.0, Some(&format!("{v} t")));
-                        ui.end_row();
+                        let tonnes = format!("{v} t");
+                        let width = crate::widgets::line_width(ui, &tonnes, display(size::FOOTNOTE));
+                        crate::widgets::measured_rows(ui, &[132.0, width.max(88.0)], |ui, i| {
+                            if i == 0 {
+                                ui.label(RichText::new(label).color(pal::dim()));
+                            } else {
+                                ui.label(RichText::new(&tonnes).font(display(size::FOOTNOTE)));
+                                bar(ui, v as f32 / total, colr, 5.0, None);
+                            }
+                        });
                     }
                 });
             });
@@ -371,20 +388,19 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 if c.trade_orders.is_empty() {
                     ui.label(RichText::new(if squadron { "No orders you set." } else { "No orders recorded." }).color(pal::dim()));
                 }
-                Grid::new("corders").num_columns(3).striped(true).show(ui, |ui| {
-                    for o in c.trade_orders.values() {
+                for o in c.trade_orders.values() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(&o.commodity);
                         if let Some(p) = o.purchase {
                             ui.label(RichText::new(format!("BUY {p}")).color(pal::good()));
                         } else if let Some(s) = o.sale {
                             ui.label(RichText::new(format!("SELL {s}")).color(pal::accent()));
-                        } else {
-                            ui.label("");
                         }
-                        ui.label(RichText::new(o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_default()).color(pal::gold()));
-                        ui.end_row();
-                    }
-                });
+                        let price = o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_else(|| "Price unknown".into());
+                        ui.label(RichText::new(price).color(pal::gold()));
+                    });
+                }
                 if squadron {
                     note(ui, "Only orders you set are in your journal; other members' aren't.");
                 }
@@ -412,4 +428,53 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
         });
     });
     action
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_carrier_switch_and_route() {
+    let mut gs = GameState::default();
+    gs.carrier.id = Some(1);
+    gs.carrier.name = "Atlas".into();
+    gs.carrier.system = Some("Gamma".into());
+    gs.carrier.stats_updated = Timestamp(1);
+    gs.carrier.space.cargo = 12345;
+    gs.carrier.finance.carrier_balance = 123_456_789_012;
+    gs.squadron_carrier.id = Some(2);
+    gs.squadron_carrier.name = "Vanguard".into();
+    let mut choice = CarrierKind::Personal;
+    let mut action = None;
+    let mut screen = crate::interaction::Screen::new(510.0, 1600.0);
+    let mut draw = |ui: &mut Ui| {
+        if let Some(a) = show(ui, &gs, &mut choice).1 {
+            action = Some(a);
+        }
+    };
+    screen.settle(&mut draw);
+    screen.whole("123,456,789,012 Cr");
+    screen.whole("0 Cr");
+    screen.whole("12345 t");
+    screen.click("Route my ship here", &mut draw);
+    screen.click("Vanguard", &mut draw);
+    screen.settle(&mut draw);
+    screen.rect("No carrier management data yet");
+    screen.rect("Unknown");
+    assert!(screen.find("0 Cr").is_none());
+    assert_eq!(choice, CarrierKind::Squadron);
+    assert!(matches!(action, Some(CarrierAction::RouteShipTo(s)) if s == "Gamma"));
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_keyboard_carrier_choice() {
+    let mut gs = GameState::default();
+    gs.carrier.id = Some(1);
+    gs.squadron_carrier.id = Some(2);
+    let mut choice = CarrierKind::Squadron;
+    let mut screen = crate::interaction::Screen::new(460.0, 120.0);
+    let mut draw = |ui: &mut Ui| { carrier_switch(ui, &gs, &mut choice, Timestamp::now()); };
+    screen.settle(&mut draw);
+    screen.key(egui::Key::Tab, &mut draw);
+    screen.key(egui::Key::Enter, &mut draw);
+    assert_eq!(choice, CarrierKind::Personal);
 }

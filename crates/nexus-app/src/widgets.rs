@@ -129,6 +129,18 @@ pub fn measured_rows(ui: &mut Ui, widths: &[f32], mut draw: impl FnMut(&mut Ui, 
     }
 }
 
+/// Keep a caption and its complete value together, including the unit.
+pub fn facts(ui: &mut Ui, items: &[(&str, String, Color32)]) {
+    let widths: Vec<_> = items.iter().map(|(caption, text, _)| {
+        line_width(ui, caption, display(size::FOOTNOTE)).max(line_width(ui, text, display(17.0))) + 8.0
+    }).collect();
+    measured_rows(ui, &widths, |ui, i| {
+        let (caption, text, tint) = &items[i];
+        th(ui, caption);
+        ui.add(egui::Label::new(RichText::new(text).font(display(17.0)).color(*tint)).wrap());
+    });
+}
+
 /// Align a comparison when it fits. Once it wraps, keep each heading with its value.
 /// Sort controls stay in a separate, stable row on compact screens.
 pub struct Comparison<'a> {

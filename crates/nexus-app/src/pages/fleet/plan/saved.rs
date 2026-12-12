@@ -309,3 +309,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_saved_build_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("design-02b-03-builds-{}-{}", std::process::id(), nexus_journal::Timestamp::now().0));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("builds.json");
+    let mut builds = Builds::default();
+    builds.load(path.clone());
+    let plan = Plan::stock(nexus_data::fitting::hull("adder").unwrap());
+    builds.save(SavedBuild::from_plan("Survey", &plan, None)).unwrap();
+    builds.rename(0, "Expedition").unwrap();
+    let mut reopened = Builds::default();
+    reopened.load(path.clone());
+    assert_eq!(reopened.find("Expedition").unwrap().to_plan(), Some(plan));
+    reopened.delete(0).unwrap();
+    let entries: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(entries.is_empty());
+}

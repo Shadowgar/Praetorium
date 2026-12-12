@@ -236,7 +236,7 @@ fn planner(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, wishlist: &mut V
     let inv = inventory_map(gs);
     crate::widgets::cards(ui, 2, 380.0, |c| {
         c.add(|ui| {
-            card(ui, "Blueprints", |ui| {
+            crate::widgets::card_tinted(ui, icon::WRENCH, "Blueprints", pal::accent_soft(), |ui| {
                 let (c, g) = blueprint_card(ui, gs, st, &inv, wishlist, prefs, src);
                 changed |= c;
                 goto = goto.take().or(g);
@@ -246,7 +246,7 @@ fn planner(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, wishlist: &mut V
         });
         // One card for the plan, so what the items need sits right under them.
         c.add(|ui| {
-            card(ui, &format!("Wishlist ({})", wishlist.len()), |ui| {
+            crate::widgets::card_tinted(ui, icon::LIST, &format!("Wishlist ({})", wishlist.len()), pal::accent_soft(), |ui| {
                 changed |= wishlist_rows(ui, wishlist);
                 if !wishlist.is_empty() {
                     ui.add_space(6.0);
@@ -342,7 +342,7 @@ fn blueprint_card(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, inv: &Has
     let exps = eng::experimentals_for(&st.module);
     if !exps.is_empty() {
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Experimental effect").color(pal::text()));
             let selected = st.experimental.as_deref().and_then(eng::experimental).map(|e| e.name.clone()).unwrap_or_else(|| "None".into());
             egui::ComboBox::from_id_salt("exp").width(220.0).selected_text(selected).show_ui(ui, |ui| {
@@ -408,7 +408,7 @@ fn rolls_editor(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, prefs: &mut
         .max_by_key(|(_, r)| *r);
     let planned = st.from..=st.to;
     let short_at = |r: u8, rolls: &[u32; 5]| planned.clone().any(|g| eng::rolls_at_rank(g, r) > rolls[usize::from(g) - 1]);
-    ui.label(RichText::new(format!("Rolls at each grade {}", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(ROLLS_TIP);
+    ui.label(RichText::new(format!("Rolls at each grade · planning assumptions {}", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(ROLLS_TIP);
     ui.horizontal_wrapped(|ui| {
         for g in planned.clone() {
             let n = rolls[usize::from(g) - 1];
@@ -489,7 +489,9 @@ fn needs(ui: &mut Ui, gs: &GameState, inv: &HashMap<String, i64>, need: &[(Strin
     } else {
         (icon::CHECK_CIRCLE, "You have everything it needs".to_string(), pal::good())
     };
-    ui.horizontal(|ui| {
+    ui.separator();
+    crate::widgets::section(ui, "Inventory against plan");
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(glyph).size(size::HEADLINE).color(tint));
         ui.label(RichText::new(text).font(display(size::HEADLINE)).color(pal::text()));
     });
@@ -536,35 +538,33 @@ fn needs(ui: &mut Ui, gs: &GameState, inv: &HashMap<String, i64>, need: &[(Strin
 /// `trailing` at the end (a "where to get it" button).
 #[allow(clippy::too_many_arguments)]
 fn need_row(ui: &mut Ui, glyph: &str, tint: Color32, name: &str, have: Option<u64>, need: u64, note: Option<&str>, trailing: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(glyph).color(tint));
-        // The counts first, from the right, so a long name truncates instead of widening the card.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            trailing(ui);
-            match have {
-                Some(h) if h < need => {
-                    ui.label(RichText::new(format!("{} more", need - h)).color(pal::warn()));
-                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::dim()));
-                }
-                Some(h) => {
-                    ui.label(RichText::new(format!("{h} of {need}")).color(pal::dim()));
-                }
-                None => {
-                    ui.label(RichText::new(format!("{need} needed")).color(pal::dim()));
-                }
+    let count = have.map_or_else(|| format!("{need} needed"), |h| format!("{h} of {need}"));
+    let gap = have.filter(|&h| h < need).map(|h| format!("{} more", need - h));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let measure = |s: &str| crate::widgets::line_width(ui, s, font.clone());
+    let title = format!("{glyph}  {name}");
+    let widths = [
+        measure(&title) + 6.0,
+        measure(&count) + gap.as_deref().map_or(0.0, |s| measure(s) + ui.spacing().item_spacing.x) + 44.0,
+    ];
+    let mut action = Some(trailing);
+    crate::widgets::measured_rows(ui, &widths, |ui, i| {
+        if i == 0 {
+            ui.add(egui::Label::new(RichText::new(&title).color(tint)).wrap());
+            if let Some(n) = note {
+                crate::widgets::footnote(ui, n);
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| match note {
-                Some(n) => {
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(RichText::new(name).color(pal::text())).truncate());
-                        ui.add(egui::Label::new(RichText::new(n).size(size::FOOTNOTE).color(pal::dim())).wrap());
-                    });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&count).color(pal::text()));
+                if let Some(text) = &gap {
+                    ui.label(RichText::new(text).color(pal::warn()));
                 }
-                None => {
-                    ui.add(egui::Label::new(RichText::new(name).color(pal::text())).truncate());
+                if let Some(draw) = action.take() {
+                    draw(ui);
                 }
             });
-        });
+        }
     });
 }
 
@@ -788,8 +788,9 @@ fn merc_coin_balance(gs: &GameState) -> Option<u64> {
 
 fn materials(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi) {
     ui.horizontal(|ui| {
-        crate::widgets::search_field(ui, &mut st.filter, "Filter materials", 280.0);
+        crate::widgets::search_field(ui, &mut st.filter, "Filter materials", ui.available_width().min(280.0));
     });
+    crate::widgets::footnote(ui, "Journal inventory · quantity held / storage limit");
     ui.add_space(6.0);
     let filter = st.filter.to_ascii_lowercase();
     let m = &gs.inventory.materials;
@@ -827,25 +828,26 @@ fn materials(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi) {
 }
 
 /// One material in the Materials cards: its name, grade and a bar of how many against the cap. The grade and the bar
-/// keep their place at the right, so a long name ("Guardian Sentinel Wreckage Components") ends in "…" (whole on
-/// hover) instead of widening the card past its column.
+/// stay aligned at the right while the full name can wrap within its column.
 fn material_row(ui: &mut Ui, name: &str, grade: u8, n: i64, stripe: bool) {
     let cap = nexus_data::materials::cap(grade) as i64;
     let background = ui.painter().add(egui::Shape::Noop);
-    let row = ui.horizontal(|ui| {
+    let count = if cap > 0 { format!("{n}/{cap}") } else { n.to_string() };
+    let grade_label = if grade > 0 { format!("G{grade}") } else { String::new() };
+    let font = display(size::FOOTNOTE);
+    let bar_w = crate::widgets::line_width(ui, &count, font.clone()).max(74.0);
+    let grade_w = crate::widgets::line_width(ui, &grade_label, font.clone()).max(24.0);
+    let name_w = (ui.available_width() - bar_w - grade_w - 2.0 * ui.spacing().item_spacing.x - 1.0).max(80.0);
+    let row = ui.scope(|ui| {
         ui.set_min_height(24.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Narrow cards give the bar less room before the name has to give way.
-            let bar_w = (ui.available_width() * 0.32).clamp(72.0, 110.0);
-            ui.scope(|ui| {
-                ui.set_width(bar_w);
+        crate::widgets::measured_rows(ui, &[name_w, grade_w, bar_w], |ui, i| match i {
+            0 => { ui.add(egui::Label::new(RichText::new(name).color(if n == 0 { pal::faint() } else { pal::text() })).wrap()); }
+            1 => { ui.label(RichText::new(&grade_label).font(font.clone()).color(pal::purple())); }
+            _ => {
                 let full = cap > 0 && n >= cap;
-                bar(ui, if cap > 0 { n as f32 / cap as f32 } else { 0.0 }, if full { pal::warn() } else { pal::accent() }, 12.0, Some(&if cap > 0 { format!("{n}/{cap}") } else { n.to_string() }));
-            });
-            ui.label(RichText::new(if grade > 0 { format!("G{grade}") } else { String::new() }).small().color(pal::purple()));
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(name).color(if n == 0 { pal::faint() } else { pal::text() })).truncate());
-            });
+                ui.label(RichText::new(&count).font(font.clone()).color(pal::text()));
+                bar(ui, if cap > 0 { n as f32 / cap as f32 } else { 0.0 }, if full { pal::warn() } else { pal::accent() }, 5.0, None);
+            }
         });
     });
     if stripe {
@@ -1314,4 +1316,54 @@ mod tests {
         assert_eq!(engineer_kind(kit), "Suits & weapons");
         assert_eq!(works_on(eng::engineer_by_name("Selene Jean").unwrap()), vec!["Armour G5", "Hull Reinforcement Package G5"]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_blueprint_and_material_source() {
+    let mut gs = GameState::default();
+    gs.location.star_pos = Some([0.0; 3]);
+    let mut st = EngineeringUi::default();
+    let mut prefs = EngineeringPrefs::default();
+    let mut wishlist = Vec::new();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let spansh = nexus_spansh::Spansh::gen2(true, 1);
+    let src = Sources { db: None, spansh: &spansh, rt: rt.handle() };
+    let mut screen = crate::interaction::Screen::new(490.0, 1800.0);
+    let mut draw = |ui: &mut Ui| { show(ui, &gs, &mut st, &mut wishlist, &mut prefs, &src); };
+    screen.settle(&mut draw);
+    screen.click("Increased FSD Range", &mut draw);
+    screen.settle(&mut draw);
+    screen.click("G3", &mut draw);
+    screen.settle(&mut draw);
+    screen.click(icon::PLUS, &mut draw);
+    screen.settle(&mut draw);
+    screen.click("Add to wishlist", &mut draw);
+    screen.settle(&mut draw);
+    screen.click("Materials", &mut draw);
+    screen.settle(&mut draw);
+    screen.rect("Raw (");
+    assert_eq!((st.to, st.modules, wishlist.len()), (3, 2, 1));
+
+    let mut get = WhereToGet::default();
+    let mut target = None;
+    let inv = HashMap::from([("iron".to_owned(), 17)]);
+    let mut draw = |ui: &mut Ui| {
+        if let Some(t) = needs(ui, &gs, &inv, &[("iron".into(), 123456)], 0, &mut false, &mut get, &src) {
+            target = Some(t);
+        }
+    };
+    screen.size.x = 330.0;
+    screen.settle(&mut draw);
+    screen.whole("17 of 123456");
+    screen.whole("123439 more");
+    screen.click(icon::MAP_PIN, &mut draw);
+    screen.settle(&mut draw);
+    screen.click("traders", &mut draw);
+    assert_eq!(target, Some(Goto::Trader(MaterialKind::Raw)));
+    screen.size.x = 238.0;
+    screen.settle(|ui| material_row(ui, "Guardian Sentinel Wreckage Components", 2, 12345, true));
+    screen.rect("Guardian Sentinel Wreckage Components");
+    screen.whole("G2");
+    screen.whole("12345/250");
 }

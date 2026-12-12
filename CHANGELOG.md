@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- DESIGN-02B-03 improves Fleet loadouts, comparison and offer prices, Engineering inventory and shortfalls, Fleet Carrier finances and Colonisation procurement. Uses the existing ship catalogue and native controls. [Evidence and outstanding checks](docs/design/unified-command-workspace/design-02b-03/README.md).
+
 - DESIGN-02B-01 adds a leg and fuel inspector, searchable planetary survey and biological queue, and selectable itinerary beside the existing galaxy map. No route, prediction or payout changes.
 
 - DESIGN-02A-R6 reflows Dashboard readings, mission evidence and conversation tables. Accessibility adds 80%, custom app zoom and reset. The existing alpha.15 playable build predates this correction.
