@@ -1,5 +1,13 @@
 # R6 · responsive evidence
 
+## Final refinement following [independent oversight](https://github.com/Shadowgar/Praetorium/pull/60#issuecomment-7654392282)
+
+[Dense](final-dense.png) · [Settled](final-settled.png) · [Wide tracked delivery](final-wide.png). Same synthetic bindings and capture environment below. Maximized dark automatic, top, 1920 × 991 client on 1920 × 1080, 1920 × 1020 work area, 120 DPI, default text. First two app 100% (1536 × 792.8 points), Debug SHA-256 7f1dba4c80cbc4fa903b2790eadd0dc627e8c52872519d166745b6d9a0f167fc. Wide app 80% (1920 × 991 points, equivalent only), 718bd7f84a2297c3bf02642a81ee3c9c18fc2075370dea0a871f87fa03f54480. Local builds from f47809a plus this Dashboard delta before final chat-only fix. Wide preceded the compact engineer label wording adjustment.
+
+Dense Ask y589–743, five readings y763–851, delivery and Mission y871–969 px. One row replaces three preview cards without repeating balance. Full Finance and Location stay open further down, or above Ask when space permits. No new disclosure. This ordering and detailed evidence below priorities await owner disposition. Wide shows both full cards and Ask, but the contract precedes the three lower sections and they require scrolling. No waiver.
+
+Dev.ps1 focused egui input tests passed for 113% typed entry, Reset, Ctrl plus/minus/0 and a simulated Objectives panel with the shared demo conversation, five-line draft, divider drag and separate wheel offsets. Reused R6 settings save/reload. The overflow regression failed before fixing the wrapping action row. The pointer harness needed a full-width mission area and a drag inside the handle. Expanded paid-budget branch and native end-to-end interactions remain unverified.
+
 Extend the [existing item inventory and accepted changes](../DESIGN-02A_PARITY.md). C01 and C02 remain acceptance gates. No change to the Core, provider permissions or release artifacts.
 
 ## Native Windows captures

@@ -2,6 +2,8 @@
 
 Start here, then read the affected inventory, source and contract. Earlier status narratives are historical.
 
+- Final R6 refinement at this PR revision follows f47809a51599c6f575544c4a14b621d5e4a21bbf (Windows CI passed there). [Changed captures and interaction results](design/unified-command-workspace/design-02a-r6/README.md#final-refinement-following-independent-oversight). New head awaits oversight and CI. Compact Finance/Location summaries, full sections below and timeline order require owner disposition. Preserve Praetorium’s distinct decision-led presentation and interactions across inherited Elite Nexus functionality.
+
 - Integrated [8e5433a09ef8f7217aff6ab4ef0889ed898bc5ae](https://github.com/Shadowgar/Praetorium/tree/8e5433a09ef8f7217aff6ab4ef0889ed898bc5ae) through #59. Development on [feature/design-02a · PR #60](https://github.com/Shadowgar/Praetorium/pull/60), unmerged.
 - R6 executable source ea96fc922875e2fa28b52dbbeba1590d8346b01f. [Capture index, checks and parity exceptions](design/unified-command-workspace/design-02a-r6/README.md). Documentation and evidence follow the source commit.
 - Current playable **0.1.0-alpha.15**, Windows Release from [5223b6fd051aad19c8f107b5c712a70a902eacf4](https://github.com/Shadowgar/Praetorium/tree/5223b6fd051aad19c8f107b5c712a70a902eacf4), `C:/PraetoriumBuild/release/Praetorium.exe`. SHA-256 `1ffa2e54ff6f90bb06f3fa95a15f74a6d728f5fb347a3bb6c7faf5bdac2f3fca`. Keep alpha.14 rollback. R6 is Debug only.

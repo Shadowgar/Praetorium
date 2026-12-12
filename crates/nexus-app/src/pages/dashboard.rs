@@ -83,7 +83,9 @@ pub fn show(
     // ScrollArea's content height may be infinite. Use the visible client below the fixed chrome.
     let height = ui.clip_rect().height();
     let mission = objective.and_then(|item| memory.and_then(|memory| memory.mission_view(item.id)));
-    let compact = height < 890.0 || ui.available_width() < 1350.0 || mission.is_some() || !gs.missions.active.is_empty();
+    // Budget the two full card rows, composer and start of the lower cards.
+    // A contract follows the composer, so it does not affect this decision.
+    let compact = height < 800.0 || ui.available_width() < 1350.0;
     widgets::split_min(ui, 0.56, 475.0, 410.0, |ui| {
         objective_card(ui, gs, objective, memory.is_some(), mission.as_ref(), live, &mut destination);
         if !compact {
@@ -103,22 +105,7 @@ pub fn show(
     }
     gap(ui);
     if compact {
-        // Keep the first live values together even when the chart, evidence or feed grows.
-        widgets::cards(ui, 3, 268.0, |cards| {
-            cards.add(|ui| detail(ui, icon::USER_CIRCLE, "Commander", |ui| {
-                ui.label(RichText::new(credits(gs.cmdr.credits)).font(display(18.0)).color(pal::gold()));
-            }));
-            cards.add(|ui| detail(ui, icon::VAULT, "Holdings", |ui| {
-                ui.label(format!("Ships owned  {}  ·  {}", gs.fleet.ships.len(), short_credits(gs.fleet.total_value())));
-            }));
-            cards.add(|ui| detail(ui, icon::PULSE, "Recent activity", |ui| {
-                if let Some(event) = gs.feed.back() {
-                    ui.label(format!("{}  ·  {}", event.ts.to_local_string("%d %b %H:%M"), event.event));
-                } else {
-                    sub(ui, "Nothing yet. Events appear here as you play.", pal::dim());
-                }
-            }));
-        });
+        overview(ui, gs);
         gap(ui);
     }
     contract(ui, gs, &mut destination);
@@ -157,6 +144,42 @@ pub fn show(
         });
     });
     destination
+}
+
+/// One glanceable row ahead of the unabridged cards. The toolbar already shows the balance.
+fn overview(ui: &mut Ui, gs: &GameState) {
+    let session = &gs.session;
+    let delta = gs.cmdr.credits - session.start_credits;
+    let now = if session.active() { Timestamp::now() } else { session.end.unwrap_or(gs.last_event) };
+    let elapsed = duration(session.duration_secs(now));
+    let system = &gs.location.system;
+    let location = if system.is_empty() {
+        gs.location.situation()
+    } else if let Some(scan) = gs.exploration.current_system() {
+        format!("{system} · {} scanned", scan.scanned_bodies())
+    } else {
+        system.clone()
+    };
+    let items = [
+        (icon::WALLET, "Finances & session", format!("{} change · {elapsed}", short_credits(delta))),
+        (icon::MAP_PIN, "Current location", location),
+        (icon::USER_CIRCLE, "Commander", format!("Engineers unlocked  {}", gs.cmdr.unlocked_engineers().count())),
+        (icon::VAULT, "Holdings", format!("Ships owned  {} · {}", gs.fleet.ships.len(), short_credits(gs.fleet.total_value()))),
+        (icon::PULSE, "Recent activity", gs.feed.back().map_or_else(|| "Nothing yet".into(),
+            |event| format!("{} · {}", event.ts.to_local_string("%H:%M"), event.event))),
+    ];
+    panel(ui, |ui| {
+        let widths = items.each_ref().map(|(_, label, value)| {
+            let heading = widgets::line_width(ui, label, display(14.0)) + 34.0;
+            heading.max(widgets::line_width(ui, value, egui::TextStyle::Body.resolve(ui.style())).min(260.0))
+        });
+        widgets::measured_rows(ui, &widths, |ui, i| {
+            let (glyph, title, value) = &items[i];
+            ui.label(RichText::new(format!("{glyph}  {title}")).font(display(14.0)).color(pal::dim()));
+            let reading = ui.add(egui::Label::new(value.as_str()).wrap());
+            if i == 0 { reading.on_hover_text(credits(delta)); }
+        });
+    });
 }
 
 fn gap(ui: &mut Ui) {

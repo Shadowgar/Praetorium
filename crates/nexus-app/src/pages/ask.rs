@@ -25,6 +25,8 @@ pub struct AskUi {
     follow_latest: [bool; 2],
     focus_composer: bool,
     composing: bool,
+    #[cfg(test)]
+    transcript_offset: f32,
 }
 
 impl AskUi {
@@ -415,10 +417,26 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     }
     let offer_expanded = ready && !text_only && !svc.busy()
         && TaskClass::classify(&st.input) == TaskClass::Planning;
-    let input_h = if offer_expanded { 171.0 } else { 145.0 };
+    // The composer is outside the transcript. Reserve its frame, inter-row
+    // gaps and actions first. Short panes scroll the draft sooner.
+    let gap = ui.spacing().item_spacing.y;
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let width = ui.available_width().min(COLUMN) - 22.0;
+    let expanded_label = "Send with expanded budget (may cost more)";
+    let expanded = if offer_expanded {
+        let wrap = (width - 2.0 * ui.spacing().button_padding.x).max(1.0);
+        let text = ui.painter().layout(expanded_label.into(), egui::FontId::proportional(crate::theme::size::CALLOUT), pal::text(), wrap);
+        gap + (text.size().y + 2.0 * ui.spacing().button_padding.y).max(32.0)
+    } else { 0.0 };
+    // The centered horizontal container also advances by one spacing
+    // interval. Leave two physical rounding boundaries inside the pane.
+    let controls = 24.0 + 3.0 * gap + 36.0 + expanded + if width < 320.0 { 32.0 + gap } else { 0.0 };
+    let draft_height = (ui.available_height() - controls - 24.0).clamp(line, line * 5.0 + 8.0);
+    let input_h = controls + draft_height;
     let scroll = ScrollArea::vertical()
         .id_salt(("ask-chat", embedded))
-        .max_height((ui.available_height() - input_h).max(24.0))
+        .max_height((ui.available_height() - input_h).max(1.0))
+        .min_scrolled_height(1.0)
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
@@ -532,6 +550,8 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 }
             });
         });
+    #[cfg(test)]
+    { st.transcript_offset = scroll.state.offset.y; }
     let remaining = scroll.content_size.y - scroll.inner_rect.height() - scroll.state.offset.y;
     centered(ui, COLUMN, |ui| {
         let hint = if embedded { "Ask about this objective" } else if svc.exchanges.is_empty() {
@@ -574,7 +594,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 st.composing = false;
             }
             let line_height = ui.text_style_height(&egui::TextStyle::Body);
-            let field = ScrollArea::vertical().id_salt("draft-scroll").max_height(line_height * 5.0 + 8.0)
+            let field = ScrollArea::vertical().id_salt("draft-scroll").max_height(draft_height)
                 .min_scrolled_height(line_height)
                 .auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(TextEdit::multiline(&mut st.input).id(id)
@@ -583,8 +603,15 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                         .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
                         .hint_text(hint).frame(egui::Frame::new()))
                 }).inner;
-            ui.horizontal_wrapped(|ui| {
-                if remaining > 24.0 && widgets::button(ui, "Jump to latest").clicked() {
+            let jump = |ui: &mut Ui| widgets::button(ui, "Jump to latest").clicked();
+            let stacked = ui.available_width() < 320.0;
+            if stacked && remaining > 24.0 && jump(ui) {
+                st.follow_latest[pane] = true;
+                ui.ctx().request_repaint();
+            }
+            // A wrapping row treats the trailing RTL layout as a new full-width row.
+            ui.horizontal(|ui| {
+                if !stacked && remaining > 24.0 && jump(ui) {
                     st.follow_latest[pane] = true;
                     ui.ctx().request_repaint();
                 }
@@ -610,7 +637,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 });
             });
             if offer_expanded && idle && !st.input.trim().is_empty()
-                && widgets::button(ui, "Send with expanded budget (may cost more)").clicked()
+                && widgets::button(ui, expanded_label).clicked()
             {
                 action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
                 field.request_focus();
@@ -842,4 +869,65 @@ pub(super) fn markdown(ui: &mut Ui, text: &str) {
             }
         }
     }
+}
+
+
+#[test]
+fn refinement_objectives_drag_scroll_and_five_line_draft() {
+    use egui::{Event, Modifiers, pos2, vec2};
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let media = crate::game_media::Catalogue::load(&ctx);
+    let mut svc = AssistantService::demo();
+    let mut st = AskUi::default();
+    st.input = "line one\ntwo\nthree\nfour\nfive".into();
+    let mut frame = |events| {
+        let mut divider = 0.0;
+        let mut mission = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1300.0, 450.0))),
+            events, ..Default::default()
+        }, |ui| {
+            let limit = widgets::inspector_limit(ui.available_width(), 580.0, 420.0, 600.0).unwrap();
+            let panel = egui::Panel::right("objectives-conversation-right").resizable(true)
+                .default_size(520.0).min_size(420.0).max_size(limit)
+                .frame(widgets::card_frame().outer_margin(egui::Margin { left: 18, ..Default::default() }))
+                .show(ui, |ui| {
+                    ui.set_height(ui.available_height());
+                    let bottom = ui.max_rect().bottom();
+                    mission_chat(ui, &mut svc, &mut st, &AiSettings::default(), "Survey", &media);
+                    assert!(ui.min_rect().bottom() <= bottom + 1.0, "composer bottom {} exceeds {bottom}", ui.min_rect().bottom());
+                });
+            divider = panel.response.rect.left();
+            mission = ScrollArea::vertical().id_salt("mission").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_min_height(2000.0);
+            }).state.offset.y;
+        });
+        output.textures_delta.clear();
+        (divider, mission, st.transcript_offset)
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+    };
+    let wheel = |x, y| vec![Event::PointerMoved(pos2(x, 100.0)), Event::MouseWheel {
+        phase: egui::TouchPhase::Move, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), modifiers: Modifiers::NONE,
+    }];
+    frame(vec![]);
+    let (left, _, _) = frame(vec![]);
+    let start = pos2(left + 2.0, 180.0);
+    let end = start - vec2(55.0, 0.0);
+    frame(vec![Event::PointerMoved(start)]);
+    frame(vec![button(start, true)]);
+    for step in 1..=5 { frame(vec![Event::PointerMoved(start.lerp(end, step as f32 / 5.0))]); }
+    frame(vec![button(end, false)]);
+    let (moved, _, bottom) = frame(vec![]);
+    assert!(moved < left - 20.0, "{left} -> {moved}");
+    frame(wheel(1000.0, 80.0));
+    for _ in 0..20 { frame(vec![]); }
+    let (_, stationary, chat) = frame(vec![]);
+    assert!(chat < bottom && stationary == 0.0, "{bottom} {chat} {stationary}");
+    frame(vec![Event::PointerMoved(pos2(200.0, 100.0))]);
+    frame(wheel(200.0, -80.0));
+    let (_, scrolled, same) = frame(vec![]);
+    assert!(scrolled > 0.0 && (same - chat).abs() < 1.0, "{scrolled} {same} {chat}");
 }

@@ -947,3 +947,51 @@ fn app_menu(g: &mut widgets::Group) {
         g.content(|ui| ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(pal::bad())).wrap()));
     }
 }
+
+
+#[test]
+fn refinement_scale_entry_reset_and_shortcuts() {
+    use egui::{Event, Key, Modifiers};
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let command = Modifiers { ctrl: true, command: true, ..Default::default() };
+    let key = |key, modifiers| Event::Key {
+        key, physical_key: None, pressed: true, repeat: false, modifiers,
+    };
+    let mut scale = 1.0;
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            scale_controls(ui, &mut scale);
+        });
+        let mut field = None;
+        let mut reset = None;
+        for shape in &output.shapes {
+            if let egui::Shape::Text(t) = &shape.shape {
+                match t.galley.text() {
+                    "100" => field = Some(t.pos + egui::vec2(5.0, 5.0)),
+                    "Reset to 100 %" => reset = Some(t.pos + egui::vec2(5.0, 5.0)),
+                    _ => {}
+                }
+            }
+        }
+        output.textures_delta.clear();
+        (scale, field, reset)
+    };
+    let click = |pos| vec![Event::PointerMoved(pos), Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE,
+    }, Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE,
+    }];
+    frame(vec![]);
+    let (_, field, _) = frame(vec![]);
+    frame(click(field.unwrap()));
+    frame(vec![key(Key::A, command), Event::Text("113".into())]);
+    let (custom, _, reset) = frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(custom, 1.13);
+    assert_eq!(frame(click(reset.unwrap())).0, 1.0);
+    for (k, expected) in [(Key::Plus, 1.1), (Key::Minus, 1.0), (Key::Minus, 0.9), (Key::Num0, 1.0)] {
+        frame(vec![key(k, command)]);
+        frame(vec![]);
+        assert_eq!(ctx.zoom_factor(), expected);
+    }
+}
