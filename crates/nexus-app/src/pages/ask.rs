@@ -583,14 +583,15 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                         .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES)
                         .hint_text(hint).frame(egui::Frame::new()))
                 }).inner;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if remaining > 24.0 && widgets::button(ui, "Jump to latest").clicked() {
                     st.follow_latest[pane] = true;
                     ui.ctx().request_repaint();
                 }
                 let scope = context.unwrap_or("Current session");
                 let scope = format!("Context · {scope}");
-                ui.add_sized([(ui.available_width() - 76.0).max(0.0), 24.0],
+                let send_width = widgets::line_width(ui, "Send", crate::theme::display(14.0)).max(52.0) + 28.0;
+                ui.add_sized([(ui.available_width() - send_width).max(72.0), 24.0],
                     Label::new(RichText::new(&scope).size(12.0).color(pal::dim())).truncate())
                     .on_hover_text(scope);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

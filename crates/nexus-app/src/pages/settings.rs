@@ -75,7 +75,39 @@ fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, de
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
 
-const UI_SCALES: [(f32, &str); 6] = [(0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %"), (1.75, "175 %")];
+const UI_SCALES: [(f32, &str); 7] = [(0.8, "80 %"), (0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %"), (1.75, "175 %")];
+
+fn scale_controls(ui: &mut Ui, scale: &mut f32) -> bool {
+    let before = *scale;
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in UI_SCALES {
+            ui.selectable_value(scale, value, label);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Custom Praetorium zoom (50–200%)");
+        let id = ui.make_persistent_id("custom-zoom-percent");
+        let mut text = ui.data(|data| data.get_temp::<String>(id))
+            .unwrap_or_else(|| format!("{:.0}", *scale * 100.0));
+        let field = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(52.0).char_limit(3));
+        ui.label("%");
+        if field.has_focus() {
+            ui.data_mut(|data| data.insert_temp(id, text));
+        } else if field.lost_focus() {
+            if let Ok(percent @ 50..=200) = text.parse::<u16>() {
+                *scale = f32::from(percent) / 100.0;
+            }
+            ui.data_mut(|data| data.remove::<String>(id));
+        }
+        if ui.button("Reset to 100 %").clicked() { *scale = 1.0; }
+    });
+    if let Some(native) = ui.ctx().native_pixels_per_point() {
+        let platform = if cfg!(windows) { "Windows" } else { "System" };
+        footnote(ui, &format!("{platform} {:.0}% × Praetorium {:.0}% = {:.2}% effective scale. Only Praetorium changes.",
+            native * 100.0, *scale * 100.0, native * *scale * 100.0));
+    }
+    *scale != before
+}
 
 const APPEARANCE: &str = "Appearance & personalization";
 const PROVIDERS: &str = "AI providers & models";
@@ -140,7 +172,7 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
 
     let preview_accent = appearance.accent;
     jump_to_section(ui, APPEARANCE);
-    widgets::split(ui, 0.66, 410.0, |ui| {
+    widgets::split_min(ui, 0.66, 410.0, 340.0, |ui| {
         widgets::card(ui, APPEARANCE, |ui| {
             footnote(ui, "Choose how Praetorium looks on this device.");
             ui.add_space(18.0);
@@ -380,11 +412,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 // pointer, which runs the value off to either end.
                 g.content(|ui| {
                     ui.label(RichText::new("Text and controls size").color(pal::text()));
-                    let mut scale = s.ui_scale;
-                    if widgets::segmented(ui, &mut scale, &UI_SCALES) {
-                        s.ui_scale = scale;
-                        cx.changed = true;
-                    }
+                    cx.changed |= scale_controls(ui, &mut s.ui_scale);
                 });
             });
             footnote(ui, "Ctrl + and Ctrl − also change the size; Ctrl 0 goes back to 100 %.");

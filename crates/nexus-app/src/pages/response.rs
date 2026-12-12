@@ -85,30 +85,47 @@ pub(crate) fn timeline(ui: &mut Ui, steps: &[TimelineStep]) {
             StepState::Pending => ("·", "Pending", pal::dim()),
             StepState::Blocked => ("!", "Blocked", pal::warn()),
         };
-        ui.add_space(8.0);
-        ui.horizontal_top(|ui| {
-            ui.label(RichText::new(symbol).color(ink).size(18.0));
-            ui.vertical(|ui| {
-                let title = ui.label(RichText::new(step.title).font(display(17.0)));
-                if !step.evidence.is_empty() {
-                    title.on_hover_text(step.evidence.join("\n"));
-                }
-                widgets::footnote(ui, status);
-            });
+        ui.add_space(4.0);
+        widgets::split_min(ui, 0.36, 150.0, 190.0, |ui| {
+            let title = ui.label(RichText::new(format!("{symbol} {status} · {}", step.title)).color(ink).strong());
+            if !step.evidence.is_empty() {
+                title.on_hover_text(step.evidence.join("\n"));
+            }
+        }, |ui| {
+            for line in &step.evidence {
+                widgets::footnote(ui, line);
+            }
         });
     }
 }
 
 pub(crate) fn table(ui: &mut Ui, data: &Table) {
     let width = ui.available_width();
+    // Keep all headings visible. Switch to keyed records if a value cannot
+    // fit the narrow columns, including the shared mission conversation.
+    let inner = width - 16.0 - ui.spacing().item_spacing.x * 2.0;
+    let fractions = [0.27, 0.29, 0.44];
+    let stacked = inner < 480.0 || data.rows.iter().any(|row| {
+        row.iter().zip(fractions).any(|(cell, fraction)| {
+            cell.chars().any(|c| c.is_ascii_digit())
+                && widgets::line_width(ui, cell, egui::TextStyle::Body.resolve(ui.style())) > inner * fraction
+        })
+    });
     let rows = data.rows.iter().map(|row| row.each_ref().map(String::as_str));
     for (index, row) in std::iter::once(data.headings).chain(rows).enumerate() {
         let fill = if index == 0 { pal::field() } else { Color32::TRANSPARENT };
         Frame::new().fill(fill).corner_radius(6).inner_margin(8).show(ui, |ui| {
             let width = (width - 16.0 - ui.spacing().item_spacing.x * 2.0).max(0.0);
+            if stacked && index > 0 {
+                for (heading, text) in data.headings.iter().zip(row) {
+                    widgets::footnote(ui, heading);
+                    ui.add(Label::new(text).wrap());
+                }
+                return;
+            }
             ui.horizontal_top(|ui| {
                 for (column, text) in row.into_iter().enumerate() {
-                    let fraction = [0.27, 0.29, 0.44][column];
+                    let fraction = fractions[column];
                     ui.allocate_ui_with_layout(Vec2::new(width * fraction, 23.0), egui::Layout::top_down(Align::Min), |ui| {
                         ui.set_width(width * fraction);
                         let text = RichText::new(text);
@@ -172,4 +189,27 @@ fn balance_chart(ui: &mut Ui, samples: &[(Timestamp, i64)]) {
 
 fn chart_time(at: Timestamp) -> String {
     at.to_local_string("%d %b %Y, %H:%M:%S")
+}
+
+
+#[test]
+fn design_02a_r6_long_answer_and_evidence_stay_inside_pane() {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let data = Table {
+        headings: ["Source", "Balance", "Status"],
+        rows: vec![["Journal".repeat(16), "123,456,789,012 Cr".into(), "Unknown · last known".into()]],
+    };
+    for width in [320.0, 420.0, 600.0, 920.0] {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            super::ask::markdown(ui, &"Confirmed journal activity with provisional rewards. ".repeat(50));
+            table(ui, &data);
+            timeline(ui, &[TimelineStep {
+                title: "Collect biological samples", state: StepState::Blocked,
+                evidence: vec!["Journal-confirmed analyses · Bacterium, Stratum".into()],
+            }]);
+            assert!(ui.min_rect().width() <= width + 1.0);
+        }).textures_delta.clear();
+    }
 }

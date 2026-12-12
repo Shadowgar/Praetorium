@@ -97,6 +97,45 @@ const ROW_NATURAL: &str = "card-row-natural";
 /// Space between cards.
 pub const GAP: f32 = 18.0;
 
+/// Width in egui points at this viewport's current font, native DPI and zoom.
+pub fn line_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font, pal::text()).size().x.ceil() + 2.0
+}
+
+/// Allocate complete cells before drawing. Spare width belongs to the current row,
+/// never to the next label in a nearly exhausted horizontal layout.
+pub fn measured_rows(ui: &mut Ui, widths: &[f32], mut draw: impl FnMut(&mut Ui, usize)) {
+    let available = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let mut start = 0;
+    while start < widths.len() {
+        let mut used = widths[start];
+        let mut end = start + 1;
+        while end < widths.len() && used + gap + widths[end] <= available {
+            used += gap + widths[end];
+            end += 1;
+        }
+        let extra = (available - used).max(0.0) / (end - start) as f32;
+        ui.horizontal_top(|ui| {
+            for i in start..end {
+                let w = (widths[i] + extra).min(available).max(0.0);
+                ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    draw(ui, i);
+                });
+            }
+        });
+        start = end;
+    }
+}
+
+/// Two independent panes with a bounded, user-resizable inspector.
+pub fn inspector_limit(width: f32, body: f32, inspector: f32, max: f32) -> Option<f32> {
+    let remaining = width - body - GAP;
+    (remaining >= inspector).then_some(remaining.min(max))
+}
+
+
 /// Cards in a responsive grid: up to `max_cols` per row, each at least `min_width` wide, wrapping to
 /// fewer columns as the window narrows. Cards in a row share the height of the tallest.
 pub fn cards(ui: &mut Ui, max_cols: usize, min_width: f32, add: impl FnOnce(&mut Cards)) {
@@ -198,14 +237,19 @@ pub fn masonry<T>(ui: &mut Ui, max_cols: usize, min_width: f32, items: &[T], mut
 /// Two panes side by side (`left_frac` of the width for the first) when there is room for both at
 /// `min_width`, otherwise stacked.
 pub fn split(ui: &mut Ui, left_frac: f32, min_width: f32, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    split_min(ui, left_frac, min_width, min_width, left, right)
+}
+
+/// Stack whole panes when either content minimum would be violated.
+pub fn split_min(ui: &mut Ui, left_frac: f32, leading: f32, trailing: f32, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     let avail = ui.available_width();
-    if avail < min_width * 2.0 + GAP {
+    if avail - GAP - trailing < leading {
         left(ui);
         ui.add_space(GAP - ui.spacing().item_spacing.y);
         right(ui);
         return;
     }
-    let lw = ((avail - GAP) * left_frac).clamp(min_width, avail - GAP - min_width);
+    let lw = ((avail - GAP) * left_frac).clamp(leading, avail - GAP - trailing);
     let rw = avail - GAP - lw;
     let origin = ui.cursor().min;
     // Panes get the parent's height, so a pane can fill it (lists with their own scroll area).
@@ -1971,6 +2015,34 @@ mod tests {
         // Steps of 1, 2, 2.5 and 5 times a power of ten, whole numbers of the unit: 2.5 only from 25 units up.
         for (least, unit, step) in [(0.3, 1.0, 1.0), (1.5, 1.0, 2.0), (2.01, 1.0, 5.0), (7.0, 1.0, 10.0), (21.0, 1.0, 25.0), (216.0, 1.0, 250.0), (0.3, 0.1, 0.5), (2.2e5, 1e5, 5e5), (2.2e6, 1e5, 2.5e6)] {
             assert!((round_step(least, unit) - step).abs() < 1e-9 * step, "{least} in units of {unit}: {}", round_step(least, unit));
+        }
+    }
+}
+
+
+#[test]
+fn design_02a_r6_whole_metrics_and_inspectors_survive_resize() {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    for edge in [548, 698, 838, 903, 930, 1018, 1440] {
+        for w in [edge - 1, edge, edge + 1] {
+            let width = w as f32;
+            assert_eq!(inspector_limit(width, 580.0, 420.0, 600.0).is_some(), w >= 1018);
+            assert_eq!(inspector_limit(width, 674.0, 238.0, 358.0).is_some(), w >= 930);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width * 0.45);
+                let values = ["Last known 31.7 / 32 t", "13 k Cr", "−123,456,789,012 Cr"];
+                let widths = values.map(|v| line_width(ui, v, display(17.0)));
+                let mut rects = Vec::new();
+                let right = ui.max_rect().right();
+                measured_rows(ui, &widths, |ui, i| {
+                    let r = ui.label(RichText::new(values[i]).font(display(17.0))).rect;
+                    assert!(r.right() <= right + 1.0 && r.height() < 30.0, "{w} {r:?}");
+                    assert!(rects.iter().all(|prev| !r.intersects(*prev)));
+                    rects.push(r);
+                });
+                assert_eq!(rects.len(), 3);
+            }).textures_delta.clear();
         }
     }
 }

@@ -150,7 +150,7 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
 /// Returns true if settings changed.
 pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView, frontier: impl FnOnce(&mut Ui)) -> bool {
     let mut changed = false;
-    widgets::split(ui, 0.46, 300.0, |ui| {
+    widgets::split_min(ui, 0.46, 280.0, 340.0, |ui| {
         widgets::card(ui, "Commander profile", |ui| {
             ui.label(RichText::new(cmdr_name.map_or_else(|| "Waiting for commander".into(), |name| format!("CMDR {name}")))
                 .font(crate::theme::display(25.0)));

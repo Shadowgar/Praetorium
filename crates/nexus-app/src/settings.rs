@@ -883,6 +883,22 @@ fn is_writable(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn design_02a_r6_zoom_round_trips_without_migration() {
+        let dir = Dir::new("r6-zoom");
+        std::fs::write(dir.0.join("settings.json"), "{}").unwrap();
+        let (mut settings, problem) = Settings::load(&dir.0);
+        assert!(problem.is_none());
+        assert_eq!(settings.ui_scale, 1.0);
+        for zoom in [0.9, 0.8, 1.13, 1.75, 1.0] {
+            settings.ui_scale = zoom;
+            settings.save(&dir.0).unwrap();
+            let (saved, problem) = Settings::load(&dir.0);
+            assert!(problem.is_none());
+            assert_eq!(saved.ui_scale, zoom);
+        }
+    }
+
+    #[test]
     fn support_reminder_preference_survives_reload_and_failed_writes() {
         let dir = Dir::new("support-reminder");
         std::fs::write(dir.0.join("settings.json"), "{}").unwrap();

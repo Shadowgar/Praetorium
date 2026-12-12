@@ -1150,7 +1150,8 @@ impl NexusApp {
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
-                let narrow = ui.available_width() < 1018.0;
+                let inspector = widgets::inspector_limit(ui.available_width(), 580.0, 420.0, 600.0);
+                let narrow = inspector.is_none();
                 if narrow {
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut self.narrow_conversation, false, "Mission");
@@ -1194,8 +1195,7 @@ impl NexusApp {
                         widgets::card_frame().show(ui, conversation);
                         return;
                     }
-                    let available = ui.available_width();
-                    let max_width = (available - 578.0).min(600.0);
+                    let max_width = inspector.unwrap_or(420.0);
                     let min_width = 420.0;
                     egui::Panel::right("objectives-conversation-right").resizable(true)
                         .default_size(520.0_f32.clamp(min_width, max_width))
@@ -1552,9 +1552,9 @@ impl NexusApp {
             memory_scope: memory_scope.as_ref().map(|(fid, source)| (fid.as_str(), source.as_str())),
             memory_sharing_changed: false,
         };
-        let split_index = settings_page && ui.available_width() >= 930.0;
-        if split_index {
-            let width = (ui.available_width() * 0.22).clamp(238.0, 358.0);
+        let index = widgets::inspector_limit(ui.available_width(), 674.0, 238.0, 358.0);
+        if let Some(limit) = index.filter(|_| settings_page) {
+            let width = (ui.available_width() * 0.22).clamp(238.0, limit);
             egui::Panel::left("settings-index").exact_size(width).resizable(false)
                 .show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 0, right: 18, top: 0, bottom: 0 }))
                 .show(ui, |ui| {
@@ -2236,25 +2236,25 @@ impl NexusApp {
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             return;
         }
-        let width = ui.ctx().content_rect().width();
-        let narrow = width < 800.0;
+        let width = ui.available_width();
+        let (nav, left, right) = shell_capacity(width, self.appearance.collapsed);
+        let narrow = nav == 0.0;
         let expandable = width >= 1100.0;
-        let wide = expandable && !self.appearance.collapsed.unwrap_or(width < 1440.0);
+        let wide = nav == 254.0;
         if expandable {
             self.drawer_open = false;
         }
         if !narrow {
             egui::Panel::left("nav")
-                .exact_size(if wide { 254.0 } else { 76.0 })
+                .exact_size(nav)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(pal::sidebar()))
                 .show(ui, |ui| self.sidebar(ui, wide, false, expandable));
         }
-        let side = if width >= 1440.0 { 48 } else if width >= 1100.0 { 24 } else { 16 };
         let mut trigger = None;
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left: side, right: side, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 if narrow {
                     let button = widgets::button(ui, "Navigation");
@@ -2344,3 +2344,40 @@ mod tests {
     }
 }
 
+
+
+/// Make room for navigation gradually in the gutters before changing modes.
+/// Keep the body at least as wide on the first expanded frame as on the last rail frame.
+fn shell_capacity(width: f32, collapsed: Option<bool>) -> (f32, i8, i8) {
+    const BODY: f32 = 1400.0;
+    let expand = if collapsed == Some(false) { 1100.0 } else { BODY + 254.0 + 32.0 };
+    let (nav, limit) = if width < 800.0 {
+        (0.0, 800.0 - 76.0 - 32.0)
+    } else if collapsed != Some(true) && width < expand {
+        (76.0, expand - 254.0 - 32.0)
+    } else if collapsed == Some(true) {
+        (76.0, BODY + 178.0)
+    } else {
+        (254.0, BODY)
+    };
+    let transitioning = nav == 0.0 || (nav == 76.0 && collapsed != Some(true));
+    let total = (width - nav - limit).floor().clamp(32.0, if transitioning { 210.0 } else { 96.0 }) as u8;
+    (nav, (total / 2) as i8, total.div_ceil(2) as i8)
+}
+
+
+#[test]
+fn design_02a_r6_navigation_preserves_body_and_preferences() {
+    for preference in [None, Some(false), Some(true)] {
+        let mut last = 0.0;
+        for width in 720..=2048 {
+            let (nav, left, right) = shell_capacity(width as f32, preference);
+            let body = width as f32 - nav - f32::from(left) - f32::from(right);
+            assert!(body >= last, "{preference:?} at {width}");
+            if width >= 1100 && let Some(collapsed) = preference {
+                assert_eq!(nav, if collapsed { 76.0 } else { 254.0 });
+            }
+            last = body;
+        }
+    }
+}
