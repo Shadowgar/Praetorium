@@ -1,8 +1,8 @@
 //! BGS contributions per system/faction and Powerplay merits (OD Elite Tracker style).
 
 use crate::theme::{display, pal};
-use crate::widgets::{card, card_with, empty, short_credits};
-use egui::{Color32, Grid, RichText, Ui};
+use crate::widgets::{card, Comparison, credits, empty, facts, line_width, th};
+use egui::{Color32, RichText, Ui};
 use egui_phosphor::regular as icon;
 use egui_plot::{Bar, BarChart, Plot};
 use nexus_data::names::group_digits;
@@ -36,7 +36,7 @@ impl Default for BgsPrefs {
     }
 }
 
-const COLUMNS: [BgsKind; 9] = [
+const COLUMNS: [BgsKind; 10] = [
     BgsKind::MissionInfluence,
     BgsKind::Bounty,
     BgsKind::CombatBond,
@@ -46,17 +46,26 @@ const COLUMNS: [BgsKind; 9] = [
     BgsKind::BlackMarket,
     BgsKind::MissionFailed,
     BgsKind::Murder,
+    BgsKind::Crime,
 ];
 
 /// Returns true when `st` changed (to be saved).
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
+    show_at(ui, gs, st, Timestamp::now())
+}
+
+fn show_at(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs, now: Timestamp) -> bool {
     let before = *st;
-    let now = Timestamp::now();
-    ui.horizontal(|ui| {
-        crate::widgets::segmented(ui, &mut st.period, &[(Period::SinceTick, "Since last tick"), (Period::Day, "Last 24 h"), (Period::Week, "7 days"), (Period::All, "All time")]);
-        if st.period == Period::SinceTick {
-            ui.label(RichText::new("tick at").color(pal::dim()));
-            ui.add(egui::DragValue::new(&mut st.tick_hour_utc).range(0..=23).suffix(":00 UTC"));
+    let periods = [(Period::SinceTick, "Since last tick"), (Period::Day, "Last 24 h"), (Period::Week, "7 days"), (Period::All, "All time")];
+    let width = periods.iter().map(|(_, t)| line_width(ui, t, display(crate::theme::size::CALLOUT)) + 22.0).sum();
+    crate::widgets::measured_rows(ui, &[width, 172.0], |ui, i| {
+        if i == 0 {
+            crate::widgets::segmented(ui, &mut st.period, &periods);
+        } else if st.period == Period::SinceTick {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("tick at").color(pal::dim()));
+                ui.add(egui::DragValue::new(&mut st.tick_hour_utc).range(0..=23).suffix(":00 UTC"));
+            });
         }
     });
     let changed = *st != before;
@@ -71,16 +80,23 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
     ui.add_space(6.0);
 
     powerplay(ui, gs, since);
-    ui.add_space(8.0);
 
     let summary = gs.bgs.summary(since);
     if summary.is_empty() {
         empty(ui, icon::SCALES, "No BGS activity in this period", "Missions, bounties, bonds, trade and data sales are attributed to the factions they affect, and Powerplay merits to the system you were in.");
         return changed;
     }
+    crate::widgets::footnote(ui, "Activity by system · counts in parentheses · — means no record");
     for sys in &summary {
         let title = if sys.system.is_empty() { "Unknown system" } else { sys.system.as_str() };
-        card_with(ui, title, |ui| merits_here(ui, sys.merits), |ui| {
+        card(ui, "", |ui| {
+            // Compact read-only rows. Keep interactive controls at the normal target size.
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().interact_size.y = 19.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(RichText::new(title).font(display(crate::theme::size::HEADLINE))).wrap());
+                merits_here(ui, sys.merits);
+            });
             if sys.factions.is_empty() {
                 ui.label(RichText::new("No faction activity recorded here in this period.").color(pal::dim()));
                 return;
@@ -97,50 +113,34 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs) -> bool {
 /// the kinds of activity the system saw in the period get a column.
 fn factions(ui: &mut Ui, sys: &SystemSummary) {
     let kinds: Vec<BgsKind> = COLUMNS.into_iter().filter(|k| sys.factions.iter().any(|f| cell(f, *k).is_some())).collect();
-    const GAP: f32 = 14.0;
-    let (head, body) = (egui::TextStyle::Small.resolve(ui.style()), egui::TextStyle::Body.resolve(ui.style()));
-    let width = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal::text()).size().x;
-    let names = sys.factions.iter().map(|f| width(&f.faction, &body)).fold(width("Faction", &body), f32::max);
-    let columns: f32 =
-        kinds.iter().map(|k| sys.factions.iter().filter_map(|f| cell(f, *k)).map(|(t, _)| width(&t, &display(13.0))).fold(width(k.label(), &head), f32::max)).sum();
-    if names + columns + GAP * kinds.len() as f32 <= ui.available_width() {
-        Grid::new(("bgs", &sys.system)).num_columns(kinds.len() + 1).striped(true).spacing([GAP, 4.0]).show(ui, |ui| {
-            ui.label(RichText::new("Faction").color(pal::dim()));
-            for k in &kinds {
-                ui.label(RichText::new(k.label()).small().color(pal::dim()));
-            }
-            ui.end_row();
-            for f in &sys.factions {
-                ui.label(RichText::new(&f.faction).color(pal::text()));
-                for k in &kinds {
-                    match cell(f, *k) {
-                        Some((text, col)) => ui.label(RichText::new(text).font(display(13.0)).color(col)),
-                        None => ui.label(RichText::new("·").color(pal::faint())),
-                    };
-                }
-                ui.end_row();
-            }
-        });
-        return;
+    let mut labels = vec!["Faction"];
+    let mut widths = vec![180.0];
+    for &k in &kinds {
+        labels.push(k.label());
+        let amounts = sys.factions.iter().filter_map(|f| cell(f, k));
+        widths.push(amounts.map(|(t, _)| line_width(ui, &t, display(14.0))).fold(80.0, f32::max));
     }
-    for (i, f) in sys.factions.iter().enumerate() {
-        if i > 0 {
+    let table = Comparison::new(ui, &labels, &widths);
+    if !table.stacked {
+        table.header(ui, |ui, i| th(ui, labels[i]));
+    }
+    for f in &sys.factions {
+        let name = if f.faction.is_empty() { "Unknown faction" } else { &f.faction };
+        if table.stacked {
             ui.separator();
-        }
-        ui.label(RichText::new(&f.faction).color(pal::text()));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(GAP, 2.0);
-            for k in &kinds {
-                if let Some((text, col)) = cell(f, *k) {
-                    // One label, so a kind and its amount move to the next line together.
-                    let format = |font_id: egui::FontId, color| egui::TextFormat { font_id, color, valign: egui::Align::Center, ..Default::default() };
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(k.label(), 0.0, format(head.clone(), pal::dim()));
-                    job.append(&text, 6.0, format(display(13.0), col));
-                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+            ui.label(RichText::new(name).strong());
+            let entries: Vec<_> = kinds.iter().filter_map(|&k| cell(f, k).map(|(t, c)| (k.label(), t, c))).collect();
+            facts(ui, &entries);
+        } else {
+            table.row(ui, |ui, i| {
+                if i == 0 {
+                    ui.label(name);
+                } else {
+                    let (text, color) = cell(f, kinds[i - 1]).unwrap_or_else(|| ("—".into(), pal::dim()));
+                    ui.label(RichText::new(text).font(display(14.0)).color(color));
                 }
-            }
-        });
+            });
+        }
     }
 }
 
@@ -150,9 +150,9 @@ fn cell(f: &FactionSummary, k: BgsKind) -> Option<(String, Color32)> {
     let text = match k {
         BgsKind::MissionInfluence => format!("{}{amount} ({n})", if *amount >= 0 { "+" } else { "" }),
         BgsKind::MissionFailed | BgsKind::Murder | BgsKind::Crime => n.to_string(),
-        _ => short_credits(*amount),
+        _ => format!("{} ({n})", credits(*amount)),
     };
-    Some((text, if k.positive() { pal::good() } else { pal::bad() }))
+    Some((text, if *amount < 0 || !k.positive() { pal::bad() } else if *amount == 0 { pal::text() } else { pal::good() }))
 }
 
 /// What the period counts, under its buttons. "All time" has no start of its own (the Unix epoch it counts from read
@@ -165,7 +165,7 @@ fn counting(period: Period, since: Timestamp, first: Option<Timestamp>) -> Strin
     }
 }
 
-/// A system's merits, in its card's title row.
+/// Merits are attributed at award time, even when the commander later leaves the power.
 fn merits_here(ui: &mut Ui, merits: i64) {
     if merits == 0 {
         return;
@@ -177,21 +177,20 @@ fn merits_here(ui: &mut Ui, merits: i64) {
 fn powerplay(ui: &mut Ui, gs: &GameState, since: Timestamp) {
     card(ui, "Powerplay", |ui| {
         let Some(pp) = &gs.cmdr.powerplay else {
-            ui.label(RichText::new("Not pledged to a power.").color(pal::dim()));
+            let status = if gs.cmdr.powerplay_observed { "Not pledged to a power." } else { "Powerplay affiliation unknown." };
+            ui.label(RichText::new(status).color(pal::dim()));
             return;
         };
-        ui.horizontal(|ui| {
-            crate::widgets::stat(ui, "power", pp.power.clone(), pal::purple());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "rank", pp.rank.to_string(), pal::text());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "total merits", group_digits(pp.merits), pal::gold());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "merits this period", group_digits(gs.bgs.merits_since(since)), pal::accent());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "pledged", crate::widgets::duration(pp.time_pledged_secs), pal::dim());
-        });
+        ui.spacing_mut().item_spacing.y = 4.0;
+        facts(ui, &[
+            ("Merits this period", group_digits(gs.bgs.merits_since(since)), pal::accent()),
+            ("Power", pp.power.clone(), pal::purple()),
+            ("Rank", pp.rank.to_string(), pal::text()),
+            ("Total merits", group_digits(pp.merits), pal::gold()),
+            ("Pledged", crate::widgets::duration(pp.time_pledged_secs), pal::dim()),
+        ]);
         if gs.bgs.merits.len() > 1 {
+            crate::widgets::section(ui, "Daily merits · all recorded days · local time");
             // Days are the commander's calendar days (local time), for the bars, the axis and the tooltip alike.
             let mut calendar = LocalDays::default();
             let mut per_day: std::collections::BTreeMap<i64, i64> = Default::default();
@@ -245,5 +244,104 @@ mod tests {
         // The other periods start at their own time.
         let tick = Timestamp::parse("2026-11-03T13:00:00Z").unwrap();
         assert_eq!(counting(Period::SinceTick, tick, Some(first)), format!("Counting from {}", tick.to_local_string("%d %b %H:%M")));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_04_periods_and_activity() {
+    use nexus_model::bgs::BgsAction;
+    let mut gs = GameState::default();
+    gs.cmdr.powerplay_observed = true;
+    let now = Timestamp::parse("2026-12-12T20:00:00Z").unwrap();
+    let tick = last_tick(now, 13);
+    for (i, ts) in [Timestamp(now.0 - 7 * 86400 - 1), Timestamp(now.0 - 7 * 86400), Timestamp(now.0 - 86400), tick, now].into_iter().enumerate() {
+        gs.bgs.actions.push(BgsAction {
+            ts, system_address: 42, system: String::new(), faction: format!("Group {i}"),
+            kind: BgsKind::Trade, amount: -123456789,
+        });
+    }
+    let mut st = BgsPrefs::default();
+    let mut screen = crate::interaction::Screen::new(490.0, 460.0);
+    let mut draw = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| { show_at(ui, &gs, &mut st, now); });
+    };
+    screen.settle(&mut draw);
+    screen.rect("Unknown system");
+    screen.rect("Not pledged");
+    screen.rect("Group 3");
+    assert!(screen.find("Group 2").is_none());
+    screen.whole("-123,456,789 Cr (1)");
+    screen.click("13", &mut draw);
+    screen.frame(vec![egui::Event::Text("14".into())], &mut draw);
+    screen.key(egui::Key::Enter, &mut draw);
+    screen.rect("14");
+    screen.rect("Group 4");
+    assert!(screen.find("Group 3").is_none());
+    for (period, first) in [("All time", "Group 0"), ("7 days", "Group 1"), ("Last 24 h", "Group 2"), ("Since last tick", "Group 4")] {
+        screen.click(period, &mut draw);
+        screen.rect(first);
+        if let Some(previous) = match period {
+            "7 days" => Some("Group 0"),
+            "Last 24 h" => Some("Group 1"),
+            "Since last tick" => Some("Group 3"),
+            _ => None,
+        } {
+            assert!(screen.find(previous).is_none());
+        }
+    }
+    screen.click("7 days", &mut draw);
+    let saved: BgsPrefs = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+    assert_eq!(saved, BgsPrefs { period: Period::Week, tick_hour_utc: 14 });
+    assert_eq!(gs.bgs.summary(tick)[0].factions.len(), 2);
+    let system = "A very long system designation in a remote region of the galaxy";
+    gs.bgs.actions.clear();
+    for id in 1..=30 {
+        for amount in [2, -2] {
+            gs.bgs.actions.push(BgsAction {
+                ts: now, system_address: 1, system: system.into(),
+                faction: format!("Regional cooperative for science and exploration number {id:02}"),
+                kind: BgsKind::MissionInfluence, amount,
+            });
+        }
+    }
+    let mut draw = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| { show_at(ui, &gs, &mut st, now); });
+    };
+    screen.settle(&mut draw);
+    screen.rect(system);
+    screen.scroll(230.0, 180.0, -12000.0, &mut draw);
+    screen.rect("number 30");
+    screen.rect("+0 (2)");
+    screen.scroll(230.0, 180.0, 12000.0, &mut draw);
+    screen.rect("Since last tick");
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_04_merit_chart() {
+    let mut gs = GameState::default();
+    let mut st = BgsPrefs::default();
+    let mut screen = crate::interaction::Screen::new(850.0, 560.0);
+    screen.settle(|ui| { show(ui, &gs, &mut st); });
+    screen.rect("Powerplay affiliation unknown");
+    gs.cmdr.powerplay = Some(nexus_model::commander::PowerplayStatus {
+        power: "Aisling Duval".into(), rank: 9, merits: 98765, time_pledged_secs: 86400, ..Default::default()
+    });
+    let now = Timestamp::parse("2026-12-12T20:00:00Z").unwrap();
+    for (days, gained) in [(2, 312), (0, 726), (0, 4)] {
+        gs.bgs.merits.push(nexus_model::bgs::MeritAward {
+            ts: Timestamp(now.0 - days * 86400), gained, total: 98765, system_address: 1, system: "Sol".into(),
+        });
+    }
+    let mut draw = |ui: &mut Ui| { show_at(ui, &gs, &mut st, now); };
+    screen.settle(&mut draw);
+    screen.whole("98,765");
+    screen.whole("730");
+    let y = screen.rect("Daily merits").bottom() + 55.0;
+    for (x, label) in [(190.0, "312 merits"), (440.0, "no merits"), (680.0, "730 merits")] {
+        screen.frame(vec![egui::Event::PointerMoved(egui::pos2(x, y))], &mut draw);
+        screen.settle(&mut draw);
+        assert!(screen.labels().iter().any(|t| t.contains(&format!("\n{label}"))), "{:?}", screen.labels());
     }
 }

@@ -209,16 +209,24 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
 
 /// The bar of search choices.
 fn filters(ui: &mut Ui, prefs: &mut CombatPrefs) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-        ui.label(RichText::new("Within").color(pal::dim()));
-        widgets::segmented(ui, &mut prefs.range, &[(Range::Ly25, "25 ly"), (Range::Ly50, "50 ly"), (Range::Ly100, "100 ly"), (Range::Ly250, "250 ly"), (Range::Anywhere, "Anywhere")]);
-        ui.add_space(8.0);
-        ui.label(RichText::new("Reported in").color(pal::dim()));
-        widgets::segmented(ui, &mut prefs.fresh, &[(Fresh::Day, "24 h"), (Fresh::ThreeDays, "3 days"), (Fresh::Week, "7 days")]);
-        ui.add_space(8.0);
-        widgets::toggle(ui, &mut prefs.elections, "Elections")
-            .on_hover_text("Elections have no conflict zones: they're won with missions, trade and other peaceful work for a faction. Off, the list shows only wars and civil wars, the fights.");
+    let range = [(Range::Ly25, "25 ly"), (Range::Ly50, "50 ly"), (Range::Ly100, "100 ly"), (Range::Ly250, "250 ly"), (Range::Anywhere, "Anywhere")];
+    let ages = [(Fresh::Day, "24 h"), (Fresh::ThreeDays, "3 days"), (Fresh::Week, "7 days")];
+    let segment = |s: &str| widgets::line_width(ui, s, display(size::CALLOUT)) + 22.0;
+    let widths = [range.iter().map(|(_, t)| segment(t)).sum(), ages.iter().map(|(_, t)| segment(t)).sum(), segment("Elections") + 54.0];
+    widgets::measured_rows(ui, &widths, |ui, i| match i {
+        0 => {
+            widgets::th(ui, "Within");
+            widgets::segmented(ui, &mut prefs.range, &range);
+        }
+        1 => {
+            widgets::th(ui, "Reported in");
+            widgets::segmented(ui, &mut prefs.fresh, &ages);
+        }
+        _ => {
+            widgets::th(ui, "Include");
+            widgets::toggle(ui, &mut prefs.elections, "Elections")
+                .on_hover_text("Elections have no conflict zones: they're won with missions, trade and other peaceful work for a faction. Off, the list shows only wars and civil wars, the fights.");
+        }
     });
 }
 
@@ -251,7 +259,8 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) ->
                 if prefs.elections { "a war or an election" } else { "a war" }
             )
         };
-        empty(ui, icon::CROSSHAIR, &format!("{what} reported {within}"), &hint);
+        let heading = if reported == 0 { format!("No{other} system reports {within}") } else { format!("{what} reported {within}") };
+        empty(ui, icon::CROSSHAIR, &heading, &hint);
     } else {
         let systems = {
             let mut ids: Vec<u64> = hits.iter().map(|h| h.system_id64).collect();
@@ -302,7 +311,7 @@ fn kind_tip(k: ConflictKind) -> &'static str {
 fn kind_color(k: ConflictKind) -> Color32 {
     match k {
         ConflictKind::War => pal::bad(),
-        ConflictKind::CivilWar => pal::accent(),
+        ConflictKind::CivilWar => pal::warn(),
         ConflictKind::Election => pal::blue(),
     }
 }
@@ -328,23 +337,21 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
     let mut action = None;
     widgets::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             badge(ui, hit.kind.label(), kind_color(hit.kind)).on_hover_text(kind_tip(hit.kind));
             let (text, color, tip) = status_badge(hit.status);
             badge(ui, text, color).on_hover_text(tip);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if here {
-                    ui.label(RichText::new("You're here").font(display(size::CALLOUT)).color(pal::accent()));
-                } else {
-                    ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::text()));
-                }
-            });
+            if here {
+                ui.label(RichText::new("You're here · Journal").font(display(size::CALLOUT)).color(pal::accent()));
+            } else {
+                ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::text()));
+            }
         });
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(&hit.system).font(display(size::TITLE3)).color(pal::text()));
+            ui.add(egui::Label::new(RichText::new(&hit.system).font(display(size::TITLE3)).color(pal::text())).wrap());
             if icon_button(ui, icon::COPY, "Copy the system's name").clicked() {
                 ui.ctx().copy_text(hit.system.clone());
             }
@@ -360,7 +367,7 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             });
         }
         let when = widgets::ago(Timestamp(hit.updated_unix));
-        about.push(if here { format!("as of your arrival, {when}") } else { format!("reported {when}") });
+        about.push(if here { format!("as of your arrival, {when}") } else { format!("Database · reported {when}") });
         ui.label(RichText::new(about.join(" · ")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(6.0);
         sides(ui, hit);
@@ -408,16 +415,25 @@ fn sides(ui: &mut Ui, hit: &ConflictHit) {
     });
 }
 
-/// Width of the days-won dots, and the indent that lines the stake up under the faction's name.
-const DOTS: f32 = 4.0 * 10.0 + 3.0 * 3.0;
-const INDENT: f32 = DOTS + 10.0;
-
+/// Keep the score, participant and stake together even on a single narrow card.
 fn side(ui: &mut Ui, kind: ConflictKind, s: &ConflictSide, lead: u32) {
-    let won = s.won_days.unwrap_or(0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    ui.separator();
+    widgets::measured_rows(ui, &[98.0, 180.0], |ui, i| {
+        if i == 1 {
+            ui.label(RichText::new(&s.faction).font(display(size::BODY))).on_hover_text(faction_tip(s));
+            if let Some(stake) = &s.stake {
+                ui.label(RichText::new(format!("stands to lose {stake}")).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(stake);
+            }
+            return;
+        }
+        let Some(won) = s.won_days else {
+            ui.label(RichText::new("Score not reported").small().color(pal::dim())).on_hover_text(DAYS_TIP);
+            return;
+        };
         let tint = if won > 0 && won == lead { kind_color(kind) } else { pal::dim() };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(DOTS, 14.0), egui::Sense::hover());
+        let score = format!("{won} {} won", if won == 1 { "day" } else { "days" });
+        ui.label(RichText::new(&score).font(display(size::FOOTNOTE)).color(tint)).on_hover_text(DAYS_TIP);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(49.0, 14.0), egui::Sense::hover());
         for d in 0..4u32 {
             let c = egui::pos2(rect.left() + 5.0 + d as f32 * 13.0, rect.center().y);
             if d < won {
@@ -426,15 +442,8 @@ fn side(ui: &mut Ui, kind: ConflictKind, s: &ConflictSide, lead: u32) {
                 ui.painter().circle_stroke(c, 4.0, egui::Stroke::new(1.0, pal::faint()));
             }
         }
-        resp.on_hover_text(format!("{won} {} won. {DAYS_TIP}", if won == 1 { "day" } else { "days" }));
-        ui.add(egui::Label::new(RichText::new(&s.faction).size(size::BODY).color(pal::text())).truncate()).on_hover_text(faction_tip(s));
+        resp.on_hover_text(format!("{score}. {DAYS_TIP}"));
     });
-    if let Some(stake) = &s.stake {
-        ui.horizontal(|ui| {
-            ui.add_space(INDENT);
-            ui.add(egui::Label::new(RichText::new(format!("stands to lose {stake}")).size(size::FOOTNOTE).color(pal::dim())).truncate());
-        });
-    }
 }
 
 fn faction_tip(s: &ConflictSide) -> String {
@@ -516,7 +525,8 @@ fn here(ui: &mut Ui, gs: &GameState) {
     } else {
         (pal::accent(), icon::MAP_PIN, format!("Here: {}", loc.system))
     };
-    card_tinted(ui, glyph, &title, tint, |ui| {
+    card(ui, "", |ui| {
+        ui.label(RichText::new(format!("{glyph}  {title}")).font(display(size::HEADLINE)).color(tint));
         if let Some(l) = gs.legal_state.as_deref().filter(|l| *l != "Clean") {
             last_reported_legal_status(ui, l);
             ui.add_space(4.0);
@@ -946,4 +956,85 @@ mod tests {
         // Another language, made up here.
         assert_eq!(sites(["Kampfgebiet XX [3]", "Abbaugebiet XX [4]", "Abbaugebiet XX [1]", "Leuchtfeuer XX [!]", "Leuchtfeuer XX"]), want);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_04_filters_and_guide() {
+    let gs = GameState::default();
+    let mut st = CombatUi::new(None);
+    let mut prefs = CombatPrefs::default();
+    let mut screen = crate::interaction::Screen::new(490.0, 370.0);
+    let mut draw = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            show(ui, &gs, None, crate::market::EddnReception::DatabaseUnavailable, &mut st);
+            prefs = CombatPrefs::load(ui);
+        });
+    };
+    screen.settle(&mut draw);
+    for label in ["Anywhere", "7 days", "Elections", "How to fight legally"] {
+        screen.click(label, &mut draw);
+    }
+    screen.rect("The short version");
+    screen.scroll(220.0, 160.0, -20000.0, &mut draw);
+    screen.rect("As the game works in November");
+    screen.scroll(220.0, 160.0, 20000.0, &mut draw);
+    screen.click("Fights near you", &mut draw);
+    screen.rect("The galaxy database isn't open");
+    assert_eq!(prefs, CombatPrefs { range: Range::Anywhere, fresh: Fresh::Week, elections: true });
+    assert_eq!(st.tab, Tab::Fights);
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_04_reports_and_actions() {
+    let mut gs = GameState::default();
+    gs.location.system_address = 1;
+    gs.location.info.updated = Timestamp(100);
+    let mut scan = ConflictScan { hits: vec![], total: 0, systems_reported: 0 };
+    let mut screen = crate::interaction::Screen::new(510.0, 450.0);
+    let prefs = CombatPrefs::default();
+    screen.settle(|ui| { list(ui, &gs, &scan, prefs); });
+    screen.rect("No system reports");
+    scan.systems_reported = 21;
+    screen.settle(|ui| { list(ui, &gs, &scan, prefs); });
+    screen.rect("No wars or civil wars reported");
+    for id in 1..=21 {
+        scan.hits.push(ConflictHit {
+            system: format!("Sector {id:02}"), system_id64: id, pos: [0.0; 3], distance_ly: id as f64,
+            kind: if id == 2 { ConflictKind::CivilWar } else { ConflictKind::War },
+            status: if id == 2 { ConflictStatus::Pending } else { ConflictStatus::Active },
+            sides: [Some(0), None].into_iter().enumerate().map(|(i, won_days)| ConflictSide {
+                faction: format!("Cooperative {i}"), stake: Some("Galileo".into()), won_days,
+                influence: None, allegiance: None, government: None,
+            }).collect(),
+            detailed: id != 21, updated_unix: 100, government: Some("Democracy".into()), security: None,
+            allegiance: None, population: None, controlling_faction: None,
+        });
+    }
+    scan.total = scan.hits.len();
+    screen.settle(|ui| { fight_card(ui, &scan.hits[0], true); });
+    screen.rect("You're here · Journal");
+    screen.rect("Active");
+    assert!(screen.find("Plot route").is_none());
+    let mut action = None;
+    let mut draw = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(a) = list(ui, &gs, &scan, prefs) { action = Some(a); }
+        });
+    };
+    screen.settle(&mut draw);
+    assert!(screen.find("Sector 01").is_none());
+    for label in ["Sector 02", "Civil war", "Pending", "Database · reported", "0 days won", "Score not reported", "stands to lose Galileo"] {
+        screen.rect(label);
+    }
+    screen.click(icon::COPY, &mut draw);
+    assert_eq!(screen.copied, ["Sector 02"]);
+    screen.click("Plot route", &mut draw);
+    screen.scroll(220.0, 160.0, -20000.0, &mut draw);
+    screen.rect("Sector 21");
+    screen.rect("Score not reported");
+    screen.scroll(220.0, 160.0, 20000.0, &mut draw);
+    screen.rect("Sector 02");
+    assert!(matches!(action, Some(CombatAction::PlotTo(name)) if name == "Sector 02"));
 }
