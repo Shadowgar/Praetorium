@@ -2,6 +2,10 @@
 //! search), in your system (your own scans), and what your own runs gave on each ground. See surface_finder.rs for
 //! what the data can and can't say.
 
+#[cfg(test)]
+#[path = "mining_closure.rs"]
+mod design_02b_closure;
+
 use crate::jobs::Slot;
 use crate::pages::navigation::PlannedRoute;
 use crate::surface_finder::{self as sf, Around, Candidate, Found, Query, RouteStop};

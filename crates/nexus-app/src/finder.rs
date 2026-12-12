@@ -701,7 +701,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn design_02b_gold_shortfall_needs_a_fresh_matching_buyer() {
+    fn design_02b_closure_gold_shortfall_needs_a_fresh_matching_buyer() {
         let t = TempDb::new("gold-shortfall");
         let db = t.db();
         station(db, ("Alpha", 1001, 0.0), "Summit Exchange", 501, json!([good("gold", 0, 0, 60_000, 12)]));
@@ -710,7 +710,16 @@ mod tests {
         let plan = || sell_plan(db, [0.0; 3], &[("gold".into(), "Gold".into(), 32)], None, 60.0, 72.0).unwrap();
         let now = nexus_journal::Timestamp::now().0;
         assert!(matches!(plan().per_item[0].full_quantity(now, 72.0), FullQuantityBuyer::NoObservedBuyer));
-        station(db, ("Beta", 1002, 10.0), "Meridian Terminal", 502, json!([good("gold", 0, 0, 55_000, 64)]));
+        // First search with an expired Beta quote, then refresh it to one hour from expiry.
+        let beta = ("Beta", 1002, [10.0, 0.0, 0.0]);
+        crate::testutil::observed_station(db, beta, "Meridian Terminal", 502, json!([good("gold", 0, 0, 55_000, 64)]), nexus_journal::Timestamp(now - 73 * 3600));
+        db.flush().unwrap();
+        let mixed = plan();
+        assert_eq!(mixed.stops.len(), 1);
+        assert_eq!(mixed.stops[0].total, 12 * 60_000);
+        assert_eq!(mixed.per_item[0].excess_tonnes(), Some(20));
+        assert!(matches!(mixed.per_item[0].full_quantity(now, 72.0), FullQuantityBuyer::NoObservedBuyer));
+        crate::testutil::observed_station(db, beta, "Meridian Terminal", 502, json!([good("gold", 0, 0, 55_000, 64)]), nexus_journal::Timestamp(now - 71 * 3600));
         db.flush().unwrap();
         let result = plan();
         let item = &result.per_item[0];
@@ -719,7 +728,9 @@ mod tests {
         assert_eq!(result.stops[0].total, 32 * 55_000);
         assert_eq!(result.stops[1].total, 12 * 60_000);
         assert!(matches!(item.full_quantity(now, 72.0), FullQuantityBuyer::Observed(hit) if hit.market_id == 502));
-        assert!(matches!(item.full_quantity(now + 73 * 3600, 72.0), FullQuantityBuyer::Stale));
+        let later = now + 2 * 3600;
+        assert!(later - item.hits[0].updated_unix < 72 * 3600);
+        assert!(matches!(item.full_quantity(later, 72.0), FullQuantityBuyer::Stale));
     }
 
     #[test]

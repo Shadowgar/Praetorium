@@ -2,6 +2,10 @@
 //! hotspots. Commodity and station names are links: they open the commodity's page (where to buy,
 //! where to sell, latest prices) or the station's market.
 
+#[cfg(test)]
+#[path = "market_closure.rs"]
+mod design_02b_closure;
+
 use crate::finder::{self, carriers_here, presence, Presence, SellPlan};
 use crate::jobs::Slot;
 use crate::market::{ImportJob, ImportSource, MarketService, SPANSH_STATIONS_URL};
@@ -1104,8 +1108,15 @@ fn headings(h: &mut egui_extras::TableRow<'_, '_>, heads: &[(&str, Option<(u8, b
 
 /// Text that leads somewhere when clicked: a pointing hand and an underline on hover.
 fn nav_label(ui: &mut Ui, text: impl Into<RichText>, tip: &str) -> bool {
-    let text: RichText = text.into();
-    let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    navigation_link(ui, egui::Label::new(text.into()).truncate(), tip)
+}
+
+fn sell_link(ui: &mut Ui, text: RichText, tip: &str) -> bool {
+    navigation_link(ui, egui::Label::new(text).wrap(), tip)
+}
+
+fn navigation_link(ui: &mut Ui, label: egui::Label, tip: &str) -> bool {
+    let r = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     if r.hovered() {
         let y = r.rect.bottom() - 1.0;
         ui.painter().hline(r.rect.x_range(), y, egui::Stroke::new(1.0, pal::dim()));
@@ -1218,9 +1229,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
     };
     let height = ui.available_height();
     let tab = st.tab;
-    if height < 480.0 && !matches!(tab, Tab::Sell | Tab::Database | Tab::Alerts) {
+    // Commodity details can grow beyond even a tall viewport. Let the outer area
+    // accommodate them without reducing the inner price list to a partial row.
+    if tab == Tab::Commodity || (height < 480.0 && !matches!(tab, Tab::Sell | Tab::Database | Tab::Alerts)) {
         return egui::ScrollArea::vertical().id_salt(("market-overflow", tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.allocate_ui(egui::vec2(ui.available_width(), 480.0), |ui| market_body(ui, gs, svc, st, rt, watches, db)).inner
+            ui.allocate_ui(egui::vec2(ui.available_width(), height.max(480.0)), |ui| market_body(ui, gs, svc, st, rt, watches, db)).inner
         }).inner;
     }
     market_body(ui, gs, svc, st, rt, watches, db)
@@ -1991,7 +2004,7 @@ fn hits_table(ui: &mut Ui, id: &str, hits: &[CommodityHit], mode: TradeMode, ave
     crate::widgets::table(ui, &layout, |mut table| {
         table = table.sense(egui::Sense::click());
         if pins.is_some() {
-            table = table.column(Column::exact(24.0));
+            table = table.min_scrolled_height(144.0).column(Column::exact(24.0));
         }
         if many {
             table = table.column(Column::initial(180.0).at_least(80.0).clip(true));
@@ -2110,7 +2123,7 @@ fn latest_table(ui: &mut Ui, quotes: &[CommodityQuote], average: Option<i64>, se
     let mut sort = TableSort::load(ui, TABLE);
     let layout = format!("{TABLE}/{}{}", if wide { "wide" } else { "narrow" }, if name_rows { "/named" } else { "" });
     crate::widgets::table(ui, &layout, |table| {
-        let mut table = table.sense(egui::Sense::click()).column(Column::exact(24.0));
+        let mut table = table.sense(egui::Sense::click()).min_scrolled_height(144.0).column(Column::exact(24.0));
         if name_rows {
             table = table.column(Column::initial(180.0).at_least(80.0).clip(true));
         }
@@ -4950,11 +4963,17 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         }
         const TABLE: &str = "sell-stops";
         let labels = ["Station", "System", "Distance", "Pays", "Buys", "Age"];
-        let rows = crate::widgets::Comparison::new(ui, &labels, &[180.0, 145.0, 90.0, 116.0, 148.0, 64.0]);
+        let tonnes = |s: &finder::SellStop| s.lines.iter().map(|l| l.1).sum::<i64>();
+        let buys = |s: &finder::SellStop| format!("{}/{} items · {} t", s.lines.len(), plan.per_item.len(), nexus_data::names::group_digits(tonnes(s)));
+        let mut widths = [180.0, 145.0, 90.0, 116.0_f32, 148.0_f32, 64.0];
+        for stop in &plan.stops {
+            widths[3] = widths[3].max(crate::widgets::line_width(ui, &cr(stop.total), display(14.0)));
+            widths[4] = widths[4].max(crate::widgets::line_width(ui, &buys(stop), egui::TextStyle::Body.resolve(ui.style())));
+        }
+        let rows = crate::widgets::Comparison::new(ui, &labels, &widths);
         let mut sort = TableSort::load(ui, TABLE);
         rows.header(ui, |ui, i| crate::widgets::th_sort(ui, labels[i], i as u8, &mut sort, TABLE, matches!(i, 3 | 4)));
         // "Buys": how many tonnes of the hold it takes. "Age": newest first.
-        let tonnes = |s: &finder::SellStop| s.lines.iter().map(|l| l.1).sum::<i64>();
         let order = sort.order(&plan.stops, |a, b, c| match c {
             0 => cmp_text(&a.hit.station, &b.hit.station),
             1 => cmp_text(&a.hit.system, &b.hit.system),
@@ -4976,9 +4995,9 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                         }
                         let tip = "Click for the station's whole market";
                         let clicked = if h.is_carrier {
-                            named_with_access(ui, RichText::new(&h.station).color(pal::text()), h.carrier_access.as_deref(), |ui, text| nav_label(ui, text, tip))
+                            named_with_access(ui, RichText::new(&h.station).color(pal::text()), h.carrier_access.as_deref(), |ui, text| sell_link(ui, text, tip))
                         } else {
-                            nav_label(ui, RichText::new(&h.station).color(pal::text()), tip)
+                            sell_link(ui, RichText::new(&h.station).color(pal::text()), tip)
                         };
                         if clicked {
                             nav = Some(Nav::Station(h.market_id));
@@ -5000,9 +5019,8 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                     ui.label(RichText::new(cr(s.total)).font(display(14.0)).color(pal::gold()));
                 }
                 4 => {
-                    let took: i64 = s.lines.iter().map(|l| l.1).sum();
                     let detail = s.lines.iter().map(|(n, t, p)| format!("{n}: {t} t × {} Cr", nexus_data::names::group_digits(*p))).collect::<Vec<_>>().join("\n");
-                    ui.label(RichText::new(format!("{}/{} items · {} t", s.lines.len(), plan.per_item.len(), took)).color(pal::dim())).on_hover_text(detail);
+                    ui.label(RichText::new(buys(s)).color(pal::dim())).on_hover_text(detail);
                 }
                 5 => {
                     let (t, c) = age(h.updated_unix);
@@ -5018,7 +5036,18 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         let now = nexus_journal::Timestamp::now().0;
         let max_age_hours = st.prefs.max_age_h;
         let labels = ["Commodity", "Tonnes", "Cr / t", "Station", "System", "Distance", "Demand"];
-        let rows = crate::widgets::Comparison::new(ui, &labels, &[130.0, 74.0, 112.0, 180.0, 140.0, 92.0, 104.0]);
+        let mut widths = [130.0_f32, 74.0, 112.0, 180.0, 140.0, 92.0, 104.0];
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        for item in &plan.per_item {
+            let digits = nexus_data::names::group_digits;
+            widths[1] = widths[1].max(crate::widgets::line_width(ui, &digits(item.tonnes), body.clone()));
+            if let Some(hit) = item.hits.first() {
+                widths[2] = widths[2].max(crate::widgets::line_width(ui, &cr(hit.price), display(14.0)));
+                let demand = format!("{} {} t", icon::WARNING, digits(hit.quantity));
+                widths[6] = widths[6].max(crate::widgets::line_width(ui, &demand, body.clone()) + 2.0 * ui.spacing().button_padding.x);
+            }
+        }
+        let rows = crate::widgets::Comparison::new(ui, &labels, &widths);
         let mut sort = TableSort::load(ui, TABLE);
         rows.header(ui, |ui, i| crate::widgets::th_sort(ui, labels[i], i as u8, &mut sort, TABLE, matches!(i, 1 | 2 | 6)));
         // A commodity nobody in range buys sorts last whichever way.
@@ -5042,7 +5071,7 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             let full = item.full_quantity(now, max_age_hours);
             rows.row(ui, |ui, i| match i {
                 0 => {
-                    if nav_label(ui, RichText::new(name).color(pal::text()), "Every buyer and the latest prices") {
+                    if sell_link(ui, RichText::new(name).color(pal::text()), "Every buyer and the latest prices") {
                         nav = Some(Nav::Commodity { name: name.clone(), side: Some(Side::Sell) });
                     }
                 }
@@ -5061,7 +5090,7 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                     let Some(h) = hits.first() else { return };
                     let tip = "Click for the station's whole market";
                     let text = RichText::new(if h.is_carrier { format!("{} {}", icon::ANCHOR, h.station) } else { h.station.clone() }).color(pal::text());
-                    let clicked = if h.is_carrier { named_with_access(ui, text, h.carrier_access.as_deref(), |ui, text| nav_label(ui, text, tip)) } else { nav_label(ui, text, tip) };
+                    let clicked = if h.is_carrier { named_with_access(ui, text, h.carrier_access.as_deref(), |ui, text| sell_link(ui, text, tip)) } else { sell_link(ui, text, tip) };
                     if clicked {
                         nav = Some(Nav::Station(h.market_id));
                     }
@@ -5088,7 +5117,7 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                             ui.separator();
                             if let finder::FullQuantityBuyer::Observed(buyer) = full {
                                 ui.label("Highest-paying observed buyer for the full quantity");
-                                if nav_label(ui, RichText::new(&buyer.station).color(pal::text()), "Open the station market") {
+                                if sell_link(ui, RichText::new(&buyer.station).color(pal::text()), "Open the station market") {
                                     nav = Some(Nav::Station(buyer.market_id));
                                     ui.close();
                                 }
@@ -5114,17 +5143,20 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             } else if let Some(excess) = item.excess_tonnes() {
                 let digits = nexus_data::names::group_digits;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{name} · {} t above demand", digits(excess))).color(pal::warn()));
-                    ui.label(format!("Quote age {}", age(hits[0].updated_unix).0));
+                    ui.label(RichText::new(name).color(pal::warn()));
+                    ui.add(egui::Label::new(RichText::new(format!("{} t above demand", digits(excess))).color(pal::warn())).extend());
+                    ui.add(egui::Label::new(format!("Quote age {}", age(hits[0].updated_unix).0)).extend());
                     if let finder::FullQuantityBuyer::Observed(buyer) = full {
-                        ui.label(format!("Full {} t", digits(*tonnes)));
+                        ui.add(egui::Label::new(format!("Full {} t", digits(*tonnes))).extend());
                         if ui.link(&buyer.station).on_hover_text("Open the station market").clicked() {
                             nav = Some(Nav::Station(buyer.market_id));
                         }
                         if ui.link(&buyer.system).on_hover_text("Click to copy the system").clicked() {
                             ui.ctx().copy_text(buyer.system.clone());
                         }
-                        ui.label(format!("{} Cr/t · {} t demand · age {}", digits(buyer.price), digits(buyer.quantity), age(buyer.updated_unix).0));
+                        for value in [format!("{} Cr/t", digits(buyer.price)), format!("{} t demand", digits(buyer.quantity)), format!("age {}", age(buyer.updated_unix).0)] {
+                            ui.add(egui::Label::new(value).extend());
+                        }
                     } else {
                         ui.label(full_quantity_message(full));
                     }

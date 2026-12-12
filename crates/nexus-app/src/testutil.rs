@@ -42,7 +42,11 @@ pub fn station(db: &GalaxyDb, sys: (&str, u64, f64), name: &str, market_id: u64,
 
 /// [`station`] anywhere: a populated system at `pos`.
 pub fn station_at(db: &GalaxyDb, sys: (&str, u64, [f64; 3]), name: &str, market_id: u64, goods: Value) {
-    let ts = nexus_journal::Timestamp::now().to_iso();
+    observed_station(db, sys, name, market_id, goods, nexus_journal::Timestamp::now());
+}
+
+pub fn observed_station(db: &GalaxyDb, sys: (&str, u64, [f64; 3]), name: &str, market_id: u64, goods: Value, observed: nexus_journal::Timestamp) {
+    let ts = observed.to_iso();
     let (system, id, pos) = sys;
     db.ingest_eddn(&eddn("journal/1", json!({ "timestamp": ts, "event": "FSDJump", "StarSystem": system, "SystemAddress": id, "StarPos": pos, "Population": 1000 })));
     db.ingest_eddn(&eddn(
