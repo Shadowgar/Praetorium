@@ -261,13 +261,11 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
         card_tinted(ui, icon::CROSSHAIR, "Placing rigs", pal::accent(), |ui| rig_guide(ui, false));
     }
     if !gs.mining.sites.is_empty() {
-        ui.add_space(10.0);
-        ui.label(RichText::new("SURFACE MINING SITES").font(display(14.0)).color(pal::accent()));
+        widgets::section(ui, "Surface Mining Sites");
         changed |= sites(ui, gs, prefs, &mut action);
     }
     if !gs.mining.history.is_empty() {
-        ui.add_space(10.0);
-        ui.label(RichText::new("PREVIOUS SESSIONS").font(display(14.0)).color(pal::accent()));
+        widgets::section(ui, "Previous Sessions");
         for s in gs.mining.history.iter().rev().take(10) {
             session(ui, gs, s, false);
             ui.add_space(6.0);
@@ -286,20 +284,27 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                 r.on_hover_text(NOT_NAMED);
             }
         }
-        ui.horizontal(|ui| {
-            crate::widgets::stat(ui, "refined", format!("{} t", s.total_refined()), pal::accent());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "per hour", format!("{:.1} t", s.tons_per_hour()), pal::good());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "duration", duration(s.duration_secs()), pal::text());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "prospected", s.prospected.to_string(), pal::text());
-            ui.add_space(16.0);
-            let (h, m, l) = s.content_counts();
-            crate::widgets::stat(ui, "high / med / low", format!("{h} / {m} / {l}"), pal::cyan());
+        let (h, m, l) = s.content_counts();
+        let metrics = [
+            ("refined", format!("{} t", s.total_refined()), pal::accent()),
+            ("per hour", format!("{:.1} t", s.tons_per_hour()), pal::good()),
+            ("duration", duration(s.duration_secs()), pal::text()),
+            ("prospected", s.prospected.to_string(), pal::text()),
+            ("high / med / low", format!("{h} / {m} / {l}"), pal::cyan()),
+        ];
+        let widths = metrics.each_ref().map(|(label, value, _)| {
+            widgets::line_width(ui, value, display(24.0))
+                .max(widgets::line_width(ui, label, egui::FontId::proportional(size::FOOTNOTE)))
         });
-        ui.add_space(4.0);
-        crate::widgets::split(ui, 0.5, 260.0, |ui| {
+        widgets::measured_rows(ui, &widths, |ui, i| {
+            let (label, value, color) = &metrics[i];
+            widgets::stat(ui, label, value, *color);
+        });
+        ui.separator();
+        widgets::split_min(ui, 0.48, 220.0, 236.0, |ui| {
+            if !s.refined.is_empty() {
+                widgets::th(ui, "Refinery output");
+            }
             Grid::new(("refined", s.start.0)).max_col_width(ui.available_width()).num_columns(2).striped(true).show(ui, |ui| {
                 for (name, n) in &s.refined {
                     ui.label(name);
@@ -308,6 +313,9 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                 }
             });
         }, |ui| {
+            if !s.motherlodes.is_empty() || !s.best_proportion.is_empty() {
+                widgets::th(ui, "Prospect evidence");
+            }
             if !s.motherlodes.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for (m, n) in &s.motherlodes {
@@ -591,7 +599,7 @@ pub fn surface_radar(ui: &mut Ui, v: &RadarView, prefs: &mut MiningPrefs) -> boo
     const GUIDE: f32 = 290.0;
     let scale = RadarScale::of(v);
     let map = |ui: &mut Ui| {
-        ui.set_width(MAP);
+        ui.set_width(MAP.min(ui.available_width()));
         minimap(ui, v, scale, MAP);
         ui.label(RichText::new("North up · a ring is the ground the Rhino refined on").size(size::CAPTION).color(pal::dim()));
     };

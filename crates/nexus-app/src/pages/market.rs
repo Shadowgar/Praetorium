@@ -2,6 +2,10 @@
 //! hotspots. Commodity and station names are links: they open the commodity's page (where to buy,
 //! where to sell, latest prices) or the station's market.
 
+#[cfg(test)]
+#[path = "market_closure.rs"]
+mod design_02b_closure;
+
 use crate::finder::{self, carriers_here, presence, Presence, SellPlan};
 use crate::jobs::Slot;
 use crate::market::{ImportJob, ImportSource, MarketService, SPANSH_STATIONS_URL};
@@ -1012,7 +1016,7 @@ fn pad_field(bar: &mut crate::widgets::SettingsBar<'_>, p: &mut MarketPrefs) {
 fn search_filters(ui: &mut Ui, p: &mut MarketPrefs, gs: &GameState) {
     let d = MarketPrefs::default();
     let changed = p.max_dist != d.max_dist || !p.pad_auto || p.max_age_h != d.max_age_h || p.min_qty != d.min_qty || p.carriers != d.carriers || p.planetary != d.planetary || p.sort != d.sort;
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         bar.field("Within", "How far from you to look. The local database has no limit of its own: up to the whole galaxy, 100,000 ly.", |ui| {
             crate::widgets::number(ui, &mut p.max_dist, 1.0..=MAX_SEARCH_LY, Steps::Through(LY), 0, " ly");
         });
@@ -1104,8 +1108,15 @@ fn headings(h: &mut egui_extras::TableRow<'_, '_>, heads: &[(&str, Option<(u8, b
 
 /// Text that leads somewhere when clicked: a pointing hand and an underline on hover.
 fn nav_label(ui: &mut Ui, text: impl Into<RichText>, tip: &str) -> bool {
-    let text: RichText = text.into();
-    let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    navigation_link(ui, egui::Label::new(text.into()).truncate(), tip)
+}
+
+fn sell_link(ui: &mut Ui, text: RichText, tip: &str) -> bool {
+    navigation_link(ui, egui::Label::new(text).wrap(), tip)
+}
+
+fn navigation_link(ui: &mut Ui, label: egui::Label, tip: &str) -> bool {
+    let r = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     if r.hovered() {
         let y = r.rect.bottom() - 1.0;
         ui.painter().hline(r.rect.x_range(), y, egui::Stroke::new(1.0, pal::dim()));
@@ -1216,6 +1227,19 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
         empty(ui, icon::DATABASE, "Market database unavailable", svc.db_error.as_deref().unwrap_or("Starting…"));
         return false;
     };
+    let height = ui.available_height();
+    let tab = st.tab;
+    // Commodity details can grow beyond even a tall viewport. Let the outer area
+    // accommodate them without reducing the inner price list to a partial row.
+    if tab == Tab::Commodity || (height < 480.0 && !matches!(tab, Tab::Sell | Tab::Database | Tab::Alerts)) {
+        return egui::ScrollArea::vertical().id_salt(("market-overflow", tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.allocate_ui(egui::vec2(ui.available_width(), height.max(480.0)), |ui| market_body(ui, gs, svc, st, rt, watches, db)).inner
+        }).inner;
+    }
+    market_body(ui, gs, svc, st, rt, watches, db)
+}
+
+fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut MarketUi, rt: &tokio::runtime::Handle, watches: &mut Vec<PriceWatch>, db: GalaxyDb) -> bool {
     if st.prefs.pad_auto {
         st.prefs.min_pad = finder::ship_pad(gs);
     }
@@ -1260,7 +1284,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
             let from = docked.filter(|_| st.prefs.routes_here);
             let mut find = std::mem::take(&mut st.autorun);
             let p = &mut st.prefs;
-            crate::widgets::settings_bar(ui, |bar| {
+            crate::widgets::market_filters(ui, |bar| {
                 match from {
                     Some(s) => {
                         bar.field(&format!("Buy at {}, sell within", s.name), "Up to 500 ly. Every market within reach is loaded, so far reaches take a few seconds.", |ui| {
@@ -1360,7 +1384,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
             });
             ui.add_space(8.0);
             let p = &mut st.prefs;
-            crate::widgets::settings_bar(ui, |bar| {
+            crate::widgets::market_filters(ui, |bar| {
                 bar.field("Landing pad", PAD_TIP, |ui| {
                     // A pad picked here stays: Find commodity no longer sets it from the ship.
                     if pad_picker(ui, &mut p.min_pad) {
@@ -1433,7 +1457,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
             // Opened from a "where to get it" panel: search at once.
             let mut find = std::mem::take(&mut st.autorun);
             let p = &mut st.prefs;
-            crate::widgets::settings_bar(ui, |bar| {
+            crate::widgets::market_filters(ui, |bar| {
                 bar.field("Hotspots of", "", |ui| {
                     egui::ComboBox::from_id_salt("hsig").selected_text(p.hotspot_signal.clone()).width(200.0).show_ui(ui, |ui| {
                         for s in HOTSPOT_SIGNALS {
@@ -1980,7 +2004,7 @@ fn hits_table(ui: &mut Ui, id: &str, hits: &[CommodityHit], mode: TradeMode, ave
     crate::widgets::table(ui, &layout, |mut table| {
         table = table.sense(egui::Sense::click());
         if pins.is_some() {
-            table = table.column(Column::exact(24.0));
+            table = table.min_scrolled_height(144.0).column(Column::exact(24.0));
         }
         if many {
             table = table.column(Column::initial(180.0).at_least(80.0).clip(true));
@@ -2099,7 +2123,7 @@ fn latest_table(ui: &mut Ui, quotes: &[CommodityQuote], average: Option<i64>, se
     let mut sort = TableSort::load(ui, TABLE);
     let layout = format!("{TABLE}/{}{}", if wide { "wide" } else { "narrow" }, if name_rows { "/named" } else { "" });
     crate::widgets::table(ui, &layout, |table| {
-        let mut table = table.sense(egui::Sense::click()).column(Column::exact(24.0));
+        let mut table = table.sense(egui::Sense::click()).min_scrolled_height(144.0).column(Column::exact(24.0));
         if name_rows {
             table = table.column(Column::initial(180.0).at_least(80.0).clip(true));
         }
@@ -2459,7 +2483,7 @@ fn abnormal_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -
         p.min_pad = finder::ship_pad(gs);
     }
     let mut refresh = false;
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         bar.field("Stations and carriers", "", |ui| {
             crate::widgets::segmented(ui, &mut p.abn_mode, &[(TradeMode::SellToStation, "Paying far above average"), (TradeMode::BuyFromStation, "Selling far below average")]);
         });
@@ -2868,7 +2892,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
     let cargo_used: i64 = gs.inventory.cargo.items.iter().map(|c| c.count).sum();
     let p = &mut st.prefs;
     let mut again = false;
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         bar.field("Sellers and buyers within", "Around each pinned order: sellers near a pinned buyer, buyers near a pinned seller.", |ui| {
             crate::widgets::number(ui, &mut p.plan_radius, 5.0..=MAX_SEARCH_LY, Steps::Through(LY), 0, " ly");
         });
@@ -2958,7 +2982,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         return None;
     }
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if crate::widgets::primary_button(ui, &format!("{} Follow this run", icon::PATH)).on_hover_text("Shows the stops on the Navigation page; after each jump the next stop's system goes to the clipboard (if that's on there)").clicked() {
             st.follow = Some(run_route(plan));
         }
@@ -3071,7 +3095,7 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
     // The goods, each with its tonnes, then the field that adds one.
     let (mut add, mut remove) = (None, None);
     let (p, input, all) = (&mut st.prefs, &mut st.trip_input, &st.commodities);
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         for (i, g) in p.trip.iter_mut().enumerate() {
             let have = aboard(&g.symbol);
             let caption = if have > 0 { format!("{} · {} t aboard", g.name, nexus_data::names::group_digits(have)) } else { g.name.clone() };
@@ -3130,7 +3154,7 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
     // Find commodity's filters, shared with it.
     let p = &mut st.prefs;
     let mut again = false;
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         pad_field(bar, p);
         bar.field("Prices no older than", "Leaves out sellers whose prices were reported longer ago than this, up to 30 days.", |ui| {
             crate::widgets::number(ui, &mut p.max_age_h, 1.0..=720.0, Steps::Through(HOURS), 0, " h");
@@ -3239,7 +3263,7 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
             return;
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if crate::widgets::primary_button(ui, &format!("{} Follow this trip", icon::PATH))
                 .on_hover_text("Shows the stops on the Navigation page; after each jump the next stop's system goes to the clipboard (if that's on there)")
                 .clicked()
@@ -3403,7 +3427,7 @@ fn retry_failed<T>(ui: &mut Ui, slot: &Slot<Result<T, String>>) -> bool {
 
 fn status<T>(ui: &mut Ui, slot: &Slot<Res<T>>) -> bool {
     if slot.busy() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spinner();
             ui.label(RichText::new("Searching…").color(pal::dim()));
         });
@@ -3626,7 +3650,7 @@ fn services_reach(ui: &mut Ui, service: &str, known: Option<u64>, limit: usize) 
 /// Returns true when Show more is pressed.
 fn services_summary(ui: &mut Ui, slot: &Slot<Res<StationHit>>, limit: usize) -> bool {
     let mut more = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         match &slot.last {
             Some(Ok(list)) if !list.is_empty() => {
                 let (near, far) = (list.first().map_or(0.0, |h| h.distance_ly), list.last().map_or(0.0, |h| h.distance_ly));
@@ -3721,7 +3745,7 @@ fn results_hotspots(ui: &mut Ui, slot: &Slot<Res<HotspotHit>>) {
             ui.label(RichText::new("No known hotspots in range yet.").color(pal::dim()));
         }
         for h in list {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{}×", h.count)).font(display(15.0)).color(pal::gold()));
                 ui.label(&h.body_name);
                 ui.label(RichText::new(format!("{:.1} ly · {}", h.distance_ly, h.ring_type.clone().unwrap_or_default())).small().color(pal::dim()));
@@ -4701,7 +4725,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
         ui.add_space(8.0);
         card(ui, "Live feed (EDDN)", |ui| match svc.feed_snapshot() {
             Some(f) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     badge(ui, if f.connected { "Connected" } else { "Connecting" }, if f.connected { pal::good() } else { pal::warn() });
                     ui.label(RichText::new(format!("{} msgs/min", f.messages_per_minute)).font(display(15.0)).color(pal::accent_soft()));
                 });
@@ -4724,7 +4748,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
                 }
                 ui.add_space(4.0);
                 for (schema, n) in f.per_schema.iter().take(8) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(schema).small().color(pal::dim()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(digits(*n)).small().color(pal::dim()));
@@ -4771,7 +4795,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
                 }
                 // The path, then its button (the order Tab and a screen reader follow). The path takes the width the
                 // button leaves, as wide as the button was on the frame before, so the row fits a narrow card too.
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let button_w = egui::Id::new("market-import-file-width");
                     let w = ui.data(|d| d.get_temp::<f32>(button_w)).unwrap_or(90.0);
                     let field = ui.add(
@@ -4880,7 +4904,7 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
     let mut search = false;
     let took = st.sell.took;
     let p = &mut st.prefs;
-    crate::widgets::settings_bar(ui, |bar| {
+    crate::widgets::market_filters(ui, |bar| {
         bar.field("In your hold", "Mission cargo, stolen goods and limpets are left out: they can't be sold at a market.", |ui| {
             let goods = if hold.len() == 1 { "commodity" } else { "commodities" };
             ui.label(RichText::new(format!("{} {} t · {} {goods}", icon::PACKAGE, nexus_data::names::group_digits(tons), hold.len())).font(display(size::CALLOUT)).color(pal::text()));
@@ -4938,234 +4962,207 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             return;
         }
         const TABLE: &str = "sell-stops";
-        let compact = ui.available_width() < 820.0;
-        let layout = if compact { "sell-stops/compact" } else { TABLE };
+        let labels = ["Station", "System", "Distance", "Pays", "Buys", "Age"];
+        let tonnes = |s: &finder::SellStop| s.lines.iter().map(|l| l.1).sum::<i64>();
+        let buys = |s: &finder::SellStop| format!("{}/{} items · {} t", s.lines.len(), plan.per_item.len(), nexus_data::names::group_digits(tonnes(s)));
+        let mut widths = [180.0, 145.0, 90.0, 116.0_f32, 148.0_f32, 64.0];
+        for stop in &plan.stops {
+            widths[3] = widths[3].max(crate::widgets::line_width(ui, &cr(stop.total), display(14.0)));
+            widths[4] = widths[4].max(crate::widgets::line_width(ui, &buys(stop), egui::TextStyle::Body.resolve(ui.style())));
+        }
+        let rows = crate::widgets::Comparison::new(ui, &labels, &widths);
         let mut sort = TableSort::load(ui, TABLE);
-        crate::widgets::table(ui, layout, |table| {
-            let table = table.vscroll(false);
-            let table = if compact {
-                table
-                    .column(crate::widgets::flex_column(130.0))
-                    .column(crate::widgets::flex_column(130.0))
-                    .column(Column::exact(65.0))
-                    .column(Column::exact(91.0))
-                    .column(Column::exact(120.0))
-                    .column(Column::exact(48.0))
-            } else {
-                table
-                    .column(Column::initial(250.0).at_least(100.0).clip(true))
-                    .column(crate::widgets::flex_column(160.0))
-                    .column(Column::initial(70.0).at_least(50.0).clip(true))
-                    .column(Column::initial(110.0).at_least(60.0).clip(true))
-                    .column(Column::initial(120.0).at_least(70.0).clip(true))
-                    .column(Column::initial(60.0).at_least(40.0).clip(true))
-            };
-            let table = table
-                .header(30.0, |mut h| {
-                    let heads: Heads = vec![("Station", Some((0, false))), ("System", Some((1, false))), ("Distance", Some((2, false))), ("Pays", Some((3, true))), ("Buys", Some((4, true))), ("Age", Some((5, false)))];
-                    headings(&mut h, &heads, &mut sort, TABLE);
-                });
-            // "Buys": how many tonnes of the hold it takes. "Age": newest first.
-            let tonnes = |s: &finder::SellStop| s.lines.iter().map(|l| l.1).sum::<i64>();
-            let order = sort.order(&plan.stops, |a, b, c| match c {
-                0 => cmp_text(&a.hit.station, &b.hit.station),
-                1 => cmp_text(&a.hit.system, &b.hit.system),
-                2 => cmp_opt(a.hit.distance_ly, b.hit.distance_ly),
-                3 => a.total.cmp(&b.total),
-                4 => tonnes(a).cmp(&tonnes(b)),
-                _ => b.hit.updated_unix.cmp(&a.hit.updated_unix),
-            });
-            table
-                .body(|body| {
-                    body.rows(32.0, plan.stops.len(), |mut row| {
-                        let s = &plan.stops[order[row.index()]];
-                        let h = &s.hit;
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                if h.is_carrier {
-                                    ui.label(RichText::new(icon::ANCHOR).color(pal::cyan())).on_hover_text("Fleet carrier");
-                                } else if h.is_planetary {
-                                    ui.label(RichText::new(icon::PLANET).color(pal::dim())).on_hover_text("Planetary");
-                                }
-                                let tip = "Click for the station's whole market";
-                                let clicked = if h.is_carrier {
-                                    named_with_access(ui, RichText::new(&h.station).color(pal::text()), h.carrier_access.as_deref(), |ui, text| nav_label(ui, text, tip))
-                                } else {
-                                    nav_label(ui, RichText::new(&h.station).color(pal::text()), tip)
-                                };
-                                if clicked {
-                                    nav = Some(Nav::Station(h.market_id));
-                                }
-                            });
-                        });
-                        // The system with the station's distance from the arrival star, as the other lists show it.
-                        row.col(|ui| {
-                            if ui.link(&h.system).on_hover_text("Click to copy").clicked() {
-                                ui.ctx().copy_text(h.system.clone());
-                            }
-                            if let Some(ls) = h.dist_ls {
-                                ui.label(RichText::new(format!("{ls:.0} ls")).small().color(pal::dim()));
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::dim()));
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(short_credits(s.total)).font(display(14.0)).color(pal::gold()));
-                        });
-                        row.col(|ui| {
-                            let took: i64 = s.lines.iter().map(|l| l.1).sum();
-                            let detail = s.lines.iter().map(|(n, t, p)| format!("{n}: {t} t × {} Cr", nexus_data::names::group_digits(*p))).collect::<Vec<_>>().join("\n");
-                            ui.label(RichText::new(format!("{}/{} items · {} t", s.lines.len(), plan.per_item.len(), took)).color(pal::dim())).on_hover_text(detail);
-                        });
-                        row.col(|ui| {
-                            let (t, c) = age(h.updated_unix);
-                            ui.label(RichText::new(t).color(c));
-                        });
-                    });
-                });
+        rows.header(ui, |ui, i| crate::widgets::th_sort(ui, labels[i], i as u8, &mut sort, TABLE, matches!(i, 3 | 4)));
+        // "Buys": how many tonnes of the hold it takes. "Age": newest first.
+        let order = sort.order(&plan.stops, |a, b, c| match c {
+            0 => cmp_text(&a.hit.station, &b.hit.station),
+            1 => cmp_text(&a.hit.system, &b.hit.system),
+            2 => cmp_opt(a.hit.distance_ly, b.hit.distance_ly),
+            3 => a.total.cmp(&b.total),
+            4 => tonnes(a).cmp(&tonnes(b)),
+            _ => b.hit.updated_unix.cmp(&a.hit.updated_unix),
         });
-    });
-    ui.add_space(8.0);
-    card(ui, "Best buyer per commodity", |ui| {
-        const TABLE: &str = "sell-items";
-        let compact = ui.available_width() < 760.0;
-        let layout = if compact { "sell-items/compact" } else { TABLE };
-        let now = nexus_journal::Timestamp::now().0;
-        let max_age_hours = st.prefs.max_age_h;
-        let mut sort = TableSort::load(ui, TABLE);
-        crate::widgets::table(ui, layout, |table| {
-            let table = table.vscroll(false);
-            // Reserve room for the quantities and warning before dividing the remaining width among the names.
-            let table = if compact {
-                table
-                    .column(crate::widgets::flex_column(80.0))
-                    .column(Column::exact(54.0))
-                    .column(Column::exact(90.0))
-                    .column(crate::widgets::flex_column(128.0))
-                    .column(crate::widgets::flex_column(95.0))
-                    .column(Column::exact(64.0))
-                    .column(Column::exact(100.0))
-            } else {
-                table
-                    .column(crate::widgets::flex_column(130.0))
-                    .column(Column::initial(60.0).at_least(44.0).clip(true))
-                    .column(Column::initial(96.0).at_least(70.0).clip(true))
-                    .column(crate::widgets::flex_column(130.0))
-                    .column(crate::widgets::flex_column(130.0))
-                    .column(Column::initial(72.0).at_least(50.0).clip(true))
-                    .column(Column::initial(80.0).at_least(60.0).clip(true))
-            };
-            let table = table
-                .header(30.0, |mut h| {
-                    let heads: Heads = vec![
-                        ("Commodity", Some((0, false))),
-                        ("Tonnes", Some((1, true))),
-                        ("Cr / t", Some((2, true))),
-                        ("Station", Some((3, false))),
-                        ("System", Some((4, false))),
-                        ("Distance", Some((5, false))),
-                        ("Demand", Some((6, true))),
-                    ];
-                    headings(&mut h, &heads, &mut sort, TABLE);
-                });
-            // A commodity nobody in range buys sorts last whichever way.
-            let desc = sort.descending;
-            let missing = move |v: Option<f64>| v.or(if desc { Some(f64::NEG_INFINITY) } else { None });
-            let order = sort.order(&plan.per_item, |a, b, c| {
-                let (x, y) = (a.hits.first(), b.hits.first());
-                match c {
-                    0 => cmp_text(&a.name, &b.name),
-                    1 => a.tonnes.cmp(&b.tonnes),
-                    2 => cmp_opt(missing(x.map(|h| h.price as f64)), missing(y.map(|h| h.price as f64))),
-                    3 => cmp_text(x.map_or("", |h| h.station.as_str()), y.map_or("", |h| h.station.as_str())),
-                    4 => cmp_text(x.map_or("", |h| h.system.as_str()), y.map_or("", |h| h.system.as_str())),
-                    5 => cmp_opt(x.and_then(|h| h.distance_ly), y.and_then(|h| h.distance_ly)),
-                    _ => cmp_opt(missing(x.map(|h| h.quantity as f64)), missing(y.map(|h| h.quantity as f64))),
-                }
-            });
-            table.body(|body| {
-                body.rows(32.0, plan.per_item.len(), |mut row| {
-                    let item = &plan.per_item[order[row.index()]];
-                    let finder::SellItem { name, tonnes, hits, .. } = item;
-                    let full = item.full_quantity(now, max_age_hours);
-                    row.col(|ui| {
-                        if nav_label(ui, RichText::new(name).color(pal::text()), "Every buyer and the latest prices") {
-                            nav = Some(Nav::Commodity { name: name.clone(), side: Some(Side::Sell) });
+        for index in order {
+            let s = &plan.stops[index];
+            let h = &s.hit;
+            rows.row(ui, |ui, i| match i {
+                0 => {
+                    ui.horizontal_wrapped(|ui| {
+                        if h.is_carrier {
+                            ui.label(RichText::new(icon::ANCHOR).color(pal::cyan())).on_hover_text("Fleet carrier");
+                        } else if h.is_planetary {
+                            ui.label(RichText::new(icon::PLANET).color(pal::dim())).on_hover_text("Planetary");
                         }
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(nexus_data::names::group_digits(*tonnes)).color(pal::dim()));
-                    });
-                    let Some(h) = hits.first() else {
-                        row.col(|ui| {
-                            ui.label(RichText::new("—").color(pal::faint()));
-                        });
-                        row.col(|ui| {
-                            ui.add(egui::Label::new(RichText::new(full_quantity_message(full)).color(pal::dim())).truncate())
-                                .on_hover_text(full_quantity_message(full));
-                        });
-                        for _ in 0..3 {
-                            row.col(|_| {});
-                        }
-                        return;
-                    };
-                    row.col(|ui| {
-                        let others = hits.iter().skip(1).map(|o| format!("{} at {}, {}", cr(o.price), o.station, o.system)).collect::<Vec<_>>().join("\n");
-                        let r = ui.label(RichText::new(cr(h.price)).font(display(14.0)).color(pal::gold()));
-                        if !others.is_empty() {
-                            r.on_hover_text(format!("Next best:\n{others}"));
-                        }
-                    });
-                    row.col(|ui| {
                         let tip = "Click for the station's whole market";
-                        let text = RichText::new(if h.is_carrier { format!("{} {}", icon::ANCHOR, h.station) } else { h.station.clone() }).color(pal::text());
-                        let clicked = if h.is_carrier { named_with_access(ui, text, h.carrier_access.as_deref(), |ui, text| nav_label(ui, text, tip)) } else { nav_label(ui, text, tip) };
+                        let clicked = if h.is_carrier {
+                            named_with_access(ui, RichText::new(&h.station).color(pal::text()), h.carrier_access.as_deref(), |ui, text| sell_link(ui, text, tip))
+                        } else {
+                            sell_link(ui, RichText::new(&h.station).color(pal::text()), tip)
+                        };
                         if clicked {
                             nav = Some(Nav::Station(h.market_id));
                         }
                     });
-                    row.col(|ui| {
-                        if ui.add(egui::Label::new(RichText::new(&h.system).color(pal::dim())).truncate().sense(egui::Sense::click())).on_hover_text("Click to copy the system").clicked() {
-                            ui.ctx().copy_text(h.system.clone());
-                        }
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::dim()));
-                    });
-                    row.col(|ui| {
-                        let digits = nexus_data::names::group_digits;
-                        if let Some(excess) = item.excess_tonnes() {
-                            ui.menu_button(RichText::new(format!("{} {} t", icon::WARNING, digits(h.quantity))).color(pal::warn()), |ui| {
-                                ui.set_max_width(340.0);
-                                ui.label(RichText::new("Insufficient reported demand").color(pal::warn()));
-                                ui.label(format!("{} t carried · {} t reported demand · {} t above demand", digits(*tonnes), digits(h.quantity), digits(excess)));
-                                ui.label(format!("This price covers the reported demand. Quote age is {}.", age(h.updated_unix).0));
-                                ui.separator();
-                                if let finder::FullQuantityBuyer::Observed(buyer) = full {
-                                    ui.label("Highest-paying observed buyer for the full quantity");
-                                    if nav_label(ui, RichText::new(&buyer.station).color(pal::text()), "Open the station market") {
-                                        nav = Some(Nav::Station(buyer.market_id));
-                                        ui.close();
-                                    }
-                                    if ui.link(&buyer.system).on_hover_text("Click to copy the system").clicked() {
-                                        ui.ctx().copy_text(buyer.system.clone());
-                                    }
-                                    let distance = buyer.distance_ly.map_or("Distance unknown".into(), |d| format!("{d:.1} ly"));
-                                    ui.label(format!("{} Cr/t · {} t demand · {distance}", digits(buyer.price), digits(buyer.quantity)));
-                                    ui.label(format!("Quote age is {}.", age(buyer.updated_unix).0));
-                                } else {
-                                    ui.label(full_quantity_message(full));
-                                }
-                            }).response.on_hover_text("Insufficient reported demand. Open for quantities and full-quantity buyer evidence.");
-                        } else {
-                            let demand = if h.quantity > 0 { format!("{} t", digits(h.quantity)) } else { "Unknown".into() };
-                            ui.label(RichText::new(demand).color(pal::dim())).on_hover_text(format!("Reported demand · quote age {}", age(h.updated_unix).0));
-                        }
-                    });
-                });
+                }
+                1 => {
+                    if ui.link(&h.system).on_hover_text("Click to copy").clicked() {
+                        ui.ctx().copy_text(h.system.clone());
+                    }
+                    if let Some(ls) = h.dist_ls {
+                        ui.label(RichText::new(format!("{ls:.0} ls")).small().color(pal::dim()));
+                    }
+                }
+                2 => {
+                    ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::dim()));
+                }
+                3 => {
+                    ui.label(RichText::new(cr(s.total)).font(display(14.0)).color(pal::gold()));
+                }
+                4 => {
+                    let detail = s.lines.iter().map(|(n, t, p)| format!("{n}: {t} t × {} Cr", nexus_data::names::group_digits(*p))).collect::<Vec<_>>().join("\n");
+                    ui.label(RichText::new(buys(s)).color(pal::dim())).on_hover_text(detail);
+                }
+                5 => {
+                    let (t, c) = age(h.updated_unix);
+                    ui.label(RichText::new(t).color(c));
+                }
+                _ => unreachable!(),
             });
+        }
+    });
+    ui.add_space(8.0);
+    card(ui, "Best buyer per commodity", |ui| {
+        const TABLE: &str = "sell-items";
+        let now = nexus_journal::Timestamp::now().0;
+        let max_age_hours = st.prefs.max_age_h;
+        let labels = ["Commodity", "Tonnes", "Cr / t", "Station", "System", "Distance", "Demand"];
+        let mut widths = [130.0_f32, 74.0, 112.0, 180.0, 140.0, 92.0, 104.0];
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        for item in &plan.per_item {
+            let digits = nexus_data::names::group_digits;
+            widths[1] = widths[1].max(crate::widgets::line_width(ui, &digits(item.tonnes), body.clone()));
+            if let Some(hit) = item.hits.first() {
+                widths[2] = widths[2].max(crate::widgets::line_width(ui, &cr(hit.price), display(14.0)));
+                let demand = format!("{} {} t", icon::WARNING, digits(hit.quantity));
+                widths[6] = widths[6].max(crate::widgets::line_width(ui, &demand, body.clone()) + 2.0 * ui.spacing().button_padding.x);
+            }
+        }
+        let rows = crate::widgets::Comparison::new(ui, &labels, &widths);
+        let mut sort = TableSort::load(ui, TABLE);
+        rows.header(ui, |ui, i| crate::widgets::th_sort(ui, labels[i], i as u8, &mut sort, TABLE, matches!(i, 1 | 2 | 6)));
+        // A commodity nobody in range buys sorts last whichever way.
+        let desc = sort.descending;
+        let missing = move |v: Option<f64>| v.or(if desc { Some(f64::NEG_INFINITY) } else { None });
+        let order = sort.order(&plan.per_item, |a, b, c| {
+            let (x, y) = (a.hits.first(), b.hits.first());
+            match c {
+                0 => cmp_text(&a.name, &b.name),
+                1 => a.tonnes.cmp(&b.tonnes),
+                2 => cmp_opt(missing(x.map(|h| h.price as f64)), missing(y.map(|h| h.price as f64))),
+                3 => cmp_text(x.map_or("", |h| h.station.as_str()), y.map_or("", |h| h.station.as_str())),
+                4 => cmp_text(x.map_or("", |h| h.system.as_str()), y.map_or("", |h| h.system.as_str())),
+                5 => cmp_opt(x.and_then(|h| h.distance_ly), y.and_then(|h| h.distance_ly)),
+                _ => cmp_opt(missing(x.map(|h| h.quantity as f64)), missing(y.map(|h| h.quantity as f64))),
+            }
         });
+        for index in order {
+            let item = &plan.per_item[index];
+            let finder::SellItem { name, tonnes, hits, .. } = item;
+            let full = item.full_quantity(now, max_age_hours);
+            rows.row(ui, |ui, i| match i {
+                0 => {
+                    if sell_link(ui, RichText::new(name).color(pal::text()), "Every buyer and the latest prices") {
+                        nav = Some(Nav::Commodity { name: name.clone(), side: Some(Side::Sell) });
+                    }
+                }
+                1 => {
+                    ui.label(RichText::new(nexus_data::names::group_digits(*tonnes)).color(pal::dim()));
+                }
+                2 => {
+                    let Some(h) = hits.first() else { ui.label(RichText::new("—").color(pal::faint())); return };
+                    let others = hits.iter().skip(1).map(|o| format!("{} at {}, {}", cr(o.price), o.station, o.system)).collect::<Vec<_>>().join("\n");
+                    let r = ui.label(RichText::new(cr(h.price)).font(display(14.0)).color(pal::gold()));
+                    if !others.is_empty() {
+                        r.on_hover_text(format!("Next best:\n{others}"));
+                    }
+                }
+                3 => {
+                    let Some(h) = hits.first() else { return };
+                    let tip = "Click for the station's whole market";
+                    let text = RichText::new(if h.is_carrier { format!("{} {}", icon::ANCHOR, h.station) } else { h.station.clone() }).color(pal::text());
+                    let clicked = if h.is_carrier { named_with_access(ui, text, h.carrier_access.as_deref(), |ui, text| sell_link(ui, text, tip)) } else { sell_link(ui, text, tip) };
+                    if clicked {
+                        nav = Some(Nav::Station(h.market_id));
+                    }
+                }
+                4 => {
+                    let Some(h) = hits.first() else { return };
+                    if ui.add(egui::Label::new(RichText::new(&h.system).color(pal::dim())).wrap().sense(egui::Sense::click())).on_hover_text("Click to copy the system").clicked() {
+                        ui.ctx().copy_text(h.system.clone());
+                    }
+                }
+                5 => {
+                    let Some(h) = hits.first() else { return };
+                    ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::dim()));
+                }
+                6 => {
+                    let Some(h) = hits.first() else { return };
+                    let digits = nexus_data::names::group_digits;
+                    if let Some(excess) = item.excess_tonnes() {
+                        ui.menu_button(RichText::new(format!("{} {} t", icon::WARNING, digits(h.quantity))).color(pal::warn()), |ui| {
+                            ui.set_max_width(340.0);
+                            ui.label(RichText::new("Insufficient reported demand").color(pal::warn()));
+                            ui.label(format!("{} t carried · {} t reported demand · {} t above demand", digits(*tonnes), digits(h.quantity), digits(excess)));
+                            ui.label(format!("This price covers the reported demand. Quote age is {}.", age(h.updated_unix).0));
+                            ui.separator();
+                            if let finder::FullQuantityBuyer::Observed(buyer) = full {
+                                ui.label("Highest-paying observed buyer for the full quantity");
+                                if sell_link(ui, RichText::new(&buyer.station).color(pal::text()), "Open the station market") {
+                                    nav = Some(Nav::Station(buyer.market_id));
+                                    ui.close();
+                                }
+                                if ui.link(&buyer.system).on_hover_text("Click to copy the system").clicked() {
+                                    ui.ctx().copy_text(buyer.system.clone());
+                                }
+                                let distance = buyer.distance_ly.map_or("Distance unknown".into(), |d| format!("{d:.1} ly"));
+                                ui.label(format!("{} Cr/t · {} t demand · {distance}", digits(buyer.price), digits(buyer.quantity)));
+                                ui.label(format!("Quote age is {}.", age(buyer.updated_unix).0));
+                            } else {
+                                ui.label(full_quantity_message(full));
+                            }
+                        }).response.on_hover_text("Insufficient reported demand. Open for quantities and full-quantity buyer evidence.");
+                    } else {
+                        let demand = if h.quantity > 0 { format!("{} t", digits(h.quantity)) } else { "Unknown".into() };
+                        ui.label(RichText::new(demand).color(pal::dim())).on_hover_text(format!("Reported demand · quote age {}", age(h.updated_unix).0));
+                    }
+                }
+                _ => unreachable!(),
+            });
+            if hits.is_empty() {
+                ui.label(RichText::new(full_quantity_message(full)).color(pal::dim())).on_hover_text(full_quantity_message(full));
+            } else if let Some(excess) = item.excess_tonnes() {
+                let digits = nexus_data::names::group_digits;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(name).color(pal::warn()));
+                    ui.add(egui::Label::new(RichText::new(format!("{} t above demand", digits(excess))).color(pal::warn())).extend());
+                    ui.add(egui::Label::new(format!("Quote age {}", age(hits[0].updated_unix).0)).extend());
+                    if let finder::FullQuantityBuyer::Observed(buyer) = full {
+                        ui.add(egui::Label::new(format!("Full {} t", digits(*tonnes))).extend());
+                        if ui.link(&buyer.station).on_hover_text("Open the station market").clicked() {
+                            nav = Some(Nav::Station(buyer.market_id));
+                        }
+                        if ui.link(&buyer.system).on_hover_text("Click to copy the system").clicked() {
+                            ui.ctx().copy_text(buyer.system.clone());
+                        }
+                        for value in [format!("{} Cr/t", digits(buyer.price)), format!("{} t demand", digits(buyer.quantity)), format!("age {}", age(buyer.updated_unix).0)] {
+                            ui.add(egui::Label::new(value).extend());
+                        }
+                    } else {
+                        ui.label(full_quantity_message(full));
+                    }
+                });
+            }
+        }
     });
     nav
 }
@@ -5320,7 +5317,7 @@ fn alerts_tab(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, db: &GalaxyD
     {
         let w = &mut st.new_watch;
         let (all, recent) = (&st.commodities, &st.prefs.recent);
-        crate::widgets::settings_bar(ui, |bar| {
+        crate::widgets::market_filters(ui, |bar| {
             bar.field("Commodity", "", |ui| {
                 crate::widgets::autocomplete(ui, "alert-commodity", &mut w.commodity, "Commodity", 200.0, |t| commodity_suggestions(all, recent, t));
             });
