@@ -313,21 +313,24 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
     // The ship list goes beside the loadout only where that leaves the loadout about 700 pt, which its module table
     // needs for long module names and engineering badges; in a narrower window the ships are pills above it.
     if ui.available_width() < 1050.0 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for s in &ships {
-                let name = if s.name.trim().is_empty() { s.type_name.clone() } else { s.name.clone() };
-                if crate::widgets::pill(ui, selected == Some(s.id), &name).clicked() {
-                    st.selected = Some(s.id);
+        // The wrapped roster can itself exceed the viewport. Scroll it with the loadout.
+        egui::ScrollArea::vertical().id_salt("fleet-ships").auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                for s in &ships {
+                    let name = if s.name.trim().is_empty() { s.type_name.clone() } else { s.name.clone() };
+                    if crate::widgets::pill(ui, selected == Some(s.id), &name).clicked() {
+                        st.selected = Some(s.id);
+                    }
                 }
+            });
+            ui.add_space(crate::widgets::GAP);
+            if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
+                && ship_detail(ui, media, s)
+            {
+                plan = Some(s.id);
             }
         });
-        ui.add_space(crate::widgets::GAP);
-        if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-            && ship_detail(ui, media, s)
-        {
-            plan = Some(s.id);
-        }
         return plan;
     }
     ui.horizontal_top(|ui| {
@@ -343,11 +346,13 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         });
         ui.add_space(crate::widgets::GAP - ui.spacing().item_spacing.x);
         ui.vertical(|ui| {
-            if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-                && ship_detail(ui, media, s)
-            {
-                plan = Some(s.id);
-            }
+            egui::ScrollArea::vertical().id_salt(("fleet-loadout", selected)).auto_shrink([false, false]).show(ui, |ui| {
+                if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
+                    && ship_detail(ui, media, s)
+                {
+                    plan = Some(s.id);
+                }
+            });
         });
     });
     plan
@@ -1337,4 +1342,67 @@ fn design_02b_03_ship_and_offer() {
     screen.click(icon::NAVIGATION_ARROW, &mut draw);
     assert_eq!(screen.copied.last().unwrap(), "Gamma");
     assert!(matches!(route, Some(FleetAction::PlotTo(s)) if s == "Gamma"));
+}
+
+#[cfg(test)]
+#[test]
+fn fleet_ships_bounded_scroll() {
+    use crate::interaction::Screen;
+    use nexus_model::fleet::ModuleEngineering;
+
+    let mut gs = GameState::default();
+    gs.fleet.current_ship_id = Some(1);
+    for id in 1..=26 {
+        gs.fleet.ships.insert(id, Ship {
+            id, name: format!("Survey vessel {id:02}"), type_name: "Krait Phantom".into(),
+            ship_type: "krait_light".into(), hull_value: 100 - id as i64,
+            ..Default::default()
+        });
+    }
+    let ship = gs.fleet.ships.get_mut(&2).unwrap();
+    ship.loadout_json = Some("survey build".into());
+    ship.modules = (1..=24).map(|i| ShipModule {
+        slot: format!("Slot{i:02}_Size4"), item: "int_hullreinforcement_size4_class2".into(), on: true,
+        engineering: Some(ModuleEngineering {
+            blueprint: "HullReinforcement_HeavyDuty".into(), level: 5,
+            experimental: Some(if i == 24 { "Deep Plating".into() } else { "Reflective Plating".into() }),
+            ..Default::default()
+        }), ..Default::default()
+    }).collect();
+
+    for (width, height) in [(490.0, 310.0), (1350.0, 555.0)] {
+        let mut screen = Screen::new(width, height);
+        let media = Catalogue::load(&screen.ctx);
+        let mut state = FleetUi::default();
+        let mut draw = |ui: &mut Ui| { ships_tab(ui, &gs, &mut state, &media); };
+        screen.settle(&mut draw);
+        let mut target = screen.rect("Survey vessel 02").center();
+        if width > 1050.0 {
+            target.x = 260.0; // Open tile space, away from selectable text.
+        }
+        screen.click_at(target, &mut draw);
+        screen.settle(&mut draw);
+        assert!(screen.find("Deep Plating").is_none());
+        let x = width - 100.0;
+        for _ in 0..32 {
+            screen.scroll(x, 150.0, -220.0, &mut draw);
+            if screen.find("Deep Plating").is_some() { break; }
+        }
+        screen.whole("Deep Plating");
+        screen.rect("G5 Heavy Duty");
+        if width > 1050.0 {
+            screen.rect("Survey vessel 01");
+        }
+        for _ in 0..32 {
+            screen.scroll(x, 150.0, 160.0, &mut draw);
+            if screen.find("Copy build").is_some() { break; }
+        }
+        screen.click("Copy build", &mut draw);
+        assert_eq!(screen.copied, ["survey build"]);
+        for _ in 0..10 {
+            screen.scroll(x, 150.0, 220.0, &mut draw);
+        }
+        screen.rect("Survey vessel 01");
+        assert_eq!(state.selected, Some(2));
+    }
 }
