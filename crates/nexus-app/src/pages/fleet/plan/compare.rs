@@ -3,8 +3,7 @@
 
 use crate::theme::{display, pal, size};
 use crate::widgets::{self, short_credits};
-use egui::{Label, RichText, Ui};
-use egui_extras::Column;
+use egui::{RichText, Ui};
 use nexus_data::fitting::{Figures, Plan};
 
 /// The build the plan is put beside (or its weapons tried against).
@@ -160,63 +159,55 @@ pub fn table(ui: &mut Ui, ours: &Figures, label: &str, short: &str, theirs: &Fig
         "Hull and modules, at the discount set on Overview",
         "5 % of the cost",
     ];
-    // Three figures' columns from what's left beside the names, so a narrow window keeps them all.
-    let v = ((ui.available_width() - 110.0 - 4.0 * 12.0) / 3.0).clamp(72.0, 112.0);
-    widgets::table(ui, "plan-compare", |t| {
-        t.vscroll(false)
-            .column(widgets::flex_column(110.0))
-            .column(Column::exact(v))
-            .column(Column::exact(v))
-            .column(Column::exact(v))
-            .header(30.0, |mut h| {
-                for (t, tip) in [("", ""), ("This plan", "This plan"), (short, label), ("Difference", "This plan less the other")] {
-                    h.col(|ui| {
-                        let r = ui.add(Label::new(RichText::new(t).font(display(size::FOOTNOTE)).color(pal::dim())).truncate());
-                        if !tip.is_empty() {
-                            r.on_hover_text(tip);
-                        }
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(28.0, rows.len(), |mut row| {
-                    let i = row.index();
-                    let Some(r) = rows.get(i) else { return };
-                    row.col(|ui| {
-                        let name = ui.add(Label::new(RichText::new(r.name).color(pal::dim())).truncate());
-                        if let Some(tip) = tips.get(i).filter(|t| !t.is_empty()) {
-                            name.on_hover_text(*tip);
-                        }
-                    });
-                    let available = |f: &Figures| match i {
-                        0..=2 => jump(f),
-                        3 => flight(f),
-                        4 => flight(f) && f.boost_available,
-                        _ => true,
-                    };
-                    row.col(|ui| {
-                        ui.label(if available(ours) { r.unit.write(r.ours) } else { "Unavailable".into() });
-                    });
-                    row.col(|ui| {
-                        ui.label(if available(theirs) { r.unit.write(r.theirs) } else { "Unavailable".into() });
-                    });
-                    row.col(|ui| {
-                        if !available(ours) || !available(theirs) {
-                            return;
-                        }
-                        let d = r.ours - r.theirs;
-                        if !d.is_finite() || r.unit.same(d) {
-                            ui.label(RichText::new("Same").color(pal::faint()));
-                            return;
-                        }
-                        let col = match r.more_is_better {
-                            Some(more) if (d > 0.0) == more => pal::good(),
-                            Some(_) => pal::bad(),
-                            None => pal::text(),
-                        };
-                        ui.label(RichText::new(r.unit.change(d)).color(col));
-                    });
-                });
-            });
-    });
+    let labels = ["", "This plan", short, "Difference"];
+    let hints = ["", "This plan", label, "This plan less the other"];
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut widths = [0.0_f32; 4];
+    let values: Vec<_> = rows.iter().enumerate().map(|(i, r)| {
+        let available = |f: &Figures| match i {
+            0..=2 => jump(f),
+            3 => flight(f),
+            4 => flight(f) && f.boost_available,
+            _ => true,
+        };
+        let d = r.ours - r.theirs;
+        let (delta, tint) = if !available(ours) || !available(theirs) {
+            (String::new(), pal::dim())
+        } else if !d.is_finite() || r.unit.same(d) {
+            ("Same".into(), pal::faint())
+        } else {
+            let color = match r.more_is_better {
+                Some(more) if (d > 0.0) == more => pal::good(),
+                Some(_) => pal::bad(),
+                None => pal::text(),
+            };
+            (r.unit.change(d), color)
+        };
+        let cells = [
+            (r.name.to_owned(), pal::dim()),
+            (if available(ours) { r.unit.write(r.ours) } else { "Unavailable".into() }, pal::text()),
+            (if available(theirs) { r.unit.write(r.theirs) } else { "Unavailable".into() }, pal::text()),
+            (delta, tint),
+        ];
+        for (width, (text, _)) in widths.iter_mut().zip(&cells) {
+            *width = width.max(widgets::line_width(ui, text, font.clone()) + 3.0);
+        }
+        cells
+    }).collect();
+    let comparison = widgets::Comparison::new(ui, &labels, &widths);
+    if !comparison.stacked {
+        comparison.header(ui, |ui, i| {
+            ui.label(RichText::new(labels[i]).font(display(size::FOOTNOTE)).color(pal::dim())).on_hover_text(hints[i]);
+        });
+    }
+    for (cells, tip) in values.iter().zip(tips) {
+        comparison.row(ui, |ui, i| {
+            let (text, color) = &cells[i];
+            let response = ui.label(RichText::new(text).color(*color));
+            let hint = if i == 0 { tip } else { hints[i] };
+            if !hint.is_empty() {
+                response.on_hover_text(hint);
+            }
+        });
+    }
 }

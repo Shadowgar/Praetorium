@@ -2,8 +2,8 @@ use crate::finder::{self, Supplier};
 use crate::jobs::Slot;
 use crate::market::MarketService;
 use crate::theme::{display, pal, size};
-use crate::widgets::{badge, bar, button, card, card_with, disclosure, empty, footnote, icon_button, section, short_credits};
-use egui::{Grid, RichText, Ui};
+use crate::widgets::{badge, bar, button, card, Comparison, facts, th, disclosure, empty, footnote, icon_button, section};
+use egui::{ RichText, Ui};
 use egui_phosphor::regular as icon;
 use nexus_journal::Timestamp;
 use nexus_model::colonisation::{Depot, Involvement};
@@ -159,7 +159,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
         ui.add_space(8.0);
         card(ui, "Your claims", |ui| {
             for c in &col.claims {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(&c.system);
                     if c.beacon_deployed {
                         badge(ui, "beacon deployed", pal::good());
@@ -178,7 +178,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
         disclosure(ui, &mut prefs.show_hidden, &format!("Hidden ({})", hidden.len()));
         if prefs.show_hidden {
             for (d, _) in &hidden {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if button(ui, "Show again").clicked() {
                         prefs.hidden.retain(|id| *id != d.market_id);
                     }
@@ -208,11 +208,16 @@ fn depot_title(d: &Depot) -> String {
 fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Timestamp, market: &MarketService, st: &mut ColonisationUi) -> bool {
     let cargo = &gs.inventory.cargo;
     let stale = d.is_stale(now);
-    let hide = std::cell::Cell::new(false);
-    let right = |ui: &mut Ui| {
-        hide.set(icon_button(ui, icon::EYE_SLASH, "Hide this depot (Hidden, at the bottom of the page, brings it back)").clicked());
-    };
-    card_with(ui, &depot_title(d), right, |ui| {
+    let mut hide = false;
+    card(ui, "", |ui| {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 32.0 - ui.spacing().item_spacing.x).max(1.0);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.add(egui::Label::new(RichText::new(depot_title(d)).font(display(size::HEADLINE))).wrap());
+            });
+            hide = icon_button(ui, icon::EYE_SLASH, "Hide this depot (Hidden, at the bottom of the page, brings it back)").clicked();
+        });
         let kind = if d.colonisation_ship { "Colonisation ship (the system's first port)" } else { "Construction site" };
         let whose = match inv {
             Involvement::Claimed => "in a system you claimed".to_string(),
@@ -221,20 +226,18 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         };
         ui.label(RichText::new(format!("{kind} · {whose} · updated {}", crate::widgets::ago(d.updated))).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            crate::widgets::stat(ui, "progress", format!("{:.1}%", d.progress * 100.0), pal::good());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "tonnes remaining", nexus_data::names::group_digits(d.remaining_tons()), pal::accent());
-            ui.add_space(16.0);
-            crate::widgets::stat(ui, "of", nexus_data::names::group_digits(d.required_tons()), pal::dim());
-            if d.complete {
-                badge(ui, "COMPLETE", pal::good());
-            } else if d.failed {
-                badge(ui, "FAILED", pal::bad());
-            } else if stale {
-                badge(ui, "OUT OF DATE", pal::warn());
-            }
-        });
+        facts(ui, &[
+            ("Progress", format!("{:.1}%", d.progress * 100.0), pal::good()),
+            ("Tonnes remaining", nexus_data::names::group_digits(d.remaining_tons()), pal::accent()),
+            ("Tonnes required", nexus_data::names::group_digits(d.required_tons()), pal::text()),
+        ]);
+        if d.complete {
+            badge(ui, "COMPLETE", pal::good());
+        } else if d.failed {
+            badge(ui, "FAILED", pal::bad());
+        } else if stale {
+            badge(ui, "OUT OF DATE", pal::warn());
+        }
         bar(ui, d.progress as f32, pal::good(), 10.0, None);
         if stale {
             let days = now.secs_since(d.updated) / 86_400;
@@ -249,37 +252,67 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         let mut res: Vec<_> = d.resources.iter().filter(|r| r.remaining() > 0).collect();
         res.sort_by_key(|r| Reverse(r.remaining()));
         if !res.is_empty() {
-            Grid::new(("depot", d.market_id)).num_columns(5).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
-                ui.label(RichText::new("Commodity").color(pal::dim()));
-                ui.label(RichText::new("Still needed").color(pal::dim()));
-                ui.label(RichText::new("Progress").color(pal::dim()));
-                ui.label(RichText::new("In your hold").color(pal::dim()));
-                ui.label(RichText::new("Depot rate / t").color(pal::dim())).on_hover_text("Rate from the last depot snapshot. Your contribution entry records tonnes.");
-                ui.end_row();
-                for r in res {
-                    ui.label(&r.name);
-                    ui.label(RichText::new(nexus_data::names::group_digits(r.remaining())).font(display(14.0)).color(pal::accent()));
-                    ui.scope(|ui| {
-                        ui.set_width(140.0);
-                        bar(ui, r.provided as f32 / r.required.max(1) as f32, pal::good(), 8.0, None);
-                    });
-                    let have = cargo.count(&r.symbol);
-                    ui.label(RichText::new(if have > 0 { have.to_string() } else { "—".into() }).color(if have > 0 { pal::good() } else { pal::faint() }));
-                    ui.label(RichText::new(short_credits(r.payment)).color(pal::dim()));
-                    ui.end_row();
-                }
-            });
+            let progress = |r: &nexus_model::colonisation::DepotResource| {
+                format!("{} / {} t", nexus_data::names::group_digits(r.provided), nexus_data::names::group_digits(r.required))
+            };
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let mut widths = [135.0_f32, 102.0, 132.0, 88.0, 96.0];
+            for r in &res {
+                widths[1] = widths[1].max(crate::widgets::line_width(ui, &nexus_data::names::group_digits(r.remaining()), display(14.0)));
+                widths[2] = widths[2].max(crate::widgets::line_width(ui, &progress(r), body.clone()));
+                widths[3] = widths[3].max(crate::widgets::line_width(ui, &cargo.count(&r.symbol).to_string(), body.clone()));
+                widths[4] = widths[4].max(crate::widgets::line_width(ui, &format!("{} Cr", nexus_data::names::group_digits(r.payment)), body.clone()));
+            }
+            let table = Comparison::new(ui, &["Commodity", "Still needed", "Progress", "In your hold", "Depot rate / t"], &widths);
+            let rate_tip = "Rate from the last depot snapshot. Your contribution entry records tonnes.";
+            // Keep consecutive depot summaries in view when quantities and bars fit side by side.
+            let spacing = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if !table.stacked {
+                table.header(ui, |ui, i| {
+                    if i == 4 {
+                        ui.label(RichText::new(table.labels[i]).font(display(size::FOOTNOTE)).color(pal::dim())).on_hover_text(rate_tip);
+                    } else {
+                        th(ui, table.labels[i]);
+                    }
+                });
+            }
+            for r in res {
+                table.row(ui, |ui, i| match i {
+                    0 => { ui.add(egui::Label::new(&r.name).wrap()); }
+                    1 => { ui.label(RichText::new(nexus_data::names::group_digits(r.remaining())).font(display(14.0)).color(pal::accent())); }
+                    2 => {
+                        let text = progress(r);
+                        let fraction = r.provided as f32 / r.required.max(1) as f32;
+                        if crate::widgets::line_width(ui, &text, body.clone()) + ui.spacing().item_spacing.x + 72.0 <= ui.available_width() {
+                            ui.horizontal(|ui| {
+                                ui.label(text);
+                                bar(ui, fraction, pal::good(), 8.0, None);
+                            });
+                        } else {
+                            ui.label(text);
+                            bar(ui, fraction, pal::good(), 8.0, None);
+                        }
+                    }
+                    3 => {
+                        let have = cargo.count(&r.symbol);
+                        ui.label(RichText::new(if have > 0 { have.to_string() } else { "—".into() }).color(if have > 0 { pal::good() } else { pal::faint() }));
+                    }
+                    _ => { ui.label(RichText::new(format!("{} Cr", nexus_data::names::group_digits(r.payment))).color(pal::dim())).on_hover_text(rate_tip); }
+                });
+            }
+            ui.spacing_mut().item_spacing.y = spacing;
         }
         // An expired colonisation ship needs nothing more; other out-of-date sites may still want the goods.
-        if hide.get() && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
+        if hide && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
             st.cancel_search();
         }
-        if !(hide.get() || d.finished() || stale && d.colonisation_ship) {
+        if !(hide || d.finished() || stale && d.colonisation_ship) {
             ui.add_space(6.0);
             suppliers_section(ui, gs, d, market, st);
         }
     });
-    hide.get()
+    hide
 }
 
 /// "Where do I buy this?": the nearest stations with stock for each commodity still needed,
@@ -318,7 +351,7 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
     if st.request.as_ref() == Some(&request) {
         st.suppliers.tick_result();
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let busy = st.suppliers.busy() && st.request.as_ref() == Some(&request);
         let label = format!("{} Where to buy (nearest {} pad, {} t hold)", icon::MAGNIFYING_GLASS, pad.unwrap_or('L'), hold);
         if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).color(pal::accent()))).clicked() {
@@ -342,16 +375,25 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
             ui.label(RichText::new(e).color(pal::bad()));
         }
         Some(Ok(list)) => {
-            Grid::new(("suppliers", d.market_id)).num_columns(5).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
-                for h in ["Commodity", "Nearest seller", "Distance", "Price / stock", "Data age"] {
-                    ui.label(RichText::new(h).color(pal::dim()));
-                }
-                ui.end_row();
-                for s in list {
-                    ui.label(&s.name);
-                    match s.hits.first() {
-                        Some(h) => {
-                            ui.horizontal(|ui| {
+            let table = Comparison::new(ui, &["Commodity", "Nearest seller", "Distance", "Price / stock", "Data age"], &[128.0, 180.0, 84.0, 184.0, 92.0]);
+            if !table.stacked {
+                table.header(ui, |ui, i| th(ui, table.labels[i]));
+            }
+            for s in list {
+                table.row(ui, |ui, i| {
+                    if i == 0 {
+                        ui.label(&s.name);
+                        return;
+                    }
+                    let Some(h) = s.hits.first() else {
+                        if i == 1 {
+                            ui.label(RichText::new("no known seller with enough stock").color(pal::faint()));
+                        }
+                        return;
+                    };
+                    match i {
+                        1 => {
+                            ui.vertical(|ui| {
                                 if h.is_carrier {
                                     ui.label(RichText::new(icon::ANCHOR).color(pal::cyan())).on_hover_text("Fleet carrier");
                                 }
@@ -359,27 +401,95 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
                                 if ui.link(RichText::new(&h.system).color(pal::accent_soft())).on_hover_text("Click to copy the system name").clicked() {
                                     ui.ctx().copy_text(h.system.clone());
                                 }
-                            })
-                            .response
-                            .on_hover_text(s.hits.iter().skip(1).map(|o| format!("{} — {} ({:.1} ly)", o.station, o.system, o.distance_ly.unwrap_or(0.0))).collect::<Vec<_>>().join("\n"));
-                            ui.label(RichText::new(h.distance_ly.map(|d| format!("{d:.1} ly")).unwrap_or_default()).color(pal::dim()));
-                            ui.label(RichText::new(format!("{} Cr · {} t", nexus_data::names::group_digits(h.price), nexus_data::names::group_digits(h.quantity))).color(pal::gold()));
-                            ui.label(RichText::new(crate::widgets::ago(nexus_journal::Timestamp(h.updated_unix))).color(pal::faint()));
+                            }).response.on_hover_text(s.hits.iter().skip(1).map(|o| {
+                                let distance = o.distance_ly.map_or_else(|| "unknown distance".into(), |d| format!("{d:.1} ly"));
+                                format!("{} — {} ({distance})", o.station, o.system)
+                            }).collect::<Vec<_>>().join("\n"));
                         }
-                        None => {
-                            ui.label(RichText::new("no known seller with enough stock").color(pal::faint()));
-                            ui.label("");
-                            ui.label("");
-                            ui.label("");
+                        2 => { ui.label(RichText::new(h.distance_ly.map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"))).color(pal::dim())); }
+                        3 => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("{} Cr", nexus_data::names::group_digits(h.price))).color(pal::gold()));
+                                ui.label(RichText::new(format!("{} t", nexus_data::names::group_digits(h.quantity))).color(pal::text()));
+                            });
                         }
+                        _ => { ui.label(RichText::new(crate::widgets::ago(Timestamp(h.updated_unix))).color(pal::faint())); }
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
             if list.iter().all(|s| s.hits.is_empty()) {
                 ui.label(RichText::new("The market database has no sellers yet: turn on the live feed or run the Spansh import (Market → Database & feed).").small().color(pal::dim()));
             }
         }
         None => {}
     }
+}
+
+#[cfg(test)]
+#[test]
+fn design_02b_03_depots_and_suppliers() {
+    use crate::testutil::{good, station};
+    use nexus_model::colonisation::DepotResource;
+    let mut screen = crate::interaction::Screen::new(480.0, 1900.0);
+    let path = std::env::temp_dir().join(format!("design-02b-03-{}-{}", std::process::id(), Timestamp::now().0));
+    std::fs::create_dir(&path).unwrap();
+    let market = MarketService::open(&path, &screen.ctx);
+    let db = market.db.as_ref().unwrap();
+    station(db, ("Remote", 102, 200.0), "Remote Exchange", 502, serde_json::json!([good("steel", 200, 500, 0, 0)]));
+    db.flush().unwrap();
+    let mut gs = GameState::default();
+    for id in [1, 2] {
+        let d = Depot {
+            market_id: id, system_address: 102, system: format!("Depot {id}"),
+            station: Some("Meridian Construction and Research Centre".into()),
+            updated: if id == 1 { Timestamp::now() } else { Timestamp(1) },
+            resources: vec![DepotResource {
+                name: "Steel".into(), symbol: "steel".into(), required: 1234567, provided: 12345, payment: 12345,
+            }],
+            my_contributions: [("Steel".into(), 10)].into(),
+            ..Default::default()
+        };
+        gs.colonisation.depots.insert(id, d);
+    }
+    let mut st = ColonisationUi::default();
+    let mut prefs = ColonisationPrefs::default();
+    let mut draw = |ui: &mut Ui| { show(ui, &gs, &market, &mut st, &mut prefs); };
+    screen.settle(&mut draw);
+    screen.whole("12,345 / 1,234,567 t");
+    screen.whole("1,222,222");
+    screen.rect("OUT OF DATE");
+    screen.click("Where to buy", &mut draw);
+    for _ in 0..100 {
+        screen.frame(vec![], &mut draw);
+        if screen.find("Remote Exchange").is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    screen.rect("Remote Exchange");
+    let system = screen.text.iter().find(|t| t.0 == "Remote").unwrap().1.center();
+    screen.click_at(system, &mut draw);
+    let second = screen.text.iter().filter(|t| t.0.contains("Where to buy")).nth(1).unwrap().1.center();
+    screen.click_at(second, &mut draw);
+    assert_eq!(st.request.as_ref().unwrap().market_id, 2);
+    let mut draw = |ui: &mut Ui| { show(ui, &gs, &market, &mut st, &mut prefs); };
+    screen.settle(&mut draw);
+    let hide = screen.text.iter().filter(|t| t.0.contains(icon::EYE_SLASH)).nth(1).unwrap().1.center();
+    screen.click_at(hide, &mut draw);
+    screen.settle(&mut draw);
+    screen.click("Hidden (1)", &mut draw);
+    screen.settle(&mut draw);
+    screen.click("Show again", &mut draw);
+    screen.settle(&mut draw);
+    screen.rect("Depot 2");
+    assert!(prefs.hidden.is_empty() && st.request.is_none());
+    assert_eq!(screen.copied, ["Remote"]);
+
+    for depot in gs.colonisation.depots.values_mut() {
+        depot.complete = depot.market_id == 1;
+        for resource in &mut depot.resources {
+            resource.provided = resource.required;
+        }
+    }
+    screen.settle(|ui| { show(ui, &gs, &market, &mut st, &mut prefs); });
+    screen.rect("COMPLETE");
+    assert!(screen.find("Where to buy").is_none());
 }

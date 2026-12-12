@@ -1323,7 +1323,7 @@ impl NexusApp {
                 market_goto = goto;
             }
             Page::Fleet => {
-                if let Some(pages::fleet::FleetAction::PlotTo(s)) = pages::fleet::show(ui, gs, &mut self.fleet, &self.spansh, self.rt.handle()) {
+                if let Some(pages::fleet::FleetAction::PlotTo(s)) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
                     map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
                 }
             }

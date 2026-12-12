@@ -1,5 +1,7 @@
 # Mandatory UI functionality parity register
 
+[DESIGN-02B-03 affected items and verification](design-02b-03/README.md) supplements Fleet, Engineering, Fleet carrier and Colonisation below. The source inventories remain authoritative.
+
 Baseline **0.1.0-alpha.14**, [`fe76f6efac9a2bb06d1cc9a853518498a0929fdc`](https://github.com/Shadowgar/Praetorium/tree/fe76f6efac9a2bb06d1cc9a853518498a0929fdc). The alpha.14 [Page registry](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/pages/mod.rs#L35-L59) and [dispatcher](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/app.rs#L755-L1089) define the 22 destinations. The permanent design supplies presentation. Existing UI determines what each page displays and does.
 
 Every existing tab, section, field, column, visualization, control, tooltip, detail, dialog, workflow and conditional state stays on its original page, including where the preview shows only a subset. Existing tab, intra-page selection, popover, and dialog paths carry forward. Preserve default-visible information and interaction accessibility wherever practical. A material reduction in visibility or additional interaction steps requires explicit owner approval. Navigation links may supplement a page's existing information and controls. At narrow widths, wrap, stack, or scroll the same page while retaining exact data and access. Existing default-open content stays open.
