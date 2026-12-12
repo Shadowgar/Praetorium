@@ -1,10 +1,10 @@
 pub(crate) mod evidence;
 
+use super::fieldwork;
 use evidence::{Request, SearchEvidence};
 use crate::theme::{display, pal, size};
-use crate::widgets::{self, GAP, badge, button, card_tinted, cards, credits, empty, footnote, kv, short_credits, th};
+use crate::widgets::{self, GAP, badge, button, card_tinted, credits, empty, footnote, kv, short_credits, th};
 use egui::{Color32, Grid, Pos2, RichText, Sense, Stroke, Ui, Vec2};
-use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use nexus_journal::Timestamp;
 use nexus_model::exobio::{ExoBio, SampleInProgress};
@@ -102,6 +102,7 @@ pub struct ExobioUi {
     autorun: bool,
     /// Clear list was clicked on the unsold list: it asks before clearing.
     confirm_clear: bool,
+    queue: BodyQueue,
 }
 
 /// What the Exobiology page keeps in settings.json.
@@ -145,6 +146,7 @@ impl Default for ExobioUi {
             opportunity_checked: None,
             autorun: false,
             confirm_clear: false,
+            queue: BodyQueue::default(),
         }
     }
 }
@@ -168,6 +170,7 @@ impl ExobioUi {
         self.shown = ROWS;
         self.autorun = false;
         self.confirm_clear = false;
+        self.queue = BodyQueue::default();
     }
 
     /// Opens on `tab` ("untouched" or "known": Find planets with that strategy; "clear-unsold": This system, with the
@@ -204,7 +207,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
         Tab::ThisSystem => {
             let clear = show_page(ui, gs, &mut st.confirm_clear);
             ui.add_space(GAP);
-            bio_bodies(ui, gs);
+            bio_bodies(ui, gs, &mut st.queue);
             clear.map(ExoAction::ClearUnsold)
         }
         Tab::Find => {
@@ -403,51 +406,53 @@ fn bonus_filters(ui: &mut Ui, f: &mut Filters, list: &[Candidate]) {
 }
 
 fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAction>) {
-    Grid::new("untouched").max_col_width(ui.available_width()).num_columns(10).striped(true).spacing([12.0, 10.0]).show(ui, |ui| {
-        for t in ["Planet", "Distance", "From star", "Gravity", "Evidence", "Species score", "Base", "If first logged", "Last data", ""] {
-            th(ui, t);
-        }
-        ui.end_row();
-        for c in list {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let short = c.body.strip_prefix(&c.system).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&c.body);
-                ui.label(RichText::new(short).font(display(size::CALLOUT)).color(pal::text()));
-                ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
-            })
-            .response
-            .on_hover_text(format!(
-                "{} · {:.0} K · {} biological signal{}",
-                c.atmosphere,
-                c.temperature_k.unwrap_or(0.0),
-                c.bio_signals,
-                if c.bio_signals == 1 { "" } else { "s" },
-            ));
-            ui.label(RichText::new(format!("{:.0} ly", c.distance_ly)).color(pal::text()));
-            ui.label(RichText::new(c.distance_ls.map(|d| format!("{} ls", nexus_data::names::group_digits(d.round() as i64))).unwrap_or_else(|| "?".into())).color(pal::dim()));
-            ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
-            ui.vertical(|ui| {
-                badge(ui, c.evidence.label(), pal::cyan()).on_hover_text(c.evidence.explain());
-                ui.label(RichText::new(c.footfall.label()).size(size::FOOTNOTE).color(pal::dim()));
-                if !c.population_known {
-                    ui.label(RichText::new("Population unverified").size(size::FOOTNOTE).color(pal::dim()));
-                }
-            });
-            ui.label(RichText::new(format!("{:.0}/100", c.chance * 100.0)).color(pal::text())).on_hover_text("Rule-based species likelihood");
-            ui.label(RichText::new(short_credits(c.value_base)).color(pal::dim()));
-            ui.label(RichText::new(short_credits(c.value_first_logged)).font(display(size::CALLOUT)).color(pal::gold()));
-            ui.label(RichText::new(c.last_data.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
-                .on_hover_text("Newest data Spansh has about this planet");
-            ui.horizontal(|ui| {
-                if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
-                    ui.ctx().copy_text(c.system.clone());
-                }
-                if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
-                    *action = Some(ExoAction::PlotTo(c.system.clone()));
-                }
-            });
+    fieldwork::table_view(ui, "untouched-columns", 1180.0, |ui| {
+        Grid::new("untouched").max_col_width(ui.available_width()).num_columns(10).striped(true).spacing([12.0, 10.0]).show(ui, |ui| {
+            for t in ["Planet", "Distance", "From star", "Gravity", "Evidence", "Species score", "Base", "If first logged", "Last data", ""] {
+                th(ui, t);
+            }
             ui.end_row();
-        }
+            for c in list {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let short = c.body.strip_prefix(&c.system).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&c.body);
+                    ui.label(RichText::new(short).font(display(size::CALLOUT)).color(pal::text()));
+                    ui.label(RichText::new(&c.system).size(size::CAPTION).color(pal::dim()));
+                })
+                .response
+                .on_hover_text(format!(
+                    "{} · {} · {} biological signal{}",
+                    c.atmosphere,
+                    c.temperature_k.map_or_else(|| "Temperature unknown".to_owned(), |k| format!("{k:.0} K")),
+                    c.bio_signals,
+                    if c.bio_signals == 1 { "" } else { "s" },
+                ));
+                ui.label(RichText::new(format!("{:.0} ly", c.distance_ly)).color(pal::text()));
+                ui.label(RichText::new(c.distance_ls.map(|d| format!("{} ls", nexus_data::names::group_digits(d.round() as i64))).unwrap_or_else(|| "?".into())).color(pal::dim()));
+                ui.label(RichText::new(c.gravity_g.map(|g| format!("{g:.2} g")).unwrap_or_else(|| "?".into())).color(pal::dim()));
+                ui.vertical(|ui| {
+                    badge(ui, c.evidence.label(), pal::cyan()).on_hover_text(c.evidence.explain());
+                    ui.label(RichText::new(c.footfall.label()).size(size::FOOTNOTE).color(pal::dim()));
+                    if !c.population_known {
+                        ui.label(RichText::new("Population unverified").size(size::FOOTNOTE).color(pal::dim()));
+                    }
+                });
+                ui.label(RichText::new(format!("{:.0}/100", c.chance * 100.0)).color(pal::text())).on_hover_text("Rule-based species likelihood");
+                ui.label(RichText::new(short_credits(c.value_base)).color(pal::dim()));
+                ui.label(RichText::new(short_credits(c.value_first_logged)).font(display(size::CALLOUT)).color(pal::gold()));
+                ui.label(RichText::new(c.last_data.map(|t| widgets::ago(nexus_journal::Timestamp(t))).unwrap_or_else(|| "?".into())).color(pal::dim()))
+                    .on_hover_text("Newest data Spansh has about this planet");
+                ui.horizontal(|ui| {
+                    if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
+                        ui.ctx().copy_text(c.system.clone());
+                    }
+                    if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
+                        *action = Some(ExoAction::PlotTo(c.system.clone()));
+                    }
+                });
+                ui.end_row();
+            }
+        });
     });
 }
 
@@ -553,28 +558,30 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                 }
                 ui.add_space(6.0);
                 // The wrapping column goes last: a grid gives the last column the width that's left.
-                Grid::new("known-species").max_col_width(ui.available_width()).num_columns(4).striped(true).spacing([14.0, 8.0]).show(ui, |ui| {
-                    for h in ["#", "System", "Base value", "Planets and species on record"] {
-                        th(ui, h);
-                    }
-                    ui.end_row();
-                    for (i, s) in stops.iter().enumerate() {
-                        ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
-                        if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
-                            ui.ctx().copy_text(s.name.clone());
+                fieldwork::table_view(ui, "known-species-columns", 670.0, |ui| {
+                    Grid::new("known-species").max_col_width(ui.available_width()).num_columns(4).striped(true).spacing([14.0, 8.0]).show(ui, |ui| {
+                        for h in ["#", "System", "Base value", "Planets and species on record"] {
+                            th(ui, h);
                         }
-                        ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for b in &s.bodies {
-                                let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
-                                let species: Vec<String> = b.species().iter().map(|x| format!("{} {}", x.species, short_credits(x.value as i64))).collect();
-                                ui.label(RichText::new(format!("{short} · {:.0} ls", b.distance_to_arrival)).color(pal::text()));
-                                ui.add(egui::Label::new(RichText::new(species.join(" · ")).size(size::FOOTNOTE).color(pal::dim())).wrap());
-                            }
-                        });
                         ui.end_row();
-                    }
+                        for (i, s) in stops.iter().enumerate() {
+                            ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
+                            if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
+                                ui.ctx().copy_text(s.name.clone());
+                            }
+                            ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for b in &s.bodies {
+                                    let short = b.name.strip_prefix(&s.name).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&b.name);
+                                    let species: Vec<String> = b.species().iter().map(|x| format!("{} {}", x.species, short_credits(x.value as i64))).collect();
+                                    ui.label(RichText::new(format!("{short} · {:.0} ls", b.distance_to_arrival)).color(pal::text()));
+                                    ui.add(egui::Label::new(RichText::new(species.join(" · ")).size(size::FOOTNOTE).color(pal::dim())).wrap());
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
                 });
             }
         }
@@ -591,18 +598,23 @@ fn show_page(ui: &mut Ui, gs: &GameState, confirm_clear: &mut bool) -> Option<Ti
     let heading = gs.status.as_ref().and_then(|s| s.heading);
     let mut clear = None;
 
-    cards(ui, 2, 340.0, |c| {
-        c.add(|ui| {
-            card_tinted(ui, icon::PLANT, "Sampling", pal::good(), |ui| match &gs.exobio.current {
-                Some(cur) => sampling(ui, cur, pos, radius, heading),
+    widgets::split_min(ui, 0.35, 312.0, 550.0, |ui| {
+        fieldwork::panel(ui, |ui| {
+            fieldwork::heading(ui, "Sampling", crate::presentation::Evidence {
+                source: "Genetic sampler".into(), observed_at: None,
+            });
+            match &gs.exobio.current {
+                Some(cur) => {
+                    sampling(ui, cur, pos, radius, heading);
+                    widgets::bar(ui, f32::from(cur.stage) / 3.0, pal::good(), 6.0, None);
+                }
                 None => {
                     ui.label(RichText::new("No sample in progress").font(display(size::TITLE3)).color(pal::text()));
-                    ui.add(egui::Label::new(RichText::new("Use the genetic sampler on a plant: progress, the distance to the next valid sample and the colony range appear here live.").color(pal::dim())).wrap());
+                    footnote(ui, "Use the genetic sampler on a plant. Progress, the distance to the next valid sample and the colony range appear here live.");
                 }
-            });
+            }
         });
-        c.add(|ui| clear = unsold(ui, &gs.exobio, confirm_clear));
-    });
+    }, |ui| clear = unsold(ui, &gs.exobio, confirm_clear));
     clear
 }
 
@@ -637,19 +649,22 @@ fn clear_question(n: usize) -> String {
 /// time to clear the list up to, once the commander confirms.
 fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
         let mut clear = None;
-        card_tinted(ui, icon::FLASK, "Unsold Vista Genomics data", pal::gold(), |ui| {
+        fieldwork::panel(ui, |ui| {
+            fieldwork::heading(ui, "Unsold Vista Genomics data", crate::presentation::Evidence {
+                source: "Journal · estimates until sold".into(), observed_at: None,
+            });
             let base: i64 = bio.unsold.iter().map(|r| r.value).sum();
             let conditional = bio.unsold_value();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 22.0;
-                crate::widgets::stat(ui, "estimated base payout", short_credits(base), pal::gold());
-                if conditional > base {
-                    crate::widgets::stat(ui, "if indicated bonuses pay", short_credits(conditional), pal::warn());
-                }
-                crate::widgets::stat(ui, "samples", bio.unsold.len().to_string(), pal::text());
-                crate::widgets::stat(ui, "recorded sale proceeds", short_credits(bio.sold_total), pal::dim());
-            });
-            ui.add_space(4.0);
+            let mut facts = vec![("Estimated base payout", short_credits(base), pal::gold())];
+            if conditional > base {
+                facts.push(("If indicated bonuses pay", short_credits(conditional), pal::warn()));
+            }
+            facts.push(("Completed analyses", bio.unsold.len().to_string(), pal::text()));
+            facts.push(("Recorded sale proceeds", short_credits(bio.sold_total), pal::text()));
+            fieldwork::facts(ui, &facts);
+            if bio.unsold.iter().any(|r| r.value == 0) {
+                footnote(ui, "Some base values are unknown. The estimate includes only known amounts.");
+            }
             if bio.unsold.is_empty() {
                 *confirm = false;
                 let text = if bio.cleared.is_some() { "No samples listed since you cleared this list." } else { "No unsold samples in your journals." };
@@ -682,18 +697,18 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
                 ui.add_space(8.0);
                 // A long trip's list scrolls inside the card, so the signals under it stay in reach (GitHub issue #24).
                 egui::ScrollArea::vertical().id_salt("unsoldbio-scroll").max_height(UNSOLD_LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                    Grid::new("unsoldbio").max_col_width(ui.available_width()).num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
-                        for r in bio.unsold.iter().rev() {
-                            ui.label(RichText::new(&r.species).color(pal::text()));
-                            ui.label(RichText::new(&r.body_name).color(pal::dim()));
-                            ui.label(RichText::new(
-                                if r.value == 0 { "Base value unknown".into() }
-                                else if r.bonus_expected { format!("{} base · {} if first logged", short_credits(r.value), short_credits(r.expected_payout())) }
-                                else { format!("{} base", short_credits(r.value)) }
-                            ).color(pal::gold()));
-                            ui.end_row();
-                        }
-                    });
+                    let cols = fieldwork::Columns::new(ui, &[("Species", 124.0), ("Body", 160.0), ("Estimate", 176.0)]);
+                    for r in bio.unsold.iter().rev() {
+                        cols.row(ui, |ui, i| match i {
+                            0 => { ui.label(&r.species); }
+                            1 => { ui.colored_label(pal::dim(), &r.body_name); }
+                            _ => {
+                                ui.colored_label(pal::gold(), if r.value == 0 { "Base value unknown".into() }
+                                    else if r.bonus_expected { format!("{} base · {} if first logged", short_credits(r.value), short_credits(r.expected_payout())) }
+                                    else { format!("{} base", short_credits(r.value)) });
+                            }
+                        });
+                    }
                 });
             }
             ui.add_space(4.0);
@@ -703,10 +718,10 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
 }
 
 pub fn sampling(ui: &mut Ui, cur: &SampleInProgress, pos: Option<(f64, f64)>, radius: Option<f64>, heading: Option<f64>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::Label::new(RichText::new(&cur.species).font(display(size::TITLE))).wrap());
         if let Some(v) = cur.value {
-            badge(ui, &short_credits(v), pal::gold());
+            badge(ui, &format!("{} base", short_credits(v)), pal::gold());
         }
     });
     if let Some(var) = &cur.variant {
@@ -714,7 +729,7 @@ pub fn sampling(ui: &mut Ui, cur: &SampleInProgress, pos: Option<(f64, f64)>, ra
     }
     ui.label(RichText::new(format!("{} {}", icon::PLANET, cur.body_name)).color(pal::dim()));
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for i in 1..=3u8 {
             let done = cur.stage >= i;
             let col = if done { pal::good() } else { pal::faint() };
@@ -802,92 +817,73 @@ fn radar(ui: &mut Ui, cur: &SampleInProgress, me: (f64, f64), radius_m: f64, hea
     let _ = Color32::TRANSPARENT;
 }
 
-fn bio_bodies(ui: &mut Ui, gs: &GameState) {
-    card_tinted(ui, icon::PLANET, "Biological signals in this system", pal::mint(), |ui| {
+#[derive(Default)]
+struct BodyQueue {
+    system: Option<u64>,
+    query: String,
+    selected: Option<u32>,
+}
+
+fn bio_bodies(ui: &mut Ui, gs: &GameState, queue: &mut BodyQueue) {
+    fieldwork::panel(ui, |ui| {
         let Some(sys) = gs.exploration.current_system() else {
-            ui.label(RichText::new("No system data.").color(pal::dim()));
+            ui.label("Biological signals in this system");
+            ui.colored_label(pal::dim(), "No system data.");
             return;
         };
+        if queue.system != Some(sys.address) {
+            *queue = BodyQueue { system: Some(sys.address), ..Default::default() };
+        }
         let mut bodies: Vec<_> = sys.bodies.values().filter(|b| b.bio_signals > 0 || !b.organics.is_empty()).collect();
+        fieldwork::heading(ui, "Biological signals in this system", crate::presentation::Evidence {
+            source: format!("{} · last visit", sys.name), observed_at: Some(sys.last_visit),
+        });
         if bodies.is_empty() {
             empty(ui, icon::PLANT, "No biological signals detected", "FSS-scan the system; bodies with life appear here, DSS-map them to reveal the genera.");
             return;
         }
-        bodies.sort_by(|a, b| a.distance_ls.total_cmp(&b.distance_ls));
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(false)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(110.0).clip(true))
-            .column(Column::initial(70.0))
-            .column(Column::initial(76.0))
-            .column(Column::initial(70.0))
-            .column(Column::initial(170.0).clip(true))
-            .column(Column::remainder().clip(true))
-            .header(30.0, |mut h| {
-                for t in ["Body", "Signals", "Gravity", "Temp", "Atmosphere", "Genera / species"] {
-                    h.col(|ui| th(ui, t));
-                }
-            })
-            .body(|body| {
-                body.rows(32.0, bodies.len(), |mut row| {
-                    let b = bodies[row.index()];
-                    row.col(|ui| {
-                        ui.label(b.short_name(&sys.name));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(b.bio_signals.to_string()).color(pal::good()));
-                    });
-                    row.col(|ui| {
-                        if let Some(g) = b.gravity_g() {
-                            ui.label(format!("{g:.2} g"));
-                        }
-                    });
-                    row.col(|ui| {
-                        if let Some(t) = b.temperature_k {
-                            ui.label(format!("{t:.0} K"));
-                        }
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(b.atmosphere.clone().unwrap_or_else(|| "—".into())).color(pal::dim()));
-                    });
-                    row.col(|ui| {
-                        ui.horizontal(|ui| {
-                            if b.genuses.is_empty() && b.organics.is_empty() {
-                                let likely = b.likely_species();
-                                if likely.is_empty() {
-                                    ui.label(RichText::new("Map with the DSS to reveal the genera").color(pal::dim()));
-                                }
-                                for p in likely.iter().take(4) {
-                                    badge(ui, &format!("{} {:.0}/100", p.species, p.likelihood * 100.0), pal::faint()).on_hover_text(format!("Species score · {} Cr base · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
-                                }
-                            }
-                            for (i, g) in b.genuses.iter().enumerate() {
-                                match b.organics.iter().find(|o| o.genus.eq_ignore_ascii_case(g)) {
-                                    Some(o) if o.analysed => {
-                                        badge(ui, &format!("{} {}", icon::CHECK, o.species), pal::good());
-                                    }
-                                    Some(o) => {
-                                        badge(ui, &format!("{} {}/3", o.species, o.samples), pal::warn());
-                                    }
-                                    None => {
-                                        // Not sampled yet: show the most likely species of this genus. Predictions name genera
-                                        // as the exobiology data does (English); `g` is in the game's language.
-                                        let known = b.dss_genus(i);
-                                        let key = known.map_or(g.as_str(), |x| x.name);
-                                        let guess = b.predictions.iter().find(|p| p.genus.eq_ignore_ascii_case(key));
-                                        let range = known.map(|x| x.colony_range_m).or_else(|| nexus_data::exobio::colony_range_m(g)).map(|r| format!(" · {r} m")).unwrap_or_default();
-                                        match guess {
-                                            Some(p) => badge(ui, &format!("{}? {}{range}", p.species, short_credits(p.value)), pal::cyan()),
-                                            None => badge(ui, &format!("{g}{range}"), pal::cyan()),
-                                        };
-                                    }
-                                }
-                            }
-                        });
-                    });
+        bodies.sort_by(|a, b| a.distance_ls.total_cmp(&b.distance_ls).then(a.id.cmp(&b.id)));
+        ui.horizontal_wrapped(|ui| {
+            fieldwork::filter(ui, &mut queue.query, "Search body or species");
+            footnote(ui, "Nearest first · A species score predicts a match. Only a sale confirms a bonus.");
+        });
+        let query = queue.query.trim().to_lowercase();
+        bodies.retain(|b| query.is_empty() || b.name.to_lowercase().contains(&query)
+            || b.organics.iter().any(|o| o.species.to_lowercase().contains(&query))
+            || b.genuses.iter().any(|g| g.to_lowercase().contains(&query))
+            || b.likely_species().iter().any(|p| p.species.to_lowercase().contains(&query)));
+        if bodies.is_empty() { ui.label("No matching bodies or species. Clear the search to restore the queue."); }
+        let columns = fieldwork::Columns::new(ui, &[("Body", 82.0), ("Signals", 66.0), ("Gravity", 75.0), ("Temp", 70.0),
+            ("Atmosphere", 174.0), ("Genera / species", 315.0)]);
+        columns.header(ui, |ui, _, title| th(ui, title));
+        for b in bodies {
+            let selected = queue.selected == Some(b.id);
+            if fieldwork::selectable(ui, ("bio", sys.address, b.id), &b.name, selected, |ui| {
+                columns.row(ui, |ui, col| match col {
+                    0 => { ui.label(RichText::new(b.short_name(&sys.name)).font(display(size::HEADLINE))); }
+                    1 => { ui.colored_label(pal::good(), b.bio_signals.to_string()); }
+                    2 => { ui.label(b.gravity_g().map_or_else(|| "Unknown".into(), |g| format!("{g:.2} g"))); }
+                    3 => { ui.label(b.temperature_k.map_or_else(|| "Unknown".into(), |t| format!("{t:.0} K"))); }
+                    4 => { ui.colored_label(pal::dim(), b.atmosphere.as_deref().unwrap_or("Unknown")); }
+                    _ => { species(ui, b); }
                 });
-            });
+            }) {
+                queue.selected = (!selected).then_some(b.id);
+            }
+            if queue.selected == Some(b.id) {
+                fieldwork::facts(ui, &[
+                    ("From star", format!("{:.0} ls", b.distance_ls), pal::text()),
+                    ("DSS", if b.mapped { "Mapped" } else { "Mapping not recorded" }.into(), pal::text()),
+                    ("Prior footfall at scan", match b.was_footfalled { Some(true) => "Reported", Some(false) => "Not reported", None => "Unknown" }.into(), pal::text()),
+                    ("Analysed here", b.organics.iter().filter(|o| o.analysed).count().to_string(), pal::good()),
+                ]);
+                for prediction in b.likely_species() {
+                    ui.label(format!("Predicted · {} · species score {:.0}/100 · {} base · colony {} m",
+                        prediction.species, prediction.likelihood * 100.0, credits(prediction.value), prediction.colony_range_m));
+                }
+                ui.separator();
+            }
+        }
     });
     ui.add_space(GAP);
     card_tinted(ui, icon::CHART_BAR, "Totals", pal::blue(), |ui| {
@@ -897,6 +893,42 @@ fn bio_bodies(ui: &mut Ui, gs: &GameState) {
             kv(ui, "Exobiologist rank", gs.cmdr.rank_name(nexus_data::ranks::RankKind::Exobiologist));
         });
         let _ = surface_distance;
+    });
+}
+
+fn species(ui: &mut Ui, b: &nexus_model::exploration::Body) {
+    ui.horizontal_wrapped(|ui| {
+        for o in &b.organics {
+            if o.analysed {
+                badge(ui, &format!("{} {} · analysed", icon::CHECK, o.species), pal::good());
+            } else {
+                badge(ui, &format!("{} · {}/3 samples", o.species, o.samples), pal::warn());
+            }
+        }
+        if b.genuses.is_empty() && b.organics.is_empty() {
+            let likely = b.likely_species();
+            if likely.is_empty() {
+                ui.colored_label(pal::dim(), "Map with the DSS to reveal the genera");
+            }
+            for p in likely.iter().take(4) {
+                badge(ui, &format!("Predicted · {} {:.0}/100", p.species, p.likelihood * 100.0), pal::cyan())
+                    .on_hover_text(format!("Species score · {} Cr base · colony {} m", nexus_data::names::group_digits(p.value), p.colony_range_m));
+            }
+        }
+        for (i, g) in b.genuses.iter().enumerate() {
+            if !b.organics.iter().any(|o| o.genus.eq_ignore_ascii_case(g)) {
+                // Not sampled yet: show the most likely species of this genus. Predictions name genera
+                // as the exobiology data does (English); `g` is in the game's language.
+                let known = b.dss_genus(i);
+                let key = known.map_or(g.as_str(), |x| x.name);
+                let guess = b.predictions.iter().find(|p| p.genus.eq_ignore_ascii_case(key));
+                let range = known.map(|x| x.colony_range_m).or_else(|| nexus_data::exobio::colony_range_m(g)).map(|r| format!(" · {r} m")).unwrap_or_default();
+                match guess {
+                    Some(p) => badge(ui, &format!("Predicted · {}? {} base{range}", p.species, short_credits(p.value)), pal::cyan()),
+                    None => badge(ui, &format!("{g}{range}"), pal::cyan()),
+                };
+            }
+        }
     });
 }
 

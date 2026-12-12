@@ -4,12 +4,12 @@
 //! automation. The fleet carrier planner also shows where the carrier is, routes the ship to it,
 //! and finds the nearest Fleet Carrier Administration.
 
+use super::fieldwork;
 use crate::jobs::Slot;
 use crate::theme::{display, pal, size};
 use crate::tours::limits;
 use crate::widgets::{self, Choice, GAP, Steps, badge, card, card_tinted, cards, empty, short_credits, th, toggle};
 use egui::{RichText, Sense, Ui};
-use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use nexus_data::exploration::{is_scoopable, star_description};
 use nexus_galaxy::{GalaxyDb, Services, StationQuery};
@@ -540,7 +540,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
     crate::tours::follow_range(&mut st.range, &mut st.auto_range, gs);
     follow_switch(&mut st.overcharge, &mut st.auto_overcharge, overcharges(gs.fleet.current()));
     let mut changed = false;
-    // The whole page scrolls (the route table draws only the rows in view).
+    // The planner, route and progress share a scroll origin.
     egui::ScrollArea::vertical().id_salt("navigation").auto_shrink([false, false]).show(ui, |ui| {
         changed = page(ui, gs, st, auto_copy, carrier, spansh, db, rt);
     });
@@ -550,6 +550,15 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    // Keep the active leg in sight while editing an alternative, before long forms and timers.
+    if st.planner != Planner::InGame || ui.available_width() < 830.0 {
+        let active = active_route(gs, st.planned.as_ref());
+        if let Some(next) = active.first() {
+            let leg = gs.location.star_pos.zip(next.pos).map(|(a,b)| distance(a,b));
+            fieldwork::leg(ui, &gs.location.system, &next.system, leg);
+            ui.add_space(6.0);
+        }
+    }
     // Each planner says what it's for, so the choice is made knowing the difference.
     let ship = gs.fleet.current().map(|s| s.type_name.clone()).filter(|n| !n.is_empty());
     let exact = match &ship {
@@ -562,7 +571,8 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
         Choice { value: Planner::Neutron, icon: icon::LIGHTNING, title: "Neutron", detail: "Long trips: hops between neutron stars to boost your jump range. Needs only the range; fuel isn't planned." },
         Choice { value: Planner::Carrier, icon: icon::ANCHOR, title: "Fleet carrier", detail: "Where your carrier is and a route to it, its jumps and tritium, the nearest carrier administration." },
     ];
-    if let Some(p) = widgets::choices(ui, st.planner, &options, 190.0) {
+    let min = if (570.0..(4.0 * 190.0 + 3.0 * GAP)).contains(&ui.available_width()) { 270.0 } else { 190.0 };
+    if let Some(p) = widgets::choices(ui, st.planner, &options, min) {
         st.pick(p);
     }
     ui.add_space(6.0);
@@ -1302,7 +1312,14 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
             Planner::InGame => "This shows the route plotted in the game's galaxy map, and nothing is plotted there now. Plot one in the galaxy map and it appears here at once, or let a planner above plan one.",
             _ => "Plot one above, or in the game's galaxy map: either shows here.",
         };
-        empty(ui, icon::NAVIGATION_ARROW, "No route plotted", hint);
+        fieldwork::panel(ui, |ui| {
+            fieldwork::heading(ui, "No route plotted", crate::presentation::Evidence {
+                source: "In-game route".into(), observed_at: None,
+            });
+            let current = if gs.location.system.is_empty() { "Unknown" } else { &gs.location.system };
+            fieldwork::facts(ui, &[("Current system", current.to_owned(), pal::text()), ("Destination", "Not set".into(), pal::dim())]);
+            widgets::footnote(ui, hint);
+        });
         return;
     }
     let mut prev = gs.location.star_pos;
@@ -1317,128 +1334,116 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     let fuel = fuel_evidence(&route);
     let neutrons = route.iter().filter(|w| w.neutron).count();
     let jumps: u32 = route.iter().map(|w| w.jumps.max(1)).sum();
-    let big = |ui: &mut Ui, text: String, color: egui::Color32| {
-        ui.add(egui::Label::new(RichText::new(text).font(display(size::TITLE3)).color(color)).wrap());
+    let summary = if legs.iter().all(Option::is_some) {
+        format!("{total:.0} ly")
+    } else if legs.iter().any(Option::is_some) {
+        format!("{total:.0} ly in known legs · Total distance unknown")
+    } else {
+        "Distance unknown".to_string()
     };
-    let note = |ui: &mut Ui, text: String, color: egui::Color32| {
-        ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(color)).wrap());
-    };
-    cards(ui, 4, 190.0, |c| {
-        c.add(|ui| {
-            card_tinted(ui, icon::FLAG_CHECKERED, "Destination", pal::teal(), |ui| {
-                big(ui, route.last().map(|w| w.system.clone()).unwrap_or_else(|| "?".into()), pal::text());
+    let next = &route[0];
+    let destination = &route[route.len() - 1].system;
+    let progress = st.planned.as_ref().filter(|p| !p.complete());
+    let origin = gs.location.system.as_str();
+    let brief = |ui: &mut Ui| {
+        fieldwork::panel(ui, |ui| {
+            fieldwork::heading(ui, "Next leg", crate::presentation::Evidence {
+                source: progress.map_or("In-game", |p| p.kind).into(), observed_at: None,
             });
-        });
-        c.add(|ui| {
-            card_tinted(ui, icon::PATH, "Remaining", pal::blue(), |ui| {
-                if legs.iter().all(Option::is_some) {
-                    big(ui, format!("{total:.0} ly"), pal::text());
-                } else if legs.iter().any(Option::is_some) {
-                    big(ui, format!("{total:.0} ly in known legs"), pal::text());
-                    note(ui, "Total distance unknown".into(), pal::dim());
-                } else {
-                    big(ui, "Distance unknown".into(), pal::dim());
-                }
-                note(ui, format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")), pal::dim());
-            });
-        });
-        c.add(|ui| {
-            card_tinted(ui, icon::GAS_PUMP, "Fuel stars", pal::good(), |ui| {
-                let summary = if fuel.unknown > 0 && fuel.scoopable == 0 {
-                    "Scoopable stars unconfirmed".to_string()
-                } else {
-                    format!("{} confirmed scoopable", fuel.scoopable)
-                };
-                big(ui, summary, pal::text());
-                note(ui, format!("{} confirmed non-scoopable · {} unknown", fuel.non_scoopable, fuel.unknown), pal::dim());
-                if fuel.unknown > 0 {
-                    note(ui, "Fuel evidence is incomplete".into(), pal::warn());
-                }
-                let worst = fuel.longest_non_scoopable;
-                if worst >= 3 {
-                    note(ui, format!("{} {worst} confirmed non-scoopable in a row", icon::WARNING), pal::warn());
-                }
-            });
-        });
-        c.add(|ui| {
-            card_tinted(ui, icon::LIGHTNING, "Neutron stars", pal::cyan(), |ui| {
-                big(ui, format!("{neutrons} on route"), if neutrons > 0 { pal::text() } else { pal::dim() });
-            });
-        });
-    });
-    ui.add_space(GAP);
-    TableBuilder::new(ui)
-        .id_salt("route")
-        .striped(true)
-        .resizable(false)
-        .vscroll(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(44.0))
-        .column(Column::initial(250.0).at_least(140.0).clip(true))
-        .column(Column::initial(210.0).at_least(120.0).clip(true))
-        .column(Column::initial(125.0).at_least(90.0).clip(true))
-        .column(Column::initial(70.0))
-        .column(Column::initial(90.0))
-        .column(Column::remainder().at_least(120.0).clip(true))
-        .header(30.0, |mut h| {
-            for t in ["#", "System", "Star", "Fuel", "Jumps", "Distance", "Notes"] {
-                h.col(|ui| th(ui, t));
+            fieldwork::leg(ui, origin, &next.system, legs[0]);
+            if let Some(kind) = progress.and_then(|p| p.carrier()) {
+                ui.label(format!("Carrier position · {}", gs.carrier_of(kind).system.as_deref().unwrap_or("Unknown")));
+                widgets::footnote(ui, "First distance measured from your ship.");
             }
-        })
-        .body(|body| {
-            body.rows(32.0, route.len(), |mut row| {
-                let i = row.index();
-                let w = &route[i];
-                row.set_selected(i == 0);
-                row.col(|ui| {
-                    ui.label(RichText::new((i + 1).to_string()).color(pal::faint()));
-                });
-                row.col(|ui| {
-                    copy_route_system(ui, &w.system, if i == 0 { pal::accent() } else { pal::text() });
-                });
-                row.col(|ui| {
-                    ui.horizontal(|ui| {
+            if let Some(p) = progress {
+                ui.label(format!("{} / {} waypoints reached", p.done, p.waypoints.len()));
+                widgets::bar(ui, p.done as f32 / p.waypoints.len() as f32, pal::accent(), 6.0, None);
+            }
+            ui.separator();
+            fieldwork::facts(ui, &[
+                ("Destination", destination.clone(), pal::text()),
+                ("Remaining", summary, pal::text()),
+            ]);
+            ui.label(format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")));
+            ui.separator();
+            ui.label(RichText::new("Fuel stars").font(display(size::HEADLINE)));
+            if fuel.unknown > 0 && fuel.scoopable == 0 {
+                ui.label("Scoopable stars unconfirmed");
+            } else {
+                ui.label(format!("{} confirmed scoopable", fuel.scoopable));
+            }
+            widgets::footnote(ui, &format!("{} confirmed non-scoopable · {} unknown", fuel.non_scoopable, fuel.unknown));
+            if fuel.unknown > 0 {
+                ui.colored_label(pal::warn(), "Fuel evidence is incomplete");
+            }
+            let worst = fuel.longest_non_scoopable;
+            if worst >= 3 {
+                ui.colored_label(pal::warn(), format!("{} {worst} confirmed non-scoopable in a row", icon::WARNING));
+            }
+            ui.label(format!("Neutron stars · {neutrons} on route"));
+        });
+    };
+    let itinerary = |ui: &mut Ui| {
+        // Keep chronological order. The marker is ordinal, never a distance scale.
+        let cols = fieldwork::Columns::new(ui, &[("#", 38.0), ("System", 145.0), ("Star", 132.0),
+            ("Fuel", 110.0), ("Jumps", 56.0), ("Distance", 82.0), ("Notes", 104.0)]);
+        cols.header(ui, |ui, _, text| th(ui, text));
+        fieldwork::rows(ui, "itinerary", route.len(), if cols.compact { 110.0 } else { 42.0 }, |ui, i| {
+            let w = &route[i];
+            let start = ui.cursor().top();
+            let mut marker = None;
+            ui.push_id(("stop", i, &w.system), |ui| {
+                cols.row(ui, |ui, column| match column {
+                    0 => {
+                        let current = i == 0;
+                        let color = if current { pal::accent() } else { pal::dim() };
+                        let dot = if current { icon::NAVIGATION_ARROW } else if i+1 == route.len() { icon::FLAG_CHECKERED } else { icon::CIRCLE };
+                        marker = Some(ui.colored_label(color, format!("{dot} {}", i+1)).rect);
+                    }
+                    1 => copy_route_system(ui, &w.system, if i == 0 { pal::accent() } else { pal::text() }),
+                    2 => {
                         if let Some(c) = &w.star_class {
                             let col = if is_scoopable(c) { pal::good() } else if matches!(c.as_str(), "N" | "H") || c.starts_with('D') { pal::warn() } else { pal::dim() };
-                            ui.label(RichText::new(star_description(c)).color(col));
+                            ui.colored_label(col, star_description(c));
                         } else {
-                            ui.label(RichText::new("Class unknown").color(pal::dim()));
+                            ui.colored_label(pal::dim(), "Class unknown");
                         }
-                        if w.neutron {
-                            badge(ui, "neutron", pal::cyan());
-                        }
-                        if w.refuel {
-                            badge(ui, "refuel", pal::good());
-                        }
-                    });
-                });
-                row.col(|ui| {
-                    let (text, color) = match w.scoopable {
-                        Some(true) => ("Scoopable", pal::good()),
-                        Some(false) => ("Non-scoopable", pal::dim()),
-                        None => ("Fuel unknown", pal::warn()),
-                    };
-                    ui.label(RichText::new(text).color(color));
-                });
-                row.col(|ui| {
-                    ui.label(RichText::new(w.jumps.max(1).to_string()).color(pal::dim()));
-                });
-                row.col(|ui| {
-                    let distance = legs[i].map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"));
-                    ui.label(RichText::new(distance).color(pal::dim()));
-                });
-                row.col(|ui| {
-                    ui.horizontal(|ui| {
+                        if w.neutron { badge(ui, "neutron", pal::cyan()); }
+                        if w.refuel { badge(ui, "refuel", pal::good()); }
+                    }
+                    3 => {
+                        let (text, color) = match w.scoopable {
+                            Some(true) => ("Scoopable", pal::good()),
+                            Some(false) => ("Non-scoopable", pal::dim()),
+                            None => ("Fuel unknown", pal::warn()),
+                        };
+                        ui.colored_label(color, text);
+                    }
+                    4 => { ui.label(w.jumps.max(1).to_string()); }
+                    5 => { ui.label(legs[i].map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"))); }
+                    _ => {
                         if let Some(v) = w.value.filter(|v| *v > 0) {
-                            ui.label(RichText::new(short_credits(v as i64)).color(pal::gold()));
+                            ui.colored_label(pal::gold(), short_credits(v as i64));
                         }
                         if !w.note.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&w.note).size(size::FOOTNOTE).color(pal::dim())).truncate());
+                            widgets::footnote(ui, &w.note);
                         }
-                    });
+                    }
                 });
             });
+            ui.add_space(10.0);
+            if !cols.compact && let Some(r) = marker && i + 1 < route.len() {
+                ui.painter().vline(r.left()+7.0, r.bottom()+1.0..=ui.cursor().top().max(start+20.0), egui::Stroke::new(1.5, pal::control()));
+            }
         });
+    };
+    if let Some(width) = fieldwork::inspector(ui.available_width(), 820.0) {
+        widgets::split_min(ui, 1.0, 820.0, width, itinerary, brief);
+    } else {
+        brief(ui);
+        ui.add_space(GAP);
+        itinerary(ui);
+    }
 }
 
 #[cfg(test)]

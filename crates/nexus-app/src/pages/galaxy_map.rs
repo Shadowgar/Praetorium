@@ -8,6 +8,7 @@
 use crate::pages::navigation::Waypoint;
 use crate::theme::{display, pal, size};
 use crate::widgets;
+use super::fieldwork;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 use nexus_model::GameState;
@@ -285,7 +286,18 @@ impl Camera {
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> Option<MapAction> {
     let mut action = None;
     let avail = ui.available_rect_before_wrap();
-    let rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y.max(avail.min.y + 420.0)));
+    let side = fieldwork::inspector(avail.width(), 672.0);
+    let mut rect = avail;
+    let mut detail = avail;
+    if let Some(width) = side {
+        detail.min.x = avail.right() - width;
+        rect.max.x = detail.left() - widgets::GAP;
+    } else {
+        // A bounded lower pane leaves camera, search and layer controls reachable.
+        let height: f32 = if st.selected.is_some() { 144.0 } else if route.is_empty() { 76.0 } else { 102.0 };
+        detail.min.y = avail.bottom() - height.min((avail.height() - 234.0).max(60.0));
+        rect.max.y = detail.top() - 8.0;
+    }
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Galaxy map. Use arrow keys to pan. Use Search your galaxy to select a place."));
     let here_xyz = gs.location.star_pos;
@@ -529,7 +541,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             p.add(egui::Shape::convex_polygon(vec![s + vec2(0.0, -d), s + vec2(d, 0.0), s + vec2(0.0, d), s + vec2(-d, 0.0)], pal::gold(), Stroke::new(1.0, Color32::from_black_alpha(120))));
             markers.push(ScreenMarker { center: s, pick });
             if st.show_labels {
-                label(&p, &mut labels, s + vec2(0.0, 9.0), &picks[pick].name, pal::gold());
+                label(&p, &mut labels, s + vec2(0.0, 9.0), &picks[pick].name, Color32::from_rgb(255, 216, 128));
             }
         }
     }
@@ -537,7 +549,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         pin(&p, at, glyph, color);
         markers.push(ScreenMarker { center: at, pick });
         if st.show_labels {
-            label(&p, &mut labels, at + vec2(0.0, 16.0), name, pal::text());
+            label(&p, &mut labels, at + vec2(0.0, 16.0), name, Color32::WHITE);
         }
     }
     if let Some((h, pick)) = here_s.zip(here_pick) {
@@ -559,12 +571,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     // Floating controls (glass): search on the left, map controls on the right, scale bottom-left.
     let mut ui_over = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(14.0)).layout(egui::Layout::top_down(egui::Align::Min)));
     let ui2 = &mut ui_over;
-    ui2.horizontal(|ui| {
+    let stacked = rect.width() < 594.0;
+    let mut controls = |ui: &mut Ui| {
         if let Some(target) = search_box(ui, st, gs, &picks) {
             st.selected = Some(target.clone());
             st.flight = Some((target.pos, st.scale.max(0.6)));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if round_button(ui, icon::STACK, "Layers", Some(st.show_layers)).clicked() {
                 st.show_layers = !st.show_layers;
@@ -590,22 +603,26 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 st.flight = Some((st.center, (st.scale * 2.0).min(MAX_SCALE)));
             }
         });
-    });
+    };
+    if stacked { controls(ui2); } else { ui2.horizontal(|ui| controls(ui)); }
     if st.show_layers {
         ui2.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let height = (rect.bottom() - ui.cursor().top() - 36.0).max(60.0);
             glass_panel(ui, 230.0, |ui| {
-                ui.label(egui::RichText::new("Show on the map").font(display(size::FOOTNOTE)).color(pal::dim()));
-                crate::widgets::toggle(ui, &mut st.show_route, "Travels and route");
-                crate::widgets::toggle(ui, &mut st.show_assets, "Carrier and ships");
-                crate::widgets::toggle(ui, &mut st.show_landmarks, "Landmarks");
-                crate::widgets::toggle(ui, &mut st.show_labels, "Names");
+                egui::ScrollArea::vertical().id_salt("map-layers").max_height(height).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Show on the map").font(display(size::FOOTNOTE)).color(pal::dim()));
+                    crate::widgets::toggle(ui, &mut st.show_route, "Travels and route");
+                    crate::widgets::toggle(ui, &mut st.show_assets, "Carrier and ships");
+                    crate::widgets::toggle(ui, &mut st.show_landmarks, "Landmarks");
+                    crate::widgets::toggle(ui, &mut st.show_labels, "Names");
+                });
             });
         });
     }
     scale_bar(&p, &cam);
     legend(&p, rect, gs, st);
     if here_xyz.is_none() {
-        p.text(rect.right_bottom() - vec2(20.0, 45.0), Align2::RIGHT_BOTTOM, "Current coordinates unknown", display(size::CAPTION), pal::dim());
+        p.text(rect.right_bottom() - vec2(20.0, 45.0), Align2::RIGHT_BOTTOM, "Current coordinates unknown", display(size::CAPTION), Color32::LIGHT_GRAY);
     }
     if resp.has_focus() {
         p.rect_stroke(visible, radius, Stroke::new(2.0, pal::accent()), egui::StrokeKind::Inside);
@@ -616,46 +633,90 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         st.selected = Some(picks[pick].clone());
     }
 
-    // Selection card, bottom left.
-    if let Some(sel) = st.selected.clone() {
-        let card = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 136.0), vec2(300.0, 136.0));
-        let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Min)));
-        glass_panel(&mut cu, 300.0, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&sel.name).font(display(size::HEADLINE)).color(pal::text())).truncate());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::widgets::icon_button(ui, icon::X, "Close map selection").clicked() {
+    let mut pane = ui.new_child(egui::UiBuilder::new().max_rect(detail).layout(egui::Layout::top_down(egui::Align::Min)));
+    pane.set_clip_rect(detail.intersect(ui.clip_rect()));
+    ui.painter().rect_filled(detail, 14.0, pal::card());
+    let key = st.selected.as_ref().map(|p| (&p.name, &p.detail));
+    let scroll = egui::ScrollArea::vertical().id_salt(("map-inspector", key)).auto_shrink([false, false]);
+    scroll.show(&mut pane, |ui| {
+        egui::Frame::new().inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(sel) = st.selected.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::icon_button(ui, icon::X, "Close map selection").clicked() {
                         st.selected = None;
+                        resp.request_focus();
+                    }
+                    ui.label(egui::RichText::new(&sel.name).font(display(size::HEADLINE)).color(pal::text()));
+                });
+                let mut lines = Vec::new();
+                match &sel.kind {
+                    PickKind::Visited { visits, last } => lines.push(format!("{} visit{} · last {}", visits, if *visits == 1 { "" } else { "s" }, last.to_local_string("%d %b %Y"))),
+                    _ if !sel.detail.is_empty() => lines.push(sel.detail.clone()),
+                    _ => {}
+                }
+                if sel.kind != PickKind::Here {
+                    lines.push(sel.distance_from(here_xyz).map_or_else(|| "Distance from you unknown".into(), |d| format!("{d:.1} ly from you")));
+                }
+                for l in lines {
+                    ui.label(egui::RichText::new(l).size(size::FOOTNOTE).color(pal::dim()));
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if crate::widgets::button(ui, &format!("{} Copy name", icon::COPY)).clicked() {
+                        ui.ctx().copy_text(sel.name.clone());
+                    }
+                    let system = match sel.kind {
+                        PickKind::Carrier | PickKind::Ship => sel.detail.split(" · ").next().unwrap_or_default().to_string(),
+                        _ => sel.name.clone(),
+                    };
+                    if sel.kind != PickKind::Here && !system.is_empty() && crate::widgets::primary_button(ui, "Plot route").clicked() {
+                        action = Some(MapAction::PlotTo(system));
                     }
                 });
-            });
-            let mut lines = Vec::new();
-            match &sel.kind {
-                PickKind::Visited { visits, last } => lines.push(format!("{} visit{} · last {}", visits, if *visits == 1 { "" } else { "s" }, last.to_local_string("%d %b %Y"))),
-                _ if !sel.detail.is_empty() => lines.push(sel.detail.clone()),
-                _ => {}
+
+                ui.separator();
             }
-            if sel.kind != PickKind::Here {
-                lines.push(sel.distance_from(here_xyz).map_or_else(|| "Distance from you unknown".into(), |d| format!("{d:.1} ly from you")));
+            if let Some(next) = route.first() {
+                let distance = here_xyz.zip(next.pos).map(|(a,b)| nexus_model::location::distance(a,b));
+                fieldwork::leg(ui, &gs.location.system, &next.system, distance);
+                ui.separator();
+                fieldwork::heading(ui, "Itinerary", crate::presentation::Evidence {
+                    source: format!("{} waypoints · {} jumps", route.len(), route.iter().map(|w| u64::from(w.jumps.max(1))).sum::<u64>()),
+                    observed_at: None,
+                });
+                fieldwork::rows(ui, "map-stops", route.len(), 32.0, |ui, i| {
+                    let w = &route[i];
+                    let Some([x,y,z]) = w.pos else {
+                        ui.label(format!("{}   {} · position unknown", i+1, w.system));
+                        return;
+                    };
+                    let mark = if i == 0 { icon::NAVIGATION_ARROW } else if i+1 == route.len() { icon::FLAG_CHECKERED } else { icon::CIRCLE };
+                    let label = format!("{mark}   {}   {}", i+1, w.system);
+                    let active = st.selected.as_ref().is_some_and(|s| s.kind == PickKind::Route && s.name == w.system);
+                    if ui.push_id(("waypoint", i, &w.system), |ui| ui.selectable_label(active, label)).inner.clicked() {
+                        st.selected = Some(Pick { name: w.system.clone(), detail: format!("Route stop {}", i+1), pos: [x,z], y: Some(y), kind: PickKind::Route });
+                        st.flight = Some(([x,z], st.scale.max(0.6)));
+                    }
+                });
+            } else {
+                fieldwork::facts(ui, &[("Current system", if gs.location.system.is_empty() { "Unknown".into() } else { gs.location.system.clone() }, pal::text()),
+                    ("Itinerary", "No active route".into(), pal::dim())]);
             }
-            for l in lines {
-                ui.label(egui::RichText::new(l).size(size::FOOTNOTE).color(pal::dim()));
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if crate::widgets::button(ui, &format!("{} Copy name", icon::COPY)).clicked() {
-                    ui.ctx().copy_text(sel.name.clone());
+            if st.show_landmarks {
+                ui.separator();
+                fieldwork::heading(ui, "Landmarks", crate::presentation::Evidence { source: "EDSM".into(), observed_at: None });
+                for (name, xyz) in LANDMARKS {
+                    if ui.selectable_label(st.selected.as_ref().is_some_and(|p| p.name == *name), *name).clicked() {
+                        let target = landmark(name, *xyz);
+                        st.flight = Some((target.pos, st.scale.max(0.6)));
+                        st.selected = Some(target);
+                    }
                 }
-                let system = match sel.kind {
-                    PickKind::Carrier | PickKind::Ship => sel.detail.split(" · ").next().unwrap_or_default().to_string(),
-                    _ => sel.name.clone(),
-                };
-                if sel.kind != PickKind::Here && !system.is_empty() && crate::widgets::primary_button(ui, "Plot route").clicked() {
-                    action = Some(MapAction::PlotTo(system));
-                }
-            });
+            }
         });
-    }
+    });
+    ui.advance_cursor_after_rect(detail);
     action
 }
 
@@ -842,11 +903,14 @@ fn tooltip(p: &egui::Painter, s: Pos2, pick: &Pick, here: Option<[f64; 3]>) {
         let distance = pick.distance_from(here).map_or_else(|| "Distance unknown".into(), |d| format!("{d:.1} ly away"));
         sub = if sub.is_empty() { distance } else { format!("{sub} · {distance}") };
     }
-    let title = p.layout_no_wrap(pick.name.clone(), display(size::CALLOUT), pal::text());
-    let detail = p.layout_no_wrap(sub, FontId::proportional(size::CAPTION), pal::dim());
+    let clip = p.clip_rect().shrink(5.0);
+    let width = (clip.width() - 24.0).max(64.0);
+    let title = p.layout(pick.name.clone(), display(size::CALLOUT), Color32::WHITE, width);
+    let detail = p.layout(sub, FontId::proportional(size::CAPTION), Color32::LIGHT_GRAY, width);
     let w = title.size().x.max(detail.size().x) + 24.0;
     let h = title.size().y + detail.size().y + 16.0;
-    let r = Rect::from_min_size(s + vec2(14.0, -h - 10.0), vec2(w, h));
+    let origin = (s + vec2(14.0, -h - 10.0)).min(clip.max - vec2(w,h)).max(clip.min);
+    let r = Rect::from_min_size(origin, vec2(w,h));
     p.add(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(r, CornerRadius::same(10)));
     p.rect_filled(r, CornerRadius::same(10), Color32::from_rgb(48, 48, 52));
     p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
@@ -878,7 +942,7 @@ fn legend(p: &egui::Painter, rect: Rect, gs: &GameState, st: &MapUi) {
         return;
     }
     let text = format!("{} systems visited · {} ly travelled", gs.history.visited_count(), nexus_data::names::group_digits(gs.history.total_distance_ly as i64));
-    let g = p.layout_no_wrap(text, FontId::proportional(size::CAPTION), pal::dim());
+    let g = p.layout_no_wrap(text, FontId::proportional(size::CAPTION), Color32::LIGHT_GRAY);
     let r = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - g.size().y - 10.0), g.size() + vec2(20.0, 10.0));
     p.rect_filled(r, CornerRadius::same(255), Color32::from_black_alpha(140));
     p.galley(r.min + vec2(10.0, 5.0), g, pal::dim());
@@ -895,14 +959,14 @@ fn round_button(ui: &mut Ui, glyph: &str, tip: &str, selected: Option<bool>) -> 
     p.rect_filled(rect, CornerRadius::same(18), if resp.hovered() || selected == Some(true) { Color32::from_rgb(64, 64, 68) } else { Color32::from_rgb(44, 44, 48) });
     let border = if resp.has_focus() { Stroke::new(2.0, pal::accent()) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
     p.rect_stroke(rect, CornerRadius::same(18), border, egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), pal::text());
+    p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), Color32::WHITE);
     resp.on_hover_text(tip)
 }
 
 /// A floating glass panel of the given width.
 fn glass_panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(40, 40, 44, 236))
+        .fill(pal::card_hi())
         .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::same(14))
@@ -917,7 +981,7 @@ fn glass_panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
 fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Option<Pick> {
     let mut chosen = None;
     let out = egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(40, 40, 44, 236))
+        .fill(pal::card_hi())
         .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
         .corner_radius(CornerRadius::same(18))
         .inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 0 })
@@ -925,7 +989,7 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(pal::dim()));
-                let response = ui.add_sized([220.0, 36.0], egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::new()).hint_text("Search your galaxy").vertical_align(egui::Align::Center));
+                let response = ui.add_sized([(ui.available_width() - 30.0).clamp(110.0, 220.0), 36.0], egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::new()).hint_text("Search your galaxy").vertical_align(egui::Align::Center));
                 if response.has_focus() {
                     ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.0, pal::accent()), egui::StrokeKind::Inside);
                 }

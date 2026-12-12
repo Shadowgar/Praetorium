@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod engineering;
 pub mod exobio;
 pub mod exploration;
+mod fieldwork;
 pub mod fleet;
 pub mod galaxy_map;
 pub mod glare;
