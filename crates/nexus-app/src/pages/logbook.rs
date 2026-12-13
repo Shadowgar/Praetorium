@@ -1,6 +1,6 @@
 use crate::jobs::Slot;
 use crate::theme::{display, pal};
-use crate::widgets::{card, short_credits};
+use crate::widgets::{self, card};
 use egui::{RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
@@ -33,13 +33,29 @@ pub struct LogbookUi {
 }
 
 pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
+    viewport(ui, |ui| content(ui, gs, st, index));
+}
+
+fn viewport(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+    let bottom = ui.max_rect().bottom();
+    // The dispatcher leaves Logbook unscrolled. Only overflow from short clients
+    // scrolls the controls. The historical bodies always get a finite viewport.
+    egui::ScrollArea::vertical().id_salt("logbook-page").show(ui, |ui| {
+        let rect = egui::Rect::from_min_max(ui.next_widget_position(), egui::pos2(ui.max_rect().right(), bottom));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), draw);
+    });
+}
+
+fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
         if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger")]) {
             st.tab = t;
         }
         if st.tab != Tab::Journal {
-            crate::widgets::search_field(ui, &mut st.filter, "Filter", 240.0);
+            if ui.available_width() < 244.0 { ui.end_row(); }
+            widgets::search_field(ui, &mut st.filter, "Filter", ui.available_width().min(240.0));
+            if !st.filter.is_empty() && ui.small_button("Clear").clicked() { st.filter.clear(); }
         }
     });
     ui.add_space(crate::widgets::GAP);
@@ -47,9 +63,9 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
     let matches = |s: &str| f.is_empty() || s.to_ascii_lowercase().contains(&f);
     match st.tab {
         Tab::Activity => {
-            let rows: Vec<_> = gs.feed.iter().rev().filter(|x| matches(&x.text) || matches(&x.event)).collect();
+            let rows = HistoryRows::new(gs.feed.len(), f.is_empty(), |i| { let x = &gs.feed[i]; matches(&x.text) || matches(&x.event) });
             table(ui, &["When", "Event", "Details"], rows.len(), |i, col, ui| {
-                let r = rows[i];
+                let r = &gs.feed[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M:%S")).color(pal::faint())),
                     1 => ui.label(RichText::new(&r.event).color(pal::accent_soft())),
@@ -61,23 +77,23 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
         Tab::Jumps => {
             let h = &gs.history;
             card(ui, "", |ui| {
-                ui.horizontal(|ui| {
-                    crate::widgets::stat(ui, "jumps", h.jumps.len().to_string(), pal::text());
-                    ui.add_space(16.0);
-                    crate::widgets::stat(ui, "distance", format!("{:.0} ly", h.total_distance_ly), pal::accent());
-                    ui.add_space(16.0);
-                    crate::widgets::stat(ui, "systems visited", h.visited_count().to_string(), pal::text());
-                    ui.add_space(16.0);
-                    let far = h.visits_for_display().filter_map(|v| v.pos.map(|p| (v, nexus_model::location::distance(p, [0.0, 0.0, 0.0])))).max_by(|a, b| a.1.total_cmp(&b.1));
-                    if let Some((v, d)) = far {
-                        crate::widgets::stat(ui, &format!("farthest from Sol ({})", v.name), format!("{d:.0} ly"), pal::purple());
-                    }
-                });
+                let far = h.visits_for_display().filter_map(|v| v.pos.map(|p| (v, nexus_model::location::distance(p, [0.0; 3])))).max_by(|a, b| a.1.total_cmp(&b.1));
+                let caption;
+                let mut totals = vec![
+                    ("jumps", h.jumps.len().to_string(), pal::text()),
+                    ("distance", format!("{:.0} ly", h.total_distance_ly), pal::accent()),
+                    ("systems visited", h.visited_count().to_string(), pal::text()),
+                ];
+                if let Some((v, d)) = far {
+                    caption = format!("farthest from Sol ({})", v.name);
+                    totals.push((&caption, format!("{d:.0} ly"), pal::purple()));
+                }
+                widgets::facts(ui, &totals);
             });
             ui.add_space(6.0);
-            let rows: Vec<_> = h.jumps.iter().rev().filter(|j| matches(&j.system)).collect();
+            let rows = HistoryRows::new(h.jumps.len(), f.is_empty(), |i| { let j = &h.jumps[i]; matches(&j.system) });
             table(ui, &["When", "System", "Distance", "Fuel used"], rows.len(), |i, col, ui| {
-                let j = rows[i];
+                let j = &h.jumps[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
                     1 => ui.label(if j.carrier { format!("{} {}", icon::ANCHOR, j.system) } else { j.system.clone() }),
@@ -87,9 +103,9 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             });
         }
         Tab::Docks => {
-            let rows: Vec<_> = gs.history.docks.iter().rev().filter(|d| matches(&d.station) || matches(&d.system)).collect();
+            let rows = HistoryRows::new(gs.history.docks.len(), f.is_empty(), |i| { let d = &gs.history.docks[i]; matches(&d.station) || matches(&d.system) });
             table(ui, &["When", "Station", "Type", "System"], rows.len(), |i, col, ui| {
-                let d = rows[i];
+                let d = &gs.history.docks[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(d.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
                     1 => ui.label(&d.station),
@@ -99,13 +115,13 @@ pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index:
             });
         }
         Tab::Ledger => {
-            let rows: Vec<_> = gs.history.ledger.iter().rev().filter(|e| matches(&e.note) || matches(e.category.label())).collect();
+            let rows = HistoryRows::new(gs.history.ledger.len(), f.is_empty(), |i| { let e = &gs.history.ledger[i]; matches(&e.note) || matches(e.category.label()) });
             table(ui, &["When", "Category", "Amount", "Note"], rows.len(), |i, col, ui| {
-                let e = rows[i];
+                let e = &gs.history.ledger[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(e.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
                     1 => ui.label(RichText::new(e.category.label()).color(pal::accent_soft())),
-                    2 => ui.label(RichText::new(short_credits(e.amount)).color(if e.amount >= 0 { pal::good() } else { pal::bad() })),
+                    2 => ui.label(RichText::new(format!("{}{}", if e.amount > 0 { "+" } else { "" }, widgets::credits(e.amount))).color(if e.amount >= 0 { pal::good() } else { pal::bad() })),
                     _ => ui.label(&e.note),
                 };
             });
@@ -118,7 +134,7 @@ pub fn show_without_commander(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLoc
         st.tab = Tab::Journal;
     }
     if st.tab == Tab::Journal {
-        journal(ui, st, index);
+        viewport(ui, |ui| journal(ui, st, index));
     }
 }
 
@@ -135,9 +151,10 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     }
     st.search_hits.tick_result();
     let idx = index.read();
-    ui.horizontal(|ui| {
+    let width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
         let current = st.event.map(|id| idx.name(id).to_string()).unwrap_or_else(|| "All events".into());
-        egui::ComboBox::from_id_salt("evfilter").width(240.0).selected_text(current).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("evfilter").width(240.0_f32.min(width)).truncate().selected_text(&current).show_ui(ui, |ui| {
             if ui.selectable_label(st.event.is_none(), format!("All events ({})", idx.len())).clicked() {
                 st.event = None;
                 st.selected = None;
@@ -149,7 +166,8 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
                 }
             }
         });
-        let resp = crate::widgets::search_field(ui, &mut st.search, "Search every event: a system, station, CMDR…", 380.0);
+        if ui.available_width() < 480.0 { ui.end_row(); }
+        let resp = crate::widgets::search_field(ui, &mut st.search, "Search every event: a system, station, CMDR…", (width - 100.0).clamp(130.0, 380.0));
         let needle = st.search.trim().to_ascii_lowercase();
         if needle != st.searched {
             st.selected = None;
@@ -164,6 +182,12 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             let index = index.clone();
             st.search_hits.run(ui.ctx(), move || Ok(full_text_search(&index, &needle)));
         }
+        if !st.search.is_empty() && ui.small_button("Clear").clicked() {
+            st.search.clear();
+            st.searched.clear();
+            st.selected = None;
+            st.search_hits = Slot::default();
+        }
         if st.search_hits.busy() {
             ui.spinner();
         }
@@ -172,70 +196,65 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         ui.label(format!("{e} Select Search to retry."));
     }
     // Rows: newest first, optionally filtered by event type and/or search hits.
-    let mut rows: Vec<usize> = match &st.search_hits.last {
-        Some(Ok(hits)) => hits.iter().rev().copied().collect(),
-        _ if !st.search.trim().is_empty() => Vec::new(),
-        _ => (0..idx.len()).rev().collect(),
+    let hits = match &st.search_hits.last {
+        Some(Ok(hits)) => Some(hits.as_slice()),
+        _ if !st.search.trim().is_empty() => Some(&[][..]),
+        _ => None,
     };
-    rows.retain(|&i| idx.entries.get(i).is_some_and(|e| st.event.is_none_or(|id| e.name == id)));
-    ui.label(RichText::new(format!("{} events", rows.len())).small().color(pal::dim()));
-    let detail_w = 460.0;
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - detail_w - 12.0).max(300.0));
-            TableBuilder::new(ui)
-                .id_salt("journalgrid")
-                .striped(true)
-                .sense(Sense::click())
-                .column(Column::initial(150.0))
-                .column(Column::initial(230.0))
-                .column(Column::remainder())
-                .header(30.0, |mut h| {
-                    for t in ["When", "Event", "File"] {
-                        h.col(|ui| {
-                            crate::widgets::th(ui, t);
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(32.0, rows.len(), |mut row| {
-                        let i = rows[row.index()];
-                        let e = idx.entries[i];
-                        row.set_selected(st.selected == Some(i));
-                        row.col(|ui| {
-                            ui.label(RichText::new(Timestamp(e.ts).to_local_string("%Y-%m-%d %H:%M:%S")).color(pal::faint()));
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(idx.name(e.name)).color(pal::accent_soft()));
-                        });
-                        row.col(|ui| {
-                            let f = idx.files.get(e.file as usize).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(RichText::new(f).small().color(pal::dim()));
-                        });
-                        if row.response().clicked() {
-                            st.selected = Some(i);
-                        }
-                    });
-                });
+    let entry = |i: usize| hits.map_or(i, |h| h[i]);
+    let rows = HistoryRows::new(hits.map_or(idx.len(), <[usize]>::len), hits.is_none() && st.event.is_none(), |i| {
+        idx.entries.get(entry(i)).is_some_and(|e| st.event.is_none_or(|id| e.name == id))
+    });
+    let kind = st.event.map(|id| idx.name(id)).unwrap_or("All events");
+    let status = if st.search_hits.busy() { "Searching…" }
+        else if !st.search.is_empty() && st.search_hits.last.is_none() { "Select Search to scan journal files" }
+        else if rows.len() == 0 && idx.is_empty() { "No events indexed" }
+        else if rows.len() == 0 { "No matching events" } else { "Newest first" };
+    widgets::footnote(ui, &format!("{kind} · {} events · {status}", rows.len()));
+    let inspector = widgets::inspector_limit(width, 640.0, 310.0, 460.0);
+    let height = ui.available_height();
+    let list = |ui: &mut Ui, selected: &mut Option<usize>| {
+        let h = if inspector.is_some() { height } else { height * 0.53 };
+        ui.set_max_height(h.max(152.0));
+        history_table(ui, &["When", "Event", "File"], rows.len(), true, |mut row| {
+            let i = entry(rows.at(row.index()));
+            let e = idx.entries[i];
+            row.set_selected(*selected == Some(i));
+            row.col(|ui| {
+                ui.label(RichText::new(Timestamp(e.ts).to_local_string("%Y-%m-%d %H:%M:%S")).color(pal::dim()));
+            });
+            row.col(|ui| {
+                ui.label(RichText::new(idx.name(e.name)).color(pal::accent_soft()));
+            });
+            row.col(|ui| {
+                let f = idx.files.get(e.file as usize).and_then(|p| p.file_name()).map(|n| n.to_string_lossy()).unwrap_or_default();
+                ui.label(RichText::new(f).small().color(pal::dim()));
+            });
+            if row.response().clicked() { *selected = Some(i); }
         });
-        ui.vertical(|ui| {
-            ui.set_width(detail_w);
-            if let Some(i) = st.selected.filter(|&i| idx.entries.get(i).is_some()) {
-                if st.detail.as_ref().is_none_or(|(di, _)| *di != i) {
+    };
+    let details = |ui: &mut Ui, selected: Option<usize>, detail: &mut Option<(usize, String)>| {
+        egui::ScrollArea::vertical().id_salt(("jsondetail", selected))
+            .max_height((if inspector.is_some() { height } else { height * 0.43 }).max(132.0))
+            .show(ui, |ui| {
+            if let Some(i) = selected.filter(|&i| idx.entries.get(i).is_some()) {
+                if detail.as_ref().is_none_or(|(di, _)| *di != i) {
                     let text = idx
                         .read_line(&idx.entries[i])
                         .map(|l| serde_json::from_str::<serde_json::Value>(&l).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or(l))
                         .unwrap_or_else(|| "(could not read the journal file)".into());
-                    st.detail = Some((i, text));
+                    *detail = Some((i, text));
                 }
-                if let Some((_, text)) = &st.detail {
-                    card(ui, idx.name(idx.entries[i].name), |ui| {
+                if let Some((_, text)) = detail.as_ref() {
+                    let e = &idx.entries[i];
+                    card(ui, "", |ui| {
+                        ui.add(egui::Label::new(RichText::new(idx.name(e.name)).font(display(17.0))).wrap());
+                        let owner = idx.owner(e).unwrap_or("Unknown commander");
+                        widgets::footnote(ui, &format!("{owner} · byte {}", e.offset));
                         if ui.small_button(format!("{} Copy JSON", icon::COPY)).clicked() {
                             ui.ctx().copy_text(text.clone());
                         }
-                        egui::ScrollArea::vertical().id_salt("jsondetail").max_height(ui.available_height() - 40.0).show(ui, |ui| {
-                            ui.label(RichText::new(text).monospace().size(12.0).color(pal::text()));
-                        });
+                        ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(pal::text())).wrap());
                     });
                 }
             } else {
@@ -245,7 +264,16 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
                 });
             }
         });
-    });
+    };
+    if let Some(w) = inspector {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| { ui.set_width(width - w - widgets::GAP); list(ui, &mut st.selected); });
+            ui.vertical(|ui| { ui.set_width(w); details(ui, st.selected, &mut st.detail); });
+        });
+    } else {
+        ui.vertical(|ui| list(ui, &mut st.selected));
+        details(ui, st.selected, &mut st.detail);
+    }
 }
 
 /// Scans every journal file for `needle` (lower-case) and returns matching entry indices.
@@ -274,42 +302,152 @@ fn full_text_search(index: &Arc<RwLock<JournalIndex>>, needle: &str) -> Vec<usiz
     hits
 }
 
-fn table(ui: &mut Ui, headers: &[&str], rows: usize, mut cell: impl FnMut(usize, usize, &mut Ui)) {
-    let mut b = TableBuilder::new(ui).striped(true).resizable(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for (i, _) in headers.iter().enumerate() {
-        b = b.column(if i + 1 == headers.len() { Column::remainder() } else { Column::initial(if i == 0 { 130.0 } else { 220.0 }) });
+// Direct reverse indexing on the common unfiltered path. Only filters
+// materialize indices. Neither path lays out offscreen history.
+struct HistoryRows {
+    count: usize,
+    filtered: Option<Vec<usize>>,
+}
+
+impl HistoryRows {
+    fn new(count: usize, all: bool, mut matches: impl FnMut(usize) -> bool) -> Self {
+        let filtered = (!all).then(|| (0..count).rev().filter(|&i| matches(i)).collect());
+        Self { count, filtered }
     }
-    b.header(30.0, |mut h| {
-        for t in headers {
-            h.col(|ui| {
-                crate::widgets::th(ui, t);
-            });
+
+    fn len(&self) -> usize {
+        self.filtered.as_ref().map_or(self.count, Vec::len)
+    }
+
+    fn at(&self, row: usize) -> usize {
+        self.filtered.as_ref().map_or_else(|| self.count - 1 - row, |v| v[row])
+    }
+}
+
+fn table(ui: &mut Ui, headers: &[&str], rows: usize, mut cell: impl FnMut(usize, usize, &mut Ui)) {
+    if rows == 0 {
+        widgets::footnote(ui, "No entries to show for this commander and filter.");
+    }
+    history_table(ui, headers, rows, false, |mut row| {
+        let i = row.index();
+        for c in 0..headers.len() {
+            row.col(|ui| cell(i, c, ui));
         }
-    })
-    .body(|body| {
-        body.rows(32.0, rows, |mut row| {
-            let i = row.index();
-            for c in 0..headers.len() {
-                row.col(|ui| cell(i, c, ui));
+    });
+}
+
+fn history_table(ui: &mut Ui, headers: &[&str], rows: usize, selectable: bool, draw: impl FnMut(egui_extras::TableRow<'_, '_>)) {
+    let width = ui.available_width();
+    let height = (ui.available_height() - 54.0).max(90.0);
+    egui::ScrollArea::horizontal().id_salt(headers).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        // Route clicks on glyphs to the row as well as clicks between labels.
+        if selectable { ui.style_mut().interaction.selectable_labels = false; }
+        let mut b = TableBuilder::new(ui).id_salt(headers).striped(true).resizable(false)
+            .max_scroll_height(height).min_scrolled_height(80.0)
+            .sense(if selectable { Sense::click() } else { Sense::hover() })
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for header in headers {
+            let min: f32 = match *header {
+                "When" if selectable => 164.0,
+                "When" => 135.0,
+                "Amount" => 176.0,
+                "Distance" | "Fuel used" => 104.0,
+                "Details" | "Note" | "File" => 210.0,
+                _ => 148.0,
+            };
+            b = b.column(Column::auto().at_least(min.max((width - 64.0) / headers.len() as f32)));
+        }
+        b.header(36.0, |mut h| {
+            for t in headers {
+                h.col(|ui| { widgets::th(ui, t); });
             }
-        });
+        }).body(|body| body.rows(40.0, rows, draw));
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interaction::Screen;
+    use nexus_model::{GameState, FeedItem, history::{JumpRecord, DockRecord, LedgerEntry, LedgerCategory}};
     use nexus_journal::index::IndexedObservation;
     use nexus_journal::{LineSource, Timestamp};
 
     #[test]
+    fn design_02b_05_active_history() {
+        let mut gs = GameState::default();
+        let ts = Timestamp(1);
+        gs.feed.push_back(FeedItem { ts, event: "Docked".into(), text: "Earlier".into() });
+        gs.feed.push_back(FeedItem { ts, event: "LongEvent".repeat(5), text: "Description ".repeat(9) });
+        gs.history.jumps.push(JumpRecord { ts, ship: None, system: "Lave".into(), address: 1, pos: None, dist: 34.75, fuel_used: 4.13, carrier: false });
+        gs.history.docks.push(DockRecord { ts, station: "Galileo".into(), station_type: "Orbis".into(), system: "Sol".into(), market_id: 1 });
+        for amount in [-9876543210, 12345678901] {
+            gs.history.ledger.push(LedgerEntry { ts, ship: None, category: LedgerCategory::Trade, amount, note: "Recorded".into() });
+        }
+        let mut screen = Screen::new(1660.0, 500.0);
+        let mut state = LogbookUi::default();
+        let index = Default::default();
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut state, &index);
+        screen.settle(&mut draw);
+        screen.whole(&"LongEvent".repeat(5));
+        screen.frame(vec![egui::Event::PointerMoved(egui::pos2(1220.0, 140.0)), egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: egui::vec2(-2200.0, 0.0),
+            phase: egui::TouchPhase::Move, modifiers: Default::default(),
+        }], &mut draw);
+        screen.settle(&mut draw);
+        screen.whole(&"Description ".repeat(9));
+        screen.click("Filter", &mut draw);
+        screen.frame(vec![egui::Event::Text("DOCK".into())], &mut draw);
+        screen.settle(&mut draw);
+        screen.whole("Earlier");
+        assert!(screen.find("LongEvent").is_none());
+        screen.click("Clear", &mut draw);
+        screen.click("Travel", &mut draw);
+        screen.whole("34.75 ly");
+        screen.whole("4.13 t");
+        screen.click("Docking", &mut draw);
+        screen.whole("Galileo");
+        screen.whole("Orbis");
+        screen.click("Credits ledger", &mut draw);
+        screen.whole("+12,345,678,901 Cr");
+        screen.whole("-9,876,543,210 Cr");
+        screen.click("All commanders", &mut draw);
+        screen.rect("No events indexed");
+    }
+
+    #[test]
+    fn design_02b_05_bounded_history() {
+        let mut screen = Screen::new(490.0, 350.0);
+        let mut visited = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            visited.clear();
+            ui.label("Controls");
+            history_table(ui, &["When", "Event", "File"], 100_000, true, |mut row| {
+                visited.push(row.index());
+                let value = format!("Entry {}", row.index());
+                row.col(|ui| { ui.label(value); });
+                row.col(|ui| { ui.label("Docked"); });
+                row.col(|ui| { ui.label("History"); });
+            });
+            assert!(visited.len() <= 10, "rendered {} rows", visited.len());
+        };
+        screen.settle(&mut draw);
+        screen.whole("Entry 0");
+        screen.scroll(140.0, 180.0, -8_000_000.0, &mut draw);
+        screen.whole("Entry 99999");
+        screen.scroll(140.0, 180.0, 8_000_000.0, &mut draw);
+        screen.whole("Entry 0");
+        screen.whole("Controls");
+    }
+
+    #[test]
     fn aggregate_search_keeps_known_and_unknown_owners_at_their_raw_offsets() {
-        let path = std::env::temp_dir().join(format!("nexus-logbook-fixture-{}.log", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nexus-logbook-fixture-long-filename-20261212-{}.log", std::process::id()));
         let mut journal = vec![0xff, b'\n'];
         let mut index = JournalIndex::default();
         let file = index.add_file(path.clone());
-        for (line, fid) in [("marker first", Some("F1")), ("marker second", Some("F2")), ("marker unknown", None)] {
+        for (line, fid) in [("marker first", Some("F1")), ("marker second", Some("F2")), (r#"{"event":"Music","value":"marker unknown"}"#, None)] {
             let offset = journal.len() as u64;
             index.push_observation(IndexedObservation {
                 timestamp: Timestamp(1), source: LineSource { file, offset }, scope: 1,
@@ -321,7 +459,41 @@ mod tests {
         std::fs::write(&path, journal).unwrap();
         let index = Arc::new(RwLock::new(index));
         let hits = full_text_search(&index, "marker");
-        std::fs::remove_file(path).unwrap();
         assert_eq!(hits, [0, 1, 2]);
+        let mut screen = Screen::new(1580.0, 580.0);
+        let mut st = LogbookUi::default();
+        let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
+        screen.settle(&mut draw);
+        screen.click("All commanders", &mut draw);
+        screen.click("All events", &mut draw);
+        screen.click("Music (3)", &mut draw);
+        screen.click("Search every event", &mut draw);
+        screen.frame(vec![egui::Event::Text("MARKER".into())], &mut draw);
+        screen.key(egui::Key::Enter, &mut draw);
+        for _ in 0..100 {
+            if screen.find("3 events · Newest").is_some() { break; }
+            std::thread::yield_now();
+            screen.frame(vec![], &mut draw);
+        }
+        screen.settle(&mut draw);
+        screen.rect("3 events · Newest");
+        screen.whole("nexus-logbook-fixture-long-filename");
+        let first = screen.text.iter().find(|t| t.0.contains("nexus-logbook-fixture")).unwrap().1;
+        screen.click_at(first.center(), &mut draw);
+        screen.rect("Unknown commander · byte 29");
+        screen.click("Copy JSON", &mut draw);
+        let json: serde_json::Value = serde_json::from_str(screen.copied.last().unwrap()).unwrap();
+        assert_eq!(json["value"], "marker unknown");
+        let second = screen.text.iter().filter(|t| t.0.contains("nexus-logbook-fixture")).nth(1).unwrap().1;
+        screen.click_at(second.center(), &mut draw);
+        screen.rect("F2 · byte 15");
+        screen.size = egui::vec2(490.0, 545.0);
+        screen.settle(&mut draw);
+        screen.rect("Copy JSON");
+        index.write().source_generation += 1;
+        screen.settle(&mut draw);
+        assert!(st.selected.is_none() && st.detail.is_none() && st.event.is_none());
+        assert!(st.search.is_empty() && st.search_hits.last.is_none());
+        std::fs::remove_file(path).unwrap();
     }
 }
