@@ -62,8 +62,8 @@ The [register](../UI_PARITY_REGISTER.md) supplies each row's source index, branc
 | [04 Missions](../design-02b-04/README.md) | Queue/history ends, Undo and commander cutoff, Gold to Market | Expired journal-active offers can enter stack estimates. Preserve S03/S10 and S11 load review |
 | [04 Combat](../design-02b-04/README.md) | Duplicate suppression, filter and guide, final sector and return | Live remote reports, all links and plot/copy |
 | [04 BGS & Powerplay](../design-02b-04/README.md) | Four periods, UTC boundaries, faction 30 and return | Real tick changes, inherited Crime bucket and Powerplay evidence |
-| [05 Logbook](../design-02b-05/README.md) | Aggregate selection and JSON command, 100,000-entry bounded row fixture | Concurrent index refresh, worker recovery, malformed nonfinite strings |
-| [05 Statistics](../design-02b-05/README.md) | Ten ship sorts and details, populated date fixtures | All coverage, chart hover, real history. Earlier pairs precede click correction |
+| [05 Logbook](../design-02b-05/README.md) | Aggregate selection and JSON command, 100,000-entry bounded row fixture | Concurrent index refresh, worker recovery |
+| [05 Statistics](../design-02b-05/README.md) | Ten ship sorts and details, populated date fixtures | All coverage, chart hover, real history, S08 malformed nonfinite numeric strings in Career. Earlier pairs precede click correction |
 | [06 Bindings](../design-02b-06/README.md) | Fallback, conflicts, 1,003 actions, inverted axis and disposable HTML | Native populated short view, controllers, browser and export failures |
 | [06 HUD & cockpit](../design-02b-06/README.md) | Disposable matrix, glare, calibration and conflict cases | Real game effects and protected recovery. Three ignored dimmer cases remain |
 | [06 overlays](../design-02b-06/README.md) | Native demo windows, sampled hit test and foreground | Game focus, click-through, drag, transparency, extreme content, headset. Earlier stage images predate final changes |
@@ -89,7 +89,7 @@ The [register](../UI_PARITY_REGISTER.md) supplies each row's source index, branc
 
 ## Integrated interface acceptance matrix
 
-Each row remains **Unverified** beyond the evidence cited above. Missing native evidence holds acceptance. Track all 181 existing IDs in place, P01–P12 in sequence, STR-14 deferred, DIFF-01–07, CMI-01/PAS-01, accepted Core routing work and all [finding placements](../../../CURRENT.md). Preserve earlier limitations even where this summary cites only a representative example.
+Each row remains **Unverified** beyond the evidence cited above. Missing native evidence holds acceptance. Track all 181 existing IDs in place, P01–P12 in sequence, STR-14 deferred, DIFF-01–07, CMI-01/PAS-01, pending targeted Cognitive Core analytical-routing correction (not accepted or implemented by this migration) and all [finding placements](../../../CURRENT.md). Preserve earlier limitations even where this summary cites only a representative example.
 
 | Gate | Reuse | Required evidence and responsible checkpoint |
 |---|---|---|
