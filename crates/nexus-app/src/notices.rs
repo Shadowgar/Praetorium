@@ -30,7 +30,7 @@ pub fn show(ui: &mut Ui, notices: &mut Vec<Notice>, data_dir: &Path) -> Option<A
         widgets::card_tinted(ui, icon::WARNING, n.title, pal::warn(), |ui| {
             ui.add(egui::Label::new(RichText::new(&n.text).color(pal::text())).wrap());
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if n.action == Some(Action::DataFolder) && widgets::button(ui, "Open data folder").on_hover_text(data_dir.display().to_string()).clicked() {
                     crate::folders::reveal(data_dir);
                 }

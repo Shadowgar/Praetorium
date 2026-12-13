@@ -3,9 +3,10 @@
 //! outside). Only in the main window: never on the overlay, in VR or in a test run, and it never takes focus from
 //! the game.
 
-use crate::theme::{bold, display, icon_fill, pal, size};
+use crate::credits;
+use crate::theme::{bold, display, pal, size};
 use crate::widgets;
-use egui::{Align, Align2, Color32, CornerRadius, Layout, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align, Align2, Layout, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
 
@@ -14,10 +15,6 @@ pub const COFFEE_URL: &str = "https://buymeacoffee.com/uruskan";
 
 /// How long the card stays before it can be closed.
 pub const WAIT: Duration = Duration::from_secs(10);
-
-/// The colours of the README's support badges.
-const SPONSOR_PINK: Color32 = Color32::from_rgb(0xea, 0x4a, 0xaa);
-const COFFEE_YELLOW: Color32 = Color32::from_rgb(0xff, 0xdd, 0x00);
 
 /// Whether the card opens at this start: at every start of a run that follows the game, never in a test run
 /// (`--screenshot`, `--journal-dir`), and not when an update's Restart now started this run (`restarted`: the same
@@ -101,7 +98,7 @@ impl Card {
     }
 
     /// Returns the selected action when Close is clicked.
-    pub fn show(&mut self, ctx: &egui::Context, can_save: bool) -> Option<Close> {
+    pub fn show(&mut self, ctx: &egui::Context, can_save: bool, emblem: egui::TextureId) -> Option<Close> {
         // Drawn means not minimised (the window draws nothing then); in front means focused (unknown counts as yes).
         let in_front = ctx.input(|i| i.viewport().focused.unwrap_or(true) && i.viewport().minimized != Some(true));
         self.countdown.tick(Instant::now(), in_front);
@@ -115,50 +112,52 @@ impl Card {
         let mut closed = None;
         // The modal's own close requests (Esc, a click outside) are ignored: only Close closes it.
         let _ = egui::Modal::new(egui::Id::new("support"))
-            .frame(egui::Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28)))
+            .frame(credits::frame())
             .show(ctx, |ui: &mut Ui| {
-                // Clearly smaller than the window, also at 1000 px wide.
-                ui.set_width(460.0);
-                ui.vertical_centered(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(16), SPONSOR_PINK);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, egui_phosphor::fill::HEART, icon_fill(32.0), Color32::WHITE);
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Support the original Elite Nexus").font(bold(size::TITLE3)).color(pal::text()));
-                    ui.add_space(8.0);
-                    for line in [
-                        "Praetorium builds on the work of CMDR Alka Uruskan and the Elite Nexus contributors.",
-                        "These links support the original developer and the continued development of Elite Nexus.",
-                    ] {
-                        ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap().halign(Align::Center));
-                        ui.add_space(6.0);
-                    }
-                });
-                ui.add_space(14.0);
-                support_buttons(ui);
-                ui.add_space(18.0);
-                thanks_lines(ui, &THANKS);
-                ui.add_space(20.0);
-                ui.separator();
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::faint())).wrap());
-                ui.add_space(6.0);
-                ui.add_enabled_ui(can_save, |ui| {
-                    ui.checkbox(&mut self.dismiss, "I supported");
-                    widgets::footnote(ui, "Do not show this support reminder again.");
-                });
-                if self.save_failed {
-                    ui.colored_label(pal::warn(), "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
-                }
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
-                    if done {
-                        if widgets::primary_button(ui, "Close").clicked() {
-                            closed = Some(if can_save && self.dismiss { Close::Dismiss } else { Close::ThisTime });
+                ui.set_width((ctx.content_rect().width() - 68.0).clamp(1.0, 610.0));
+                let compact = !done && ui.available_width() < credits::action_width(ui, &["Credits & licenses", "You can close this in"]) + 32.0;
+                let footer = if compact { 106.0 } else { 64.0 };
+                egui::ScrollArea::vertical().id_salt("sheet-body")
+                    .max_height((ctx.content_rect().height() - 68.0 - footer).clamp(48.0, 620.0))
+                    .show(ui, |ui| {
+                        credits::brand(ui, emblem);
+                        ui.add_space(4.0);
+                        credits::introduction(ui);
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Thank you to the Elite Dangerous community").font(bold(size::TITLE3)));
+                        credits::community(ui);
+                        ui.add_space(4.0);
+                        egui::Frame::new().fill(pal::card()).corner_radius(12).inner_margin(16).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            credits::entry(ui, "Original application · Elite Nexus", credits::FOUNDATION);
+                            widgets::footnote(ui, "Both links support the original developer and the continued development of Elite Nexus.");
+                            support_buttons(ui);
+                        });
+                        ui.add_space(4.0);
+                        thanks_lines(ui, &THANKS);
+                        ui.separator();
+                        ui.add_enabled_ui(can_save, |ui| {
+                            ui.checkbox(&mut self.dismiss, "I supported");
+                            widgets::footnote(ui, "Do not show this support reminder again.");
+                        });
+                        if self.save_failed {
+                            ui.colored_label(pal::warn(), "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
                         }
-                    } else {
-                        ring(ui, &countdown);
-                        ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::dim()));
-                    }
+                    });
+                ui.separator();
+                if compact { credits::access(ui); }
+                ui.horizontal(|ui| {
+                    if !compact { credits::access(ui); }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if done {
+                            if widgets::primary_button(ui, "Close").clicked() {
+                                closed = Some(if can_save && self.dismiss { Close::Dismiss } else { Close::ThisTime });
+                            }
+                        } else {
+                            ring(ui, &countdown);
+                            ui.label(RichText::new("You can close this in").size(size::FOOTNOTE).color(pal::dim()));
+                        }
+                    });
                 });
             });
         closed
@@ -166,7 +165,7 @@ impl Card {
 }
 
 /// The README, whose Thanks section names the supporters (the release notes thank the same people).
-const README: &str = include_str!("../../../docs/UPSTREAM-ACKNOWLEDGMENTS.md");
+const README: &str = credits::HISTORY;
 
 static THANKS: std::sync::LazyLock<Thanks> = std::sync::LazyLock::new(|| thanks(README));
 
@@ -271,19 +270,13 @@ fn thanks_lines(ui: &mut Ui, t: &Thanks) {
     });
 }
 
-/// The two support buttons side by side, centred, in the README badges' colours.
 fn support_buttons(ui: &mut Ui) {
-    let gap = 10.0;
-    let width = ((ui.available_width() - gap) / 2.0).min(200.0);
-    ui.horizontal(|ui| {
-        ui.add_space(((ui.available_width() - 2.0 * width - gap) / 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.x = gap;
-        let size = Vec2::new(width, 38.0);
-        for (text, fill, ink, url) in [
-            (format!("{}  Sponsor on GitHub", icon::HEART), SPONSOR_PINK, Color32::WHITE, SPONSOR_URL),
-            (format!("{}  Buy me a coffee", icon::COFFEE), COFFEE_YELLOW, Color32::BLACK, COFFEE_URL),
+    ui.horizontal_wrapped(|ui| {
+        for (text, url) in [
+            (format!("{}  Sponsor on GitHub", icon::HEART), SPONSOR_URL),
+            (format!("{}  Buy me a coffee", icon::COFFEE), COFFEE_URL),
         ] {
-            if widgets::tinted_button(ui, &text, fill, ink, size).on_hover_text(url).clicked() {
+            if widgets::tinted_button(ui, &text, pal::card_hi(), pal::text(), Vec2::new(0.0, 34.0)).on_hover_text(url).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }

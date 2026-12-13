@@ -33,6 +33,7 @@ mod screenshots;
 mod secrets;
 mod settings;
 mod shopping;
+mod credits;
 mod support;
 mod surface_finder;
 mod sync;
