@@ -402,6 +402,30 @@ impl Editor {
 }
 
 impl ObjectiveUi {
+    // Reuse the same editor and preserve drafts even when opened from the Dashboard.
+    pub(crate) fn dashboard_entry(&mut self, create: bool) {
+        if self.editor.is_none() && self.note.is_none() && self.confirm.is_none() {
+            self.selected = None;
+            if create { self.editor = Some(Editor::new(None, Draft::default())); }
+        }
+    }
+
+    pub(crate) fn cached_guidance(&self, id: Id, input: PlanInput<'_>) -> Option<super::dashboard::Guidance> {
+        use crate::objectives::executive::Decision;
+        use super::dashboard::Guidance;
+        let (key, proposal) = self.recommendation.as_ref()?;
+        if key != &input.display_revision(id) { return None; }
+        let mission = proposal.as_ref()?.mission.as_ref()?;
+        let (label, item) = match mission.executive_decision() {
+            Some(Decision::Conditional { candidate, .. }) => ("Verify preparation first", candidate),
+            Some(Decision::Insufficient(_)) => return None,
+            _ => (if mission.ai_source_local() { "Local recommendation" } else { "AI-assisted recommendation" },
+                mission.ranked_opportunities().first()?.to_owned()),
+        };
+        Some(Guidance { label, action: item.short_action().to_string(), target: item.destination.clone(),
+            reason: if item.requires.is_empty() { item.outcome.clone() } else { item.requires.clone() } })
+    }
+
     pub(crate) fn show_active_conversation(&mut self) {
         self.selected = None;
         self.conversation_hidden = false;

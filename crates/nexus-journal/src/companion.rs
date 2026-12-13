@@ -206,6 +206,9 @@ pub struct Status {
     pub flags: u32,
     #[serde(rename = "Flags2")]
     pub flags2: u32,
+    /// The Dashboard must distinguish an explicit zero mask from an omitted Flags2.
+    #[serde(skip)]
+    pub flags2_reported: bool,
     #[serde(rename = "Pips")]
     pub pips: Option<[u8; 3]>,
     #[serde(rename = "FireGroup")]
@@ -607,7 +610,18 @@ impl Companion {
         }
         let raw: Arc<str> = Arc::from(text);
         Some(match kind {
-            CompanionKind::Status => Companion::Status(Arc::new(serde_json::from_str(text).ok()?)),
+            CompanionKind::Status => {
+                let mut status: Status = serde_json::from_str(text).ok()?;
+                // Retain legacy defaults for all existing consumers. Only zero is ambiguous.
+                #[derive(Deserialize)]
+                struct Presence {
+                    #[serde(rename = "Flags2")]
+                    flags: Option<u32>,
+                }
+                status.flags2_reported = status.flags2 != 0
+                    || serde_json::from_str::<Presence>(text).is_ok_and(|fields| fields.flags.is_some());
+                Companion::Status(Arc::new(status))
+            }
             CompanionKind::Market => Companion::Market(Arc::new(serde_json::from_str(text).ok()?), raw),
             CompanionKind::Outfitting => Companion::Outfitting(Arc::new(serde_json::from_str(text).ok()?), raw),
             CompanionKind::Shipyard => Companion::Shipyard(Arc::new(serde_json::from_str(text).ok()?), raw),

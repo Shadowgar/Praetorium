@@ -8,7 +8,205 @@ use nexus_journal::Timestamp;
 use nexus_model::carrier::CarrierKind;
 use nexus_model::GameState;
 
+mod monitor;
+pub(crate) use monitor::Source;
+use crate::objectives::{Objective, Status as GoalStatus, mission::MissionView};
+
+pub(crate) struct Guidance {
+    pub label: &'static str,
+    pub action: String,
+    pub target: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Access { Loading, Unbound, Unavailable, ReadOnly, Editable }
+
+pub(crate) struct Context {
+    pub access: Access,
+    pub guidance: Option<Guidance>,
+    pub source: Source,
+}
+
+pub(crate) fn request_profile(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Commander));
+}
+
+fn guidance(o: &Objective, mission: Option<&MissionView>, cached: Option<&Guidance>) -> Guidance {
+    let review = |label, action: &str, reason: &str| Guidance {
+        label, action: action.to_owned(), reason: reason.to_owned(), target: String::new(),
+    };
+    if o.status != GoalStatus::Running {
+        return review(o.status.label(), "Review this objective in Objectives.", "No active instructions.");
+    }
+    if let Some(m) = mission.filter(|m| !m.historical) {
+        if m.blocked {
+            return review("Mission needs review", m.action.as_deref().unwrap_or("Check journal coverage in Objectives."),
+                "The journal cannot verify the next step. Review recovery options before continuing. Earlier verified evidence is retained.");
+        }
+        if m.suspended {
+            return review("Mission suspended", "Review the mission in Objectives.", "Check its evidence before resuming.");
+        }
+        return Guidance {
+            label: "Accepted mission",
+            action: m.action.clone().unwrap_or_else(|| "Review the next step in Objectives.".into()),
+            target: m.destination.clone(), reason: m.collection.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(g) = cached {
+        return Guidance { label: g.label, action: g.action.clone(), target: g.target.clone(), reason: g.reason.clone() };
+    }
+    if let Some(step) = o.draft.steps.iter().find(|s| !s.done) {
+        return review("Your checklist", &step.text, "First unchecked step. Review recommendations in Objectives.");
+    }
+    review("No current recommendation", "Open Objectives to review your options.",
+        "Check available evidence and any preparation needed before accepting a mission.")
+}
+
+fn objective_summary(ui: &mut Ui, item: Option<&Objective>, memory: Option<&crate::objectives::Memory>,
+    mission: Option<&MissionView>, advice: Option<&Guidance>, gs: &GameState, live: bool,
+    access: Access, destination: &mut Option<Action>) {
+    let Some(o) = item else {
+        let empty = memory.is_some_and(|m| m.objectives.is_empty());
+        let (heading, reason, button) = match access {
+            Access::Loading => ("Loading objectives", "Waiting for this commander’s records.", "Open Objectives"),
+            Access::Unavailable => ("Objective storage unavailable", "Review storage and reload options in Objectives.", "Review storage"),
+            Access::Unbound => ("Commander connection unavailable", "Check the commander and journal folder in Objectives.", "Open Objectives"),
+            Access::ReadOnly => ("Objectives are read-only", "Open Objectives to check storage access.", "Open Objectives"),
+            Access::Editable if empty => ("What would you like to accomplish, Commander?", "Start your first goal. Track earnings, a journey or a survey.", "Create objective"),
+            Access::Editable => ("No active objective selected", "Choose a saved objective or start another one.", "Choose objective"),
+        };
+        wrapped(ui, heading, if ui.available_height() > 175.0 { 23.0 } else { 16.0 }, 2, pal::text());
+        wrapped(ui, reason, 13.0, 2, pal::dim());
+        if widgets::primary_button(ui, button).clicked() {
+            *destination = Some(if access == Access::Editable && empty { Action::Create } else { Action::Open(super::Page::Objectives) });
+        }
+        if ui.available_height() >= 38.0 && access == Access::Editable {
+            meta(ui, "You review the draft before saving. Progress comes from journal evidence or your own reports.");
+        }
+        return;
+    };
+    let Some(g) = advice else { return };
+    let room = ui.available_height();
+    let compact = room < 215.0;
+    let blocked = mission.is_some_and(|m| m.blocked);
+    line(ui, g.label, 13.0, if blocked { pal::warn() } else { pal::accent() });
+    wrapped(ui, &g.action, if compact { 17.0 } else { 22.0 }, if room > 288.0 { 3 } else { 2 }, pal::text());
+    if !compact { ui.add_space(5.0); }
+    wrapped(ui, &o.draft.title, if compact { 13.0 } else { 16.0 }, if ui.available_height() > 110.0 { 2 } else { 1 }, pal::dim());
+    if let Some(p) = o.current_progress(live.then_some(gs)) {
+        let c = &o.draft.criterion;
+        let target = c.target();
+        if target > 0 {
+            line(ui, format!("{} of {}", c.amount(p.confirmed), c.amount(target)), 15.0, pal::text());
+            bar(ui, p.confirmed.min(target) as f32 / target as f32, pal::accent(), 6.0, None);
+        }
+        let at = p.observed_at.map(|t| format!(" · {}",t.to_local_string("%d %b %H:%M"))).unwrap_or_default();
+        caption(ui, format!("{}{at}{}",p.source.label(), if live { "" } else { " · offline" }));
+    } else { caption(ui, "Progress unavailable · check evidence in Objectives"); }
+    if access != Access::Editable && ui.available_height() >= 20.0 { caption(ui, "Recorded view · check objective storage"); }
+    if let Some(m) = mission && ui.available_height() >= 22.0 {
+        caption(ui, if m.historical { format!("History · {}", m.status) } else { m.status.clone() });
+    }
+    if !g.reason.is_empty() && ui.available_height() >= 22.0 {
+        let rows = (ui.available_height()/17.0).floor().clamp(1.0, 3.0) as usize;
+        wrapped(ui, &g.reason, 13.0, rows, pal::dim());
+    }
+}
+
+fn navigation(ui: &mut Ui, gs: &GameState, planned: Option<&super::navigation::PlannedRoute>,
+    advice: Option<&Guidance>, mission: Option<&MissionView>) {
+    let target = advice.filter(|g| !g.target.is_empty());
+    if let Some(goal) = target {
+        let kind = if mission.is_some_and(|m| !m.historical) { "Mission" } else { "Suggested" };
+        line(ui, format!("{kind} · {}", goal.target), 15.0, pal::text());
+    }
+    let plan = planned.filter(|p| !p.complete());
+    let hops = gs.route_remaining();
+    if let Some(p) = plan {
+        let waypoints = p.remaining();
+        if let Some(next) = waypoints.first() {
+            line(ui, format!("Plan · next waypoint {}", next.system), 13.0, pal::text());
+        }
+        if let Some(end) = waypoints.last() {
+            caption(ui, format!("Plan to {} · {} waypoints left", end.system, waypoints.len()));
+        }
+    }
+    if let (Some(next), Some(end)) = (hops.first(), hops.last()) {
+        line(ui, format!("Journal · next jump {}", next.star_system), 14.0, pal::text());
+        if ui.available_height() >= 17.0 { caption(ui, format!("To {} · {} jumps left", end.star_system, hops.len())); }
+    } else {
+        line(ui, "No plotted route recorded", 14.0, pal::text());
+        if ui.available_height() >= 18.0 {
+            caption(ui, if target.is_some() || plan.is_some() { "Plot the route in the game before departure." }
+                else { "Choose a destination in Navigation." });
+        }
+    }
+}
+
+fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
+    let services = gs.location.station.as_ref().filter(|_| gs.location.docked)
+        .map(|station| services(|key| station.has_service(key))).unwrap_or_default();
+    if let Some(sys) = gs.exploration.current_system() {
+        let count = sys.scanned_bodies();
+        let coverage = match sys.fss_body_count.filter(|n| *n > 0) {
+            Some(total) if count < total as usize => format!("{count}/{total} scanned · partial"),
+            Some(total) => format!("{count}/{total} scanned"),
+            None => format!("{count} scanned · total unknown"),
+        };
+        let signals = sys.bio_signal_total();
+        let headline = format!("{coverage} · {signals} biological signals recorded");
+        let gain = sys.potential_value().saturating_sub(sys.value());
+        let estimate = format!("If mapped · est. {} total · +{} potential", short_credits(sys.potential_value()),short_credits(gain));
+        if details {
+            ui.label(headline);
+            ui.label(format!("Estimated mapped total {} · potential increase {}", credits(sys.potential_value()), credits(gain)));
+            meta(ui, "Estimates compare scanned bodies with their mapped values. They do not guarantee a payout. Missing scans can hide signals.");
+        } else {
+            line(ui, headline, 13.0, pal::text());
+            caption(ui, estimate);
+        }
+        if (details || ui.available_height() >= 40.0) && let Some(body) = sys.bodies.values()
+            .filter(|b| b.has_scan && !b.mapped && b.value.mapped > b.value.current)
+            .max_by_key(|b| b.value.mapped - b.value.current) {
+            let text = format!("Body {} · est. +{} from mapping", body.short_name(&sys.name), short_credits(body.value.mapped - body.value.current));
+            if details { ui.label(text); } else { line(ui,text,13.0,pal::accent()); }
+        }
+    } else { caption(ui, "Survey unavailable · no scans recorded here"); }
+    let text = if services.is_empty() { "No dock services recorded".into() } else { format!("Dock services · {services}") };
+    if details { ui.label(text); } else { wrapped(ui, &text, 12.0, if ui.available_height() >= 34.0 { 2 } else { 1 }, pal::dim()); }
+}
+
+/// Isolated screenshot data only. Never applied to GameState, journal storage or the assistant.
+#[cfg(debug_assertions)]
+pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut String) -> Context {
+    use nexus_journal::companion::{Status, flags as f, flags2 as g};
+    let Some(mode) = tab.and_then(|t| t.strip_prefix("dashboard-r3-")) else { return context };
+    if mode == "draft" {
+        if draft.is_empty() {
+            *draft = "Which part of my survey is still unfinished?\nCompare the recorded scans with my goal, then explain what to check before I leave.\nKeep estimated mapping values separate from confirmed sales.".into();
+        }
+        return context;
+    }
+    if !matches!(mode, "ship" | "warning" | "foot" | "stale") { return context; }
+    let mut st = Status {
+        timestamp: Timestamp::now(),
+        flags: f::IN_MAIN_SHIP | f::SHIELDS_UP | f::LIGHTS_ON | f::NIGHT_VISION | f::HUD_ANALYSIS_MODE | f::IN_WING,
+        flags2: g::NPC_CREW_ACTIVE, flags2_reported: true, pips: Some([5,4,3]), fire_group: Some(1),
+        ..Default::default()
+    };
+    match mode {
+        "warning" => st.flags |= f::LOW_FUEL | f::OVER_HEATING | f::IS_IN_DANGER | f::BEING_INTERDICTED | f::FSD_MASS_LOCKED,
+        "foot" => { st.flags = 0; st.flags2 = g::ON_FOOT; }
+        "stale" => st.timestamp.0 -= 90,
+        _ => {}
+    }
+    context.source = Source::Fixture(st);
+    context
+}
+
 pub enum Action {
+    Create,
     Open(super::Page),
     Ask(String),
     OpenConversation,
@@ -39,172 +237,67 @@ pub fn show(
     busy: bool,
     media: &Catalogue,
     planned: Option<&super::navigation::PlannedRoute>,
+    context: Context,
 ) -> Option<Action> {
     use super::Page;
-    let id = ui.id().with("dashboard-details");
+    let id = egui::Id::new("dashboard-details");
     let mut selected = ui.data_mut(|d| d.get_temp::<Section>(id));
     let mut destination = None;
     let mission = objective.and_then(|item| memory?.mission_view(item.id));
     let mut bounds = ui.available_rect_before_wrap();
     if bounds.height() >= 530.0 { bounds.max.y -= 10.0; }
-    let [profile, place, funds, assets, goal, vessel, route, local, ask] = layout(bounds, draft_height(ui, input, bounds.width()));
+    let advice = objective.map(|o| guidance(o, mission.as_ref(), context.guidance.as_ref()));
+    let [place, funds, assets, goal, vessel, route, local, ask] = layout(bounds, draft_height(ui, input, bounds.width()));
     ui.advance_cursor_after_rect(bounds);
-    let mut tile = |rect, section, glyph, title, content: &mut dyn FnMut(&mut Ui)| {
-        if card(ui, rect, glyph, title, content) { selected = Some(section); }
+    let mut profile = false;
+    let mut tile = |rect, section, glyph, title, tip, buttons: &[(&str, super::Page)], content: &mut dyn FnMut(&mut Ui)| {
+        let (mut inner, clicked) = card(ui, rect, glyph, title, tip, buttons, &mut destination, &mut profile);
+        content(&mut inner);
+        if clicked { selected = Some(section); }
     };
-    tile(profile, Section::Commander, icon::USER_CIRCLE, "Profile", &mut |ui| {
-        line(ui, &gs.cmdr.name, 15.0, pal::text());
-        caption(ui, &gs.cmdr.game_mode);
-    });
-    tile(place, Section::Location, icon::MAP_PIN, "Current location", &mut |ui| {
+    tile(place, Section::Location, icon::MAP_PIN, "Current location", "Inspect system, station and scan records.", &[], &mut |ui| {
         let system = &gs.location.system;
-        line(ui, if system.is_empty() { "Unknown" } else { system }, 17.0, pal::text());
+        line(ui, if system.is_empty() { "Unknown" } else { system }, 16.0, pal::text());
         let situation = gs.location.situation();
-        if situation != *system { wrapped(ui, &situation, 13.0, 2, pal::dim()); }
+        if situation != *system { wrapped(ui, &situation, 12.0, if ui.available_height() > 33.0 { 2 } else { 1 }, pal::dim()); }
     });
-    tile(funds, Section::Session, icon::WALLET, "Finances & session", &mut |ui| {
+    tile(funds, Section::Session, icon::WALLET, "Session finances", "Inspect balance observations. Transfers can change your balance without being income.", &[], &mut |ui| {
         let session = &gs.session;
-        let now = if session.active() { Timestamp::now() } else { session.end.unwrap_or(gs.last_event) };
-        if session.start.is_zero() {
-            line(ui, "Session unavailable", 14.0, pal::dim());
-        } else {
-            let delta = gs.cmdr.credits - session.start_credits;
-            line(ui, format!("{} change", short_credits(delta)), 17.0, pal::text());
-            caption(ui, format!("{} elapsed", duration(session.duration_secs(now))));
-        }
+        if session.start.is_zero() { caption(ui, "Session unavailable"); return; }
+        let delta = gs.cmdr.credits.saturating_sub(session.start_credits);
+        line(ui, format!("Balance change  {}", short_credits(delta)), 15.0, pal::text());
+        caption(ui, format!("Income {} · Spent {}", short_credits(session.income), short_credits(session.expenses.saturating_neg())));
     });
-    tile(assets, Section::Holdings, icon::VAULT, "Holdings", &mut |ui| {
+    tile(assets, Section::Holdings, icon::VAULT, "Holdings · unsold estimates", "Open Holdings for exact estimates, inventory and fleet assets. Unsold data is not income.", &[], &mut |ui| {
         let uncertain = gs.exobio.doubtful_sales().next().is_some();
-        line(ui, "Unredeemed estimates", 13.0, pal::accent());
-        caption(ui, format!("Charts   {}", short_credits(gs.exploration.unsold_value())));
-        caption(ui, if uncertain { "Bio   Sale uncertain".into() }
-            else { format!("Bio   {}", short_credits(gs.exobio.unsold_value())) });
+        line(ui, format!("Cartography   {}", short_credits(gs.exploration.unsold_value())), 14.0, pal::text());
+        line(ui, if uncertain { "Biological sale uncertain".into() }
+            else { format!("Biological data   {}", short_credits(gs.exobio.unsold_value())) }, 13.0, pal::text());
     });
-    tile(goal, Section::Objective, icon::TARGET, "Active objective", &mut |ui| {
-        let room = ui.available_height();
-        let title = objective.map_or(if memory.is_some() { "No active objective" } else { "Objective records unavailable" },
-            |o| o.draft.title.as_str());
-        let spacious = room >= 230.0;
-        let title_size = if spacious { 23.0 } else { 17.0 };
-        wrapped(ui, title, title_size, if room >= 290.0 { 3 } else if room >= 161.0 { 2 } else { 1 }, pal::text());
-        if let Some(o) = objective {
-            if ui.available_height() >= 178.0 { caption(ui, o.draft.criterion.summary()); }
-            if let Some(progress) = o.current_progress(live.then_some(gs)) {
-                let c = &o.draft.criterion;
-                let target = c.target();
-                if target > 0 {
-                    line(ui, format!("{} of {}", c.amount(progress.confirmed), c.amount(target)), 16.0, pal::text());
-                    bar(ui, progress.confirmed.min(target) as f32 / target as f32, pal::accent(), 6.0, None);
-                }
-                let at = progress.observed_at.map(|t| format!(" · {}", t.to_local_string("%d %b %Y %H:%M:%S"))).unwrap_or_default();
-                caption(ui, format!("{}{at}", progress.source.label()));
-            } else { caption(ui, "Current progress unavailable"); }
-        }
-        if !live { caption(ui, "Journal offline · recorded data"); }
-        ui.add_space(5.0);
-        let next = mission.as_ref().and_then(|m| m.action.as_deref());
-        let step = objective.and_then(|o| o.draft.steps.iter().find(|s| !s.done));
-        let (label, text) = if let Some(action) = next { ("Recommended next", action) }
-            else if let Some(step) = step { ("Commander checklist", step.text.as_str()) }
-            else { ("Next action", "No recorded next action") };
-        let rows = ((ui.available_height() - 36.0) / 19.0).floor().clamp(1.0, 5.0) as usize;
-        if ui.available_height() >= 76.0 {
-            Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(9).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                line(ui, format!("{}  {label}", icon::SPARKLE), 14.0, pal::accent());
-                wrapped(ui, text, 15.0, rows, pal::text());
-            });
-        } else if ui.available_height() >= 42.0 {
-            line(ui, label, 13.0, pal::accent());
-            wrapped(ui, text, 14.0, if ui.available_height() >= 40.0 { 2 } else { 1 }, pal::text());
-        } else {
-            line(ui, format!("{label} · {text}"), 13.0, pal::accent());
-        }
-        if ui.available_height() >= 22.0 && let Some(m) = &mission { caption(ui, &m.status); }
-        if ui.available_height() >= 22.0 && let Some(m) = gs.missions.active.values().max_by_key(|m| m.accepted) {
-            let summary = format!("Journal contract · {}", m.title);
-            wrapped(ui, &summary, 12.0, if ui.available_height() >= 36.0 { 2 } else { 1 }, pal::dim());
-        }
+    let mut goal_action = None;
+    tile(goal, Section::Objective, icon::TARGET, "Active objective", "Inspect the goal, evidence source and separate journal contracts.", &[("Objectives",Page::Objectives)], &mut |ui| {
+        objective_summary(ui, objective, memory, mission.as_ref(), advice.as_ref(), gs, live, context.access, &mut goal_action);
     });
-    tile(vessel, Section::Ship, icon::ROCKET_LAUNCH, "Active ship", &mut |ui| {
-        let Some(s) = gs.fleet.current() else { caption(ui, "No ship information yet"); return };
-        let room = ui.available_height();
-        let height = (room - 132.0).clamp(60.0, 150.0);
-        let rect = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
-        let mut info = rect;
-        let image = media.image(Subject::Ship, &s.ship_type);
-        if let Some(texture) = image {
-            let (left, right) = rect.split_left_right_at_fraction(0.55);
-            info.max.x = left.right() - 6.0;
-            ui.put(right, egui::Image::new((texture.id(), texture.size_vec2())).max_size(right.size())
-                .corner_radius(8.0).alt_text(&s.type_name)).on_hover_text(crate::game_media::ATTRIBUTION);
+    tile(vessel, Section::Ship, icon::ROCKET_LAUNCH, "Active ship", "Inspect all ship systems and recorded values. The ship image depicts the stock model.", &[("Fleet",Page::Fleet)], &mut |ui| {
+        #[cfg(debug_assertions)]
+        if matches!(context.source, Source::Fixture(_)) {
+            line(ui, "SIMULATED STATUS · isolated replay", 12.0, pal::warn());
         }
-        let mut identity = child(ui, info);
-        let name = if s.name.trim().is_empty() { &s.type_name } else { &s.name };
-        let big = height >= 90.0;
-        wrapped(&mut identity, name, if big { 21.0 } else { 15.0 }, if height >= 113.0 { 2 } else { 1 }, pal::text());
-        caption(&mut identity, format!("{} · {}", s.type_name, s.ident));
-        if s.max_jump_range > 0.0 {
-            line(&mut identity, format!("{:.1} ly max jump", s.max_jump_range), if big { 16.0 } else { 13.0 }, pal::accent());
-        } else { caption(&mut identity, "Jump range unknown"); }
-        if image.is_some() { caption(ui, crate::game_media::ATTRIBUTION); }
-        let (status, warning) = ship_status(gs, live);
-        line(ui, status, 12.0, if warning { pal::warn() } else { pal::dim() });
-        let meters = ui.available_height() >= 98.0;
-        for (label, (value, meter)) in readings(gs) {
-            let value = if label == "Cargo" && meter.is_some() {
-                let cap = gs.fleet.measurements.cargo_capacity.unwrap_or_default();
-                format!("{value} · {} t free", (i64::from(cap) - gs.inventory.cargo.total()).max(0))
-            } else { value };
-            let size = if meters { 15.0 } else { 12.0 };
-            line(ui, format!("{label}    {value}"), size, pal::text());
-            if meters {
-                if let Some((fraction, tint)) = meter { bar(ui, fraction, tint, 5.0, None); }
-                else { ui.add_space(7.0); }
-            }
-        }
+        monitor::summary(ui, gs, &context.source, media);
     });
-    let plan = planned.filter(|p| !p.complete());
-    let hops = gs.route_remaining();
-    let (source, next, count) = if let Some(p) = plan {
-        ("Planner", p.remaining().first().map(|w| &w.system), p.remaining().len())
-    } else { ("Journal", hops.first().map(|w| &w.star_system), hops.len()) };
-    if card(ui, route, icon::COMPASS, "Navigation intelligence", &mut |ui| {
-        line(ui, next.map_or("No active route", String::as_str), 18.0, pal::text());
-        caption(ui, if count == 0 { "Open Navigation".into() } else { format!("{source} · {count} waypoints remaining") });
-        if ui.available_height() >= 46.0 && !gs.session.start.is_zero() {
-            line(ui, format!("Session · {} jumps · {:.1} ly", gs.session.jumps, gs.session.distance_ly), 14.0, pal::text());
-        }
-        if ui.available_height() >= 20.0 {
-            if count > 1 {
-                let end = plan.and_then(|p| p.remaining().last().map(|w| &w.system))
-                    .or_else(|| hops.last().map(|w| &w.star_system));
-                if let Some(end) = end { caption(ui, format!("Destination · {end}")); }
-            } else if let Some(pos) = gs.location.star_pos {
-                caption(ui, format!("From Sol · {:.1} ly", nexus_model::location::distance(pos, [0.0; 3])));
-            }
-        }
-    }) { destination = Some(Action::Open(Page::Navigation)); }
-    if card(ui, local, icon::SPARKLE, "Local opportunities", &mut |ui| {
-        let services = gs.location.station.as_ref().filter(|_| gs.location.docked)
-            .map(|station| services(|key| station.has_service(key))).unwrap_or_default();
-        if let Some(sys) = gs.exploration.current_system() {
-            let total = sys.fss_body_count.filter(|n| *n > 0).map(|n| format!("/{n}")).unwrap_or_default();
-            line(ui, format!("{}{} scanned · {} bio signals recorded", sys.scanned_bodies(), total, sys.bio_signal_total()), 14.0, pal::text());
-            caption(ui, format!("Est. if mapped · {} · {}", short_credits(sys.potential_value()), if live { "journal" } else { "offline" }));
-            if ui.available_height() > 38.0 && let Some(body) = sys.bodies.values()
-                .filter(|b| b.has_scan && !b.mapped && b.value.mapped > b.value.current)
-                .max_by_key(|b| b.value.mapped) {
-                line(ui, format!("Body {} · est. {} if mapped", body.short_name(&sys.name), short_credits(body.value.mapped)), 13.0, pal::accent());
-            }
-        } else { caption(ui, "No system scan recorded"); }
-        let services = if services.is_empty() { "No dock services recorded".into() } else { format!("Recorded services · {services}") };
-        wrapped(ui, &services, 12.0, if ui.available_height() >= 34.0 { 2 } else { 1 }, pal::dim());
-    }) { selected = Some(Section::Location); }
+    tile(local, Section::Location, icon::SPARKLE, "Recorded survey", "Local journal data only. Unsurveyed bodies may have additional signals.", &[("Explore",Page::Exploration),("Exobiology",Page::Exobiology)], &mut |ui| {
+        survey(ui, gs, false);
+    });
+    let (mut route_ui, go) = card(ui, route, icon::COMPASS, "Navigation", "Open Navigation. A plan or mission does not plot an in-game route.", &[("Open",Page::Navigation)], &mut destination, &mut profile);
+    navigation(&mut route_ui, gs, planned, advice.as_ref(), mission.as_ref());
+    if go { destination = Some(Action::Open(Page::Navigation)); }
+    if profile { selected = Some(Section::Commander); }
+    if goal_action.is_some() { destination = goal_action; }
     let mut footer = child(ui, ask);
     if let Some(action) = composer(&mut footer, objective.map(|o| o.draft.title.as_str()), input, busy) {
         destination = Some(action);
     }
+    if destination.is_some() { selected = None; }
     if let Some(section) = selected {
         let target = ui.data_mut(|data| data.remove_temp::<Option<Section>>(egui::Id::new("dashboard-section")).flatten());
         let mut close = false;
@@ -230,9 +323,7 @@ pub fn show(
                     Section::Holdings => holdings(ui, gs, hidden_depots),
                     Section::Ship => {
                         if link(ui, "Fleet & inventory").clicked() { destination = Some(Action::Open(Page::Fleet)); }
-                        let (status, warning) = ship_status(gs, live);
-                        sub(ui, status, if warning { pal::warn() } else { pal::dim() });
-                        meta(ui, "Shield activation is a Status snapshot. Strength is unavailable.");
+                        monitor::inspect(ui, gs, &context.source);
                         ship(ui, gs, media);
                     }
                     Section::Location | Section::System => {
@@ -242,11 +333,12 @@ pub fn show(
                             }
                         });
                         let mut open = None;
+                        survey(ui, gs, true);
                         location(ui, gs, media, target, &mut open);
                         if let Some(page) = open { destination = Some(Action::Open(page)); }
                     }
                     Section::Objective => {
-                        objective_card(ui, gs, objective, memory.is_some(), mission.as_ref(), live, &mut destination);
+                        objective_card(ui, gs, objective, memory.is_some(), mission.as_ref(), live, &mut destination, advice.as_ref());
                         contract(ui, gs, &mut destination);
                     }
                 }
@@ -306,7 +398,7 @@ fn meta(ui: &mut Ui, text: impl Into<String>) {
 
 fn objective_card(
     ui: &mut Ui, gs: &GameState, objective: Option<&crate::objectives::Objective>,
-    has_memory: bool, mission: Option<&crate::objectives::mission::MissionView>, live: bool, action: &mut Option<Action>,
+    has_memory: bool, mission: Option<&crate::objectives::mission::MissionView>, live: bool, action: &mut Option<Action>, advice: Option<&Guidance>,
 ) {
     use super::Page;
     panel(ui, |ui| {
@@ -361,18 +453,11 @@ fn objective_card(
                 Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(12).show(ui, |ui| {
                     ui.allocate_ui_with_layout(Vec2::new(width, 82.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(width);
-                        let next = mission.and_then(|mission| mission.action.as_deref());
-                        let checklist = objective.and_then(|objective| objective.draft.steps.iter().find(|step| !step.done));
-                        let label = if next.is_some() { "Recommended next" } else if checklist.is_some() { "Commander checklist" } else { "Objective workspace" };
-                        ui.label(RichText::new(format!("{}  {label}", icon::SPARKLE)).color(pal::accent()).font(display(14.0)));
-                        if let Some(next) = next {
-                            ui.add(egui::Label::new(RichText::new(next).font(display(16.0))).wrap());
-                            meta(ui, "From the accepted mission plan");
-                        } else if let Some(step) = checklist {
-                            ui.add(egui::Label::new(RichText::new(step.text.as_str()).font(display(16.0))).wrap());
-                            meta(ui, "Next unchecked step");
-                        } else {
-                            meta(ui, "No recorded next action.");
+                        if let Some(g) = advice {
+                            ui.strong(g.label);
+                            ui.label(&g.action);
+                            if !g.target.is_empty() { ui.label(&g.target); }
+                            if !g.reason.is_empty() { meta(ui, &g.reason); }
                         }
                         ui.add_space(3.0);
                         if crate::widgets::primary_button(ui, "Open Objectives").clicked() {
@@ -421,29 +506,6 @@ fn contract(ui: &mut Ui, gs: &GameState, action: &mut Option<Action>) {
 }
 
 
-// Status has no ship ID. Reject ambiguous same-second transitions and passenger contexts.
-fn ship_status(gs: &GameState, live: bool) -> (String, bool) {
-    use nexus_journal::companion::{flags, flags2};
-    if !live { return ("Offline · shields unknown".into(), false); }
-    let Some(st) = gs.status.as_ref().filter(|st| {
-        st.timestamp > gs.fleet.measurements.since && st.timestamp > gs.last_event
-            && gs.aboard().is_some() && gs.fleet.left_at.is_none() && !gs.at_main_menu && !gs.game_stopped()
-            && st.has(flags::IN_MAIN_SHIP) && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-            && !st.has2(flags2::ON_FOOT | flags2::IN_TAXI | flags2::IN_MULTICREW
-                | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW)
-    }) else { return ("Shields · no current ship status".into(), false) };
-    let activation = if st.has(flags::SHIELDS_UP) { "up" } else { "down" };
-    let observed = st.timestamp.to_local_string("%d %b %H:%M:%S");
-    let age = Timestamp::now().0.saturating_sub(st.timestamp.0);
-    if !(0..=30).contains(&age) {
-        return (format!("Last known shields {activation} at {observed}"), false);
-    }
-    let mut warnings = String::new();
-    if st.has(flags::LOW_FUEL) { warnings.push_str("Low fuel · "); }
-    if st.has(flags::OVER_HEATING) { warnings.push_str("Overheating · "); }
-    (format!("{warnings}Shields {activation} · {observed}"), !warnings.is_empty())
-}
-
 fn services(has: impl Fn(&str) -> bool) -> String {
     let services = [("shipyard", "Shipyard"), ("outfitting", "Outfitting"), ("commodities", "Market"),
         ("engineer", "Engineer"), ("vistagenomics", "Vista Genomics"), ("exploration", "Cartographics")];
@@ -483,7 +545,7 @@ fn readings(gs: &GameState) -> [Reading; 3] {
     [("Fuel", fuel), ("Hull", hull), ("Cargo", cargo)]
 }
 
-fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 9] {
+fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 8] {
     let gap = if bounds.height() < 540.0 { 8.0 } else { 12.0 };
     let mut rest = bounds;
     let mut take = |height| {
@@ -493,10 +555,10 @@ fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 9] {
         row
     };
     // Keep space for three readings, the ship identity and the action even with a long draft.
-    let top = if bounds.height() >= 600.0 { 105.0 } else { 90.0 };
+    let top = if bounds.height() >= 600.0 { 99.0 } else { 86.0 };
     let budget = bounds.height() - top - 3.0 * gap;
-    let footer = requested.min((budget - 312.0).max(56.0));
-    let lower = (budget - footer - 278.0).clamp(102.0, 162.0);
+    let footer = requested.min((budget - 320.0).max(56.0));
+    let lower = (budget - footer - 350.0).clamp(105.0, 132.0);
     let primary = (bounds.height() - top - lower - footer - 3.0 * gap).max(1.0);
     let split = |r: egui::Rect, fraction| {
         let (mut a, mut b) = r.split_left_right_at_fraction(fraction);
@@ -504,12 +566,13 @@ fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 9] {
         b.min.x += gap / 2.0;
         (a,b)
     };
-    let (profile, summaries) = split(take(top), 0.19);
-    let (location, pair) = split(summaries, 0.37);
-    let (funds, holdings) = split(pair, 0.51);
-    let (objective, ship) = split(take(primary), 0.58);
+    let (location, pair) = split(take(top), 0.34);
+    let (funds, holdings) = split(pair, 0.50);
+    // Reserve four indicator columns on wide clients, three on compact desktops.
+    let instrument_width = (bounds.width() * 0.50).clamp(350.0, 620.0).min(bounds.width() * 0.53);
+    let (objective, ship) = split(take(primary), 1.0 - instrument_width / bounds.width().max(1.0));
     let (route, local) = split(take(lower), 0.50);
-    [profile, location, funds, holdings, objective, ship, route, local, rest]
+    [location, funds, holdings, objective, ship, route, local, rest]
 }
 
 fn child(ui: &mut Ui, rect: egui::Rect) -> Ui {
@@ -535,17 +598,37 @@ fn caption(ui: &mut Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).size(12.0).color(pal::dim())).truncate().selectable(false));
 }
 
-fn card(ui: &mut Ui, rect: egui::Rect, glyph: &str, title: &str, add: &mut dyn FnMut(&mut Ui)) -> bool {
-    let response = ui.interact(rect, ui.id().with(title), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+fn card(ui: &mut Ui, rect: egui::Rect, glyph: &str, title: &str, help: &str, buttons: &[(&str, super::Page)],
+    destination: &mut Option<Action>, profile: &mut bool) -> (Ui,bool) {
+    let id = ui.id().with(title);
+    let response = ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let name = if title == "Navigation" { "Open Navigation".into() } else { format!("{title} details") };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone()));
     let border = if response.hovered() || response.has_focus() { pal::accent() } else { pal::separator() };
     ui.painter().rect(rect, 15, pal::card(), Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    let margin = if rect.height() < 136.0 { 8.0 } else if rect.height() < 240.0 { 10.0 } else { 14.0 };
-    let mut inner = child(ui, rect.shrink(margin));
-    line(&mut inner, format!("{glyph}  {title}  {}", icon::CARET_RIGHT), 13.0, pal::dim());
-    inner.add_space(if rect.height() > 240.0 { 7.0 } else { 1.0 });
-    add(&mut inner);
-    response.clicked()
+    let margin = if rect.height() < 136.0 { 9.0 } else if rect.height() < 245.0 { 11.0 } else { 14.0 };
+    let mut inner = child(ui,rect.shrink2(Vec2::new(margin, if rect.height() < 120.0 { 6.0 } else { 10.0 })));
+    let mut bar = inner.allocate_space(Vec2::new(inner.available_width(),25.0)).1;
+    let mut control = |label: &str, direct: bool| {
+        let text = if direct { format!("{label} {}",icon::ARROW_UP_RIGHT) } else { label.to_owned() };
+        let width = widgets::line_width(&inner,&text,display(12.0)) + 14.0;
+        let mut button = bar;
+        button.min.x = button.right() - width;
+        bar.max.x = button.left() - 4.0;
+        inner.put(button,egui::Button::new(RichText::new(text).font(display(12.0)).color(pal::text()))
+            .corner_radius(8).fill(pal::control()).min_size(button.size())).clicked()
+    };
+    if title == "Current location" && control("Profile", false) { *profile = true; }
+    for &(label,page) in buttons.iter().rev() {
+        if control(label, true) { *destination = Some(Action::Open(page)); }
+    }
+    let mut heading = child(&mut inner,bar.translate(Vec2::new(0.0,4.0)));
+    let text = format!("{glyph}  {title}");
+    let label = if widgets::line_width(&heading,&text,display(13.0)) <= bar.width() { text } else { title.to_owned() };
+    line(&mut heading,label,13.0,pal::dim());
+    let clicked = response.clicked();
+    response.on_hover_text(help);
+    (inner, clicked)
 }
 
 const CONTROL: f32 = 40.0;
@@ -1111,7 +1194,7 @@ mod tests {
         for (w,h) in [(720.,480.), (820.,1000.), (1000.,550.), (1300.,700.), (1700.,1000.)] {
             let body = egui::Rect::from_min_size(egui::pos2(30.,70.), Vec2::new(w,h));
             let boxes = layout(body, 56.0);
-            assert_eq!(boxes[8].bottom(), body.bottom());
+            assert_eq!(boxes[7].bottom(), body.bottom());
             for (i, r) in boxes.iter().enumerate() {
                 assert!(body.contains_rect(*r) && r.is_positive());
                 assert!(boxes[..i].iter().all(|prev| !prev.intersects(*r)));
@@ -1131,29 +1214,29 @@ mod tests {
         let moved = std::cell::Cell::new(None);
         let mut draw = |ui: &mut Ui| {
             if let Some(Action::Open(page)) =
-                show(ui, &gs, &[], None, None, false, &mut draft, false, &media, None) {
+                show(ui, &gs, &[], None, None, false, &mut draft, false, &media, None, Context { access: Access::Unavailable, guidance: None, source: Source::Offline }) {
                 moved.set(Some(page));
             }
         };
         screen.settle(&mut draw);
-        screen.whole("No ship information");
-        screen.whole("Journal offline");
+        screen.whole("Ship details unavailable");
+        screen.whole("Objective storage unavailable");
         screen.click("Profile", &mut draw);
         screen.whole("Close");
         screen.click("Close", &mut draw);
         assert!(screen.find("Close").is_none());
-        for (tile, detail) in [("Finances & session", "Session details"), ("Holdings", "Ships owned"),
+        for (tile, detail) in [("Session finances", "Session details"), ("Holdings", "Ships owned"),
             ("Active ship", "Fleet & inventory"), ("Active objective", "All objectives"),
-            ("Current location", "Open navigation"), ("Local opportunities", "Exploration")] {
+            ("Current location", "Open navigation"), ("Recorded survey", "Exploration")] {
             screen.click(tile, &mut draw);
             screen.whole(detail);
             screen.key(egui::Key::Escape, &mut draw);
             assert!(screen.find("Close").is_none());
         }
-        screen.click("Navigation intelligence", &mut draw);
+        screen.click("Navigation", &mut draw);
         assert!(moved.take() == Some(Page::Navigation));
-        for (tile, label, page) in [("Local opportunities", "Exploration", Page::Exploration),
-            ("Local opportunities", "Exobiology", Page::Exobiology), ("Active ship", "Fleet & inventory", Page::Fleet),
+        for (tile, label, page) in [("Recorded survey", "Exploration", Page::Exploration),
+            ("Recorded survey", "Exobiology", Page::Exobiology), ("Active ship", "Fleet & inventory", Page::Fleet),
             ("Active objective", "All objectives", Page::Objectives), ("Current location", "Open navigation", Page::Navigation)] {
             screen.click(tile, &mut draw);
             screen.click(label, &mut draw);
@@ -1219,18 +1302,4 @@ mod tests {
         assert!(draft.is_empty());
     }
 
-    #[test]
-    fn fixed_dashboard_status() {
-        use nexus_journal::companion::{Status, flags};
-        let mut gs = GameState::default();
-        gs.fleet.current_ship_id = Some(7);
-        gs.status = Some(Status { timestamp: Timestamp(100), flags: flags::IN_MAIN_SHIP | flags::SHIELDS_UP | flags::LOW_FUEL, ..Default::default() }.into());
-        assert!(ship_status(&gs, false).0.contains("Offline"));
-        assert!(ship_status(&gs, true).0.contains("Last known"));
-        std::sync::Arc::make_mut(gs.status.as_mut().unwrap()).timestamp = Timestamp::now();
-        assert!(ship_status(&gs, true).1);
-        assert!(ship_status(&gs, true).0.starts_with("Low fuel"));
-        gs.location.in_taxi = true;
-        assert!(!ship_status(&gs, true).1);
-    }
 }

@@ -232,6 +232,10 @@ pub(crate) struct RewardRow {
 }
 
 pub(crate) struct MissionView {
+    pub destination: String,
+    pub blocked: bool,
+    pub suspended: bool,
+    pub historical: bool,
     pub status: String,
     pub completed: bool,
     pub action: Option<String>,
@@ -438,6 +442,10 @@ impl Memory {
         let timeline = plan.timeline();
         let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
         Some(MissionView {
+            destination: plan.choice.destination(),
+            blocked: plan.state == Lifecycle::Blocked,
+            suspended: plan.state == Lifecycle::Suspended,
+            historical: plan.state.terminal(),
             status: plan.headline(),
             completed: plan.state == Lifecycle::Completed,
             action,

@@ -824,6 +824,11 @@ impl NexusApp {
                 widgets::footnote(ui, &format!("{} · {}", gs.location.system, gs.location.situation()));
             }
             widgets::footnote(ui, about);
+            if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false, true).clicked() {
+                pages::dashboard::request_profile(ui.ctx());
+                self.open_workspace(Page::Dashboard);
+                ui.close();
+            }
             for (page, label) in [(Page::Dashboard, "Commander overview"), (Page::Accounts, "Accounts & Sync"), (Page::Settings, "Settings")] {
                 if nav_row(ui, page.icon(), label, page == self.page, true).clicked() {
                     self.open_workspace(page);
@@ -1203,12 +1208,37 @@ impl NexusApp {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
                 let active = memory.and_then(|memory| memory.objectives.iter().find(|objective| Some(objective.id) == memory.active));
+                use pages::dashboard::{Access, Context, Source};
+                let access = if !self.objectives.is_bound(&model) { Access::Unbound }
+                    else if self.objectives.issue().is_some() { Access::Unavailable }
+                    else if self.objectives.busy() || memory.is_none() { Access::Loading }
+                    else if self.objectives.read_only_notice().is_some() { Access::ReadOnly }
+                    else { Access::Editable };
+                let guidance = active.and_then(|o| {
+                    if memory?.has_current_mission(o.id) { return None; }
+                    let plan = self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence);
+                    self.objective_ui.cached_guidance(o.id, plan)
+                });
+                let source = if !live { Source::Offline }
+                    else if matches!(status.snapshots.get(&nexus_journal::CompanionKind::Status), Some(crate::core::SnapshotStatus::Current)) {
+                        Source::Current(model.journal_session_start())
+                    } else { Source::Unavailable };
+                let context = Context { access, guidance, source };
+                #[cfg(debug_assertions)]
+                let context = if self.shot.is_some() && crate::launch::isolated() {
+                    pages::dashboard::preview(context, self.overrides.tab.as_deref(), &mut self.dashboard_question)
+                } else { context };
                 if let Some(destination) = pages::dashboard::show(
                     ui, gs, &self.settings.colonisation.hidden, active, memory, live,
                     &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
-                    &self.game_media, self.nav.planned.as_ref(),
+                    &self.game_media, self.nav.planned.as_ref(), context,
                 ) {
                     match destination {
+                        pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
+                            self.narrow_conversation = false;
+                            self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
+                            self.page = Page::Objectives;
+                        }
                         pages::dashboard::Action::Open(destination) => self.page = destination,
                         pages::dashboard::Action::Ask(question) => {
                             use crate::assistant::mission::Target;
