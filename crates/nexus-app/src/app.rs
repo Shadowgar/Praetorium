@@ -2390,11 +2390,14 @@ impl NexusApp {
                 ctx.request_repaint();
             }
         }
-        if !self.settings.welcomed && self.shot.is_none() && matches!(self.core.status.read().phase, Phase::Live) {
+        let welcome_capture = self.shot.is_some() && self.overrides.tab.as_deref() == Some("welcome");
+        if !self.settings.welcomed && (self.shot.is_none() || welcome_capture)
+            && matches!(self.core.status.read().phase, Phase::Live)
+        {
             let files = self.core.status.read().files;
             let ctx = ui.ctx().clone();
             let model = self.core.model.read();
-            let res = pages::welcome::show(&ctx, &mut self.settings, model.active(), files);
+            let res = pages::welcome::show(&ctx, &mut self.settings, model.active(), files, self.brand_icon.id());
             drop(model);
             match res {
                 pages::welcome::WelcomeResult::Open => {}
@@ -2414,7 +2417,7 @@ impl NexusApp {
         let welcome_ahead = !self.settings.welcomed && self.shot.is_none() && !matches!(self.core.status.read().phase, Phase::Error(_));
         let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
         if !welcome_ahead && let Some(card) = self.support.as_mut() {
-            match card.show(&ctx, can_save_support) {
+            match card.show(&ctx, can_save_support, self.brand_icon.id()) {
                 Some(crate::support::Close::ThisTime) => self.support = None,
                 Some(crate::support::Close::Dismiss) => {
                     match self.settings.save_support_reminder(&self.data_dir, true) {
@@ -2429,6 +2432,7 @@ impl NexusApp {
         if self.update.windows(&ctx, &mut self.settings.updates) {
             self.settings_dirty = Some(Instant::now());
         }
+        crate::credits::show(&ctx);
         self.toasts(&ctx);
     }
 }

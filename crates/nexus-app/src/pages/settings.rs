@@ -464,6 +464,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 g.row("Praetorium project", "Source, development history and issue reporting.", |ui| {
                     ui.hyperlink_to("Project repository", crate::identity::REPOSITORY);
                 });
+                about_credits(g);
                 cx.restore_support = support_reminder_row(g, cx.settings.support_reminder_dismissed, cx.can_save_support, cx.support_restore_failed);
                 g.row("Support the original Elite Nexus", "GitHub Sponsors for CMDR Alka Uruskan.", |ui| {
                     ui.hyperlink_to(format!("{} Sponsor {}", icon::HEART, icon::ARROW_SQUARE_OUT), SPONSOR_URL).on_hover_text(SPONSOR_URL);
@@ -480,6 +481,38 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             });
             footnote(ui, "Praetorium is free software under the GNU GPL, version 3 or later, and comes with no warranty. See LICENSE and NOTICE.md in the project repository. Elite Dangerous is a trademark of Frontier Developments plc. Praetorium is an unofficial community project.");
     });
+}
+
+fn about_credits(g: &mut widgets::Group<'_>) {
+    g.content(crate::credits::access);
+}
+
+#[test]
+fn credits_about_reader() {
+    let mut screen = crate::interaction::Screen::new(480.0, 390.0);
+    let draw = |ui: &mut Ui| {
+        group(ui, about_credits);
+        crate::credits::show(ui.ctx());
+    };
+    screen.settle(draw);
+    screen.click("Credits & licenses", draw);
+    screen.rect("Original application");
+    screen.click("Research", draw);
+    screen.rect("Research and possible future integrations");
+    screen.scroll(205.0, 185.0, -4000.0, draw);
+    screen.rect("EDDI, EDCoPilot");
+    screen.click("People", draw);
+    screen.scroll(205.0, 185.0, -8000.0, draw);
+    screen.rect("Data: EDCD");
+    screen.click("Licenses", draw);
+    screen.click("GNU GPL v3", draw);
+    assert!(screen.labels().iter().any(|t| t.contains("GNU GENERAL PUBLIC LICENSE")));
+    screen.click("Back to licenses", draw);
+    screen.scroll(205.0, 185.0, -2400.0, draw);
+    screen.click("Historical acknowledgments", draw);
+    assert!(screen.labels().contains(&crate::credits::HISTORY));
+    screen.click("Done", draw);
+    assert!(screen.find("Praetorium credits").is_none());
 }
 
 fn support_reminder_row(g: &mut widgets::Group<'_>, dismissed: bool, can_save: bool, failed: bool) -> bool {

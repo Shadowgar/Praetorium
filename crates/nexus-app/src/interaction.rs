@@ -6,6 +6,7 @@ pub struct Screen {
     pub size: egui::Vec2,
     pub text: Vec<(String, Rect, Rect, usize)>,
     pub copied: Vec<String>,
+    pub opened: Vec<String>,
     time: f64,
 }
 
@@ -13,7 +14,7 @@ impl Screen {
     pub fn new(width: f32, height: f32) -> Self {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        Self { ctx, size: vec2(width, height), text: vec![], copied: vec![], time: 0.0 }
+        Self { ctx, size: vec2(width, height), text: vec![], copied: vec![], opened: vec![], time: 0.0 }
     }
 
     pub fn frame(&mut self, events: Vec<Event>, mut draw: impl FnMut(&mut Ui)) {
@@ -34,8 +35,10 @@ impl Screen {
             }
         }
         for command in out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(text) = command {
-                self.copied.push(text);
+            match command {
+                egui::OutputCommand::CopyText(text) => self.copied.push(text),
+                egui::OutputCommand::OpenUrl(link) => self.opened.push(link.url),
+                _ => {}
             }
         }
     }

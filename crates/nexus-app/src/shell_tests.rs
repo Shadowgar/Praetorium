@@ -8,7 +8,7 @@ fn design07_sheets_and_confirmation() {
     let mut card = crate::support::at_start(false, false, false, Some("support-close")).unwrap();
     let mut closed = None;
     let mut draw = |ui: &mut Ui| {
-        if closed.is_none() { closed = card.show(ui.ctx(), false); }
+        if closed.is_none() { closed = card.show(ui.ctx(), false, egui::TextureId::default()); }
     };
     screen.settle(&mut draw);
     screen.key(Key::Escape, &mut draw);
