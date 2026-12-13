@@ -1672,6 +1672,26 @@ mod tests {
     }
 
     #[test]
+    fn fixed_dashboard_mission_evidence() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let view = memory.mission_view(memory.active.unwrap()).unwrap();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1300., 3600.);
+        let mut draw = |ui: &mut Ui| {
+            show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, 1, &model, true)), true);
+        };
+        screen.settle(&mut draw);
+        screen.click("Activities and evidence", &mut draw);
+        for _ in 0..3 { screen.settle(&mut draw); }
+        for step in &view.timeline {
+            screen.rect(&step.title);
+            for line in &step.evidence { screen.rect(line); }
+        }
+        for line in &view.progress { screen.rect(line); }
+    }
+
+    #[test]
     fn core03d_objective_scroll_position_survives_committed_update() {
         let ctx = context();
         let (model, mut memory) = crate::objectives::plan::mapping_fixture();

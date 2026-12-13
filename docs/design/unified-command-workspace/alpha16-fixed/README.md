@@ -1,5 +1,7 @@
 # Alpha.16 fixed desktop Dashboard
 
+See [Revision 2](revision-2/README.md) for current evidence. The captures and hash below describe the initial submission.
+
 Development preview for independent oversight and owner visual evaluation. Compare [R6](../design-02a-r6/final-wide.png). All 181 IDs, finding placements and existing acceptance gates remain open where previously outstanding.
 
 ## Native Windows evidence

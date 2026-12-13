@@ -47,7 +47,7 @@ pub fn show(
     let mission = objective.and_then(|item| memory?.mission_view(item.id));
     let mut bounds = ui.available_rect_before_wrap();
     if bounds.height() >= 530.0 { bounds.max.y -= 10.0; }
-    let [profile, place, funds, assets, goal, vessel, route, local, ask] = layout(bounds);
+    let [profile, place, funds, assets, goal, vessel, route, local, ask] = layout(bounds, draft_height(ui, input, bounds.width()));
     ui.advance_cursor_after_rect(bounds);
     let mut tile = |rect, section, glyph, title, content: &mut dyn FnMut(&mut Ui)| {
         if card(ui, rect, glyph, title, content) { selected = Some(section); }
@@ -60,7 +60,7 @@ pub fn show(
         let system = &gs.location.system;
         line(ui, if system.is_empty() { "Unknown" } else { system }, 17.0, pal::text());
         let situation = gs.location.situation();
-        if situation != *system { caption(ui, situation); }
+        if situation != *system { wrapped(ui, &situation, 13.0, 2, pal::dim()); }
     });
     tile(funds, Section::Session, icon::WALLET, "Finances & session", &mut |ui| {
         let session = &gs.session;
@@ -74,17 +74,21 @@ pub fn show(
         }
     });
     tile(assets, Section::Holdings, icon::VAULT, "Holdings", &mut |ui| {
-        line(ui, format!("{} ship{}", gs.fleet.ships.len(), if gs.fleet.ships.len() == 1 { "" } else { "s" }), 17.0, pal::text());
-        caption(ui, format!("{} fleet value", short_credits(gs.fleet.total_value())));
+        let uncertain = gs.exobio.doubtful_sales().next().is_some();
+        line(ui, "Unredeemed estimates", 13.0, pal::accent());
+        caption(ui, format!("Charts   {}", short_credits(gs.exploration.unsold_value())));
+        caption(ui, if uncertain { "Bio   Sale uncertain".into() }
+            else { format!("Bio   {}", short_credits(gs.exobio.unsold_value())) });
     });
     tile(goal, Section::Objective, icon::TARGET, "Active objective", &mut |ui| {
-        let large = ui.available_height() >= 185.0;
+        let room = ui.available_height();
         let title = objective.map_or(if memory.is_some() { "No active objective" } else { "Objective records unavailable" },
             |o| o.draft.title.as_str());
-        let spacious = ui.available_height() >= 245.0;
-        headline(ui, title, if spacious { 25.0 } else { 18.0 }, spacious);
+        let spacious = room >= 230.0;
+        let title_size = if spacious { 23.0 } else { 17.0 };
+        wrapped(ui, title, title_size, if room >= 290.0 { 3 } else if room >= 161.0 { 2 } else { 1 }, pal::text());
         if let Some(o) = objective {
-            if spacious { caption(ui, o.draft.criterion.summary()); }
+            if ui.available_height() >= 178.0 { caption(ui, o.draft.criterion.summary()); }
             if let Some(progress) = o.current_progress(live.then_some(gs)) {
                 let c = &o.draft.criterion;
                 let target = c.target();
@@ -103,55 +107,60 @@ pub fn show(
         let (label, text) = if let Some(action) = next { ("Recommended next", action) }
             else if let Some(step) = step { ("Commander checklist", step.text.as_str()) }
             else { ("Next action", "No recorded next action") };
-        if ui.available_height() >= 90.0 {
-            Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(10).show(ui, |ui| {
+        let rows = ((ui.available_height() - 36.0) / 19.0).floor().clamp(1.0, 5.0) as usize;
+        if ui.available_height() >= 76.0 {
+            Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(9).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 line(ui, format!("{}  {label}", icon::SPARKLE), 14.0, pal::accent());
-                headline(ui, text, 15.0, true);
+                wrapped(ui, text, 15.0, rows, pal::text());
             });
-        } else if large {
-            line(ui, label, 14.0, pal::accent());
-            headline(ui, text, 15.0, true);
+        } else if ui.available_height() >= 42.0 {
+            line(ui, label, 13.0, pal::accent());
+            wrapped(ui, text, 14.0, if ui.available_height() >= 40.0 { 2 } else { 1 }, pal::text());
         } else {
-            line(ui, format!("{label} ? {text}"), 14.0, pal::accent());
+            line(ui, format!("{label} · {text}"), 13.0, pal::accent());
         }
-        if ui.available_height() > 24.0 && !gs.missions.active.is_empty() {
-            caption(ui, format!("Journal missions · {}", gs.missions.active.len()));
+        if ui.available_height() >= 22.0 && let Some(m) = &mission { caption(ui, &m.status); }
+        if ui.available_height() >= 22.0 && let Some(m) = gs.missions.active.values().max_by_key(|m| m.accepted) {
+            let summary = format!("Journal contract · {}", m.title);
+            wrapped(ui, &summary, 12.0, if ui.available_height() >= 36.0 { 2 } else { 1 }, pal::dim());
         }
     });
     tile(vessel, Section::Ship, icon::ROCKET_LAUNCH, "Active ship", &mut |ui| {
         let Some(s) = gs.fleet.current() else { caption(ui, "No ship information yet"); return };
-        let wide = ui.available_height() > 180.0;
-        let height = if wide { (ui.available_height() - 96.0).clamp(88.0, 152.0) } else { 65.0 };
+        let room = ui.available_height();
+        let height = (room - 132.0).clamp(60.0, 150.0);
         let rect = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
         let mut info = rect;
-        if let Some(texture) = media.image(Subject::Ship, &s.ship_type) {
-            let image = rect.split_left_right_at_fraction(0.59);
-            info = image.0; info.max.x -= 8.0;
-            ui.put(image.1, egui::Image::new((texture.id(), texture.size_vec2())).max_size(image.1.size())
+        let image = media.image(Subject::Ship, &s.ship_type);
+        if let Some(texture) = image {
+            let (left, right) = rect.split_left_right_at_fraction(0.55);
+            info.max.x = left.right() - 6.0;
+            ui.put(right, egui::Image::new((texture.id(), texture.size_vec2())).max_size(right.size())
                 .corner_radius(8.0).alt_text(&s.type_name)).on_hover_text(crate::game_media::ATTRIBUTION);
         }
         let mut identity = child(ui, info);
-        line(&mut identity, if s.name.trim().is_empty() { &s.type_name } else { &s.name }, if info.width() > 230.0 { 22.0 } else { 16.0 }, pal::text());
+        let name = if s.name.trim().is_empty() { &s.type_name } else { &s.name };
+        let big = height >= 90.0;
+        wrapped(&mut identity, name, if big { 21.0 } else { 15.0 }, if height >= 113.0 { 2 } else { 1 }, pal::text());
         caption(&mut identity, format!("{} · {}", s.type_name, s.ident));
-        caption(&mut identity, format!("{:.1} ly max jump", s.max_jump_range));
-        if wide { caption(&mut identity, format!("{} rebuy", short_credits(s.rebuy))); }
-        if ui.available_height() > 77.0 && media.image(Subject::Ship, &s.ship_type).is_some() {
-            caption(ui, crate::game_media::ATTRIBUTION);
-        }
-        ui.separator();
-        let values = readings(gs);
-        if ui.available_width() > 460.0 && ui.available_height() >= 52.0 {
-            ui.columns(3, |cols| {
-                for (col, (label, (value, meter))) in cols.iter_mut().zip(values) {
-                    caption(col, label);
-                    line(col, value, 13.0, pal::text());
-                    if let Some((fraction, tint)) = meter { bar(col, fraction, tint, 5.0, None); }
-                }
-            });
-        } else {
-            for (label, (value, _)) in values {
-                line(ui, format!("{label}   {value}"), 13.0, pal::text());
+        if s.max_jump_range > 0.0 {
+            line(&mut identity, format!("{:.1} ly max jump", s.max_jump_range), if big { 16.0 } else { 13.0 }, pal::accent());
+        } else { caption(&mut identity, "Jump range unknown"); }
+        if image.is_some() { caption(ui, crate::game_media::ATTRIBUTION); }
+        let (status, warning) = ship_status(gs, live);
+        line(ui, status, 12.0, if warning { pal::warn() } else { pal::dim() });
+        let meters = ui.available_height() >= 98.0;
+        for (label, (value, meter)) in readings(gs) {
+            let value = if label == "Cargo" && meter.is_some() {
+                let cap = gs.fleet.measurements.cargo_capacity.unwrap_or_default();
+                format!("{value} · {} t free", (i64::from(cap) - gs.inventory.cargo.total()).max(0))
+            } else { value };
+            let size = if meters { 15.0 } else { 12.0 };
+            line(ui, format!("{label}    {value}"), size, pal::text());
+            if meters {
+                if let Some((fraction, tint)) = meter { bar(ui, fraction, tint, 5.0, None); }
+                else { ui.add_space(7.0); }
             }
         }
     });
@@ -163,12 +172,34 @@ pub fn show(
     if card(ui, route, icon::COMPASS, "Navigation intelligence", &mut |ui| {
         line(ui, next.map_or("No active route", String::as_str), 18.0, pal::text());
         caption(ui, if count == 0 { "Open Navigation".into() } else { format!("{source} · {count} waypoints remaining") });
+        if ui.available_height() >= 46.0 && !gs.session.start.is_zero() {
+            line(ui, format!("Session · {} jumps · {:.1} ly", gs.session.jumps, gs.session.distance_ly), 14.0, pal::text());
+        }
+        if ui.available_height() >= 20.0 {
+            if count > 1 {
+                let end = plan.and_then(|p| p.remaining().last().map(|w| &w.system))
+                    .or_else(|| hops.last().map(|w| &w.star_system));
+                if let Some(end) = end { caption(ui, format!("Destination · {end}")); }
+            } else if let Some(pos) = gs.location.star_pos {
+                caption(ui, format!("From Sol · {:.1} ly", nexus_model::location::distance(pos, [0.0; 3])));
+            }
+        }
     }) { destination = Some(Action::Open(Page::Navigation)); }
     if card(ui, local, icon::SPARKLE, "Local opportunities", &mut |ui| {
         let services = gs.location.station.as_ref().filter(|_| gs.location.docked)
             .map(|station| services(|key| station.has_service(key))).unwrap_or_default();
-        headline(ui, if services.is_empty() { "No local services recorded" } else { &services }, 16.0, ui.available_height() > 65.0);
-        caption(ui, if live { "Station services · journal" } else { "Recorded station services · offline" });
+        if let Some(sys) = gs.exploration.current_system() {
+            let total = sys.fss_body_count.filter(|n| *n > 0).map(|n| format!("/{n}")).unwrap_or_default();
+            line(ui, format!("{}{} scanned · {} bio signals recorded", sys.scanned_bodies(), total, sys.bio_signal_total()), 14.0, pal::text());
+            caption(ui, format!("Est. if mapped · {} · {}", short_credits(sys.potential_value()), if live { "journal" } else { "offline" }));
+            if ui.available_height() > 38.0 && let Some(body) = sys.bodies.values()
+                .filter(|b| b.has_scan && !b.mapped && b.value.mapped > b.value.current)
+                .max_by_key(|b| b.value.mapped) {
+                line(ui, format!("Body {} · est. {} if mapped", body.short_name(&sys.name), short_credits(body.value.mapped)), 13.0, pal::accent());
+            }
+        } else { caption(ui, "No system scan recorded"); }
+        let services = if services.is_empty() { "No dock services recorded".into() } else { format!("Recorded services · {services}") };
+        wrapped(ui, &services, 12.0, if ui.available_height() >= 34.0 { 2 } else { 1 }, pal::dim());
     }) { selected = Some(Section::Location); }
     let mut footer = child(ui, ask);
     if let Some(action) = composer(&mut footer, objective.map(|o| o.draft.title.as_str()), input, busy) {
@@ -186,26 +217,33 @@ pub fn show(
                     Section::Session => {
                         session(ui, gs);
                         anchor(ui, Section::Session, target);
-        detail(ui, icon::TIMER, "Session balance observations", |ui| {
-            let samples = balance_samples(gs);
-            if samples.is_empty() {
-                meta(ui, "No balance observations recorded in this session.");
-            }
-            for &(at, balance) in &samples {
-                ui.label(format!("{}  ·  {}", at.to_local_string("%d %b %H:%M:%S"), credits(balance)));
-            }
-        });
-
+                        detail(ui, icon::TIMER, "Session balance observations", |ui| {
+                            let samples = balance_samples(gs);
+                            if samples.is_empty() {
+                                meta(ui, "No balance observations recorded in this session.");
+                            }
+                            for &(at, balance) in &samples {
+                                ui.label(format!("{}  ·  {}", at.to_local_string("%d %b %H:%M:%S"), credits(balance)));
+                            }
+                        });
                     }
                     Section::Holdings => holdings(ui, gs, hidden_depots),
                     Section::Ship => {
                         if link(ui, "Fleet & inventory").clicked() { destination = Some(Action::Open(Page::Fleet)); }
+                        let (status, warning) = ship_status(gs, live);
+                        sub(ui, status, if warning { pal::warn() } else { pal::dim() });
+                        meta(ui, "Shield activation is a Status snapshot. Strength is unavailable.");
                         ship(ui, gs, media);
                     }
                     Section::Location | Section::System => {
+                        ui.horizontal_wrapped(|ui| {
+                            for (name, page) in [("Exploration", Page::Exploration), ("Exobiology", Page::Exobiology)] {
+                                if link(ui, name).clicked() { destination = Some(Action::Open(page)); }
+                            }
+                        });
                         let mut open = None;
                         location(ui, gs, media, target, &mut open);
-                        destination = open.map(Action::Open);
+                        if let Some(page) = open { destination = Some(Action::Open(page)); }
                     }
                     Section::Objective => {
                         objective_card(ui, gs, objective, memory.is_some(), mission.as_ref(), live, &mut destination);
@@ -383,46 +421,69 @@ fn contract(ui: &mut Ui, gs: &GameState, action: &mut Option<Action>) {
 }
 
 
+// Status has no ship ID. Reject ambiguous same-second transitions and passenger contexts.
+fn ship_status(gs: &GameState, live: bool) -> (String, bool) {
+    use nexus_journal::companion::{flags, flags2};
+    if !live { return ("Offline · shields unknown".into(), false); }
+    let Some(st) = gs.status.as_ref().filter(|st| {
+        st.timestamp > gs.fleet.measurements.since && st.timestamp > gs.last_event
+            && gs.aboard().is_some() && gs.fleet.left_at.is_none() && !gs.at_main_menu && !gs.game_stopped()
+            && st.has(flags::IN_MAIN_SHIP) && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
+            && !st.has2(flags2::ON_FOOT | flags2::IN_TAXI | flags2::IN_MULTICREW
+                | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW)
+    }) else { return ("Shields · no current ship status".into(), false) };
+    let activation = if st.has(flags::SHIELDS_UP) { "up" } else { "down" };
+    let observed = st.timestamp.to_local_string("%d %b %H:%M:%S");
+    let age = Timestamp::now().0.saturating_sub(st.timestamp.0);
+    if !(0..=30).contains(&age) {
+        return (format!("Last known shields {activation} at {observed}"), false);
+    }
+    let mut warnings = String::new();
+    if st.has(flags::LOW_FUEL) { warnings.push_str("Low fuel · "); }
+    if st.has(flags::OVER_HEATING) { warnings.push_str("Overheating · "); }
+    (format!("{warnings}Shields {activation} · {observed}"), !warnings.is_empty())
+}
+
 fn services(has: impl Fn(&str) -> bool) -> String {
-let services = [("shipyard", "Shipyard"), ("outfitting", "Outfitting"), ("commodities", "Market"),
-                    ("engineer", "Engineer"), ("vistagenomics", "Vista Genomics"), ("exploration", "Cartographics")];
-                services.into_iter().filter_map(|(key, name)| has(key).then_some(name))
+    let services = [("shipyard", "Shipyard"), ("outfitting", "Outfitting"), ("commodities", "Market"),
+        ("engineer", "Engineer"), ("vistagenomics", "Vista Genomics"), ("exploration", "Cartographics")];
+    services.into_iter().filter_map(|(key, name)| has(key).then_some(name))
                     .collect::<Vec<_>>().join(" · ")
 }
 
 type Reading = (&'static str, (String, Option<(f32, Color32)>));
 fn readings(gs: &GameState) -> [Reading; 3] {
-let evidence = &gs.fleet.measurements;
-        let unknown = || ("Not known yet".to_owned(), None);
-        let fuel = match (evidence.fuel_capacity, evidence.fuel, evidence.fuel_current) {
-            (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
-            (Some(cap), Some(level), true) => {
-                let fraction = (level / cap) as f32;
-                let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::accent() };
-                (format!("{level:.1} / {cap:.0} t"), Some((fraction, color)))
-            }
-            (Some(cap), Some(level), false) => (format!("Last known {level:.1} / {cap:.0} t"), None),
-            (Some(cap), None, _) => (format!("{cap:.0} t capacity"), None),
-            (None, _, _) => unknown(),
-        };
-        let hull = evidence.hull_health.map_or_else(unknown, |health| {
-            let color = if health < 0.5 { pal::bad() } else { pal::accent() };
-            (format!("{:.0}%", health * 100.0), Some((health as f32, color)))
-        });
-        let hold = &gs.inventory.cargo;
-        let cargo = match evidence.cargo_capacity {
-            Some(0) => ("No cargo racks".to_owned(), None),
-            Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since => {
-                let used = hold.total();
-                (format!("{used} / {cap} t"), Some((used as f32 / cap as f32, pal::accent())))
-            }
-            Some(cap) => (format!("{cap} t capacity"), None),
-            None => unknown(),
-        };
-        [("Fuel", fuel), ("Hull", hull), ("Cargo", cargo)]
+    let evidence = &gs.fleet.measurements;
+    let unknown = || ("Not known yet".to_owned(), None);
+    let fuel = match (evidence.fuel_capacity, evidence.fuel, evidence.fuel_current) {
+        (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
+        (Some(cap), Some(level), true) => {
+            let fraction = (level / cap) as f32;
+            let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::accent() };
+            (format!("{level:.1} / {cap:.0} t"), Some((fraction, color)))
+        }
+        (Some(cap), Some(level), false) => (format!("Last known {level:.1} / {cap:.0} t"), None),
+        (Some(cap), None, _) => (format!("{cap:.0} t capacity"), None),
+        (None, _, _) => unknown(),
+    };
+    let hull = evidence.hull_health.map_or_else(unknown, |health| {
+        let color = if health < 0.5 { pal::bad() } else { pal::accent() };
+        (format!("{:.0}%", health * 100.0), Some((health as f32, color)))
+    });
+    let hold = &gs.inventory.cargo;
+    let cargo = match evidence.cargo_capacity {
+        Some(0) => ("No cargo racks".to_owned(), None),
+        Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since => {
+            let used = hold.total();
+            (format!("{used} / {cap} t"), Some((used as f32 / cap as f32, pal::accent())))
+        }
+        Some(cap) => (format!("{cap} t capacity"), None),
+        None => unknown(),
+    };
+    [("Fuel", fuel), ("Hull", hull), ("Cargo", cargo)]
 }
 
-fn layout(bounds: egui::Rect) -> [egui::Rect; 9] {
+fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 9] {
     let gap = if bounds.height() < 540.0 { 8.0 } else { 12.0 };
     let mut rest = bounds;
     let mut take = |height| {
@@ -431,9 +492,11 @@ fn layout(bounds: egui::Rect) -> [egui::Rect; 9] {
         rest.min.y = row.max.y + gap;
         row
     };
-    let top = (bounds.height() * 0.16).clamp(78.0, 106.0);
-    let lower = (bounds.height() * 0.20).clamp(86.0, 144.0);
-    let footer = (bounds.height() * 0.14).clamp(74.0, 112.0);
+    // Keep space for three readings, the ship identity and the action even with a long draft.
+    let top = if bounds.height() >= 600.0 { 105.0 } else { 90.0 };
+    let budget = bounds.height() - top - 3.0 * gap;
+    let footer = requested.min((budget - 312.0).max(56.0));
+    let lower = (budget - footer - 278.0).clamp(102.0, 162.0);
     let primary = (bounds.height() - top - lower - footer - 3.0 * gap).max(1.0);
     let split = |r: egui::Rect, fraction| {
         let (mut a, mut b) = r.split_left_right_at_fraction(fraction);
@@ -443,7 +506,7 @@ fn layout(bounds: egui::Rect) -> [egui::Rect; 9] {
     };
     let (profile, summaries) = split(take(top), 0.19);
     let (location, pair) = split(summaries, 0.37);
-    let (funds, holdings) = split(pair, 0.55);
+    let (funds, holdings) = split(pair, 0.51);
     let (objective, ship) = split(take(primary), 0.58);
     let (route, local) = split(take(lower), 0.50);
     [profile, location, funds, holdings, objective, ship, route, local, rest]
@@ -456,10 +519,12 @@ fn child(ui: &mut Ui, rect: egui::Rect) -> Ui {
     inner
 }
 
-fn headline(ui: &mut Ui, text: &str, size: f32, wrap: bool) {
-    if wrap && widgets::line_width(ui, text, display(size)) < ui.available_width() * 1.75 {
-        ui.add(egui::Label::new(RichText::new(text).font(display(size))).wrap().selectable(false));
-    } else { line(ui, text, size, pal::text()); }
+fn wrapped(ui: &mut Ui, text: &str, size: f32, rows: usize, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple(text.into(), display(size), color, ui.available_width());
+    job.wrap.max_rows = rows;
+    let galley = ui.painter().layout_job(job);
+    let rect = ui.allocate_space(galley.size()).1;
+    ui.painter().galley(rect.min, galley, color);
 }
 
 fn line(ui: &mut Ui, text: impl Into<String>, size: f32, color: Color32) {
@@ -475,89 +540,113 @@ fn card(ui: &mut Ui, rect: egui::Rect, glyph: &str, title: &str, add: &mut dyn F
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let border = if response.hovered() || response.has_focus() { pal::accent() } else { pal::separator() };
     ui.painter().rect(rect, 15, pal::card(), Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    let margin = if rect.height() < 102.0 { 7.0 } else { 13.0 };
+    let margin = if rect.height() < 136.0 { 8.0 } else if rect.height() < 240.0 { 10.0 } else { 14.0 };
     let mut inner = child(ui, rect.shrink(margin));
     line(&mut inner, format!("{glyph}  {title}  {}", icon::CARET_RIGHT), 13.0, pal::dim());
-    inner.add_space(if rect.height() > 110.0 { 7.0 } else { 1.0 });
+    inner.add_space(if rect.height() > 240.0 { 7.0 } else { 1.0 });
     add(&mut inner);
     response.clicked()
+}
+
+const CONTROL: f32 = 40.0;
+const GUTTER: f32 = 8.0;
+
+fn draft_height(ui: &Ui, input: &str, width: f32) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let available = (width - 3.0 * CONTROL - 5.0 * GUTTER).max(1.0);
+    let measured = ui.painter().layout(input.into(), font, pal::text(), available);
+    let rows = measured.rows.len().clamp(1, 5);
+    56.0 + (rows - 1) as f32 * ui.text_style_height(&egui::TextStyle::Body)
 }
 
 fn composer(ui: &mut Ui, objective: Option<&str>, input: &mut String, busy: bool) -> Option<Action> {
     let mut action = None;
     let rect = ui.available_rect_before_wrap();
-    ui.painter().rect(rect, 24, pal::field(), Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
-    let mut row = child(ui, rect.shrink(10.0));
-    row.horizontal_centered(|ui| {
-        ui.spacing_mut().interact_size = Vec2::splat(38.0);
-        let plus = ui.button(RichText::new(icon::PLUS).size(19.0)).on_hover_text("Quick questions and conversation");
-        egui::Popup::menu(&plus).show(|ui| {
-            if objective.is_some() && ui.button("Open objective conversation").clicked() {
-                action = Some(Action::OpenConversation);
+    ui.painter().rect(rect, 28, pal::field(), Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
+    let center = rect.bottom() - 28.0;
+    let button = |x| egui::Rect::from_center_size(egui::pos2(x, center), Vec2::splat(CONTROL));
+    let left = button(rect.left() + 28.0);
+    let right = button(rect.right() - 28.0);
+    let mic = right.translate(egui::vec2(-CONTROL - GUTTER, 0.0));
+    let plus = ui.put(left, egui::Button::new(RichText::new(icon::PLUS).size(23.0)).frame(false))
+        .on_hover_text("Quick questions and conversation");
+    egui::Popup::menu(&plus).show(|ui| {
+        if objective.is_some() && ui.button("Open objective conversation").clicked() {
+            action = Some(Action::OpenConversation);
+        }
+        let prompts = if objective.is_some() {
+            ["How far along is my objective?", "What should I do next?", "Explain session earnings"]
+        } else {
+            ["What ship am I flying?", "Where am I?", "Explain session earnings"]
+        };
+        for prompt in prompts {
+            if ui.add_enabled(!busy, egui::Button::new(prompt)).clicked() {
+                action = Some(Action::Ask(prompt.to_owned()));
             }
-            let prompts = if objective.is_some() {
-                ["How far along is my objective?", "What should I do next?", "Explain session earnings"]
-            } else {
-                ["What ship am I flying?", "Where am I?", "Explain session earnings"]
-            };
-            for prompt in prompts {
-                if ui.add_enabled(!busy, egui::Button::new(prompt)).clicked() {
-                    action = Some(Action::Ask(prompt.to_owned()));
-                }
-            }
-        });
-        let width = (ui.available_width() - 2.0 * (38.0 + ui.spacing().item_spacing.x)).max(1.0);
-        let height = ui.available_height();
-        let mut enter_pressed = false;
-        ui.allocate_ui_with_layout(Vec2::new(width, height), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(width);
-            let context = if busy { "Ask in progress · open Ask for status" } else { objective.unwrap_or("Commander and journal") };
-            caption(ui, format!("Ask Praetorium  ·  {context}"));
-            let id = ui.id().with("dashboard-composer");
-            let mut composing = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or_default());
-            let focused = ui.memory(|memory| memory.has_focus(id));
-            let enter = focused && ui.input_mut(|input| {
-                // IME Enter commits the composition first. A subsequent Enter submits.
-                let mut used_ime = composing;
-                for event in &input.events {
-                    if let egui::Event::Ime(event) = event {
-                        used_ime = true;
-                        composing = matches!(event, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
-                    }
-                }
-                if used_ime || busy {
-                    return false;
-                }
-                let mut send = false;
-                input.events.retain(|event| {
-                    let submit = matches!(event, egui::Event::Key {
-                        key: egui::Key::Enter, pressed: true, modifiers, ..
-                    } if *modifiers == egui::Modifiers::NONE);
-                    send |= submit;
-                    !submit
-                });
-                send
-            });
-            if !focused {
-                composing = false;
-            }
-
-            ui.data_mut(|d| d.insert_temp(id, composing));
-            enter_pressed = enter;
-            egui::ScrollArea::vertical().min_scrolled_height(16.0).max_height(ui.available_height())
-                .auto_shrink([false, true]).show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(input).id(id).desired_width(ui.available_width()).desired_rows(2)
-                    .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
-                    .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES).hint_text("Ask a question…").frame(Frame::new()));
-            });
-        });
-        ui.add_enabled(false, egui::Button::new(icon::MICROPHONE_SLASH).min_size(Vec2::splat(38.0)))
-            .on_disabled_hover_text("Voice dictation unavailable");
-        let enabled = !busy && !input.trim().is_empty();
-        let send = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon::ARROW_UP).color(pal::on_accent()))
-            .fill(pal::accent()).corner_radius(19).min_size(Vec2::splat(38.0))).on_hover_text("Send · Enter (Shift+Enter for a new line)");
-        if enabled && (send.clicked() || enter_pressed) { action = Some(Action::Ask(std::mem::take(input))); }
+        }
     });
+    let line_height = ui.text_style_height(&egui::TextStyle::Body);
+    let pad = ((56.0 - line_height) * 0.5 - 5.0).floor().max(0.0);
+    let field = egui::Rect::from_min_max(egui::pos2(left.right() + GUTTER, rect.top() + pad),
+        egui::pos2(mic.left() - GUTTER, rect.bottom() - pad));
+    let enter_pressed = {
+        let mut editor = child(ui, field);
+        let ui = &mut editor;
+        let id = egui::Id::new("dashboard-composer");
+        let band = egui::Rect::from_min_max(egui::pos2(field.left(), rect.top()), egui::pos2(field.right(), rect.bottom()));
+        if ui.interact(band, id.with("padding"), egui::Sense::click()).clicked() {
+            ui.memory_mut(|mem| mem.request_focus(id));
+        }
+        let mut composing = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or_default());
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let enter = focused && ui.input_mut(|input| {
+            // IME Enter commits the composition first. A subsequent Enter submits.
+            let mut used_ime = composing;
+            for event in &input.events {
+                if let egui::Event::Ime(event) = event {
+                    used_ime = true;
+                    composing = matches!(event, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+                }
+            }
+            if used_ime || busy {
+                return false;
+            }
+            let mut send = false;
+            input.events.retain(|event| {
+                let submit = matches!(event, egui::Event::Key {
+                    key: egui::Key::Enter, pressed: true, modifiers, ..
+                } if *modifiers == egui::Modifiers::NONE);
+                send |= submit;
+                !submit
+            });
+            send
+        });
+        if !focused {
+            composing = false;
+        }
+
+        ui.data_mut(|d| d.insert_temp(id, composing));
+
+        egui::ScrollArea::vertical().min_scrolled_height(16.0).max_height(ui.available_height())
+            .auto_shrink([false, true]).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(input).id(id).desired_width(ui.available_width()).desired_rows(1)
+                .margin(0).min_size(Vec2::new(0.0, line_height + 10.0)).vertical_align(Align::Center)
+                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES).hint_text(if busy { "Ask in progress · draft a follow-up" } else { "Ask Praetorium" }).frame(Frame::new()));
+        });
+        enter
+    };
+    ui.add_enabled_ui(false, |ui| {
+        ui.put(mic, egui::Button::new(RichText::new(icon::MICROPHONE_SLASH).size(20.0)).frame(false))
+            .on_disabled_hover_text("Voice dictation unavailable");
+    });
+    let enabled = !busy && !input.trim().is_empty();
+    let clicked = ui.add_enabled_ui(enabled, |ui| {
+        ui.put(right, egui::Button::new(RichText::new(icon::ARROW_UP).size(20.0).color(pal::on_accent()))
+            .fill(pal::accent()).stroke(Stroke::NONE).corner_radius(20).min_size(Vec2::splat(CONTROL)))
+            .on_hover_text("Send · Enter (Shift+Enter for a new line)").clicked()
+    }).inner;
+    if enabled && (clicked || enter_pressed) { action = Some(Action::Ask(std::mem::take(input))); }
     action
 }
 
@@ -918,6 +1007,11 @@ fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::System
 
 fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
     detail(ui, icon::VAULT, "Holdings", |ui| {
+        ui.label(format!("Unredeemed estimates · Cartographics {} · Exobiology {}",
+            credits(gs.exploration.unsold_value()), credits(gs.exobio.unsold_value())));
+        if gs.exobio.doubtful_sales().next().is_some() {
+            meta(ui, "Some samples may already have been sold. The biological estimate may be overstated.");
+        }
         Grid::new("holdgrid").max_col_width((ui.available_width() - 96.0).max(86.0)).num_columns(2).min_row_height(18.0).spacing([8.0, 2.0]).show(ui, |ui| {
             kv(ui, "Ships owned", format!("{} ({})", gs.fleet.ships.len(), short_credits(gs.fleet.total_value())));
             let m = &gs.inventory.materials;
@@ -1016,7 +1110,7 @@ mod tests {
     fn fixed_dashboard_geometry() {
         for (w,h) in [(720.,480.), (820.,1000.), (1000.,550.), (1300.,700.), (1700.,1000.)] {
             let body = egui::Rect::from_min_size(egui::pos2(30.,70.), Vec2::new(w,h));
-            let boxes = layout(body);
+            let boxes = layout(body, 56.0);
             assert_eq!(boxes[8].bottom(), body.bottom());
             for (i, r) in boxes.iter().enumerate() {
                 assert!(body.contains_rect(*r) && r.is_positive());
@@ -1033,11 +1127,12 @@ mod tests {
         gs.cmdr.name = "Long commander name ".repeat(8);
         gs.location.system = "Long system ".repeat(12);
         let mut draft = String::new();
-        let moved = std::cell::Cell::new(false);
+        use super::super::Page;
+        let moved = std::cell::Cell::new(None);
         let mut draw = |ui: &mut Ui| {
-            if let Some(Action::Open(super::super::Page::Navigation)) =
+            if let Some(Action::Open(page)) =
                 show(ui, &gs, &[], None, None, false, &mut draft, false, &media, None) {
-                moved.set(true);
+                moved.set(Some(page));
             }
         };
         screen.settle(&mut draw);
@@ -1047,14 +1142,29 @@ mod tests {
         screen.whole("Close");
         screen.click("Close", &mut draw);
         assert!(screen.find("Close").is_none());
+        for (tile, detail) in [("Finances & session", "Session details"), ("Holdings", "Ships owned"),
+            ("Active ship", "Fleet & inventory"), ("Active objective", "All objectives"),
+            ("Current location", "Open navigation"), ("Local opportunities", "Exploration")] {
+            screen.click(tile, &mut draw);
+            screen.whole(detail);
+            screen.key(egui::Key::Escape, &mut draw);
+            assert!(screen.find("Close").is_none());
+        }
         screen.click("Navigation intelligence", &mut draw);
-        assert!(moved.get());
+        assert!(moved.take() == Some(Page::Navigation));
+        for (tile, label, page) in [("Local opportunities", "Exploration", Page::Exploration),
+            ("Local opportunities", "Exobiology", Page::Exobiology), ("Active ship", "Fleet & inventory", Page::Fleet),
+            ("Active objective", "All objectives", Page::Objectives), ("Current location", "Open navigation", Page::Navigation)] {
+            screen.click(tile, &mut draw);
+            screen.click(label, &mut draw);
+            assert!(moved.take() == Some(page), "{label}");
+        }
     }
 
     #[test]
     fn fixed_dashboard_composer() {
         for busy in [true,false] {
-            let mut screen = Screen::new(800.,90.);
+            let mut screen = Screen::new(800.,56.);
             let mut input = "Check my ship".to_string();
             let mut submitted = Vec::new();
             let mut draw = |ui: &mut Ui| {
@@ -1068,5 +1178,59 @@ mod tests {
             if busy { assert!(submitted.is_empty()); assert_eq!(input,"Check my ship"); }
             else { assert_eq!(submitted, ["Check my ship"]); assert!(input.is_empty()); }
         }
+    }
+
+    #[test]
+    fn fixed_dashboard_pill() {
+        let mut screen = Screen::new(800., 320.);
+        let mut draft = String::new();
+        let mut sent = Vec::new();
+        let draft_rows = std::cell::Cell::new(0);
+        let sent_count = std::cell::Cell::new(0);
+        let mut draw = |ui: &mut Ui| {
+            let height = draft_height(ui, &draft, 800.);
+            draft_rows.set(if height > 56.0 { 2 } else { 1 });
+            assert_eq!(draft_height(ui, "", 800.), 56.);
+            assert!(draft_height(ui, &"long ".repeat(250), 800.) > 56.);
+            let rect = egui::Rect::from_min_size(egui::pos2(0., 320.-height), Vec2::new(800.,height));
+            if let Some(Action::Ask(q)) = composer(&mut child(ui, rect), Some("internal"), &mut draft, false) {
+                sent.push(q);
+                sent_count.set(sent.len());
+            }
+        };
+        screen.settle(&mut draw);
+        screen.whole("Ask Praetorium");
+        screen.click(icon::PLUS, &mut draw);
+        screen.whole("Open objective conversation");
+        screen.click("What should I do next?", &mut draw);
+        screen.click("Ask Praetorium", &mut draw);
+        screen.frame(vec![egui::Event::Text("First".into())], &mut draw);
+        let enter = |modifiers| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+        screen.frame(vec![enter(egui::Modifiers::SHIFT), egui::Event::Text("Second".into())], &mut draw);
+        screen.settle(&mut draw);
+        assert_eq!(draft_rows.get(), 2);
+        screen.frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }),
+            enter(egui::Modifiers::NONE)], &mut draw);
+        assert_eq!(sent_count.get(), 1);
+        screen.click(icon::ARROW_UP, &mut draw);
+        screen.whole("Ask Praetorium");
+        assert_eq!(draft_rows.get(), 1);
+        assert_eq!(sent, ["What should I do next?", "First\nSecond"]);
+        assert!(draft.is_empty());
+    }
+
+    #[test]
+    fn fixed_dashboard_status() {
+        use nexus_journal::companion::{Status, flags};
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        gs.status = Some(Status { timestamp: Timestamp(100), flags: flags::IN_MAIN_SHIP | flags::SHIELDS_UP | flags::LOW_FUEL, ..Default::default() }.into());
+        assert!(ship_status(&gs, false).0.contains("Offline"));
+        assert!(ship_status(&gs, true).0.contains("Last known"));
+        std::sync::Arc::make_mut(gs.status.as_mut().unwrap()).timestamp = Timestamp::now();
+        assert!(ship_status(&gs, true).1);
+        assert!(ship_status(&gs, true).0.starts_with("Low fuel"));
+        gs.location.in_taxi = true;
+        assert!(!ship_status(&gs, true).1);
     }
 }
