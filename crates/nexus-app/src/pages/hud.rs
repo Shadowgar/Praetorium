@@ -6,7 +6,7 @@
 
 use crate::settings::HudTheme;
 use crate::theme::{display, pal, size};
-use crate::widgets::{self, Group, card, card_with, footnote, group, section};
+use crate::widgets::{self, Group, card, footnote, group, section};
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, TextFormat, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -285,33 +285,29 @@ fn colours(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: boo
     let edit = st.edit();
     let protect = st.protection();
     let view = Cell::new(st.view);
-    widgets::split(
+    widgets::split_min(
         ui,
-        0.56,
-        400.0,
+        0.53,
+        386.0,
+        428.0,
         |ui| {
-            card_with(
-                ui,
-                "Preview",
-                |ui| {
-                    let mut v = view.get();
-                    widgets::segmented(ui, &mut v, &[(View::Yours, "Your colours"), (View::Standard, "Standard")]);
-                    view.set(v);
-                },
-                |ui| {
-                    let shown = if view.get() == View::Standard { HudMatrix::IDENTITY } else { edit };
-                    preview(ui, &shown, protect.as_ref());
-                    ui.add_space(8.0);
-                    swatches(ui, &shown, protect.as_ref());
-                    let worries = palette::concerns(&edit, protect.as_ref());
-                    if !worries.is_empty() {
-                        ui.add_space(6.0);
-                        for w in worries {
-                            ui.add(egui::Label::new(RichText::new(format!("{}  {w}", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
-                        }
+            card(ui, "HUD preview", |ui| {
+                let mut v = view.get();
+                widgets::segmented(ui, &mut v, &[(View::Yours, "Your colours"), (View::Standard, "Standard")]);
+                view.set(v);
+                ui.add_space(8.0);
+                let shown = if view.get() == View::Standard { HudMatrix::IDENTITY } else { edit };
+                preview(ui, &shown, protect.as_ref());
+                ui.add_space(8.0);
+                swatches(ui, &shown, protect.as_ref());
+                let worries = palette::concerns(&edit, protect.as_ref());
+                if !worries.is_empty() {
+                    ui.add_space(6.0);
+                    for w in worries {
+                        ui.add(egui::Label::new(RichText::new(format!("{}  {w}", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
                     }
-                },
-            );
+                }
+            });
             footnote(ui, "An impression, not a screenshot: the game draws its HUD with glow and transparency, and Odyssey renders some colours (reds especially) a little differently.");
             ui.add_space(widgets::GAP);
             limits_card(ui);
@@ -326,16 +322,16 @@ fn colours(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: boo
 
 fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bool, edit: &HudMatrix) -> bool {
     let mut changed = false;
-    card(ui, "In the game", |ui| {
+    card(ui, "Game configuration", |ui| {
         match &st.current {
             Ok(None) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     dot(ui, colour(&HudMatrix::IDENTITY, palette::ORANGE.rgb), 7.0);
                     ui.label(RichText::new("Standard orange").font(display(size::BODY)).color(pal::text()));
                 });
             }
             Ok(Some(m)) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     dot(ui, colour(m, palette::ORANGE.rgb), 7.0);
                     let name = presets::ALL.iter().find(|p| p.matrix.approx_eq(m)).map(|p| p.name).or_else(|| themes.iter().find(|t| t.matrix.approx_eq(m)).map(|t| t.name.as_str())).unwrap_or("Your own colours");
                     ui.label(RichText::new(name).font(display(size::BODY)).color(pal::text()));
@@ -350,7 +346,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
         }
         if let Some(Ok(f)) = &st.file {
             let path = f.path.display().to_string();
-            ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::dim())).truncate()).on_hover_text(path);
+            ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::dim())).wrap()).on_hover_text(path);
         }
         if let Some(g) = st.edhm() {
             ui.add_space(4.0);
@@ -371,6 +367,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
         let unsaved = st.current.as_ref().ok().is_some_and(|c| !c.unwrap_or(HudMatrix::IDENTITY).approx_eq(edit));
         ui.add_space(4.0);
         let can_save = matches!(st.file, Some(Ok(_))) && st.current.is_ok();
+        edit_status(ui, can_save, unsaved, playing);
         ui.horizontal_wrapped(|ui| {
             if unsaved && can_save {
                 if widgets::primary_button(ui, &format!("{} Apply to Elite Dangerous", icon::CHECK)).clicked() {
@@ -434,34 +431,19 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
         });
     });
     ui.add_space(widgets::GAP);
-    let shown_mode = st.mode;
-    let picked = Cell::new(None);
-    card_with(
-        ui,
-        "Adjust",
-        |ui| {
-            let mut mode = shown_mode;
-            if widgets::segmented(ui, &mut mode, &[(Mode::Simple, "Simple"), (Mode::Matrix, "Matrix")]) {
-                picked.set(Some(mode));
-            }
-        },
-        |ui| {
-            if let Some(mode) = picked.take() {
-                if mode == Mode::Matrix {
-                    // The matrix view edits the combined result directly.
-                    st.start_from(st.edit());
-                }
-                st.mode = mode;
-            }
-            match st.mode {
-                Mode::Simple => simple(ui, st),
-                Mode::Matrix => matrix_grid(ui, st),
-            }
-        },
-    );
+    card(ui, "Adjust", |ui| {
+        if widgets::segmented(ui, &mut st.mode, &[(Mode::Simple, "Simple"), (Mode::Matrix, "Matrix")]) && st.mode == Mode::Matrix {
+            st.start_from(st.edit());
+        }
+        ui.add_space(6.0);
+        match st.mode {
+            Mode::Simple => simple(ui, st),
+            Mode::Matrix => matrix_grid(ui, st),
+        }
+    });
     ui.add_space(widgets::GAP);
     card(ui, "Share and keep", |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let w = (ui.available_width() - 150.0).max(120.0);
             ui.add(egui::TextEdit::singleline(&mut st.theme_name).hint_text("Name this theme").desired_width(w).margin(egui::Margin::symmetric(10, 6)));
             let name = st.theme_name.trim().to_string();
@@ -484,7 +466,7 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
         widgets::disclosure(ui, &mut st.more, "Use a theme someone shared");
         if st.more {
             ui.add(egui::TextEdit::multiline(&mut st.paste).hint_text("Paste the <MatrixRed>, <MatrixGreen> and <MatrixBlue> lines").desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let parsed = HudMatrix::from_snippet(&st.paste);
                 if ui.add_enabled(parsed.is_some(), egui::Button::new("Use it").corner_radius(CornerRadius::same(255)).min_size(vec2(0.0, 30.0))).clicked()
                     && let Some(m) = parsed {
@@ -501,9 +483,22 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
     changed
 }
 
+pub(super) fn edit_status(ui: &mut Ui, readable: bool, changed: bool, playing: bool) {
+    ui.horizontal_wrapped(|ui| {
+        let (label, tint) = match (readable, changed) {
+            (false, _) => ("Apply unavailable", pal::bad()),
+            (true, true) => ("Unapplied edits", pal::warn()),
+            (true, false) => ("Matches file", pal::good()),
+        };
+        widgets::badge(ui, label, tint);
+        if playing { widgets::badge(ui, "Game running", pal::warn()); }
+    });
+}
+
 /// Hue, saturation and brightness on top of the theme picked under "Start from".
 fn simple(ui: &mut Ui, st: &mut HudUi) {
     ui.label(RichText::new("Colour").color(pal::text()));
+    widgets::th(ui, &format!("Hue · {:.0}°", st.adjust.hue));
     hue_strip(ui, st);
     ui.add_space(6.0);
     group(ui, |g| {
@@ -650,19 +645,21 @@ fn matrix_grid(ui: &mut Ui, st: &mut HudUi) {
     ui.add_space(4.0);
     let mut m = st.edit();
     let mut touched = false;
-    egui::Grid::new("hud-matrix").num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
-        ui.label("");
-        for h in ["Red", "Green", "Blue"] {
-            widgets::th(ui, &format!("→ {h}"));
-        }
-        ui.end_row();
-        for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
-            ui.label(RichText::new(format!("{name} {}", HudMatrix::ROW_NAMES[i])).color(pal::dim())).on_hover_text(format!("<{}> in the file", HudMatrix::ROW_NAMES[i]));
-            for v in m.row_mut(i).iter_mut() {
-                touched |= ui.add(egui::DragValue::new(v).range(-2.0..=2.0).speed(0.005).fixed_decimals(2)).changed();
+    egui::ScrollArea::horizontal().id_salt("matrix-columns").show(ui, |ui| {
+        egui::Grid::new("hud-matrix").num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
+            ui.label("");
+            for h in ["Red", "Green", "Blue"] {
+                widgets::th(ui, &format!("→ {h}"));
             }
             ui.end_row();
-        }
+            for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
+                ui.label(RichText::new(format!("{name} {}", HudMatrix::ROW_NAMES[i])).color(pal::dim())).on_hover_text(format!("<{}> in the file", HudMatrix::ROW_NAMES[i]));
+                for v in m.row_mut(i).iter_mut() {
+                    touched |= ui.add(egui::DragValue::new(v).range(-2.0..=2.0).speed(0.005).fixed_decimals(2)).changed();
+                }
+                ui.end_row();
+            }
+        });
     });
     if touched {
         st.start_from(m);
@@ -743,7 +740,7 @@ fn swatches(ui: &mut Ui, m: &HudMatrix, protect: Option<&Protect>) {
 /// A cockpit view with the HUD drawn in the matrix's colours (only its orange while `protect` is on).
 fn preview(ui: &mut Ui, m: &HudMatrix, protect: Option<&Protect>) {
     let w = ui.available_width();
-    let h = (w * 0.56).clamp(240.0, 440.0);
+    let h = (w * 0.56).min(440.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     if ui.is_rect_visible(rect) {
         paint_hud(&ui.painter_at(rect), rect, m, protect);
@@ -891,6 +888,7 @@ fn arc(p: &egui::Painter, at: Pos2, r: f32, s: Stroke) {
 
 /// A settings-row slider with its value on the left.
 fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = (ui.available_width() - 66.0).clamp(48.0, 120.0);
     ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.0}{suffix}", *value)).color(pal::dim())));
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
@@ -965,4 +963,37 @@ mod tests {
         let bad = HudUi::new(Some("hue:red,cockpit"));
         assert!(bad.start_hue.is_none() && bad.start_preset.is_none() && bad.tab == Tab::Cockpit);
     }
+}
+
+
+#[test]
+fn design06_preview_xml_and_disposable_override() {
+    let dir = std::env::temp_dir().join(format!("hud-long-configuration-path-for-testing-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut st = HudUi { file: Some(Ok(OverrideFile::load(&dir).unwrap())), hook: Some(Status::None), more: true, paste: "<bad>".into(), ..Default::default() };
+    let mut screen = crate::interaction::Screen::new(412.0, 3200.0);
+    let mut themes = vec![];
+    let mut draw = |ui: &mut Ui| { colours(ui, &mut st, &mut themes, false); };
+    screen.settle(&mut draw);
+    screen.rect("No <MatrixRed>");
+    screen.click("Empire blue", &mut draw);
+    screen.click("Standard", &mut draw);
+    screen.click("Your colours", &mut draw);
+    screen.rect("Unapplied edits");
+    screen.click("Matrix", &mut draw);
+    screen.rect("MatrixBlue");
+    screen.click("Copy as XML", &mut draw);
+    assert!(matches!(st.mode, Mode::Matrix));
+    st.paste = screen.copied.last().unwrap().clone();
+    let expected = st.edit();
+    assert!(!expected.is_identity());
+    st.start_from(HudMatrix::IDENTITY);
+    let mut draw = |ui: &mut Ui| { colours(ui, &mut st, &mut themes, false); };
+    screen.settle(&mut draw);
+    screen.click("Use it", &mut draw);
+    screen.click("Apply to Elite Dangerous", &mut draw);
+    assert!(OverrideFile::load(&dir).unwrap().matrix().unwrap().unwrap().approx_eq(&expected));
+    st.start_from(HudMatrix::IDENTITY);
+    st.apply();
+    assert!(OverrideFile::load(&dir).unwrap().matrix().unwrap().is_none());
 }

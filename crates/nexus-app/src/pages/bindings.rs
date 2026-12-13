@@ -47,30 +47,34 @@ impl BindsUi {
             let dir_path = nexus_binds::default_bindings_dir().ok_or("The game's Options folder wasn't found (on Linux or macOS: set the journal folder in Settings to the one in the game's Wine prefix)")?;
             let dir = find_presets(&dir_path).map_err(|e| e.to_string())?;
             let builtin = builtin_dirs();
-            let builtin_refs: Vec<&std::path::Path> = builtin.iter().map(|p| p.as_path()).collect();
-            let (bindings, fallback) = match dir.load_effective(&builtin_refs) {
-                Ok(b) => (b, None),
-                Err(e) => {
-                    let why = match &e {
-                        BindsError::PresetNotFound(name) if builtin.is_empty() => {
-                            needs_game_folder = true;
-                            format!("{name} isn't in your Bindings folder. If it's one of the game's built-in presets (such as KeyboardMouseOnly), it's in the game's folder, which Praetorium didn't find.")
-                        }
-                        BindsError::PresetNotFound(name) => format!("{name} is neither in your Bindings folder nor among the game's built-in presets."),
-                        e => format!("Praetorium couldn't read them: {e}."),
-                    };
-                    // Another preset rather than nothing; the page says plainly that it isn't what the game uses.
-                    let Some(shown) = dir.primary() else { return Err(why) };
-                    let how = if shown.is_active() { "one of the presets the game uses" } else { "the preset in your Bindings folder changed last" };
-                    (shown.load().map_err(|e| e.to_string())?, Some(Fallback { why, shown: format!("{} ({how})", shown.name) }))
-                }
-            };
-            let report = analyze(&bindings);
-            Ok(Loaded { dir, bindings, report, fallback })
+            load_presets(dir, &builtin, &mut needs_game_folder)
         })();
         self.needs_game_folder = needs_game_folder;
         self.loaded = Some(result);
     }
+}
+
+fn load_presets(dir: PresetDirectory, builtin: &[PathBuf], needs_game_folder: &mut bool) -> Result<Loaded, String> {
+    let builtin_refs: Vec<&std::path::Path> = builtin.iter().map(|p| p.as_path()).collect();
+    let (bindings, fallback) = match dir.load_effective(&builtin_refs) {
+        Ok(b) => (b, None),
+        Err(e) => {
+            let why = match &e {
+                BindsError::PresetNotFound(name) if builtin.is_empty() => {
+                    *needs_game_folder = true;
+                    format!("{name} isn't in your Bindings folder. If it's one of the game's built-in presets (such as KeyboardMouseOnly), it's in the game's folder, which Praetorium didn't find.")
+                }
+                BindsError::PresetNotFound(name) => format!("{name} is neither in your Bindings folder nor among the game's built-in presets."),
+                e => format!("Praetorium couldn't read them: {e}."),
+            };
+            // Another preset rather than nothing; the page says plainly that it isn't what the game uses.
+            let Some(shown) = dir.primary() else { return Err(why) };
+            let how = if shown.is_active() { "one of the presets the game uses" } else { "the preset in your Bindings folder changed last" };
+            (shown.load().map_err(|e| e.to_string())?, Some(Fallback { why, shown: format!("{} ({how})", shown.name) }))
+        }
+    };
+    let report = analyze(&bindings);
+    Ok(Loaded { dir, bindings, report, fallback })
 }
 
 /// The game's ControlSchemes folders (built-in presets): in the game folder chosen in Settings, else in every one found.
@@ -89,17 +93,25 @@ fn active_list(dir: &PresetDirectory) -> String {
 
 /// Returns true when the game folder was chosen here (settings to save).
 pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir: &mut Option<PathBuf>) -> bool {
+    let body = (ui.available_height() - 112.0).clamp(156.0, 640.0);
+    egui::ScrollArea::vertical().id_salt("bindings-page").show(ui, |ui| {
+        contents(ui, st, data_dir, game_dir, body)
+    }).inner
+}
+
+fn contents(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir: &mut Option<PathBuf>, body: f32) -> bool {
     let mut changed = false;
     // The game folder (built-in presets) was chosen here or in Settings.
     if st.loaded.is_none() || st.game_dir_seen != nexus_hud::install::game_dir() {
         st.load();
     }
-    ui.horizontal(|ui| {
-        if ui.button(format!("{} Reload", icon::ARROW_CLOCKWISE)).clicked() {
+    ui.horizontal_wrapped(|ui| {
+        badge(ui, "Read only", pal::cyan());
+        if widgets::button(ui, &format!("{} Reload", icon::ARROW_CLOCKWISE)).clicked() {
             st.load();
         }
         if let Some(Ok(l)) = &st.loaded
-            && ui.button(format!("{} Printable reference card", icon::PRINTER)).on_hover_text("Writes an HTML card and opens it in your browser").clicked() {
+            && widgets::button(ui, &format!("{} Printable reference card", icon::PRINTER)).on_hover_text("Writes an HTML card and opens it in your browser").clicked() {
                 let html = render_html(&l.bindings, &l.report);
                 let path = data_dir.join("bindings-refcard.html");
                 match std::fs::write(&path, html) {
@@ -112,10 +124,8 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                     Err(e) => st.last_export = Some(format!("Could not write card: {e}")),
                 }
             }
-        if let Some(p) = &st.last_export {
-            ui.label(RichText::new(p).small().color(pal::dim()));
-        }
     });
+    if let Some(path) = &st.last_export { widgets::footnote(ui, path); }
     ui.add_space(6.0);
     let loaded = match &st.loaded {
         Some(Ok(l)) => l,
@@ -133,6 +143,12 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
         None => return changed,
     };
     let r = &loaded.report;
+    if loaded.dir.start_preset.is_none() {
+        let name = loaded.dir.primary().map_or("Unknown", |p| p.name.as_str());
+        widgets::card_tinted(ui, icon::WARNING, "Active preset unknown", pal::warn(), |ui| {
+            ui.label(format!("No start preset was available. Showing {name} from the Bindings folder. The report and reference card describe this file."));
+        });
+    }
     if let Some(f) = &loaded.fallback {
         let mut dir = game_dir.clone();
         let picked = widgets::card_tinted(ui, icon::WARNING, "These aren't the bindings your game uses", pal::warn(), |ui| {
@@ -150,11 +166,11 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
         ui.add_space(8.0);
     }
 
-    crate::widgets::cards(ui, 3, 280.0, |c| {
+    crate::widgets::cards(ui, 3, 324.0, |c| {
         c.add(|ui| {
-            card(ui, "Active presets", |ui| {
+            card(ui, "Game presets", |ui| {
             for cat in [PresetCategory::General, PresetCategory::Ship, PresetCategory::Srv, PresetCategory::OnFoot] {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(cat.label()).color(pal::dim()));
                     ui.label(RichText::new(loaded.dir.active_name(cat).unwrap_or("?")).color(pal::text()));
                 });
@@ -166,13 +182,11 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
         c.add(|ui| {
             card(ui, "Health", |ui| {
             let essentials = r.missing_essentials().count();
-            ui.horizontal(|ui| {
-                crate::widgets::stat(ui, "conflicts", r.conflicts.len().to_string(), if r.conflicts.is_empty() { pal::good() } else { pal::bad() });
-                ui.add_space(14.0);
-                crate::widgets::stat(ui, "missing essentials", essentials.to_string(), if essentials == 0 { pal::good() } else { pal::warn() });
-                ui.add_space(14.0);
-                crate::widgets::stat(ui, "recommended", (r.missing.len() - essentials).to_string(), pal::dim());
-            });
+            widgets::facts(ui, &[
+                ("Conflicts", r.conflicts.len().to_string(), if r.conflicts.is_empty() { pal::good() } else { pal::bad() }),
+                ("Missing essentials", essentials.to_string(), if essentials == 0 { pal::good() } else { pal::warn() }),
+                ("Recommended", (r.missing.len() - essentials).to_string(), pal::dim()),
+            ]);
         });
         });
         c.add(|ui| {
@@ -180,7 +194,7 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             ui.horizontal_wrapped(|ui| {
                 for d in &r.devices {
                     let col = if d.conflicts > 0 { pal::warn() } else { pal::cyan() };
-                    badge(ui, &format!("{} · {} btn · {} axes", d.name, d.buttons, d.axes), col);
+                    ui.add(egui::Label::new(RichText::new(format!("{} · {} buttons · {} axes", d.name, d.buttons, d.axes)).color(col)).wrap());
                 }
             });
         });
@@ -196,7 +210,7 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                 }
                 for cf in &r.conflicts {
                     ui.horizontal_wrapped(|ui| {
-                        badge(ui, &cf.input.display(), pal::bad());
+                        ui.add(egui::Label::new(RichText::new(cf.input.display()).color(pal::bad())).wrap());
                         ui.label(RichText::new(cf.actions.iter().map(|a| format!("{} ({})", a.name, a.context.label())).collect::<Vec<_>>().join("  ·  ")).color(pal::text()));
                     });
                 }
@@ -221,8 +235,17 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
         ui.add_space(8.0);
     }
 
-    ui.horizontal(|ui| {
-        crate::widgets::search_field(ui, &mut st.filter, "Search actions or keys", 280.0);
+    if r.missing.iter().any(|m| m.importance != Importance::Essential) {
+        widgets::evidence_details(ui, "Recommended bindings", |ui| {
+            for m in r.missing.iter().filter(|m| m.importance != Importance::Essential) {
+                ui.label(format!("{} · {}", m.context.label(), m.label));
+            }
+        });
+    }
+    widgets::section(ui, if loaded.fallback.is_some() || loaded.dir.start_preset.is_none() { "Fallback preset · bound actions" } else { "Bound actions" });
+    widgets::footnote(ui, &loaded.dir.dir.display().to_string());
+    ui.horizontal_wrapped(|ui| {
+        crate::widgets::search_field(ui, &mut st.filter, "Search actions or keys", ui.available_width().min(280.0));
         egui::ComboBox::from_id_salt("bindctx")
             .selected_text(st.context.map(|c| c.label()).unwrap_or("All contexts"))
             .show_ui(ui, |ui| {
@@ -249,17 +272,22 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                 || a.inputs().any(|(_, inp)| inp.display().to_ascii_lowercase().contains(&f))
         })
         .collect();
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(110.0))
-        .column(Column::initial(170.0))
-        .column(Column::initial(260.0))
-        .column(Column::initial(200.0))
-        .column(Column::initial(200.0))
-        .column(Column::remainder())
-        .header(30.0, |mut h| {
+    if rows.is_empty() {
+        widgets::footnote(ui, "No bound actions match these filters.");
+        return changed;
+    }
+    let unit = if rows.len() == 1 { "action" } else { "actions" };
+    ui.label(RichText::new(format!("{} {unit} · Scroll sideways for more columns", rows.len())).small().color(pal::dim()));
+    let width = ui.available_width();
+    egui::ScrollArea::horizontal().id_salt("binding-columns").show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let mut table = TableBuilder::new(ui).striped(true).resizable(false)
+            .max_scroll_height(body).min_scrolled_height(120.0)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for min in [110.0_f32, 154.0, 220.0, 172.0, 172.0, 180.0] {
+            table = table.column(Column::auto().at_least(min.max((width - 72.0) / 6.0)));
+        }
+        table.header(30.0, |mut h| {
             for t in ["Context", "Category", "Action", "Primary", "Secondary", "Axis"] {
                 h.col(|ui| {
                     crate::widgets::th(ui, t);
@@ -282,17 +310,92 @@ pub fn show(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                     row.col(|ui| {
                         if let Some(inp) = a.input(slot) {
                             let bad = r.is_conflicted(&a.action, slot);
-                            ui.label(RichText::new(inp.display()).font(display(13.0)).color(if bad { pal::bad() } else { pal::accent_soft() }));
+                            ui.label(RichText::new(qualified(inp.display(), bad)).font(display(13.0)).color(if bad { pal::bad() } else { pal::accent_soft() }));
                         }
                     });
                 }
                 row.col(|ui| {
                     if let Some(ax) = &a.axis {
                         let bad = r.is_conflicted(&a.action, Slot::Axis);
-                        ui.label(RichText::new(format!("{}{}", ax.input.display(), if ax.inverted { " (inverted)" } else { "" })).color(if bad { pal::bad() } else { pal::cyan() }));
+                        ui.label(RichText::new(qualified(format!("{}{}", ax.input.display(), if ax.inverted { " (inverted)" } else { "" }), bad)).color(if bad { pal::bad() } else { pal::cyan() }));
                     }
                 });
             });
         });
+        // Keep the last axis qualifier clear of the page scrollbar at maximum pan.
+        ui.set_min_width(ui.min_rect().width() + 24.0);
+        ui.add_space(12.0);
+    });
     changed
+}
+
+fn qualified(mut value: String, conflict: bool) -> String {
+    if conflict { value.push_str(" · conflict"); }
+    value
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interaction::Screen;
+
+    #[test]
+    fn design06_bindings_source_filters_card_and_scroll() {
+        let root = std::env::temp_dir().join(format!("binding-card-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(find_presets(&root).and_then(|dir| dir.load_effective(&[])).is_err());
+        let start = root.join("StartPreset.4.start");
+        std::fs::write(&start, "Custom").unwrap();
+        let mut xml = String::from(r#"<Root PresetName="Custom"><YawAxisRaw><Binding Device="SaitekX52Pro" Key="Joy_RZAxis"/><Inverted Value="1"/></YawAxisRaw>
+            <YawLeftButton><Primary Device="Keyboard" Key="Key_A"/></YawLeftButton>
+            <YawRightButton><Primary Device="Keyboard" Key="Key_A"/></YawRightButton>"#);
+        for i in 0..1000 {
+            xml.push_str(&format!(r#"<Test{i}><Primary Device="Keyboard" Key="Key_{i}"/></Test{i}>"#));
+        }
+        xml.push_str("</Root>");
+        std::fs::write(root.join("Custom.4.0.binds"), xml).unwrap();
+        let active = load_presets(find_presets(&root).unwrap(), &[], &mut false).unwrap();
+        assert!(active.fallback.is_none() && !active.report.conflicts.is_empty());
+        assert!(active.report.missing_essentials().next().is_some());
+        assert!(active.bindings.action("YawAxisRaw").unwrap().axis.as_ref().unwrap().inverted);
+        std::fs::write(start, "Unavailable").unwrap();
+        let mut missing = false;
+        let fallback = load_presets(find_presets(&root).unwrap(), &[], &mut missing).unwrap();
+        assert!(missing && fallback.fallback.as_ref().unwrap().shown.contains("Custom"));
+        let mut preview = BindsUi { loaded: Some(Ok(fallback)), ..Default::default() };
+        let mut narrow = Screen::new(420.0, 520.0);
+        narrow.settle(|ui| { show(ui, &mut preview, &root, &mut None); });
+        narrow.rect("Shown instead");
+        let final_name = active.bindings.actions.last().unwrap().info().name.to_string();
+        let mut st = BindsUi { loaded: Some(Ok(active)), ..Default::default() };
+        let mut screen = Screen::new(790.0, 440.0);
+        let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
+        screen.settle(&mut draw);
+        screen.click("Printable reference card", &mut draw);
+        assert!(std::fs::read_to_string(root.join("bindings-refcard.html")).unwrap().contains("Custom"));
+        for _ in 0..8 { screen.scroll(30.0, 240.0, -1500.0, &mut draw); }
+        for _ in 0..12 { screen.scroll(300.0, 320.0, -5000.0, &mut draw); }
+        screen.rect(&final_name);
+        screen.click("Only conflicts", &mut draw);
+        assert!(st.only_problems);
+        screen.rect("2 actions ·");
+        st.only_problems = false;
+        st.filter = "no-such-key".into();
+        st.context = Some(Context::Ship);
+        let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
+        screen.settle(&mut draw);
+        screen.rect("No bound actions");
+        st.filter = "yaw axis".into();
+        let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
+        screen.settle(&mut draw);
+        for _ in 0..3 { screen.scroll(300.0, 320.0, -900.0, &mut draw); }
+        let axis = screen.rect("Yaw Axis").center();
+        screen.frame(vec![
+            egui::Event::PointerMoved(axis),
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(-1200.0, 0.0), phase: egui::TouchPhase::Move, modifiers: Default::default() },
+        ], &mut draw);
+        screen.settle(&mut draw);
+        assert!(screen.find("(inverted)").is_some(), "{:?}", screen.text.iter().find(|t| t.0.contains("(inverted)")));
+    }
 }

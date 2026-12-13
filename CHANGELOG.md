@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- DESIGN-02B-06 adds a scrollable read-only binding report, distinguishes graphics file state from edits, surfaces cockpit hook ownership and improves the layout of gameplay overlays. [Evidence and remaining checks](docs/design/unified-command-workspace/design-02b-06/README.md).
+
 - DESIGN-02B-03 improves Fleet loadouts, comparison and offer prices, Engineering inventory and shortfalls, Fleet Carrier finances and Colonisation procurement. Uses the existing ship catalogue and native controls. [Evidence and outstanding checks](docs/design/unified-command-workspace/design-02b-03/README.md).
 
 - DESIGN-02B-01 adds a leg and fuel inspector, searchable planetary survey and biological queue, and selectable itinerary beside the existing galaxy map. No route, prediction or payout changes.

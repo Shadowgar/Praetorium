@@ -63,13 +63,14 @@ impl GlareUi {
 
 pub fn show(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile, String>>, playing: bool) {
     let from = st.defaults_from.clone();
-    widgets::split(ui, 0.5, 400.0, |ui| controls(ui, st, file, playing), |ui| explain(ui, from.as_deref()));
+    widgets::split_min(ui, 0.55, 440.0, 344.0, |ui| controls(ui, st, file, playing), |ui| explain(ui, from.as_deref()));
 }
 
 fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile, String>>, playing: bool) {
     let d = st.defaults;
     let eff = st.edit.effective(&d);
     card(ui, "Glare and exposure", |ui| {
+        widgets::th(ui, "Presets");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for p in tone::PRESETS {
@@ -84,6 +85,7 @@ fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile
             let detail = format!("The game uses {}; lower means less glare around bright lights.", trim(d.glare));
             g.row("Glare from lights", &detail, |ui| {
                 let mut v = eff.glare;
+                ui.spacing_mut().slider_width = (ui.available_width() - 66.0).clamp(48.0, 120.0);
                 ui.add_sized([44.0, 20.0], egui::Label::new(RichText::new(trim(v)).color(pal::dim())));
                 if ui.add(egui::Slider::new(&mut v, 0.0..=2.0).show_value(false)).on_hover_text("Frontier publishes no range for this value; players use 1.0.").changed() {
                     st.edit.glare = Some((v * 100.0).round() / 100.0);
@@ -99,7 +101,7 @@ fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile
         widgets::disclosure(ui, &mut st.more, "Auto-exposure targets");
         if st.more {
             ui.add(egui::Label::new(RichText::new(format!("The three points of the picture's brightness the auto-exposure is set from. What each one means isn't documented; the game uses {}.", list(&d.percentiles))).size(size::FOOTNOTE).color(pal::dim())).wrap());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut p = eff.percentiles;
                 let mut touched = false;
                 for v in p.iter_mut() {
@@ -111,6 +113,9 @@ fn controls(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFile
             });
         }
         ui.add_space(8.0);
+    });
+    ui.add_space(widgets::GAP);
+    card(ui, "Game configuration", |ui| {
         apply_bar(ui, st, file, playing);
     });
     footnote(ui, "Changes the whole picture, not only the cockpit: space, stations and planets too.");
@@ -131,6 +136,7 @@ fn apply_bar(ui: &mut Ui, st: &mut GlareUi, file: &mut Option<Result<OverrideFil
     }
     let can_save = matches!(file, Some(Ok(_)));
     let unsaved = st.current.as_ref().is_ok_and(|c| c.normalized(&d) != st.edit.normalized(&d));
+    super::hud::edit_status(ui, can_save, unsaved, playing);
     if unsaved && can_save {
         ui.horizontal_wrapped(|ui| {
             if widgets::primary_button(ui, &format!("{} Apply to Elite Dangerous", icon::CHECK)).clicked() {
@@ -217,4 +223,27 @@ fn trim(v: f32) -> String {
 
 fn list(v: &[f32; 3]) -> String {
     v.iter().map(|x| trim(*x)).collect::<Vec<_>>().join(", ")
+}
+
+
+#[test]
+fn design06_exposure_apply_undo_and_restore() {
+    let dir = std::env::temp_dir().join(format!("glare-edit-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut file = Some(Ok(OverrideFile::load(&dir).unwrap()));
+    let mut st = GlareUi::default();
+    st.reload(file.as_ref(), &[]);
+    let mut screen = crate::interaction::Screen::new(385.0, 1520.0);
+    let mut draw = |ui: &mut Ui| show(ui, &mut st, &mut file, true);
+    screen.settle(&mut draw);
+    screen.click("Less glare", &mut draw);
+    screen.click("Undo changes", &mut draw);
+    screen.rect("Matches file");
+    screen.click("Auto-exposure targets", &mut draw);
+    screen.click("Morbad", &mut draw);
+    screen.click("Apply to Elite Dangerous", &mut draw);
+    assert_eq!(tone::read(OverrideFile::load(&dir).unwrap().text.as_deref().unwrap()).unwrap(), tone::PRESETS[2].tone);
+    screen.click("Game default", &mut draw);
+    screen.click("Apply to Elite Dangerous", &mut draw);
+    assert!(st.current.unwrap().is_default());
 }
