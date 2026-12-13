@@ -1686,8 +1686,10 @@ impl GameState {
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
             use nexus_journal::companion::ReportedVehicle;
             // A confirmed host still pilots their own ship. passenger_context rejects guests.
-            let own_cockpit = matches!(st.reported_vehicle(), ReportedVehicle::MainShip | ReportedVehicle::Multicrew)
-                && st.has(flags::IN_MAIN_SHIP)
+            let own_cockpit = matches!(
+                st.reported_vehicle(),
+                ReportedVehicle::MainShip | ReportedVehicle::Multicrew
+            ) && st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
                 && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()

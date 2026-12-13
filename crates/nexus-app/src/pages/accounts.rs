@@ -41,7 +41,12 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         return;
     }
     let transport = service.transport(&status.uplink);
-    let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::local_only(), transport) {
+    let (label, color) = match service.state(
+        acc,
+        status.live_upload_source,
+        crate::launch::local_only(),
+        transport,
+    ) {
         UploadState::Isolated => ("Isolated", pal::gray()),
         UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
         UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
@@ -63,7 +68,11 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
 
 fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
     let consent = service.consent(acc);
-    if preferred && service.approval() == Approval::Approved && status.live_upload_source && !crate::launch::local_only() {
+    if preferred
+        && service.approval() == Approval::Approved
+        && status.live_upload_source
+        && !crate::launch::local_only()
+    {
         g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
     } else {
         std::mem::take(consent)

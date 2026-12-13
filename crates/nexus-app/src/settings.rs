@@ -766,7 +766,9 @@ pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
         let path = PathBuf::from(path);
         let fresh = crate::launch::tracing_cockpit();
         if fresh && !path.is_absolute() {
-            return Err(std::io::Error::other("Cockpit tracing requires an absolute new profile path"));
+            return Err(std::io::Error::other(
+                "Cockpit tracing requires an absolute new profile path",
+            ));
         }
         checked_data_dir(path, fresh)?
     } else if isolated {

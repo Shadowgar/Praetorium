@@ -233,8 +233,16 @@ mod tests {
         for name in ["leodesca01", "sjgarth", "Quwartos Grimmbart", "yqol", "Jo Bangles", "CMDR Morbad", "Arkku"] {
             assert!(HISTORY.contains(name));
         }
-        assert!(SOURCES.iter().any(|(_, body)| body.contains("imagery owned by Frontier Developments plc")));
-        assert!(DOCUMENTS.iter().any(|(title, body)| *title == "Game media" && body.contains("krait_light.png")));
+        assert!(
+            SOURCES
+                .iter()
+                .any(|(_, body)| body.contains("imagery owned by Frontier Developments plc"))
+        );
+        assert!(
+            DOCUMENTS
+                .iter()
+                .any(|(title, body)| *title == "Game media" && body.contains("krait_light.png"))
+        );
         assert!(DOCUMENTS.iter().any(|(_, body)| *body == HISTORY));
         assert!(DOCUMENTS.iter().any(|(_, body)| body.contains("Copyright (c) 2016 Max")));
         assert!(SOURCES.iter().any(|(_, body)| body.contains("CMDR Alka Uruskan")));

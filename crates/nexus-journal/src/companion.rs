@@ -295,7 +295,9 @@ impl Status {
             OnFoot
         } else if self.has2(flags2::IN_TAXI) {
             Taxi
-        } else if self.has2(flags2::IN_MULTICREW | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW) {
+        } else if self.has2(
+            flags2::IN_MULTICREW | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW,
+        ) {
             Multicrew
         } else if self.has(flags::IN_SRV) {
             Srv

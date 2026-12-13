@@ -472,7 +472,10 @@ fn replay_and_follow(
                         status.write().snapshots.insert(c.kind(), decision);
                         if !decision.accepted() {
                             if let Companion::Status(st) = &c {
-                                status.write().cockpit.observe(&m, st, decision, Timestamp::now());
+                                status
+                                    .write()
+                                    .cockpit
+                                    .observe(&m, st, decision, Timestamp::now());
                             }
                             continue;
                         }
@@ -484,7 +487,10 @@ fn replay_and_follow(
                             continue;
                         }
                         if let Companion::Status(st) = &c {
-                            status.write().cockpit.observe(&m, st, decision, Timestamp::now());
+                            status
+                                .write()
+                                .cockpit
+                                .observe(&m, st, decision, Timestamp::now());
                         }
                         if let (Companion::Market(_, raw), Some(sink)) = (&c, history_sink.as_mut()) {
                             sink("Market", raw);
@@ -502,7 +508,9 @@ fn replay_and_follow(
                         state.snapshots.insert(kind, observation);
                         if kind == CompanionKind::Status {
                             state.cockpit.unavailable(observation);
-                            crate::cockpit_trace::record(|| format!("status unavailable={observation:?}"));
+                            crate::cockpit_trace::record(|| {
+                                format!("status unavailable={observation:?}")
+                            });
                         }
                     }
                     WatchMsg::FileOpened(f, identity) => {
@@ -626,7 +634,10 @@ impl SnapshotScope {
         }
         if kind == CompanionKind::Status {
             // Status has no announcement or FID. Only use it with current, dated session evidence.
-            if ts > Timestamp::now() || !self.local_profile || model.active().is_none_or(|gs| gs.game_stopped()) {
+            if ts > Timestamp::now()
+                || !self.local_profile
+                || model.active().is_none_or(|gs| gs.game_stopped())
+            {
                 return SnapshotStatus::Unknown;
             }
             if ts < model.last_event {

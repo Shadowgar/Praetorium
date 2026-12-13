@@ -728,7 +728,10 @@ fn program_name(engine: &str) -> &str {
 /// problem on every page, so the folder can be set before any commander is loaded.
 pub fn journal_setup(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     if crate::launch::tracing_cockpit() {
-        footnote(ui, "The journal source is fixed for this diagnostic session.");
+        footnote(
+            ui,
+            "The journal source is fixed for this diagnostic session.",
+        );
         return;
     }
     if crate::launch::isolated() {

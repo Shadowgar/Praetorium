@@ -521,7 +521,10 @@ impl NexusApp {
                     self.speaker.say(s.clone());
                 }
             self.overlay.alert(&a);
-            if !crate::launch::local_only() && self.settings.overlay.xsoverlay && self.shot.is_none() {
+            if !crate::launch::local_only()
+                && self.settings.overlay.xsoverlay
+                && self.shot.is_none()
+            {
                 self.xsoverlay.send(&a);
             }
             self.notify(a);
@@ -1234,7 +1237,12 @@ impl NexusApp {
                     self.objective_ui.cached_guidance(o.id, plan)
                 });
                 // Read under the same model guard as the rest of this frame.
-                let source = self.core.status.read().cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                let source = self.core.status.read().cockpit.view(
+                    &model,
+                    live,
+                    self.game_process.running(),
+                    nexus_journal::Timestamp::now(),
+                );
                 crate::cockpit_trace::display(&source);
                 let context = Context { access, guidance, source };
                 #[cfg(debug_assertions)]
@@ -1640,7 +1648,9 @@ impl NexusApp {
             }
         }
         let ai = &self.settings.ai;
-        let memory_scope = if settings_page && !crate::launch::local_only() && ai.is_ready()
+        let memory_scope = if settings_page
+            && !crate::launch::local_only()
+            && ai.is_ready()
             && !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
         {
             self.objectives.ask_scope(&self.core.model.read())
@@ -1734,7 +1744,10 @@ impl NexusApp {
             self.sync.apply(&self.settings.accounts);
             self.shots.apply(&self.settings.screenshots);
             self.market.set_watches(&self.settings.price_watches);
-            self.market.set_listen(!crate::launch::local_only() && self.settings.accounts.eddn_listen, self.rt.handle());
+            self.market.set_listen(
+                !crate::launch::local_only() && self.settings.accounts.eddn_listen,
+                self.rt.handle(),
+            );
             let on = !crate::launch::local_only() && self.settings.ai.agents && self.shot.is_none();
             self.mcp.apply(on, || agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.agents_spansh), self.rt.handle());
         }

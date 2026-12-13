@@ -149,11 +149,16 @@ impl Tracker {
                 | "ChangeCrewRole"
                 | "VehicleSwitch"
         ) || self.sample.as_ref().is_some_and(|s| {
-            Scope::read(model).as_ref() != Some(&s.scope) || model.active().is_none_or(|gs| vehicle(gs).is_some())
+            Scope::read(model).as_ref() != Some(&s.scope)
+                || model.active().is_none_or(|gs| vehicle(gs).is_some())
         }) {
             self.invalidate(at, "Awaiting cockpit update");
             return true;
-        } else if self.sample.as_ref().is_some_and(|s| at >= s.status.timestamp) {
+        } else if self
+            .sample
+            .as_ref()
+            .is_some_and(|s| at >= s.status.timestamp)
+        {
             self.interrupted = Some("Newer journal activity");
         }
         false
@@ -168,19 +173,41 @@ impl Tracker {
         });
     }
 
-    pub(super) fn observe(&mut self, model: &Model, st: &Arc<Status>, feed: SnapshotStatus, now: Timestamp) {
+    pub(super) fn observe(
+        &mut self,
+        model: &Model,
+        st: &Arc<Status>,
+        feed: SnapshotStatus,
+        now: Timestamp,
+    ) {
         let accepted = self.admit(model, st, feed, now);
         crate::cockpit_trace::status(
-            st, feed, now, accepted, self.interrupted.unwrap_or("clear"), self.sample.is_some(), model.last_event,
+            st,
+            feed,
+            now,
+            accepted,
+            self.interrupted.unwrap_or("clear"),
+            self.sample.is_some(),
+            model.last_event,
         );
     }
 
-    fn admit(&mut self, model: &Model, st: &Arc<Status>, feed: SnapshotStatus, now: Timestamp) -> bool {
+    fn admit(
+        &mut self,
+        model: &Model,
+        st: &Arc<Status>,
+        feed: SnapshotStatus,
+        now: Timestamp,
+    ) -> bool {
         if st.timestamp > now || st.timestamp.is_zero() {
             self.unavailable(SnapshotStatus::Unknown);
             return false;
         }
-        if self.sample.as_ref().is_some_and(|s| st.timestamp < s.status.timestamp) {
+        if self
+            .sample
+            .as_ref()
+            .is_some_and(|s| st.timestamp < s.status.timestamp)
+        {
             self.unavailable(SnapshotStatus::Stale);
             return false;
         }
@@ -198,7 +225,9 @@ impl Tracker {
         };
         if st.timestamp <= self.boundary
             || self.retired == Some((scope.source, scope.generation))
-            || model.active().is_none_or(|gs| !eligible(gs, st, scope.session, now))
+            || model
+                .active()
+                .is_none_or(|gs| !eligible(gs, st, scope.session, now))
         {
             self.invalidate(st.timestamp, "Awaiting newer cockpit update");
             return false;
@@ -221,7 +250,13 @@ impl Tracker {
         true
     }
 
-    pub(crate) fn view(&self, model: &Model, live: bool, process: Option<bool>, now: Timestamp) -> Source {
+    pub(crate) fn view(
+        &self,
+        model: &Model,
+        live: bool,
+        process: Option<bool>,
+        now: Timestamp,
+    ) -> Source {
         if !live {
             return Source::Offline;
         }
@@ -235,7 +270,10 @@ impl Tracker {
             return Source::Unavailable(self.interrupted.unwrap_or("No verified cockpit update"));
         };
         let st = &sample.status;
-        if Scope::read(model).as_ref() != Some(&sample.scope) || st.timestamp > now || sample.received > now {
+        if Scope::read(model).as_ref() != Some(&sample.scope)
+            || st.timestamp > now
+            || sample.received > now
+        {
             return Source::Unavailable("Awaiting verified cockpit update");
         }
         let retained = self.interrupted.or_else(|| {
@@ -301,7 +339,11 @@ mod tests {
             Arc::make_mut(gs.status.as_mut().unwrap()).flags2 = bit;
             assert!(!visible(&gs));
         }
-        for flag in [0, f::IN_MAIN_SHIP | f::IN_SRV, f::IN_MAIN_SHIP | f::IN_FIGHTER] {
+        for flag in [
+            0,
+            f::IN_MAIN_SHIP | f::IN_SRV,
+            f::IN_MAIN_SHIP | f::IN_FIGHTER,
+        ] {
             let mut other = sample();
             Arc::make_mut(other.status.as_mut().unwrap()).flags = flag;
             assert!(!visible(&other));
@@ -352,10 +394,16 @@ mod tests {
     fn fixed_dashboard_snapshot_age() {
         let (model, mut t, st) = setup();
         assert!(matches!(view(&t, &model, 99), Source::Unavailable(_)));
-        assert!(matches!(view(&t, &model, 130), Source::Reading { retained: None, .. }));
+        assert!(matches!(
+            view(&t, &model, 130),
+            Source::Reading { retained: None, .. }
+        ));
         assert!(matches!(
             view(&t, &model, 131),
-            Source::Reading { retained: Some(_), .. }
+            Source::Reading {
+                retained: Some(_),
+                ..
+            }
         ));
         t.observe(&model, &st, SnapshotStatus::Current, Timestamp(170));
         assert!(matches!(
@@ -366,10 +414,16 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(t.view(&model, false, None, Timestamp(110)), Source::Offline));
+        assert!(matches!(
+            t.view(&model, false, None, Timestamp(110)),
+            Source::Offline
+        ));
         assert!(matches!(
             t.view(&model, true, Some(false), Timestamp(110)),
-            Source::Reading { retained: Some(_), .. }
+            Source::Reading {
+                retained: Some(_),
+                ..
+            }
         ));
         for start in [0, 100, 101] {
             assert!(!eligible(
@@ -386,12 +440,27 @@ mod tests {
         let (mut m, mut t, mut st) = setup();
         m.active_mut().unwrap().last_event = Timestamp(104);
         t.journal(&m, "ReceiveText", Timestamp(104));
-        assert!(matches!(view(&t, &m, 105), Source::Reading { retained: Some(_), .. }));
+        assert!(matches!(
+            view(&t, &m, 105),
+            Source::Reading {
+                retained: Some(_),
+                ..
+            }
+        ));
         t.observe(&m, &st, SnapshotStatus::Stale, Timestamp(105));
-        assert!(matches!(view(&t, &m, 105), Source::Reading { retained: Some(_), .. }));
+        assert!(matches!(
+            view(&t, &m, 105),
+            Source::Reading {
+                retained: Some(_),
+                ..
+            }
+        ));
         Arc::make_mut(&mut st).timestamp = Timestamp(106);
         t.observe(&m, &st, SnapshotStatus::Current, Timestamp(106));
-        assert!(matches!(view(&t, &m, 106), Source::Reading { retained: None, .. }));
+        assert!(matches!(
+            view(&t, &m, 106),
+            Source::Reading { retained: None, .. }
+        ));
         for event in [
             "Shutdown",
             "LaunchSRV",
@@ -445,7 +514,13 @@ mod tests {
         ] {
             t.unavailable(problem);
             t.observe(&m, &st, SnapshotStatus::Current, Timestamp(102));
-            assert!(matches!(view(&t, &m, 103), Source::Reading { retained: Some(_), .. }));
+            assert!(matches!(
+                view(&t, &m, 103),
+                Source::Reading {
+                    retained: Some(_),
+                    ..
+                }
+            ));
         }
         for ts in [0, 98, 199] {
             Arc::make_mut(&mut st).timestamp = Timestamp(ts);
@@ -456,7 +531,10 @@ mod tests {
         }
         Arc::make_mut(&mut st).timestamp = Timestamp(106);
         t.observe(&m, &st, SnapshotStatus::Current, Timestamp(106));
-        assert!(matches!(view(&t, &m, 106), Source::Reading { retained: None, .. }));
+        assert!(matches!(
+            view(&t, &m, 106),
+            Source::Reading { retained: None, .. }
+        ));
         Arc::make_mut(&mut st).flags2 = g::IN_TAXI;
         t.observe(&m, &st, SnapshotStatus::Current, Timestamp(106));
         assert!(matches!(view(&t, &m, 106), Source::Unavailable(_)));

@@ -6,8 +6,8 @@ mod ai_tools;
 mod alert_history;
 mod app;
 mod assistant;
-mod core;
 mod cockpit_trace;
+mod core;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod export;

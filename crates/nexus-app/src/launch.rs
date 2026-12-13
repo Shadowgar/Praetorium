@@ -11,7 +11,9 @@ static ISOLATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 pub fn initialize(args: &[OsString]) -> bool {
     if let Some(value) = std::env::var_os("PRAETORIUM_COCKPIT_TRACE") {
         if !cfg!(debug_assertions) || value != "1" || std::env::var_os(DATA_HOME).is_none() {
-            eprintln!("Cockpit tracing requires Debug, value 1 and a new explicit PRAETORIUM_HOME.");
+            eprintln!(
+                "Cockpit tracing requires Debug, value 1 and a new explicit PRAETORIUM_HOME."
+            );
             std::process::exit(2);
         }
         let _ = TRACE.set(true);
