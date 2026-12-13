@@ -157,7 +157,7 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
             2,
             pal::text(),
         );
-        wrapped(ui, reason, 13.0, 2, pal::dim());
+        if ui.available_height() >= 83.0 { wrapped(ui, reason, 13.0, 2, pal::dim()); }
         if widgets::primary_button(ui, button).clicked() {
             *destination = Some(if access == Access::Editable && empty {
                 Action::Create
@@ -182,7 +182,7 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
         ui,
         &g.action,
         if compact { 17.0 } else { 22.0 },
-        if room > 288.0 { 3 } else { 2 },
+        if room > 288.0 { 3 } else if room < 125.0 { 1 } else { 2 },
         pal::text(),
     );
     if !compact {
@@ -215,6 +215,7 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
                 None,
             );
         }
+        if ui.available_height() < 18.0 { return; }
         let at = p
             .observed_at
             .map(|t| format!(" · {}", t.to_local_string("%d %b %H:%M")))
@@ -293,7 +294,7 @@ fn navigation(
             caption(ui, format!("To {} · {} jumps left", end.star_system, hops.len()));
         }
     } else {
-        line(ui, "No plotted route recorded", 14.0, pal::text());
+        if ui.available_height() >= 17.0 { line(ui, "No plotted route recorded", 14.0, pal::text()); }
         if ui.available_height() >= 18.0 {
             caption(
                 ui,
@@ -382,7 +383,7 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
     };
     if details {
         ui.label(text);
-    } else {
+    } else if ui.available_height() >= 16.0 {
         wrapped(
             ui,
             &text,
@@ -955,10 +956,10 @@ fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 8] {
         row
     };
     // Keep space for three readings, the ship identity and the action even with a long draft.
-    let top = if bounds.height() >= 600.0 { 99.0 } else { 90.0 };
+    let top = if bounds.height() >= 600.0 { 99.0 } else if bounds.height() < 460.0 { 84.0 } else { 90.0 };
     let budget = bounds.height() - top - 3.0 * gap;
     let footer = requested.min((budget - 320.0).max(56.0));
-    let lower = (budget - footer - 350.0).clamp(105.0, 132.0);
+    let lower = if bounds.height() < 460.0 { 82.0 } else { (budget - footer - 350.0).clamp(105.0, 132.0) };
     let primary = (bounds.height() - top - lower - footer - 3.0 * gap).max(1.0);
     let split = |r: egui::Rect, fraction| {
         let (mut a, mut b) = r.split_left_right_at_fraction(fraction);
@@ -1947,7 +1948,7 @@ mod tests {
     fn fixed_dashboard_g1_boundaries() {
         for pivot in [548., 698., 800., 838., 930., 1018., 1100., 1440.] {
             for offset in [-1., 0., 1.] {
-                for height in [480., 529., 530., 539., 540., 541., 599., 600., 601., 700.] {
+                for height in [390., 459., 460., 461., 480., 529., 530., 539., 540., 541., 599., 600., 601., 700.] {
                     let body = egui::Rect::from_min_size(egui::pos2(22., 30.), Vec2::new(pivot + offset, height));
                     for desired in [56., 132.] {
                         let cells = layout(body, desired);
@@ -1981,7 +1982,7 @@ mod tests {
         gs.location.system = "A long system name ".repeat(6);
         let memory = crate::objectives::Memory::default();
         let mut draft = String::new();
-        for (w, h) in [(920., 514.), (700., 690.), (830., 548.), (1190., 698.), (1350., 710.)] {
+        for (w, h) in [(705., 409.), (920., 514.), (700., 690.), (830., 548.), (1190., 698.), (1350., 710.)] {
             screen.size = Vec2::new(w, h);
             screen.settle(|ui| {
                 let mut context = Context {

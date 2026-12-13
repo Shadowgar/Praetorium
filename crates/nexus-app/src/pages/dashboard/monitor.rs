@@ -388,53 +388,70 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     if let State::Observed(st) = snapshot {
         signal(ui, st, false);
     }
-    let tall = ui.available_height() >= 235.0;
-    let height = if tall { 69.0 } else { 44.0 };
-    let r = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
-    let mut info = r;
-    if let Some(texture) = media.image(Subject::Ship, &s.ship_type) {
-        let mut photo = r;
-        photo.min.x = r.right() - if tall { 120.0 } else { 77.0 };
-        info.max.x = photo.left() - 6.0;
-        ui.put(
-            photo,
-            egui::Image::new((texture.id(), texture.size_vec2()))
-                .max_size(photo.size())
-                .alt_text(&s.type_name)
-                .corner_radius(7.0),
-        )
-        .on_hover_text(crate::game_media::ATTRIBUTION);
-    }
-    let mut identity = child(ui, info);
-    let name = if s.name.trim().is_empty() {
-        &s.type_name
+    if ui.available_height() < 139.0 {
+        if ui.available_height() >= 78.0 {
+            let name = if s.name.trim().is_empty() {
+                &s.type_name
+            } else {
+                &s.name
+            };
+            line(ui, name, 14.0, pal::text());
+        }
     } else {
-        &s.name
-    };
-    line(
-        &mut identity,
-        name,
-        if tall && info.width() >= 225.0 { 20.0 } else { 15.0 },
-        pal::text(),
-    );
-    let jump = if s.max_jump_range > 0.0 {
-        format!("{:.1} ly max", s.max_jump_range)
-    } else {
-        "Range unknown".into()
-    };
-    caption(&mut identity, format!("{} · {jump}", s.type_name));
-    if tall {
-        caption(&mut identity, &s.ident);
-    }
-    if media.image(Subject::Ship, &s.ship_type).is_some() {
-        caption(ui, crate::game_media::ATTRIBUTION);
+        let tall = ui.available_height() >= 235.0;
+        let height = if tall { 69.0 } else { 44.0 };
+        let r = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
+        let mut info = r;
+        if let Some(texture) = media.image(Subject::Ship, &s.ship_type) {
+            let mut photo = r;
+            photo.min.x = r.right() - if tall { 120.0 } else { 77.0 };
+            info.max.x = photo.left() - 6.0;
+            ui.put(
+                photo,
+                egui::Image::new((texture.id(), texture.size_vec2()))
+                    .max_size(photo.size())
+                    .alt_text(&s.type_name)
+                    .corner_radius(7.0),
+            )
+            .on_hover_text(crate::game_media::ATTRIBUTION);
+        }
+        let mut identity = child(ui, info);
+        let name = if s.name.trim().is_empty() {
+            &s.type_name
+        } else {
+            &s.name
+        };
+        line(
+            &mut identity,
+            name,
+            if tall && info.width() >= 225.0 { 20.0 } else { 15.0 },
+            pal::text(),
+        );
+        let jump = if s.max_jump_range > 0.0 {
+            format!("{:.1} ly max", s.max_jump_range)
+        } else {
+            "Range unknown".into()
+        };
+        if name == &s.type_name {
+            caption(&mut identity, jump);
+        } else {
+            caption(&mut identity, format!("{} · {jump}", s.type_name));
+        }
+        if tall {
+            caption(&mut identity, &s.ident);
+        }
+        if media.image(Subject::Ship, &s.ship_type).is_some() {
+            caption(ui, crate::game_media::ATTRIBUTION);
+        }
     }
     let observed = if let State::Observed(st) = snapshot {
         Some(st)
     } else {
         None
     };
-    line(ui, snapshot_label(&snapshot), 12.0, pal::dim());
+    if ui.available_height() >= 68.0 {
+        line(ui, snapshot_label(&snapshot), 12.0, pal::dim());
+    }
     let (measured, free) = condition(gs, &snapshot);
     let meters = ui.available_height() > 128.0;
     ui.columns(3, |cols| {
@@ -454,7 +471,14 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     });
     let shield = observed.map_or("unknown", |st| switches(st)[14].1);
     let fsd = observed.map(|st| format!(" · FSD {}", drive(st))).unwrap_or_default();
-    line(ui, format!("Shields {shield}{fsd}   {free}"), 13.0, pal::text());
+    let space = if free.is_empty() {
+        String::new()
+    } else {
+        format!(" · Cargo {free}")
+    };
+    if ui.available_height() >= 16.0 {
+        line(ui, format!("Shields {shield}{fsd}{space}"), 13.0, pal::text());
+    }
     if let Some(st) = observed {
         if ui.available_height() >= 22.0 {
             distribution(ui, st);
