@@ -265,6 +265,20 @@ pub struct Status {
 }
 
 impl Status {
+    /// Decode a companion report, distinguishing an explicit zero from absent Flags2.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut status: Status = serde_json::from_str(text).ok()?;
+        // Retain legacy defaults for all existing consumers. Only zero is ambiguous.
+        #[derive(Deserialize)]
+        struct Presence {
+            #[serde(rename = "Flags2")]
+            flags: Option<u32>,
+        }
+        status.flags2_reported = status.flags2 != 0
+            || serde_json::from_str::<Presence>(text).is_ok_and(|fields| fields.flags.is_some());
+        Some(status)
+    }
+
     pub fn reported_vehicle(&self) -> ReportedVehicle {
         use ReportedVehicle::*;
         if !self.flags2_reported {
@@ -653,16 +667,7 @@ impl Companion {
         let raw: Arc<str> = Arc::from(text);
         Some(match kind {
             CompanionKind::Status => {
-                let mut status: Status = serde_json::from_str(text).ok()?;
-                // Retain legacy defaults for all existing consumers. Only zero is ambiguous.
-                #[derive(Deserialize)]
-                struct Presence {
-                    #[serde(rename = "Flags2")]
-                    flags: Option<u32>,
-                }
-                status.flags2_reported = status.flags2 != 0
-                    || serde_json::from_str::<Presence>(text).is_ok_and(|fields| fields.flags.is_some());
-                Companion::Status(Arc::new(status))
+                Companion::Status(Arc::new(Status::parse(text)?))
             }
             CompanionKind::Market => Companion::Market(Arc::new(serde_json::from_str(text).ok()?), raw),
             CompanionKind::Outfitting => Companion::Outfitting(Arc::new(serde_json::from_str(text).ok()?), raw),

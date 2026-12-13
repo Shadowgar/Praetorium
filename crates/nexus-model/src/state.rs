@@ -1684,7 +1684,11 @@ impl GameState {
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
         // than the scope boundary, even when a journal event has already confirmed the cockpit.
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
-            let own_cockpit = st.reported_vehicle() == nexus_journal::companion::ReportedVehicle::MainShip
+            use nexus_journal::companion::ReportedVehicle;
+            // A confirmed host still pilots their own ship. passenger_context rejects guests.
+            let own_cockpit = matches!(st.reported_vehicle(), ReportedVehicle::MainShip | ReportedVehicle::Multicrew)
+                && st.has(flags::IN_MAIN_SHIP)
+                && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
                 && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
@@ -2130,11 +2134,10 @@ mod dashboard_fuel_tests {
     }
 
     fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {
-        let mut report: Status = serde_json::from_str(
+        let mut report = Status::parse(
             &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
         ).unwrap();
         report.timestamp = Timestamp(ts);
-        report.flags2_reported = true;
         model.apply_companion(&Companion::Status(Arc::new(report)), false, &mut Alerts::default());
     }
 

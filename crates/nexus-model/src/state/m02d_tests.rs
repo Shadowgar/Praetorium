@@ -34,7 +34,7 @@ fn review_subtype_status_protects_ship_until_cockpit_returns() {
         journal(&mut model, &mut alerts, 2, "Cargo", r#"{"Vessel":"Ship","Inventory":[{"Name":"gold","Count":2}]}"#);
         journal(&mut model, &mut alerts, 3, "HullDamage", r#"{"Health":0.8,"PlayerPilot":true}"#);
         let status = |ts, flags2, fuel| {
-            let mut status: Status = serde_json::from_str(&format!(
+            let mut status = Status::parse(&format!(
                 r#"{{"Flags":{},"Flags2":{flags2},"Fuel":{{"FuelMain":{fuel}}}}}"#, flags::IN_MAIN_SHIP
             )).unwrap();
             status.timestamp = Timestamp(ts);
@@ -223,7 +223,7 @@ fn hosting_crew_keeps_current_cockpit_measurements() {
     journal(&mut model, &mut alerts, 1, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":4}"#);
     journal(&mut model, &mut alerts, 2, "CrewMemberJoins", r#"{"Crew":"Visitor"}"#);
     journal(&mut model, &mut alerts, 3, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100,"Multicrew":true}"#);
-    let mut status: Status = serde_json::from_str(&format!(
+    let mut status = Status::parse(&format!(
         r#"{{"Flags":{},"Flags2":{},"Fuel":{{"FuelMain":2,"FuelReservoir":0.4}}}}"#,
         flags::IN_MAIN_SHIP, flags2::IN_MULTICREW
     )).unwrap();

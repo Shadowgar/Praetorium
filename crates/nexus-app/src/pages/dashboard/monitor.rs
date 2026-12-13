@@ -498,7 +498,7 @@ fn identity(ui: &mut Ui, s: &nexus_model::fleet::Ship, media: &Catalogue, snapsh
             ),
             None => (icon::SHIELD, "unknown"),
         };
-        line(&mut context, format!("{glyph}  Shields {label}"), 15., pal::text());
+        line(&mut context, format!("{glyph}  Shields {label}"), if st.is_none() { 13. } else { 15. }, pal::text());
         if let Some(st) = st {
             line(&mut context, flight(st), 14., pal::text());
         } else {
