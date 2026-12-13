@@ -317,6 +317,16 @@ fn navigation(
     }
 }
 
+// Keep earned system bonuses in both totals. Only uncompleted per-body
+// mapping work can add value. Do not assume any future completion bonus.
+fn mapping_estimate(sys: &nexus_model::exploration::SystemScan) -> (i64, i64) {
+    let gain = sys.bodies.values()
+        .filter(|body| body.has_scan && body.is_mappable() && !body.mapped)
+        .map(|body| body.value.mapped.saturating_sub(body.value.current).max(0))
+        .fold(0_i64, i64::saturating_add);
+    (sys.value().saturating_add(gain), gain)
+}
+
 fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
     let services = gs
         .location
@@ -334,22 +344,22 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
         };
         let signals = sys.bio_signal_total();
         let headline = format!("{coverage} · {signals} bio signals logged");
-        let gain = sys.potential_value().saturating_sub(sys.value());
+        let (total, gain) = mapping_estimate(sys);
         let estimate = format!(
             "Mapping est. {} total · +{} potential",
-            short_credits(sys.potential_value()),
+            short_credits(total),
             short_credits(gain)
         );
         if details {
             ui.label(headline);
             ui.label(format!(
                 "Estimated mapped total {} · potential increase {}",
-                credits(sys.potential_value()),
+                credits(total),
                 credits(gain)
             ));
             meta(
                 ui,
-                "Estimates compare scanned bodies with their mapped values. They do not guarantee a payout. Missing scans can hide signals.",
+                "Estimates compare scanned bodies with their mapped values. Totals include earned system bonuses only. They do not guarantee a payout. Missing scans can hide signals.",
             );
         } else {
             line(ui, headline, 13.0, pal::text());
@@ -1534,7 +1544,7 @@ fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::System
     figures(ui, &[
         ("Bodies scanned", scan, pal::text()),
         ("Value now", short_credits(sys.value()), pal::gold()),
-        ("If mapped", short_credits(sys.potential_value()), pal::accent()),
+        ("If mapped", short_credits(mapping_estimate(sys).0), pal::accent()),
     ]);
     if total > 0 {
         bar(ui, scanned as f32 / total as f32, pal::mint(), 6.0, None);
@@ -1898,6 +1908,28 @@ mod tests {
             assert_eq!(draft, "Preserve my question");
             assert!(memory.objectives.is_empty());
         }
+    }
+
+    #[test]
+    fn fixed_dashboard_mapping_preserves_earned_bonuses() {
+        use nexus_model::exploration::BodyKind;
+        let mut gs = GameState::default();
+        let sys = gs.exploration.system_mut(1, "Test", Timestamp(1));
+        sys.all_bodies_found = true;
+        sys.fss_body_count = Some(2);
+        sys.body_mut(1, "Star").kind = BodyKind::Star;
+        let planet = sys.body_mut(2, "Planet");
+        planet.kind = BodyKind::Planet;
+        planet.has_scan = true;
+        planet.value.current = 500;
+        planet.value.mapped = 1500;
+        assert!(sys.value() > 500);
+        assert_eq!(mapping_estimate(sys), (sys.value() + 1000, 1000));
+        let planet = sys.body_mut(2, "Planet");
+        planet.mapped = true;
+        planet.value.current = 1500;
+        assert!(sys.value() > 1500);
+        assert_eq!(mapping_estimate(sys), (sys.value(), 0));
     }
 
     #[test]
