@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Dashboard keeps summaries, objective, ship, navigation and recorded local services above a fixed multiline composer. Open cards for details, Objectives for evidence and Activity for event history.
+
 ## [0.1.0-alpha.16] - 2026-12-13
 
 - This internal checkpoint brings all seven DESIGN-02B interface packages together for owner gameplay evaluation. The responsive sidebar, destination search and shared acknowledgments reader join the migrated workspaces. [Integrated acceptance remains open](docs/design/unified-command-workspace/design-02b-07/README.md#integrated-interface-acceptance-matrix).

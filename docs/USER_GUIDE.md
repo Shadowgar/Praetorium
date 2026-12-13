@@ -48,7 +48,7 @@ For rollback, close the upgraded app. In the PowerShell session used to start th
 
 ## The window
 
-The Dashboard composer uses the current objective when one is active and opens the reply in Ask. From an active objective you can open the Objectives conversation. At narrow widths, use **Mission** and **Conversation** to switch views within Objectives.
+Select Profile or a summary card for details. Active objective keeps journal contracts separate from objective progress. Open Objectives for mission evidence and Activity for the logbook. The plus menu offers quick questions. Enter sends and Shift+Enter inserts a line break. Voice dictation is unavailable. The Dashboard composer uses the current objective when one is active and opens the reply in Ask. From an active objective you can open the Objectives conversation. At narrow widths, use **Mission** and **Conversation** to switch views within Objectives.
 
 Expand groups in the **sidebar** or type a page name in **Find a workspace**. The compact rail opens labeled group flyouts. In a narrow window, choose **Navigation** to open the drawer. The expanded footer shows your commander, location and available fuel. Click the commander to open Dashboard or the adjacent menu for Accounts & Sync.
 

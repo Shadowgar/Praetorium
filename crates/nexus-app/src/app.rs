@@ -1023,10 +1023,7 @@ impl NexusApp {
             edge.y, Stroke::new(1.0, pal::separator()),
         );
         ui.add_space(13.0);
-        if self.page == Page::Dashboard && title == "Command workspace" {
-            let model = self.core.model.read();
-            if let Some(gs) = model.active() { pages::dashboard::heading(ui, gs, title); }
-        } else {
+        if self.page != Page::Dashboard {
             let title_size = if matches!(self.page, Page::Ask | Page::Objectives) { 40.0 } else { size::LARGE_TITLE };
             ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
             if !subtitle.is_empty() {
@@ -1190,7 +1187,7 @@ impl NexusApp {
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
         let mut clear_exobio = None;
-        let scroll = !matches!(self.page, Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
+        let scroll = !matches!(self.page, Page::Dashboard | Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
         let page = self.page;
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
@@ -1202,9 +1199,6 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
-        let shot_scroll = (page == Page::Dashboard && self.shot.is_some()).then(|| {
-            self.overrides.tab.as_deref()?.strip_prefix("scroll-")?.parse::<u16>().ok()
-        }).flatten();
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
@@ -1212,7 +1206,7 @@ impl NexusApp {
                 if let Some(destination) = pages::dashboard::show(
                     ui, gs, &self.settings.colonisation.hidden, active, memory, live,
                     &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
-                    &self.game_media,
+                    &self.game_media, self.nav.planned.as_ref(),
                 ) {
                     match destination {
                         pages::dashboard::Action::Open(destination) => self.page = destination,
@@ -1457,10 +1451,7 @@ impl NexusApp {
             }
         };
         if scroll {
-            let mut area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
-            if let Some(offset) = shot_scroll {
-                area = area.vertical_scroll_offset(f32::from(offset));
-            }
+            let area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
             area.show(ui, |ui| body(ui));
         } else {
             body(ui);
@@ -2128,7 +2119,7 @@ fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {
         _ => String::new(),
     };
     let title = match page {
-        Page::Dashboard => "Command workspace",
+        Page::Dashboard => "Dashboard",
         Page::Ask => "Ask Praetorium",
         _ => page.label(),
     };
