@@ -4,7 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-- Dashboard keeps summaries, objective, ship, navigation and recorded local services above a fixed multiline composer. Open cards for details, Objectives for evidence and Activity for event history.
+- The fixed Dashboard leads with objective actions and a read-only ship monitor. Open Profile, session finances, unsold estimates and survey details, or jump directly to the relevant workspace. Live switches require a recent verified main-ship observation. The compact composer stays in place.
 
 ## [0.1.0-alpha.16] - 2026-12-13
 

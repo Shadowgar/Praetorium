@@ -1696,6 +1696,22 @@ mod tests {
     }
 
     #[test]
+    fn fixed_dashboard_editor_and_recommendation() {
+        let (model, memory) = crate::objectives::plan::mapping_fixture();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1280., 2000.);
+        let input = fixture_input(&memory, 1, &model, true);
+        assert!(state.cached_guidance(1, input).is_none());
+        screen.settle(|ui| { show_memory(ui,&mut state,&memory,Some(input),true); });
+        assert!(state.cached_guidance(1, input).is_some());
+        assert!(state.cached_guidance(1, fixture_input(&memory,2,&model,true)).is_none());
+        state.dashboard_entry(true);
+        assert!(state.editor.is_some());
+        state.dashboard_entry(false);
+        assert!(state.editor.is_some());
+    }
+
+    #[test]
     fn fixed_dashboard_mission_evidence() {
         let (model, mut memory) = crate::objectives::plan::mapping_fixture();
         crate::objectives::populate_mission_fixture(&mut memory, false);

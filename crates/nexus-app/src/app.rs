@@ -1229,9 +1229,12 @@ impl NexusApp {
                     pages::dashboard::preview(context, self.overrides.tab.as_deref(), &mut self.dashboard_question)
                 } else { context };
                 if let Some(destination) = pages::dashboard::show(
-                    ui, gs, &self.settings.colonisation.hidden, active, memory, live,
-                    &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
-                    &self.game_media, self.nav.planned.as_ref(), context,
+                    ui,
+                    pages::dashboard::DashboardData {
+                        gs, hidden_depots: &self.settings.colonisation.hidden, memory, live,
+                        media: &self.game_media, planned: self.nav.planned.as_ref(),
+                    },
+                    &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(), context,
                 ) {
                     match destination {
                         pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
