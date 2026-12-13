@@ -115,41 +115,45 @@ impl Card {
         let mut closed = None;
         // The modal's own close requests (Esc, a click outside) are ignored: only Close closes it.
         let _ = egui::Modal::new(egui::Id::new("support"))
-            .frame(egui::Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(20)).inner_margin(egui::Margin::same(28)))
+            .frame(egui::Frame::new().fill(pal::sidebar()).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui: &mut Ui| {
                 // Clearly smaller than the window, also at 1000 px wide.
-                ui.set_width(460.0);
-                ui.vertical_centered(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(16), SPONSOR_PINK);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, egui_phosphor::fill::HEART, icon_fill(32.0), Color32::WHITE);
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Support the original Elite Nexus").font(bold(size::TITLE3)).color(pal::text()));
-                    ui.add_space(8.0);
-                    for line in [
-                        "Praetorium builds on the work of CMDR Alka Uruskan and the Elite Nexus contributors.",
-                        "These links support the original developer and the continued development of Elite Nexus.",
-                    ] {
-                        ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap().halign(Align::Center));
+                ui.set_width((ctx.content_rect().width() - 72.0).clamp(1.0, 460.0));
+                egui::ScrollArea::vertical().id_salt("sheet-body")
+                    .max_height((ctx.content_rect().height() - 72.0 - 48.0).max(48.0))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
+                            ui.painter().rect_filled(rect, CornerRadius::same(16), SPONSOR_PINK);
+                            ui.painter().text(rect.center(), Align2::CENTER_CENTER, egui_phosphor::fill::HEART, icon_fill(32.0), Color32::WHITE);
+                            ui.add_space(14.0);
+                            ui.label(RichText::new("Support the original Elite Nexus").font(bold(size::TITLE3)).color(pal::text()));
+                            ui.add_space(8.0);
+                            for line in [
+                                "Praetorium builds on the work of CMDR Alka Uruskan and the Elite Nexus contributors.",
+                                "These links support the original developer and the continued development of Elite Nexus.",
+                            ] {
+                                ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap().halign(Align::Center));
+                                ui.add_space(6.0);
+                            }
+                        });
+                        ui.add_space(14.0);
+                        support_buttons(ui);
+                        ui.add_space(18.0);
+                        thanks_lines(ui, &THANKS);
+                        ui.add_space(20.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+                        ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::faint())).wrap());
                         ui.add_space(6.0);
-                    }
-                });
-                ui.add_space(14.0);
-                support_buttons(ui);
-                ui.add_space(18.0);
-                thanks_lines(ui, &THANKS);
-                ui.add_space(20.0);
-                ui.separator();
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new("Acknowledging the project that made Praetorium possible.").size(size::FOOTNOTE).color(pal::faint())).wrap());
-                ui.add_space(6.0);
-                ui.add_enabled_ui(can_save, |ui| {
-                    ui.checkbox(&mut self.dismiss, "I supported");
-                    widgets::footnote(ui, "Do not show this support reminder again.");
-                });
-                if self.save_failed {
-                    ui.colored_label(pal::warn(), "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
-                }
+                        ui.add_enabled_ui(can_save, |ui| {
+                            ui.checkbox(&mut self.dismiss, "I supported");
+                            widgets::footnote(ui, "Do not show this support reminder again.");
+                        });
+                        if self.save_failed {
+                            ui.colored_label(pal::warn(), "Could not save the dismissal. Retry, or uncheck I supported to close for now.");
+                        }
+                    });
                 ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
                     if done {
                         if widgets::primary_button(ui, "Close").clicked() {

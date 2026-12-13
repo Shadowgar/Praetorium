@@ -748,9 +748,9 @@ pub(crate) fn confirm_route(ui: &mut Ui, route: &crate::pages::navigation::Plann
                 ui.label(&stop.system);
             }
         });
-        ui.horizontal(|ui| {
-            let accept = ui.button("Accept route").clicked();
-            let reject = ui.button("Reject route").clicked();
+        ui.horizontal_wrapped(|ui| {
+            let accept = widgets::primary_button(ui, "Accept route").clicked();
+            let reject = widgets::button(ui, "Reject route").clicked();
             (accept || reject).then_some(accept)
         }).inner
     }).inner
