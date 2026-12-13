@@ -24,6 +24,8 @@ Baseline [20eb302](https://github.com/Shadowgar/Praetorium/tree/20eb302d3df8c8f4
 | 14 | Attribution | [Original Frontier terms](https://forums.frontier.co.uk/threads/elite-dangerous-media-usage-rules.510879/post-7773248) could not be retrieved. No proof that centralized attribution suffices. Kept adjacent credit, image tooltip, Welcome, notices and [source records](../../../../../assets/game-media/README.md). Both PNG hashes match. No legal conclusion. |
 | 15 | Verification | See evidence, tests and remaining gates below. |
 
+The first automated review caught a mismatch between earned system bonuses and projected mapping totals. Both views now carry forward earned bonuses and add only positive remaining gains for scanned unmapped planets. A two-body regression covers a completed scan and zero remaining gain after mapping.
+
 ## Observation limits
 
 The existing snapshot admission, commander and session logic remain authoritative. The monitor additionally requires a live journal, Current snapshot, nonempty commander FID, login, dated session, active own ship and explicit Flags2. Status lacks a ship ID. The timestamp must follow session start, ship measurement boundary and latest journal event strictly, including after a same-second event. Future times are rejected. Age 30 seconds passes, 31 seconds suppresses switches. Recorded model readings remain separately labeled.
@@ -36,7 +38,7 @@ Flight and drive use reported bits with jump taking priority. Warnings precede i
 
 ## Native Windows evidence
 
-[Debug source](https://github.com/Shadowgar/Praetorium/commit/08d44d9ff61380f6b59b8ba2c466bbbecdbe741d) `08d44d9ff61380f6b59b8ba2c466bbbecdbe741d`. Local Debug executable SHA-256 `099d530789a585f13f298cf5c22613232c6cd1dacd998ecf1c9c0a7014a764da`. Evidence commit changes documentation and captures only.
+[Debug source](https://github.com/Shadowgar/Praetorium/commit/16193c7f671097c014df86b7cb85dc46cbd08fbe) `16193c7f671097c014df86b7cb85dc46cbd08fbe`. Local Debug executable SHA-256 `451e0d0e0278160bdda7ea7bc479d7e526241bc79aeee9742171b508c0b1b502`. Evidence commit changes documentation and captures only.
 
 Windows 11 Home build 26300, one 1920 × 1080 monitor, 1920 × 1020 work area, native 120 DPI (125%), Windows text 100%. Raw first-view PNGs from isolated synthetic journal replay, no outer scrolling. The app's own screenshot path captured the full client. Measured pixels exclude window chrome. Default accent. Zoom 100% except where indicated. Maximized M = 1920 × 991 px / 1536 × 792.8 points. Other rows are windowed, with size given in pixels / points. Portrait height was constrained by Windows. Rail denotes collapsed preference unless specified.
 
@@ -73,11 +75,11 @@ Only 125% native DPI was available. App zoom is supplementary. Native 100% and 1
 
 ## Local verification
 
-Locked Dev.ps1 filters passed across this revision. The 118 passing results represent 101 distinct test names after removing overlaps. The final compact-height correction was followed by all 16 focused tests, locked Debug compilation, package lint and fresh captures. The broader suite preceded that final layout change.
+Locked Dev.ps1 filters passed across this revision. The 119 passing results represent 102 distinct test names after removing overlaps. The final mapping estimate correction was followed by all 17 focused tests, locked Debug compilation, package lint and fresh captures. The broader suite preceded the final compact layout and bonus corrections.
 
 | Area | Filters and passed cases |
 |---|---|
-| Dashboard | `fixed_dashboard` 16. Rendered routes, popouts, keyboard activation, Escape, objective evidence, creation, cache invalidation, editor preservation, composer, travel, geometry and monitor. |
+| Dashboard | `fixed_dashboard` 17. Rendered routes, popouts, keyboard activation, Escape, objective evidence, creation, cache invalidation, editor preservation, composer, travel, geometry and monitor. |
 | Objectives and navigation | `pages::objectives::tests::` 14, `objectives::tests::` 28, `pages::navigation::tests::` 9, R6 navigation 1, five-line draft and scrolling 1 |
 | Assistant and storage | Configured provider isolation, pending consent change, raw journal guard, bounded Ask and inactive objective scope 1 each. Settings 23 and core 4. No external model request. |
 | Journal and budget | nexus-model `dashboard_` 4, nexus-journal `companion::` 4, nexus-ai `budget::tests::` 4 |
@@ -93,7 +95,7 @@ Rustfmt applied to the new module and selected changed regions. Diff whitespace 
 
 The previous unmergeable state could not be reproduced. GitHub initially returned unknown while calculating, then clean, with a PR base field older than the actual branch tip. Local merge-tree found no conflict. Merged documentation-only main `8b43e1794382f1666105dad46daba28805061c40` into the feature at `196821530f346fcea6f1d4776cd5521974c10923`. No main write. Hosted Windows compilation normally waits for a ready PR. See the PR for head-specific gates.
 
-Free space in GiB, C/D respectively, started at 61.30/192.09, measured 61.28/190.97 before the final Debug build and 61.08/190.96 after capture. Build required 55/60 and tests 50/65 including protected reserves of 50/30. Dev.ps1 checked required space including peak demand. No production profile, V3, journal, game settings, permissions, credential, provider, version, Release or packaging changes. Staged alpha.16 SHA-256 `78fea68788b98510cf9c6709815b5cafefebf1ba0f91238f11bcc687adf1882f` unchanged. All four previous executables under `C:\PraetoriumBuild\build-records\rollback` matched their respective receipts.
+Free space in GiB, C/D respectively, started at 61.30/192.09, measured 61.28/190.97 before the initial evidence build and 61.08/190.96 after capture. Final Debug preflight measured 61.06/190.97. Build required 55/60 and tests 50/65 including protected reserves of 50/30. Dev.ps1 checked required space including peak demand. No production profile, V3, journal, game settings, permissions, credential, provider, version, Release or packaging changes. Staged alpha.16 SHA-256 `78fea68788b98510cf9c6709815b5cafefebf1ba0f91238f11bcc687adf1882f` unchanged. All four previous executables under `C:\PraetoriumBuild\build-records\rollback` matched their respective receipts.
 
 All 181 requirements, finding placements, P01–P12 order, STR-14, DIFF-01–07, CMI-01/PAS-01 and outstanding obligations remain. Independent technical oversight, hosted checks, owner visual evaluation and ordinary gameplay are outstanding. No adaptive Dashboard or Objectives redesign.
 
@@ -105,7 +107,7 @@ On the configured Windows development machine use a fresh PowerShell process, an
 $ErrorActionPreference = 'Stop'
 $exe = 'D:\PraetoriumCargoTarget\debug\Praetorium.exe'
 $fixture = 'D:\PraetoriumTest\audit02-responsive-20261212\extended'
-if ((Get-FileHash -LiteralPath $exe).Hash -ne '099d530789a585f13f298cf5c22613232c6cd1dacd998ecf1c9c0a7014a764da') { throw 'Unexpected Debug executable' }
+if ((Get-FileHash -LiteralPath $exe).Hash -ne '451e0d0e0278160bdda7ea7bc479d7e526241bc79aeee9742171b508c0b1b502') { throw 'Unexpected Debug executable' }
 if (!(Test-Path -LiteralPath $fixture -PathType Container)) { throw 'Missing replay fixture' }
 $env:PRAETORIUM_HOME = Join-Path 'D:\PraetoriumTest' ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $env:PRAETORIUM_HOME
