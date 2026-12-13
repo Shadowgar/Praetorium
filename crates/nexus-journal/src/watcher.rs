@@ -461,6 +461,41 @@ mod tests {
     }
 
     #[test]
+    fn cockpit_status_startup_partial_rewrite_duplicate_and_missing() {
+        let dir = Fixture::new();
+        let mut watcher = CompanionTracker::default();
+        let kind = CompanionKind::Status;
+        let file = dir.0.join(kind.file_name());
+        let valid = r#"{"event":"Status","timestamp":"2026-09-05T00:13:31Z","Flags":16777216,"Flags2":0}"#;
+        std::fs::write(&file, valid).unwrap();
+        assert!(
+            matches!(watcher.observe(&dir.0,kind,false,false), Some(WatchMsg::Companion(Companion::Status(s), false)) if s.flags2_reported)
+        );
+        assert!(watcher.observe(&dir.0, kind, false, true).is_none());
+        std::fs::write(&file, "{").unwrap();
+        assert!(matches!(
+            watcher.observe(&dir.0, kind, false, true),
+            Some(WatchMsg::CompanionUnavailable(_, CompanionUnavailable::Incomplete))
+        ));
+        assert!(watcher.observe(&dir.0, kind, false, true).is_none());
+        std::fs::write(&file, valid).unwrap();
+        assert!(matches!(
+            watcher.observe(&dir.0, kind, false, true),
+            Some(WatchMsg::Companion(Companion::Status(_), true))
+        ));
+        std::fs::rename(&file, dir.0.join("previous-status")).unwrap();
+        std::fs::write(&file, valid.replace("16777216", "16777224")).unwrap();
+        assert!(
+            matches!(watcher.observe(&dir.0,kind,false,true),Some(WatchMsg::Companion(Companion::Status(s), true)) if s.flags==16777224)
+        );
+        std::fs::remove_file(file).unwrap();
+        assert!(matches!(
+            watcher.observe(&dir.0, kind, false, true),
+            Some(WatchMsg::CompanionUnavailable(_, CompanionUnavailable::Missing))
+        ));
+    }
+
+    #[test]
     fn companion_availability_reports_partial_then_safe_recovery() {
         let dir = Fixture::new();
         let mut tracker = CompanionTracker::default();

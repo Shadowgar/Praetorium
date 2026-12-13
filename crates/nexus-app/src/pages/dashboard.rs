@@ -117,6 +117,10 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
         access,
     } = panel;
     let Some(o) = item else {
+        let generous = ui.available_height() >= 230.;
+        if generous {
+            ui.add_space((ui.available_height() - 170.) * 0.42);
+        }
         let empty = memory.is_some_and(|m| m.objectives.is_empty());
         let (heading, reason, button) = match access {
             Access::Loading => (
@@ -153,11 +157,25 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
         wrapped(
             ui,
             heading,
-            if ui.available_height() > 175.0 { 23.0 } else { 16.0 },
+            if generous {
+                24.0
+            } else if ui.available_height() > 175.0 {
+                20.0
+            } else {
+                16.0
+            },
             2,
             pal::text(),
         );
-        if ui.available_height() >= 83.0 { wrapped(ui, reason, 13.0, 2, pal::dim()); }
+        if generous {
+            ui.add_space(9.);
+        }
+        if ui.available_height() >= 83.0 {
+            wrapped(ui, reason, if generous { 15. } else { 13. }, 2, pal::dim());
+        }
+        if generous {
+            ui.add_space(11.);
+        }
         if widgets::primary_button(ui, button).clicked() {
             *destination = Some(if access == Access::Editable && empty {
                 Action::Create
@@ -165,10 +183,13 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
                 Action::Open(super::Page::Objectives)
             });
         }
+        if generous {
+            ui.add_space(9.);
+        }
         if ui.available_height() >= 38.0 && access == Access::Editable {
             meta(
                 ui,
-                "You review the draft before saving. Progress comes from journal evidence or your own reports.",
+                "Review the draft before saving. Track progress with journal evidence or your own reports.",
             );
         }
         return;
@@ -178,14 +199,29 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
     let compact = room < 215.0;
     let blocked = mission.is_some_and(|m| m.blocked);
     line(ui, g.label, 13.0, if blocked { pal::warn() } else { pal::accent() });
-    wrapped(
-        ui,
-        &g.action,
-        if compact { 17.0 } else { 22.0 },
-        if room > 288.0 { 3 } else if room < 125.0 { 1 } else { 2 },
-        pal::text(),
-    );
-    if !compact {
+    // Measure the actual action before sacrificing lines to the secondary description.
+    let allowance = (ui.available_height() - if room >= 160. { 79. } else { 46. }).max(18.);
+    let mut action_size = if compact { 17. } else { 22. };
+    loop {
+        let lines = ui.painter().layout(
+            g.action.clone(),
+            display(action_size),
+            pal::text(),
+            ui.available_width(),
+        );
+        if lines.size().y <= allowance || action_size <= 14. {
+            break;
+        }
+        action_size -= 1.;
+    }
+    let row_height = ui
+        .painter()
+        .layout_no_wrap("Mg".into(), display(action_size), pal::text())
+        .size()
+        .y;
+    let rows = (allowance / row_height).floor().clamp(1., 5.) as usize;
+    wrapped(ui, &g.action, action_size, rows, pal::text());
+    if !compact && ui.available_height() >= 112. {
         ui.add_space(7.0);
         ui.separator();
         ui.add_space(5.0);
@@ -194,7 +230,7 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
         ui,
         &o.draft.title,
         if compact { 13.0 } else { 16.0 },
-        if ui.available_height() > 110.0 { 2 } else { 1 },
+        if ui.available_height() > 96.0 { 2 } else { 1 },
         pal::dim(),
     );
     if let Some(p) = o.current_progress(live.then_some(gs)) {
@@ -215,7 +251,9 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
                 None,
             );
         }
-        if ui.available_height() < 18.0 { return; }
+        if ui.available_height() < 18.0 {
+            return;
+        }
         let at = p
             .observed_at
             .map(|t| format!(" · {}", t.to_local_string("%d %b %H:%M")))
@@ -406,10 +444,29 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
 
 /// Isolated screenshot data only. Never applied to GameState, journal storage or the assistant.
 #[cfg(debug_assertions)]
+pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
+    match tab {
+        Some("dashboard-r4-credits") => crate::credits::open(ctx),
+        Some("dashboard-r4-details" | "dashboard-r4-history") => {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Ship));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(debug_assertions)]
 pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut String) -> Context {
     use nexus_journal::companion::{Status, flags as f, flags2 as g};
-    let Some(mode) = tab.and_then(|t| t.strip_prefix("dashboard-r3-")) else {
+    let Some(mode) = tab.and_then(|t| {
+        t.strip_prefix("dashboard-r4-")
+            .or_else(|| t.strip_prefix("dashboard-r3-"))
+    }) else {
         return context;
+    };
+    let mode = match mode {
+        "details" => "ship",
+        "history" => "stale",
+        other => other,
     };
     if mode == "draft" {
         if draft.is_empty() {
@@ -434,6 +491,12 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
         flags2_reported: true,
         pips: Some([5, 4, 3]),
         fire_group: Some(1),
+        legal_state: Some("Clean".into()),
+        fuel: Some(nexus_journal::companion::StatusFuel {
+            main: Some(28.4),
+            reservoir: 0.32,
+        }),
+        cargo: Some(12.),
         ..Default::default()
     };
     match mode {
@@ -450,8 +513,14 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
             st.flags2 = g::ON_FOOT;
         }
         "srv" => st.flags = f::IN_SRV,
-        "missing" => { context.source = Source::Unavailable("Status file missing"); return context; }
-        "stale" => { st.timestamp.0 -= 90; st.flags |= f::OVER_HEATING | f::LOW_FUEL; },
+        "missing" => {
+            context.source = Source::Unavailable("Status file missing");
+            return context;
+        }
+        "stale" => {
+            st.timestamp.0 -= 90;
+            st.flags |= f::OVER_HEATING | f::LOW_FUEL;
+        }
         _ => {}
     }
     context.source = Source::Fixture(Box::new(st));
@@ -643,13 +712,9 @@ pub(crate) fn show(
         Section::Ship,
         icon::ROCKET_LAUNCH,
         "Active ship",
-        "Inspect all ship systems and recorded values. The ship image depicts the stock model.",
+        "Open ship details for all instruments, earlier warnings and observation times. The image shows the stock model.",
         &[("Fleet", Page::Fleet)],
         &mut |ui| {
-            #[cfg(debug_assertions)]
-            if matches!(context.source, Source::Fixture(_)) {
-                line(ui, "SIMULATED STATUS · isolated replay", 12.0, pal::warn());
-            }
             monitor::summary(ui, gs, &context.source, media);
         },
     );
@@ -968,10 +1033,20 @@ fn layout(bounds: egui::Rect, requested: f32) -> [egui::Rect; 8] {
         row
     };
     // Keep space for three readings, the ship identity and the action even with a long draft.
-    let top = if bounds.height() >= 600.0 { 99.0 } else if bounds.height() < 460.0 { 84.0 } else { 90.0 };
+    let top = if bounds.height() >= 600.0 {
+        99.0
+    } else if bounds.height() < 460.0 {
+        84.0
+    } else {
+        90.0
+    };
     let budget = bounds.height() - top - 3.0 * gap;
     let footer = requested.min((budget - 320.0).max(56.0));
-    let lower = if bounds.height() < 460.0 { 82.0 } else { (budget - footer - 350.0).clamp(105.0, 132.0) };
+    let lower = if bounds.height() < 460.0 {
+        82.0
+    } else {
+        (budget - footer - 350.0).clamp(105.0, 132.0)
+    };
     let primary = (bounds.height() - top - lower - footer - 3.0 * gap).max(1.0);
     let split = |r: egui::Rect, fraction| {
         let (mut a, mut b) = r.split_left_right_at_fraction(fraction);

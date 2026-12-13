@@ -1,7 +1,7 @@
 //! A read-only projection of the existing watcher. No I/O, commands or UI.
 //! Update while holding the model write lock. Project under the model read lock.
 use super::{Model, SnapshotStatus, Timestamp};
-use nexus_journal::companion::{Status, flags as f, flags2 as g};
+use nexus_journal::companion::Status;
 use nexus_model::GameState;
 use std::sync::Arc;
 
@@ -84,30 +84,15 @@ fn vehicle(gs: &GameState) -> Option<&'static str> {
 }
 
 pub(crate) fn other_vehicle(st: &Status) -> Option<&'static str> {
-    if !st.flags2_reported {
-        Some("Vehicle unverified")
-    } else if st.on_foot()
-        || st.has2(
-            g::ON_FOOT_IN_STATION
-                | g::ON_FOOT_ON_PLANET
-                | g::ON_FOOT_IN_HANGAR
-                | g::ON_FOOT_SOCIAL_SPACE
-                | g::ON_FOOT_EXTERIOR,
-        )
-    {
-        Some("On foot")
-    } else if st.has2(g::IN_TAXI) {
-        Some("Taxi passenger")
-    } else if st.has2(g::IN_MULTICREW | g::TELEPRESENCE_MULTICREW | g::PHYSICAL_MULTICREW) {
-        Some("Multicrew")
-    } else if st.has(f::IN_SRV) {
-        Some("In SRV")
-    } else if st.has(f::IN_FIGHTER) {
-        Some("In fighter")
-    } else if !st.has(f::IN_MAIN_SHIP) {
-        Some("Main ship unverified")
-    } else {
-        None
+    use nexus_journal::companion::ReportedVehicle::*;
+    match st.reported_vehicle() {
+        MainShip => None,
+        OnFoot => Some("On foot"),
+        Taxi => Some("Taxi passenger"),
+        Multicrew => Some("Multicrew"),
+        Srv => Some("In SRV"),
+        Fighter => Some("In fighter"),
+        Unknown => Some("Vehicle unverified"),
     }
 }
 
@@ -123,7 +108,9 @@ fn eligible(gs: &GameState, st: &Status, start: Timestamp, now: Timestamp) -> bo
 
 impl Tracker {
     fn invalidate(&mut self, at: Timestamp, reason: &'static str) {
-        self.sample = None;
+        if let Some(previous) = self.sample.take() {
+            self.boundary = self.boundary.max(previous.status.timestamp);
+        }
         self.boundary = self.boundary.max(at);
         self.interrupted = Some(reason);
     }
@@ -147,7 +134,6 @@ impl Tracker {
                 | "ShipyardNew"
                 | "ShipyardSwap"
                 | "ShipyardBuy"
-                | "ShipyardSell"
                 | "LaunchSRV"
                 | "DockSRV"
                 | "SRVDestroyed"
@@ -262,6 +248,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_journal::companion::{flags as f, flags2 as g};
 
     fn sample() -> GameState {
         let mut gs = GameState::default();

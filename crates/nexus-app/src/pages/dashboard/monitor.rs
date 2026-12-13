@@ -10,17 +10,25 @@ enum State<'a> {
     Observed(&'a Status),
 }
 
-fn state(source:&Source)->State<'_> {
+fn state(source: &Source) -> State<'_> {
     match source {
-        Source::Offline=>State::Unknown("Journal offline"),
-        Source::Unavailable(reason)=>State::Unknown(reason),
-        Source::Reading{data, retained:Some(reason),..}=>State::Recorded(data,reason),
-        Source::Reading{data,..}=>State::Observed(data),
+        Source::Offline => State::Unknown("Journal offline"),
+        Source::Unavailable(reason) => State::Unknown(reason),
+        Source::Reading {
+            data,
+            retained: Some(reason),
+            ..
+        } => State::Recorded(data, reason),
+        Source::Reading { data, .. } => State::Observed(data),
         #[cfg(debug_assertions)]
-        Source::Fixture(st)=>{
-            if let Some(reason)=crate::core::cockpit::other_vehicle(st){State::Unknown(reason)}
-            else if Timestamp::now().0-st.timestamp.0>crate::core::cockpit::RECENT_SECONDS{State::Recorded(st,"No recent update")}
-            else {State::Observed(st)}
+        Source::Fixture(st) => {
+            if let Some(reason) = crate::core::cockpit::other_vehicle(st) {
+                State::Unknown(reason)
+            } else if Timestamp::now().0 - st.timestamp.0 > crate::core::cockpit::RECENT_SECONDS {
+                State::Recorded(st, "No recent update")
+            } else {
+                State::Observed(st)
+            }
         }
     }
 }
@@ -65,19 +73,19 @@ fn drive(st: &Status) -> &'static str {
     } else if st.has(f::FSD_MASS_LOCKED) {
         "Mass lock"
     } else {
-        "No flag"
+        "No activity reported"
     }
 }
 
-fn switches(st: &Status) -> [(&'static str, &'static str); 15] {
+fn switches(st: &Status) -> [(&'static str, &'static str); 14] {
     let on = |yes| if yes { "On" } else { "Off" };
     [
-        ("Gear", if st.has(f::LANDING_GEAR_DOWN) { "Down" } else { "Up" }),
-        ("Lights", on(st.has(f::LIGHTS_ON))),
+        ("Landing gear", if st.has(f::LANDING_GEAR_DOWN) { "Down" } else { "Up" }),
+        ("Ship lights", on(st.has(f::LIGHTS_ON))),
         ("Night vision", on(st.has(f::NIGHT_VISION))),
-        ("Assist", on(!st.has(f::FLIGHT_ASSIST_OFF))),
+        ("Flight assist", on(!st.has(f::FLIGHT_ASSIST_OFF))),
         (
-            "Scoop",
+            "Cargo scoop",
             if st.has(f::CARGO_SCOOP_DEPLOYED) {
                 "Open"
             } else {
@@ -89,9 +97,9 @@ fn switches(st: &Status) -> [(&'static str, &'static str); 15] {
             if st.has(f::SUPERCRUISE | f::FSD_JUMP) {
                 "N/A"
             } else if st.has(f::HARDPOINTS_DEPLOYED) {
-                "Out"
+                "Deployed"
             } else {
-                "In"
+                "Retracted"
             },
         ),
         (
@@ -102,14 +110,13 @@ fn switches(st: &Status) -> [(&'static str, &'static str); 15] {
                 "Combat"
             },
         ),
-        ("Silent", on(st.has(f::SILENT_RUNNING))),
+        ("Silent running", on(st.has(f::SILENT_RUNNING))),
         ("Fuel scoop", if st.has(f::SCOOPING_FUEL) { "Active" } else { "Idle" }),
-        ("Mass lock", on(st.has(f::FSD_MASS_LOCKED))),
-        ("Overcharge", on(st.has2(g::SUPERCRUISE_OVERCHARGE))),
-        ("Cruise aid", on(st.has2(g::SUPERCRUISE_ASSIST))),
+        ("Mass lock", if st.has(f::FSD_MASS_LOCKED) { "Locked" } else { "Clear" }),
+        ("Supercruise overcharge", on(st.has2(g::SUPERCRUISE_OVERCHARGE))),
+        ("Supercruise assist", on(st.has2(g::SUPERCRUISE_ASSIST))),
         ("Wing", if st.has(f::IN_WING) { "Yes" } else { "No" }),
         ("NPC crew", if st.has2(g::NPC_CREW_ACTIVE) { "Active" } else { "Idle" }),
-        ("Shields", if st.has(f::SHIELDS_UP) { "Up" } else { "Down" }),
     ]
 }
 
@@ -128,7 +135,7 @@ fn distribution(ui: &mut Ui, st: &Status) {
         for ((col, label), count) in cols.iter_mut().zip(["SYS", "ENG", "WEP"]).zip(power) {
             let (r, resp) = col.allocate_exact_size(Vec2::new(col.available_width(), 20.0), egui::Sense::hover());
             resp.on_hover_text(
-                "Power sent to systems, engines and weapons. Each block represents one pip, not capacitor charge.",
+                "Power allocated to systems, engines and weapons. Each block represents one pip. Capacitor charge is unavailable.",
             );
             let val = format!("{label} {:.1}", f32::from(count) / 2.0);
             col.painter().text(
@@ -138,7 +145,7 @@ fn distribution(ui: &mut Ui, st: &Status) {
                 display(12.0),
                 pal::text(),
             );
-            let pitch = ((r.width() - 56.0) / 4.0).clamp(5.0, 18.0);
+            let pitch = ((r.width() - 56.0) / 4.0).clamp(5.0, 27.0);
             for i in 0..4 {
                 let mut block = egui::Rect::from_min_size(
                     egui::pos2(r.right() - pitch * (4 - i) as f32, r.center().y - 4.0),
@@ -154,58 +161,168 @@ fn distribution(ui: &mut Ui, st: &Status) {
     });
 }
 
-fn signal(ui: &mut Ui, st: &Status, detail: bool) {
-    let alerts = warnings(st);
-    if !alerts.is_empty() {
-        let message = format!("{}  {}", icon::WARNING, alerts.join(" · "));
-        wrapped(
-            ui,
-            &message,
-            13.0,
-            if detail || ui.available_width() < 355.0 { 2 } else { 1 },
-            pal::bad(),
-        );
+fn selected_group(st: &Status) -> String {
+    match st.fire_group {
+        Some(i @ 0..=10) => char::from(b'A' + i as u8).to_string(),
+        Some(i) => format!("Index {i}"),
+        None => "Unknown".into(),
     }
 }
 
+fn shield(st: &Status) -> &'static str {
+    if st.has(f::SHIELDS_UP) { "Up" } else { "Down" }
+}
+
 fn indicators(ui: &mut Ui, st: &Status, detail: bool) {
+    let group = selected_group(st);
     let items = switches(st);
-    let columns = if ui.available_width() >= 445.0 {
+    let icons = [
+        icon::ARROW_FAT_DOWN,
+        icon::LIGHTBULB,
+        icon::MOON,
+        icon::COMPASS,
+        icon::CUBE,
+        icon::CROSSHAIR,
+        icon::SQUARES_FOUR,
+        icon::SPEAKER_SLASH,
+        icon::GAS_PUMP,
+        icon::MAGNET,
+        icon::LIGHTNING,
+        icon::ROCKET_LAUNCH,
+        icon::USERS_THREE,
+        icon::USER,
+    ];
+    let readings = [
+        (icon::GAUGE, "Frame shift drive", drive(st)),
+        (icon::TARGET, "Fire group", group.as_str()),
+    ];
+    let cells = readings.into_iter().chain(
+        icons
+            .into_iter()
+            .zip(items)
+            .map(|(glyph, (name, val))| (glyph, name, val)),
+    );
+    let width = ui.available_width();
+    let size = if width >= 510. { 12.0 } else { 11.5 };
+    let cols = if width >= 502. {
         4
-    } else if ui.available_width() >= 332.0 {
+    } else if width >= 348. {
         3
     } else {
         2
     };
+    let cell_width = width / cols as f32;
+    let cap = 16_usize.div_ceil(cols);
     let rows = if detail {
-        items.len()
+        cap
     } else {
-        ((ui.available_height() - 2.0) / 20.0).floor() as usize
+        ((ui.available_height() / 33.).floor() as usize).min(cap)
     };
-    for row in items[..14].chunks(columns).take(rows) {
-        ui.columns(columns, |cols| {
-            for (col, (name, val)) in cols.iter_mut().zip(row) {
-                let text = format!("{name}  {val}");
-                if detail {
-                    col.label(text);
-                } else {
-                    let ink = if matches!(*val, "On" | "Active" | "Down" | "Open" | "Out" | "Yes") {
-                        pal::text()
-                    } else {
-                        pal::dim()
-                    };
-                    line(col, text, 12.0, ink);
-                }
-            }
-        });
+    if rows == 0 {
+        return;
+    }
+    let pitch = if detail {
+        46.
+    } else {
+        (ui.available_height() / rows as f32).min(54.)
+    };
+    let r = ui.allocate_space(Vec2::new(width, pitch * rows as f32)).1;
+    let paint = ui.painter();
+    paint.rect_filled(r, 8, pal::field());
+    for index in 1..cols {
+        let x = r.left() + index as f32 * cell_width;
+        paint.vline(x, r.y_range().shrink(5.), Stroke::new(1., pal::separator()));
+    }
+    for index in 1..rows {
+        let y = r.top() + index as f32 * pitch;
+        paint.hline(r.x_range().shrink(6.), y, Stroke::new(1., pal::separator()));
+    }
+    for (i, (glyph, full, value)) in cells.take(rows * cols).enumerate() {
+        let cell = egui::Rect::from_min_size(
+            r.min + Vec2::new((i % cols) as f32 * cell_width, (i / cols) as f32 * pitch),
+            Vec2::new(cell_width, pitch),
+        );
+        let label = match full {
+            "Frame shift drive" if cell_width < 140. => "FSD",
+            "Supercruise overcharge" if cell_width < 170. => "SC overcharge",
+            "Supercruise assist" if cell_width < 148. => "SC assist",
+            _ => full,
+        };
+        let val = match value {
+            "No activity reported" if cell_width < 155. => "None reported",
+            "Hyperspace charging" if cell_width < 163. => "Hyperdrive charge",
+            _ => value,
+        };
+        let max_width = widgets::line_width(ui, label, display(size)).max(widgets::line_width(ui, val, display(13.0)));
+        let inset = if max_width + 34.0 <= cell_width { 27.0 } else { 7.0 };
+        if inset > 10.0 {
+            paint.text(
+                egui::pos2(cell.left() + 14., cell.center().y),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                display(16.),
+                pal::dim(),
+            );
+        }
+        let left = cell.left() + inset;
+        let center = cell.center().y;
+        let clip = paint.with_clip_rect(cell.intersect(ui.clip_rect()));
+        for (text, y, sz, ink) in [
+            (label, center - 8., size, pal::dim()),
+            (val, center + 7.5, 13., pal::text()),
+        ] {
+            let font = display(sz);
+            let galley = clip.layout(text.to_string(), font, ink, f32::INFINITY);
+            let fit = if galley.size().x > cell_width - inset - 3. {
+                clip.layout(text.to_string(), display(11.), ink, f32::INFINITY)
+            } else {
+                galley
+            };
+            clip.galley(egui::pos2(left, y - fit.size().y * 0.5), fit, ink);
+        }
+        ui.interact(cell, ui.id().with(("reading", i)), egui::Sense::hover())
+            .on_hover_text(format!("{full} · {value}"));
     }
 }
 
 fn snapshot_label(state: &State<'_>) -> String {
     match state {
         State::Unknown(reason) => format!("{reason} · recorded ship data"),
-        State::Recorded(st, reason) => format!("Last observed {} · {reason}", st.timestamp.to_local_string("%d %b %H:%M:%S")),
-        State::Observed(st) => format!("{} · {}", flight(st), st.timestamp.to_local_string("%H:%M:%S")),
+        State::Recorded(st, reason) => format!(
+            "Last observed {} · {reason}",
+            st.timestamp.to_local_string("%d %b %H:%M:%S")
+        ),
+        State::Observed(st) => format!("Observed {}", st.timestamp.to_local_string("%H:%M:%S")),
+    }
+}
+
+impl<'a> State<'a> {
+    fn instruments(&self) -> Option<&'a Status> {
+        match self {
+            Self::Observed(st) | Self::Recorded(st, _) => Some(st),
+            Self::Unknown(_) => None,
+        }
+    }
+    fn current_warnings(&self) -> Vec<&'static str> {
+        if let Self::Observed(st) = self {
+            warnings(st)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn signals(ui: &mut Ui, snapshot: &State<'_>) {
+    let alerts = snapshot.current_warnings();
+    if !alerts.is_empty() {
+        let message = format!("{}  {}", icon::WARNING, alerts.join(" · "));
+        let width = ui.available_width();
+        let size = if widgets::line_width(ui, &message, display(14.)) <= width {
+            14.
+        } else {
+            12.5
+        };
+        wrapped(ui, &message, size, 2, pal::bad());
     }
 }
 
@@ -264,36 +381,62 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
 pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Catalogue) {
     let snapshot = state(source);
     let (measured, free) = condition(gs, &snapshot);
-    ui.strong(snapshot_label(&snapshot));
-    if !free.is_empty() {
-        ui.label(format!("Cargo space · {free}"));
+    #[cfg(debug_assertions)]
+    if matches!(source, Source::Fixture(_)) {
+        ui.strong("Simulated cockpit · isolated replay");
     }
-    if let State::Observed(st) = snapshot {
-        signal(ui, st, true);
+    ui.strong(snapshot_label(&snapshot));
+    if let Source::Reading { received, process, .. } = source {
+        let seen = match process {
+            Some(true) => "running",
+            Some(false) => "not detected",
+            None => "unknown",
+        };
+        meta(
+            ui,
+            format!(
+                "First received locally {} · Game process {seen}",
+                received.to_local_string("%d %b %Y %H:%M:%S")
+            ),
+        );
+    }
+    signals(ui, &snapshot);
+    if let Some(st) = snapshot.instruments() {
+        if matches!(snapshot, State::Recorded(..)) {
+            ui.label("Historical cockpit readings. Check the game for current conditions.");
+            let history = warnings(st);
+            if !history.is_empty() {
+                meta(ui, format!("Earlier warnings · {}", history.join(" · ")));
+            }
+        }
         ui.label(format!(
-            "Shields {} · Frame shift drive (FSD) {} · Fire group index {}",
-            switches(st)[14].1,
+            "{} · Shields {} · Frame shift drive (FSD) {} · Selected fire group {}",
+            flight(st),
+            shield(st),
             drive(st),
-            st.fire_group.map_or_else(|| "unknown".into(), |i| i.to_string())
+            selected_group(st)
         ));
-        if let Some(legal) = &st.legal_state {
+        if let Some(legal) = st.legal_state.as_ref().filter(|l| !l.is_empty()) {
             ui.label(format!("Legal state · {legal}"));
         }
-        if let Some(reserve) = st.fuel.map(|f| f.reservoir).filter(|v| v.is_finite() && *v > 0.0) {
+        if let Some(reserve) = reserve(st) {
             ui.label(format!("Fuel reservoir · {reserve} t"));
         }
         distribution(ui, st);
         indicators(ui, st, true);
         meta(
             ui,
-            "SYS, ENG and WEP are power allocations to systems, engines and weapons. They are not stored energy. No FSD flag does not prove readiness. Assist means flight assist. Cruise aid means supercruise assist.",
+            "SYS, ENG and WEP allocate power to systems, engines and weapons. The blocks show allocation only. SC means supercruise. A quiet FSD reading does not establish drive readiness. Fire groups A–K correspond to reported indices 0–10.",
         );
     } else {
-        ui.label("Shields, power and live switches unavailable. Check the main cockpit and wait for a newer Status snapshot.");
+        ui.label("Power, shields and switches require a verified observation from your own cockpit.");
+    }
+    if !free.is_empty() {
+        ui.label(format!("Cargo space · {free}"));
     }
     meta(
         ui,
-        "Shields show activation only. Hull is recorded at loadout. Fuel and cargo depend on the latest ship readings. Snapshot time is local.",
+        "Shields show activation only. Hull is recorded at loadout. Fuel and cargo use separately labeled readings. Times are local.",
     );
     if let Some(s) = gs.fleet.current() {
         if let Some(place) = s.location.system.as_deref() {
@@ -309,6 +452,118 @@ pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     ship(ui, gs, media, measured);
 }
 
+fn reserve(st: &Status) -> Option<f64> {
+    st.fuel.map(|f| f.reservoir).filter(|v| v.is_finite() && *v > 0.)
+}
+
+fn identity(ui: &mut Ui, s: &nexus_model::fleet::Ship, media: &Catalogue, snapshot: &State<'_>, height: f32) {
+    let name = if s.name.trim().is_empty() {
+        &s.type_name
+    } else {
+        &s.name
+    };
+    let r = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
+    let mut info = r;
+    let st = snapshot.instruments();
+    let wide = r.width() >= 415.;
+    if height >= 41.
+        && (wide || height >= 59.)
+        && let Some(tex) = media.image(Subject::Ship, &s.ship_type)
+    {
+        let mut photo = r;
+        photo.max.x = r.left() + (height * 1.65).min(if wide { 127. } else { 85. });
+        info.min.x = photo.right() + 10.;
+        ui.put(
+            photo,
+            egui::Image::new((tex.id(), tex.size_vec2()))
+                .max_size(photo.size())
+                .alt_text(&s.type_name)
+                .corner_radius(7.),
+        )
+        .on_hover_text(crate::game_media::ATTRIBUTION);
+    }
+    if wide && height >= 43. {
+        let mut right = r;
+        right.min.x = right.right() - if height >= 58. { 162. } else { 142. };
+        info.max.x = right.left() - 5.;
+        let mut context = child(ui, right);
+        let (glyph, label) = match st {
+            Some(st) => (
+                if st.has(f::SHIELDS_UP) {
+                    icon::SHIELD_CHECK
+                } else {
+                    icon::SHIELD_SLASH
+                },
+                shield(st),
+            ),
+            None => (icon::SHIELD, "unknown"),
+        };
+        line(&mut context, format!("{glyph}  Shields {label}"), 15., pal::text());
+        if let Some(st) = st {
+            line(&mut context, flight(st), 14., pal::text());
+        } else {
+            caption(&mut context, "No cockpit reading");
+        }
+        if height >= 59.
+            && let Some(legal) = st.and_then(|st| st.legal_state.as_deref()).filter(|v| !v.is_empty())
+        {
+            caption(&mut context, format!("Legal · {legal}"));
+        }
+    }
+    let mut info_ui = child(ui, info);
+    let big = height >= 58. && info.width() >= 192.;
+    let font = if big && widgets::line_width(&info_ui, name, display(19.)) <= info.width() {
+        19.
+    } else {
+        14.
+    };
+    let long = height >= 59. && widgets::line_width(&info_ui, name, display(font)) > info.width();
+    if long {
+        wrapped(&mut info_ui, name, 13., 2, pal::text());
+    } else {
+        line(&mut info_ui, name, font, pal::text());
+    }
+    if height >= 39. {
+        let range = if s.max_jump_range > 0. {
+            format!("{:.1} ly max", s.max_jump_range)
+        } else {
+            "Range unknown".into()
+        };
+        let model = if name == &s.type_name {
+            range
+        } else {
+            format!("{} · {range}", s.type_name)
+        };
+        caption(&mut info_ui, model);
+        if !long && height >= 59. && !s.ident.is_empty() {
+            caption(&mut info_ui, &s.ident);
+        }
+    }
+}
+
+fn meters(ui: &mut Ui, gs: &GameState, snapshot: &State<'_>, large: bool) -> String {
+    let (measured, free) = condition(gs, snapshot);
+    let gauges = ui.available_height() >= 77.;
+    ui.columns(3, |cols| {
+        for (col, (label, (text, meter))) in cols.iter_mut().zip(measured) {
+            let text = text.strip_prefix("Last known ").unwrap_or(&text);
+            let size = if large && col.available_width() > 138. {
+                17.
+            } else if col.available_width() > 122. {
+                15.
+            } else {
+                12.
+            };
+            caption(col, label);
+            line(col, text, size, pal::text());
+            if gauges && let Some((fraction, color)) = meter {
+                bar(col, fraction, color, if large { 7. } else { 5. }, None);
+            }
+        }
+    });
+    free
+}
+
 pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Catalogue) {
     let Some(s) = gs.fleet.current() else {
         ui.strong("Ship details unavailable");
@@ -319,127 +574,110 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         return;
     };
     let snapshot = state(source);
-    if let State::Observed(st) = snapshot {
-        signal(ui, st, false);
+    if let Source::Reading {
+        data, retained: None, ..
+    } = source
+    {
+        let age = Timestamp::now().0.saturating_sub(data.timestamp.0);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs((31 - age).clamp(1, 31) as u64));
     }
-    if ui.available_height() < 139.0 {
-        if ui.available_height() >= 78.0 {
-            let name = if s.name.trim().is_empty() {
-                &s.type_name
-            } else {
-                &s.name
-            };
-            line(ui, name, 14.0, pal::text());
-        }
+    signals(ui, &snapshot);
+    let st = snapshot.instruments();
+    let wide = ui.available_width() >= 415.;
+    let tall = ui.available_height() >= 230.;
+    let recorded = matches!(snapshot, State::Recorded(..));
+    let status = snapshot_label(&snapshot);
+    #[cfg(debug_assertions)]
+    let status = if matches!(source, Source::Fixture(_)) {
+        format!("Simulated · {status}")
     } else {
-        let tall = ui.available_height() >= 235.0;
-        let height = if tall { 69.0 } else { 44.0 };
-        let r = ui.allocate_space(Vec2::new(ui.available_width(), height)).1;
-        let mut info = r;
-        if let Some(texture) = media.image(Subject::Ship, &s.ship_type) {
-            let mut photo = r;
-            photo.min.x = r.right() - if tall { 120.0 } else { 77.0 };
-            info.max.x = photo.left() - 6.0;
-            ui.put(
-                photo,
-                egui::Image::new((texture.id(), texture.size_vec2()))
-                    .max_size(photo.size())
-                    .alt_text(&s.type_name)
-                    .corner_radius(7.0),
-            )
-            .on_hover_text(crate::game_media::ATTRIBUTION);
-        }
-        let mut identity = child(ui, info);
-        let name = if s.name.trim().is_empty() {
-            &s.type_name
-        } else {
-            &s.name
-        };
-        line(
-            &mut identity,
-            name,
-            if tall && info.width() >= 225.0 { 20.0 } else { 15.0 },
-            pal::text(),
-        );
-        let jump = if s.max_jump_range > 0.0 {
-            format!("{:.1} ly max", s.max_jump_range)
-        } else {
-            "Range unknown".into()
-        };
-        if name == &s.type_name {
-            caption(&mut identity, jump);
-        } else {
-            caption(&mut identity, format!("{} · {jump}", s.type_name));
-        }
-        if tall {
-            caption(&mut identity, &s.ident);
-        }
-        if media.image(Subject::Ship, &s.ship_type).is_some() {
-            caption(ui, crate::game_media::ATTRIBUTION);
-        }
-    }
-    let observed = if let State::Observed(st) = snapshot {
-        Some(st)
-    } else {
-        None
+        status
     };
-    if ui.available_height() >= 68.0 {
-        line(ui, snapshot_label(&snapshot), 12.0, pal::dim());
+    let available = ui.available_height();
+    if st.is_none() && tall {
+        ui.add_space(((available - 218.) / 4.).clamp(0., 33.));
     }
-    let (measured, free) = condition(gs, &snapshot);
-    let meters = ui.available_height() > 128.0;
-    ui.columns(3, |cols| {
-        for (col, (label, (text, meter))) in cols.iter_mut().zip(measured) {
-            let text = text.strip_prefix("Last known ").unwrap_or(&text);
-            caption(col, label);
-            line(
-                col,
-                text,
-                if col.available_width() > 140.0 { 15.0 } else { 12.0 },
-                pal::text(),
-            );
-            if meters && let Some((fraction, color)) = meter {
-                bar(col, fraction, color, 5.0, None);
-            }
-        }
-    });
-    let shield = observed.map_or("unknown", |st| switches(st)[14].1);
-    let fsd = observed.map(|st| format!(" · FSD {}", drive(st))).unwrap_or_default();
-    let space = if free.is_empty() {
-        String::new()
+    let height = if st.is_none() && tall {
+        82.
+    } else if tall {
+        62.
+    } else if available >= 163. {
+        43.
+    } else if available >= 110. {
+        20.
     } else {
-        format!(" · Cargo {free}")
+        0.
     };
-    if ui.available_height() >= 16.0 {
-        line(ui, format!("Shields {shield}{fsd}{space}"), 13.0, pal::text());
+    if height > 0. {
+        identity(ui, s, media, &snapshot, height);
     }
-    if let Some(st) = observed {
-        if ui.available_height() >= 22.0 {
+    let side = wide && height >= 43.;
+    if ui.available_height() >= 73. || recorded {
+        let text = if height == 0. && !s.name.trim().is_empty() {
+            format!("{status} · {}", s.name)
+        } else if !side && let Some(st) = st {
+            format!("{status} · {}", flight(st))
+        } else {
+            status
+        };
+        line(ui, text, 12., if recorded { pal::text() } else { pal::dim() });
+    }
+    if tall {
+        ui.add_space(if st.is_none() { 11. } else { 3. });
+    }
+    let free = meters(ui, gs, &snapshot, tall);
+    let mut facts = Vec::new();
+    if !side {
+        facts.push(format!("Shields {}", st.map_or("unknown", shield)));
+    }
+    if !free.is_empty() {
+        facts.push(format!("Cargo {free}"));
+    }
+    if let Some(reserve) = st.and_then(reserve) {
+        facts.push(format!("Reserve {reserve} t"));
+    }
+    if let Some(st) = st
+        && ui.available_height() < 76.
+        && drive(st) != "No activity reported"
+    {
+        facts.insert(usize::from(!side), format!("FSD {}", drive(st)));
+    }
+    if !facts.is_empty() && ui.available_height() >= 15. {
+        let size = if tall { 13. } else { 12. };
+        let mut text = facts.join(" · ");
+        while facts.len() > 1 && widgets::line_width(ui, &text, display(size)) > ui.available_width() - 3. {
+            facts.pop();
+            text = facts.join(" · ");
+        }
+        line(ui, text, size, pal::text());
+    }
+    if let Some(st) = st {
+        if ui.available_height() >= 21. {
             distribution(ui, st);
         }
         indicators(ui, st, false);
-        if ui.available_height() >= 20.0
-            && let Some(index) = st.fire_group
-        {
-            caption(
+    } else if ui.available_height() >= 44. {
+        ui.add_space(if tall { 10. } else { 4. });
+        ui.separator();
+        if ui.available_height() >= 59. && !s.loadout_ts.is_zero() {
+            line(
                 ui,
-                format!("Fire group index {index} · SYS / ENG / WEP show allocation"),
+                format!("Loadout · {}", s.loadout_ts.to_local_string("%d %b %Y %H:%M")),
+                14.,
+                pal::text(),
             );
         }
-    } else if ui.available_height() >= 48.0 {
+        if ui.available_height() >= 63. && s.rebuy > 0 {
+            line(ui, format!("Rebuy cost · {}", credits(s.rebuy)), 14., pal::text());
+        }
         wrapped(
             ui,
-            "Power and switches require a recent Status reading from your own cockpit.",
-            13.0,
+            "Power and switches appear when your own ship reports cockpit data.",
+            13.,
             2,
             pal::dim(),
         );
-        if ui.available_height() >= 30.0 && !s.loadout_ts.is_zero() {
-            caption(
-                ui,
-                format!("Loadout recorded · {}", s.loadout_ts.to_local_string("%d %b %Y %H:%M")),
-            );
-        }
     }
 }
 
@@ -535,8 +773,17 @@ mod tests {
     fn fixed_dashboard_conditions() {
         let mut st = Status::default();
         assert_eq!(flight(&st), "Normal space");
+        for (index, label) in [
+            (None, "Unknown"),
+            (Some(0), "A"),
+            (Some(10), "K"),
+            (Some(11), "Index 11"),
+        ] {
+            st.fire_group = index;
+            assert_eq!(selected_group(&st), label);
+        }
         for (bit, expected) in [
-            (0, "No flag"),
+            (0, "No activity reported"),
             (1 << 16, "Mass lock"),
             (1 << 17, "Charging"),
             (1 << 18, "Cooldown"),
@@ -552,6 +799,11 @@ mod tests {
         st.flags = (1 << 19) | (1 << 20) | (1 << 22) | (1 << 23);
         st.flags2 = (1 << 12) | (1 << 19);
         assert_eq!(warnings(&st), ["Overheating", "Low fuel", "Interdiction", "Danger"]);
+        assert_eq!(State::Observed(&st).current_warnings().len(), 4);
+        let last = State::Recorded(&st, "Old");
+        assert!(last.current_warnings().is_empty());
+        assert_eq!(warnings(last.instruments().unwrap()).len(), 4);
+        assert!(State::Unknown("No Status").instruments().is_none());
         assert_eq!(flight(&st), "Glide");
         assert_eq!(drive(&st), "Hyperspace charging");
         st.flags = (1 << 2)
@@ -570,11 +822,12 @@ mod tests {
         assert_eq!(
             switches(&st).map(|(_, value)| value),
             [
-                "Down", "On", "On", "Off", "Open", "Out", "Analysis", "On", "Active", "On", "On", "On", "Yes",
-                "Active", "Up"
+                "Down", "On", "On", "Off", "Open", "Deployed", "Analysis", "On", "Active", "Locked", "On", "On", "Yes",
+                "Active"
             ]
         );
         assert!(warnings(&st).is_empty());
+        assert_eq!(shield(&st), "Up");
         st.flags |= f::SUPERCRUISE;
         assert_eq!(switches(&st)[5].1, "N/A");
     }

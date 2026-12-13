@@ -10,12 +10,12 @@ const COMMUNITY: &str = "EDCD, EDEngineer and EDDiscovery help identify ships, m
 
 const SOURCES: &[(&str, &str)] = &[
     ("Original application", crate::identity::ATTRIBUTION),
+    ("Game and media", "Elite Dangerous is a trademark of Frontier Developments plc. Praetorium uses Elite Dangerous imagery owned by Frontier Developments plc under its noncommercial media rules. See Game media under Licenses for original sources, hashes and usage restrictions. The code license does not cover the images. Praetorium is unofficial and has no Frontier endorsement."),
     ("Inherited code", "Elite Nexus supplied the journal reader, game model, desktop views, integrations, assistant and local MCP interface. Praetorium continues this work independently under GPL v3 or later, without warranty."),
     ("Adapted components", "Thanks to CMDR Alka Uruskan and Elite Nexus contributors for scan alerts, market demand and database improvements, journal history and ship measurements. Thanks to Umut Piynar for Dashboard and Fleet layout fixes."),
     ("Community data", "EDCD/FDevIDs supplies game identifiers. EDCD coriolis-data supplies hull, module and engineering figures. EDEngineer by msarilar and EDDiscovery’s EliteDangerousCore inform recipes, engineers, upgrades and jump calculations. EDDiscovery data was transcribed without linking its code."),
     ("Reference material", "Richard Buckle’s EDRefCard informed binding names and groups. jixxed’s journal schemas document game events. EDCD’s EDDN schemas support test validation. EDSY and Coriolis support build exchange. EDSY’s dataset is not bundled."),
     ("Cockpit presets", "HUD colours by CMDR Uncertain, CMDR Mordu, CMDR Diomedian, CMDR Alex Traut, Arkku and Prima Games. Thanks to Arkku for the HUD colour editor and CMDR Morbad for Odyssey glare settings."),
-    ("Game and media", "Elite Dangerous is a trademark of Frontier Developments plc. Praetorium uses Elite Dangerous imagery owned by Frontier Developments plc under its noncommercial media rules. See Game media under Licenses for original sources, hashes and usage restrictions. The code license does not cover the images. Praetorium is unofficial and has no Frontier endorsement."),
     ("External services", "Frontier Companion API, Spansh, EDDN, EDSM, Inara and EDAstro have separate access and sharing rules. Spansh also provides station data for optional import. See Accounts & sync for actual availability and consent. EDGalaxyData archived footfall lookup remains unavailable."),
     ("Optional tools", "Google Gemini, OpenAI, Anthropic Claude, local models and compatible endpoints depend on configuration and authorization. Cockpit lighting can use bo3b’s 3Dmigoto, obtained separately. XSOverlay supports optional local overlay delivery."),
     ("Interface and runtime", "Inter by Rasmus Andersson, Phosphor Icons via egui-phosphor and egui’s fallback fonts. Rust, egui, eframe, wgpu and Tokio power the application. SQLite via rusqlite stores local records. zeromq (zmq.rs), reqwest, rustls and aws-lc-rs support networking."),
@@ -108,9 +108,13 @@ enum Section {
 
 fn reader() -> Id { Id::new("praetorium-credits") }
 
+pub fn open(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(reader(), Section::Sources));
+}
+
 pub fn access(ui: &mut Ui) {
     if widgets::button(ui, "Credits & licenses").clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(reader(), Section::Sources));
+        open(ui.ctx());
     }
 }
 
@@ -229,6 +233,8 @@ mod tests {
         for name in ["leodesca01", "sjgarth", "Quwartos Grimmbart", "yqol", "Jo Bangles", "CMDR Morbad", "Arkku"] {
             assert!(HISTORY.contains(name));
         }
+        assert!(SOURCES.iter().any(|(_, body)| body.contains("imagery owned by Frontier Developments plc")));
+        assert!(DOCUMENTS.iter().any(|(title, body)| *title == "Game media" && body.contains("krait_light.png")));
         assert!(DOCUMENTS.iter().any(|(_, body)| *body == HISTORY));
         assert!(DOCUMENTS.iter().any(|(_, body)| body.contains("Copyright (c) 2016 Max")));
         assert!(SOURCES.iter().any(|(_, body)| body.contains("CMDR Alka Uruskan")));

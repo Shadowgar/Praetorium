@@ -1684,9 +1684,8 @@ impl GameState {
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
         // than the scope boundary, even when a journal event has already confirmed the cockpit.
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
-            let own_cockpit = st.has(flags::IN_MAIN_SHIP)
-                && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-                && !st.has2(flags2::ON_FOOT) && !passenger
+            let own_cockpit = st.reported_vehicle() == nexus_journal::companion::ReportedVehicle::MainShip
+                && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
             self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
@@ -2135,12 +2134,31 @@ mod dashboard_fuel_tests {
             &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
         ).unwrap();
         report.timestamp = Timestamp(ts);
+        report.flags2_reported = true;
         model.apply_companion(&Companion::Status(Arc::new(report)), false, &mut Alerts::default());
     }
 
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn dashboard_fuel_does_not_import_unverified_vehicle_status() {
+        let mut model = Model::default();
+        journal(
+            &mut model,
+            10,
+            "LoadGame",
+            r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1.5}"#,
+        );
+        let sample = Companion::parse(
+            nexus_journal::CompanionKind::Status,
+            r#"{"timestamp":"2026-09-05T00:13:31Z","event":"Status","Flags":16777216,"Fuel":{"FuelMain":99}}"#,
+        )
+        .unwrap();
+        model.apply_companion(&sample, false, &mut Alerts::default());
+        assert_eq!(reading(&model), (Some(1.5), false));
     }
 
     #[test]

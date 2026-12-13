@@ -4,7 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-- The fixed Dashboard leads with objective actions and a read-only ship monitor. Open Profile, session finances, unsold estimates and survey details, or jump directly to the relevant workspace. Live switches require a recent verified main-ship observation. The compact composer stays in place.
+- The fixed Dashboard leads with objective actions and a read-only ship monitor. Open Profile, session finances, unsold estimates and survey details, or jump directly to the relevant workspace. Ship instruments keep time-stamped last observations within the same verified cockpit. Only recent readings can raise current warnings. Game image credits are available in Credits & licenses. The compact composer stays in place.
 
 ## [0.1.0-alpha.16] - 2026-12-13
 

@@ -1228,6 +1228,7 @@ impl NexusApp {
                 let context = Context { access, guidance, source };
                 #[cfg(debug_assertions)]
                 let context = if self.shot.is_some() && crate::launch::isolated() {
+                    pages::dashboard::preview_panel(ui.ctx(), self.overrides.tab.as_deref());
                     pages::dashboard::preview(context, self.overrides.tab.as_deref(), &mut self.dashboard_question)
                 } else { context };
                 if let Some(destination) = pages::dashboard::show(
