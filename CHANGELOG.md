@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+## [0.1.0-alpha.16] - 2026-12-13
+
+- This internal checkpoint brings all seven DESIGN-02B interface packages together for owner gameplay evaluation. The responsive sidebar, destination search and shared acknowledgments reader join the migrated workspaces. [Integrated acceptance remains open](docs/design/unified-command-workspace/design-02b-07/README.md#integrated-interface-acceptance-matrix).
+
 - DESIGN-02B-06 adds a scrollable read-only binding report, distinguishes graphics file state from edits, surfaces cockpit hook ownership and improves the layout of gameplay overlays. [Evidence and remaining checks](docs/design/unified-command-workspace/design-02b-06/README.md).
 
 - DESIGN-02B-03 improves Fleet loadouts, comparison and offer prices, Engineering inventory and shortfalls, Fleet Carrier finances and Colonisation procurement. Uses the existing ship catalogue and native controls. [Evidence and outstanding checks](docs/design/unified-command-workspace/design-02b-03/README.md).
