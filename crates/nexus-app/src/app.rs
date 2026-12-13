@@ -437,7 +437,11 @@ impl NexusApp {
             }
             gone
         };
-        if let Some(gs) = self.core.model.write().active_mut() {
+        let mut model = self.core.model.write();
+        if gone == Some(nexus_model::state::GameGone::Process) {
+            self.core.status.write().cockpit.process_ended(&model);
+        }
+        if let Some(gs) = model.active_mut() {
             gs.game_gone = gone;
         }
     }
@@ -1208,7 +1212,7 @@ impl NexusApp {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
                 let active = memory.and_then(|memory| memory.objectives.iter().find(|objective| Some(objective.id) == memory.active));
-                use pages::dashboard::{Access, Context, Source};
+                use pages::dashboard::{Access, Context};
                 let access = if !self.objectives.is_bound(&model) { Access::Unbound }
                     else if self.objectives.issue().is_some() { Access::Unavailable }
                     else if self.objectives.busy() || memory.is_none() { Access::Loading }
@@ -1219,10 +1223,8 @@ impl NexusApp {
                     let plan = self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence);
                     self.objective_ui.cached_guidance(o.id, plan)
                 });
-                let source = if !live { Source::Offline }
-                    else if matches!(status.snapshots.get(&nexus_journal::CompanionKind::Status), Some(crate::core::SnapshotStatus::Current)) {
-                        Source::Current(model.journal_session_start())
-                    } else { Source::Unavailable };
+                // Read under the same model guard as the rest of this frame.
+                let source = self.core.status.read().cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
                 let context = Context { access, guidance, source };
                 #[cfg(debug_assertions)]
                 let context = if self.shot.is_some() && crate::launch::isolated() {

@@ -2,93 +2,27 @@
 use super::*;
 use nexus_journal::companion::{Status, flags as f, flags2 as g};
 
-pub(crate) enum Source {
-    Offline,
-    Unavailable,
-    Current(Timestamp),
-    #[cfg(debug_assertions)]
-    Fixture(Box<Status>),
-}
+pub(crate) use crate::core::cockpit::Source;
 
 enum State<'a> {
     Unknown(&'static str),
-    Recorded(Timestamp),
+    Recorded(&'a Status, &'static str),
     Observed(&'a Status),
 }
 
-fn state<'a>(gs: &'a GameState, source: &'a Source, now: Timestamp) -> State<'a> {
-    let loc = &gs.location;
-    if matches!(source, Source::Offline) {
-        return State::Unknown("Journal offline");
-    }
-    if gs.at_main_menu || gs.game_stopped() {
-        return State::Unknown("Game closed or in menu");
-    }
-    if loc.on_foot {
-        return State::Unknown("On foot");
-    }
-    if loc.in_taxi {
-        return State::Unknown("Taxi passenger");
-    }
-    if loc.multicrew {
-        return State::Unknown("Multicrew");
-    }
-    if loc.in_srv {
-        return State::Unknown("In SRV");
-    }
-    if loc.in_fighter {
-        return State::Unknown("In fighter");
-    }
-    let (st, session) = match source {
-        Source::Offline => return State::Unknown("Journal offline"),
-        Source::Unavailable => return State::Unknown("No verified Status"),
-        Source::Current(start) => {
-            let Some(st) = gs.status.as_deref() else {
-                return State::Unknown("No ship Status");
-            };
-            if gs.cmdr.fid.is_empty() || start.is_zero() || !gs.journal_login_in_session {
-                return State::Unknown("Session unverified");
-            }
-            (st, *start)
-        }
+fn state(source:&Source)->State<'_> {
+    match source {
+        Source::Offline=>State::Unknown("Journal offline"),
+        Source::Unavailable(reason)=>State::Unknown(reason),
+        Source::Reading{data, retained:Some(reason),..}=>State::Recorded(data,reason),
+        Source::Reading{data,..}=>State::Observed(data),
         #[cfg(debug_assertions)]
-        Source::Fixture(st) => (st.as_ref(), Timestamp::default()),
-    };
-    if st.on_foot()
-        || st.has2(
-            g::ON_FOOT_IN_STATION
-                | g::ON_FOOT_ON_PLANET
-                | g::ON_FOOT_IN_HANGAR
-                | g::ON_FOOT_SOCIAL_SPACE
-                | g::ON_FOOT_EXTERIOR,
-        )
-    {
-        return State::Unknown("On foot");
+        Source::Fixture(st)=>{
+            if let Some(reason)=crate::core::cockpit::other_vehicle(st){State::Unknown(reason)}
+            else if Timestamp::now().0-st.timestamp.0>crate::core::cockpit::RECENT_SECONDS{State::Recorded(st,"No recent update")}
+            else {State::Observed(st)}
+        }
     }
-    if st.has2(g::IN_TAXI | g::IN_MULTICREW | g::TELEPRESENCE_MULTICREW | g::PHYSICAL_MULTICREW)
-        || st.has(f::IN_SRV | f::IN_FIGHTER)
-        || !st.has(f::IN_MAIN_SHIP)
-        || gs.fleet.left_at.is_some()
-        || gs.aboard().is_none()
-        || gs.fleet.current().is_none()
-        || !st.flags2_reported
-    {
-        return State::Unknown("Main ship not verified");
-    }
-    // A journal event can change vessel without changing commander. The Status file has
-    // neither ID, and timestamps have second resolution. Preserve the R2 strict boundary.
-    if st.timestamp.is_zero()
-        || st.timestamp <= session
-        || st.timestamp <= gs.fleet.measurements.since
-        || st.timestamp <= gs.last_event
-        || st.timestamp > now
-    {
-        return State::Unknown("Awaiting newer ship Status");
-    }
-    if now.0.saturating_sub(st.timestamp.0) > 30 {
-        return State::Recorded(st.timestamp);
-    }
-    State::Observed(st)
 }
 
 fn warnings(st: &Status) -> Vec<&'static str> {
@@ -270,7 +204,7 @@ fn indicators(ui: &mut Ui, st: &Status, detail: bool) {
 fn snapshot_label(state: &State<'_>) -> String {
     match state {
         State::Unknown(reason) => format!("{reason} · recorded ship data"),
-        State::Recorded(at) => format!("Status stale · {}", at.to_local_string("%d %b %H:%M:%S")),
+        State::Recorded(st, reason) => format!("Last observed {} · {reason}", st.timestamp.to_local_string("%d %b %H:%M:%S")),
         State::Observed(st) => format!("{} · {}", flight(st), st.timestamp.to_local_string("%H:%M:%S")),
     }
 }
@@ -328,7 +262,7 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
 }
 
 pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Catalogue) {
-    let snapshot = state(gs, source, Timestamp::now());
+    let snapshot = state(source);
     let (measured, free) = condition(gs, &snapshot);
     ui.strong(snapshot_label(&snapshot));
     if !free.is_empty() {
@@ -384,7 +318,7 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         );
         return;
     };
-    let snapshot = state(gs, source, Timestamp::now());
+    let snapshot = state(source);
     if let State::Observed(st) = snapshot {
         signal(ui, st, false);
     }
@@ -534,75 +468,6 @@ mod tests {
         gs
     }
 
-    fn visible(gs: &GameState) -> bool {
-        matches!(
-            state(gs, &Source::Current(Timestamp(70)), Timestamp(100)),
-            State::Observed(_)
-        )
-    }
-
-    #[test]
-    fn fixed_dashboard_ownership() {
-        let mut gs = sample();
-        assert!(visible(&gs));
-        for bit in [
-            g::ON_FOOT,
-            g::IN_TAXI,
-            g::IN_MULTICREW,
-            g::TELEPRESENCE_MULTICREW,
-            g::PHYSICAL_MULTICREW,
-            g::ON_FOOT_IN_STATION,
-        ] {
-            Arc::make_mut(gs.status.as_mut().unwrap()).flags2 = bit;
-            assert!(!visible(&gs));
-        }
-        for flag in [0, f::IN_MAIN_SHIP | f::IN_SRV, f::IN_MAIN_SHIP | f::IN_FIGHTER] {
-            let mut other = sample();
-            Arc::make_mut(other.status.as_mut().unwrap()).flags = flag;
-            assert!(!visible(&other));
-        }
-        let cases: &[fn(&mut GameState)] = &[
-            |g| Arc::make_mut(g.status.as_mut().unwrap()).flags2_reported = false,
-            |g| g.status = None,
-            |g| g.cmdr.fid.clear(),
-            |g| g.journal_login_in_session = false,
-            |g| g.game_closed = true,
-            |g| g.at_main_menu = true,
-            |g| g.location.in_srv = true,
-            |g| g.location.in_fighter = true,
-            |g| g.location.on_foot = true,
-            |g| g.location.in_taxi = true,
-            |g| g.location.multicrew = true,
-            |g| g.fleet.left_at = Some(Default::default()),
-            |g| g.fleet.current_ship_id = None,
-            |g| g.fleet.measurements.since = Timestamp(100),
-            |g| g.last_event = Timestamp(100),
-            |g| g.last_event = Timestamp(101),
-        ];
-        for change in cases {
-            let mut other = sample();
-            change(&mut other);
-            assert!(!visible(&other));
-        }
-    }
-
-    #[test]
-    fn fixed_dashboard_snapshot_age() {
-        let gs = sample();
-        for source in [
-            Source::Offline,
-            Source::Unavailable,
-            Source::Current(Timestamp(100)),
-            Source::Current(Timestamp(101)),
-        ] {
-            assert!(matches!(state(&gs, &source, Timestamp(110)), State::Unknown(_)));
-        }
-        let source = Source::Current(Timestamp(70));
-        assert!(matches!(state(&gs, &source, Timestamp(99)), State::Unknown(_)));
-        assert!(matches!(state(&gs, &source, Timestamp(130)), State::Observed(_)));
-        assert!(matches!(state(&gs, &source, Timestamp(131)), State::Recorded(_)));
-    }
-
     #[test]
     fn fixed_dashboard_status_file() {
         let parse = |text| {
@@ -659,7 +524,7 @@ mod tests {
         assert!(free.is_empty());
         assert_eq!((values[0].1).0, "0.0 / 32 t");
         assert_eq!(
-            condition(&gs, &State::Recorded(Timestamp(1))).0[2].0,
+            condition(&gs, &State::Recorded(&st, "Earlier")).0[2].0,
             "Cargo · recorded"
         );
         gs.fleet.measurements.fuel_capacity = None;

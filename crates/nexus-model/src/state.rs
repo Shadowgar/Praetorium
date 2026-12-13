@@ -1330,7 +1330,7 @@ impl GameState {
         }
     }
 
-    fn in_own_main_ship(&self) -> bool {
+    pub fn in_own_main_ship(&self) -> bool {
         let loc = &self.location;
         self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
             && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_passenger_ship()

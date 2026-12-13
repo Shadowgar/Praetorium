@@ -417,7 +417,7 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
         }
         return context;
     }
-    if !matches!(mode, "ship" | "warning" | "foot" | "stale") {
+    if !matches!(mode, "ship" | "warning" | "foot" | "stale" | "srv" | "missing") {
         return context;
     }
     let mut st = Status {
@@ -449,7 +449,9 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
             st.flags = 0;
             st.flags2 = g::ON_FOOT;
         }
-        "stale" => st.timestamp.0 -= 90,
+        "srv" => st.flags = f::IN_SRV,
+        "missing" => { context.source = Source::Unavailable("Status file missing"); return context; }
+        "stale" => { st.timestamp.0 -= 90; st.flags |= f::OVER_HEATING | f::LOW_FUEL; },
         _ => {}
     }
     context.source = Source::Fixture(Box::new(st));
@@ -1333,8 +1335,7 @@ fn media_tile(ui: &mut Ui, texture: &egui::TextureHandle, height: f32, subject: 
     let image = egui::Image::new((texture.id(), texture.size_vec2()))
         .max_size(Vec2::new(ui.available_width(), height)).corner_radius(8.0).alt_text(subject);
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        ui.add(image);
-        meta(ui, crate::game_media::ATTRIBUTION);
+        ui.add(image).on_hover_text(crate::game_media::ATTRIBUTION);
     });
 }
 
