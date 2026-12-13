@@ -116,11 +116,12 @@ impl Tracker {
     }
 
     pub(crate) fn process_ended(&mut self, model: &Model) {
+        crate::cockpit_trace::record(|| "invalidate process ended".into());
         self.retired = Some((model.source_generation(), model.active_generation()));
         self.invalidate(Timestamp::default(), "Waiting for new login");
     }
 
-    pub(super) fn journal(&mut self, model: &Model, name: &str, at: Timestamp) {
+    pub(super) fn journal(&mut self, model: &Model, name: &str, at: Timestamp) -> bool {
         // Even an out-and-back transition in one watcher batch must break continuity.
         if matches!(
             name,
@@ -151,9 +152,11 @@ impl Tracker {
             Scope::read(model).as_ref() != Some(&s.scope) || model.active().is_none_or(|gs| vehicle(gs).is_some())
         }) {
             self.invalidate(at, "Awaiting cockpit update");
+            return true;
         } else if self.sample.as_ref().is_some_and(|s| at >= s.status.timestamp) {
             self.interrupted = Some("Newer journal activity");
         }
+        false
     }
 
     pub(super) fn unavailable(&mut self, feed: SnapshotStatus) {
@@ -166,32 +169,39 @@ impl Tracker {
     }
 
     pub(super) fn observe(&mut self, model: &Model, st: &Arc<Status>, feed: SnapshotStatus, now: Timestamp) {
+        let accepted = self.admit(model, st, feed, now);
+        crate::cockpit_trace::status(
+            st, feed, now, accepted, self.interrupted.unwrap_or("clear"), self.sample.is_some(), model.last_event,
+        );
+    }
+
+    fn admit(&mut self, model: &Model, st: &Arc<Status>, feed: SnapshotStatus, now: Timestamp) -> bool {
         if st.timestamp > now || st.timestamp.is_zero() {
             self.unavailable(SnapshotStatus::Unknown);
-            return;
+            return false;
         }
         if self.sample.as_ref().is_some_and(|s| st.timestamp < s.status.timestamp) {
             self.unavailable(SnapshotStatus::Stale);
-            return;
+            return false;
         }
         if let Some(reason) = other_vehicle(st) {
             self.invalidate(st.timestamp, reason);
-            return;
+            return false;
         }
         if feed != SnapshotStatus::Current {
             self.unavailable(feed);
-            return;
+            return false;
         }
         let Some(scope) = Scope::read(model) else {
             self.invalidate(st.timestamp, "Session unverified");
-            return;
+            return false;
         };
         if st.timestamp <= self.boundary
             || self.retired == Some((scope.source, scope.generation))
             || model.active().is_none_or(|gs| !eligible(gs, st, scope.session, now))
         {
             self.invalidate(st.timestamp, "Awaiting newer cockpit update");
-            return;
+            return false;
         }
         // Same-second rewrites can carry changed flags. Retain the original receipt
         // and any gap until a strictly later timestamp confirms recovery.
@@ -208,6 +218,7 @@ impl Tracker {
             status: st.clone(),
             received,
         });
+        true
     }
 
     pub(crate) fn view(&self, model: &Model, live: bool, process: Option<bool>, now: Timestamp) -> Source {

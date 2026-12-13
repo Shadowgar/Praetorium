@@ -613,7 +613,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     }
     ui.horizontal_wrapped(|ui| {
         let route = active_route(gs, st.planned.as_ref());
-        changed |= next_system_clipboard(ui, auto_copy, route.first(), crate::launch::isolated());
+        changed |= next_system_clipboard(ui, auto_copy, route.first(), crate::launch::local_only());
         if st.planned.is_some() && widgets::button(ui, &format!("{} Back to the in-game route", icon::ARROW_U_UP_LEFT)).clicked() {
             st.set_planned(None);
         }
@@ -639,7 +639,7 @@ fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypo
 
 fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
     let label = RichText::new(system).color(color);
-    if crate::launch::isolated() {
+    if crate::launch::local_only() {
         ui.label(label).on_hover_text("Clipboard copying is unavailable in isolated mode.");
     } else if ui.link(label).on_hover_text("Click to copy").clicked() {
         ui.ctx().copy_text(system.to_string());

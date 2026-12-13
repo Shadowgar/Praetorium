@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+Dashboard R4 readiness adds keyboard access to short-window details and named composer controls. Debug diagnostics require a fresh explicit profile and keep service traffic disabled while preserving the normal game source. Windows assistive technology and in-game evaluation remain open.
+
 [DESIGN-02B-06](design/unified-command-workspace/design-02b-06/README.md) applies shared native components to inherited bindings, graphics and overlay workflows. The page layouts and demo geometry depend on Praetorium’s shell. Preset resolution, hook permissions, provider access and gameplay selection stay unchanged.
 
 [DESIGN-02B-03](design/unified-command-workspace/design-02b-03/README.md) applies Praetorium’s measured comparisons and authenticated media to inherited Fleet, Engineering, Fleet Carrier and Colonisation workflows. The existing fitting, inventory, journal and procurement engines still supply the figures. This presentation change depends on Praetorium widgets and has no upstream service changes.

@@ -58,6 +58,7 @@ pub struct CoreStatus {
 
 impl CoreStatus {
     fn reset_snapshots(&mut self) {
+        crate::cockpit_trace::record(|| "invalidate source or commander change".into());
         self.snapshots.clear();
         self.cockpit = Default::default();
     }
@@ -391,6 +392,7 @@ fn replay_and_follow(
         st.current_file = current.as_ref().map(|f| f.file_name.clone());
     }
     tracing::info!(files = total, ms = status.read().load_ms, "journal history loaded");
+    crate::cockpit_trace::record(|| format!("history files={total} ms={:.1} skipped={skipped}", status.read().load_ms));
     repaint();
 
     // ---- 2. live ------------------------------------------------------------------------
@@ -436,6 +438,8 @@ fn replay_and_follow(
                         }
                         let ctx = EventCtx { ts: le.raw.ts, name: &le.raw.name, line: &le.raw.line, live };
                         let commander_generation = m.active_generation();
+                        let previous_ship = crate::launch::tracing_cockpit()
+                            .then(|| m.active().and_then(|gs| gs.fleet.current_ship_id));
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply(&ctx, &le.event, target)) {
                             status.write().cockpit = Default::default();
@@ -447,7 +451,16 @@ fn replay_and_follow(
                             status.write().reset_snapshots();
                         }
                         snapshots.announce(&m, ctx.name, ctx.ts);
-                        status.write().cockpit.journal(&m, ctx.name, ctx.ts);
+                        let boundary = status.write().cockpit.journal(&m, ctx.name, ctx.ts);
+                        if let Some(previous) = previous_ship {
+                            crate::cockpit_trace::journal(
+                                ctx.ts,
+                                live,
+                                m.active_generation() != commander_generation,
+                                previous != m.active().and_then(|gs| gs.fleet.current_ship_id),
+                                boundary,
+                            );
+                        }
                         index_observation(&mut index.write(), &m, live_file_id, le.raw.source.offset, &ctx);
                         if live && m.verified_fid().is_some() {
                             let ectx = EventContext::capture(&m);
@@ -487,7 +500,10 @@ fn replay_and_follow(
                         };
                         let mut state = status.write();
                         state.snapshots.insert(kind, observation);
-                        if kind == CompanionKind::Status { state.cockpit.unavailable(observation); }
+                        if kind == CompanionKind::Status {
+                            state.cockpit.unavailable(observation);
+                            crate::cockpit_trace::record(|| format!("status unavailable={observation:?}"));
+                        }
                     }
                     WatchMsg::FileOpened(f, identity) => {
                         duplicate_file = !identities.insert(identity);

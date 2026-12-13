@@ -5,6 +5,7 @@ pub struct Screen {
     pub ctx: egui::Context,
     pub size: egui::Vec2,
     pub text: Vec<(String, Rect, Rect, usize)>,
+    pub names: Vec<String>,
     pub copied: Vec<String>,
     pub opened: Vec<String>,
     time: f64,
@@ -14,7 +15,7 @@ impl Screen {
     pub fn new(width: f32, height: f32) -> Self {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        Self { ctx, size: vec2(width, height), text: vec![], copied: vec![], opened: vec![], time: 0.0 }
+        Self { ctx, size: vec2(width, height), text: vec![], names: vec![], copied: vec![], opened: vec![], time: 0.0 }
     }
 
     pub fn frame(&mut self, events: Vec<Event>, mut draw: impl FnMut(&mut Ui)) {
@@ -24,6 +25,9 @@ impl Screen {
         let mut out = self.ctx.run_ui(input, |ui| draw(ui));
         out.textures_delta.clear();
         self.text.clear();
+        if let Some(tree) = out.platform_output.accesskit_update {
+            self.names = tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+        }
         for shape in out.shapes {
             if let egui::Shape::Text(t) = shape.shape {
                 // Wrapped layouts indent the first row. Hit the glyphs, not the blank leading space.

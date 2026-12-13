@@ -763,7 +763,12 @@ pub fn data_dir() -> PathBuf {
 /// Select the profile before any settings, database or lock can be opened.
 pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
     let dir = if let Some(path) = std::env::var_os(crate::launch::DATA_HOME) {
-        checked_data_dir(PathBuf::from(path), false)?
+        let path = PathBuf::from(path);
+        let fresh = crate::launch::tracing_cockpit();
+        if fresh && !path.is_absolute() {
+            return Err(std::io::Error::other("Cockpit tracing requires an absolute new profile path"));
+        }
+        checked_data_dir(path, fresh)?
     } else if isolated {
         let parent = std::env::temp_dir();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();

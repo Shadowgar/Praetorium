@@ -7,6 +7,7 @@ mod alert_history;
 mod app;
 mod assistant;
 mod core;
+mod cockpit_trace;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod export;
@@ -148,7 +149,7 @@ fn main() -> eframe::Result {
     // An AI agent started this copy to talk MCP on stdin and stdout (Settings › AI agents): no window, no lock, no log,
     // nothing but MCP on stdout. The running app does the work.
     if launch_args.iter().any(|a| a == "--mcp") {
-        if isolated {
+        if launch::local_only() {
             eprintln!("MCP is unavailable in an isolated run.");
             std::process::exit(2);
         }
@@ -166,6 +167,12 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    if launch::tracing_cockpit()
+        && let Err(error) = cockpit_trace::start(&data_dir)
+    {
+        eprintln!("Could not start local cockpit diagnostics: {error}");
+        std::process::exit(2);
+    }
     let screenshot_run = std::env::args().any(|a| a == "--screenshot");
     // `--updated <version>`: an update's Restart now started this copy, from that version.
     let restarted_from = std::env::args().skip_while(|a| a != "--updated").nth(1);

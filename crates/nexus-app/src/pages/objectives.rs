@@ -1242,7 +1242,7 @@ fn show_opportunity(ui: &mut Ui, opportunity: &crate::objectives::opportunities:
 }
 
 fn copy_destination(ui: &mut Ui, system: &str) {
-    if ui.add_enabled_ui(!crate::launch::isolated(), |ui| {
+    if ui.add_enabled_ui(!crate::launch::local_only(), |ui| {
         widgets::icon_button(ui, egui_phosphor::regular::COPY, "Copy destination system")
     }).inner.clicked() {
         ui.ctx().copy_text(system.to_owned());

@@ -52,6 +52,8 @@ Select **Profile** beside Current location or **Commander profile** in the accou
 
 **Active ship** shows recorded condition and recent Status readings from your own cockpit. Select it for switch states, warning details and power allocation. Shields show activation only. An absent drive flag does not establish readiness. After 30 seconds, a newer journal event or an interrupted feed, look for **Last observed**. Earlier warnings are in ship details. A change of ship, commander, session or vehicle clears the old cockpit. Check the game for current conditions. The credits and licenses available from Welcome and Settings identify the owner and sources of the game images. Open Activity for the logbook.
 
+Use Tab to reach a Dashboard card and Enter to open it. In details, use Page Down and Page Up to read longer sections and Escape to close. Use Tab to move from the quick-question button to the composer and then to Send when a draft is ready.
+
 The plus menu offers quick questions. Enter sends and Shift+Enter inserts a line break. Voice dictation is unavailable. The Dashboard composer uses the current objective when one is active and opens the reply in Ask. From an active objective you can open the Objectives conversation. At narrow widths, use **Mission** and **Conversation** to switch views within Objectives.
 
 Expand groups in the **sidebar** or type a page name in **Find a workspace**. The compact rail opens labeled group flyouts. In a narrow window, choose **Navigation** to open the drawer. The expanded footer shows your commander, location and available fuel. Click the commander to open Dashboard or the adjacent menu for Accounts & Sync.

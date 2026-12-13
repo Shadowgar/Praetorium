@@ -172,6 +172,13 @@ impl NexusApp {
         crate::theme::apply(&cc.egui_ctx, appearance);
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let (mut settings, settings_problem) = Settings::load(&data_dir);
+        if crate::launch::tracing_cockpit() {
+            settings.accounts.eddn_listen = false;
+            settings.updates.check = false;
+            settings.auto_copy_next_system = false;
+            settings.tts_enabled = false;
+            settings.welcomed = true;
+        }
         let wake = cc.egui_ctx.clone();
         let mut objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
         let settings_read_only = settings_problem.as_ref().is_some_and(|p| !p.can_save);
@@ -185,7 +192,7 @@ impl NexusApp {
             notices.extend(crate::notices::last_run(&data_dir, ov.gpu_reset));
             notices.extend(crate::notices::running_from_zip());
         }
-        let isolated = crate::launch::isolated();
+        let isolated = crate::launch::local_only();
         #[cfg(windows)]
         if !isolated && std::env::var_os(crate::launch::DATA_HOME).is_none() {
             notices.extend(crate::notices::legacy_windows_profile(&data_dir));
@@ -202,7 +209,8 @@ impl NexusApp {
         market.set_listen(!isolated && settings.accounts.eddn_listen, rt.handle());
         // Test runs (CLI journal folder, screenshots) never upload, and never touch the game's screenshots: replayed
         // journals must not reach the services or the Pictures folder.
-        let live_run = !isolated && ov.journal_dir.is_none() && shot.is_none();
+        let follow_game = !crate::launch::isolated() && ov.journal_dir.is_none() && shot.is_none();
+        let live_run = !isolated && follow_game;
         let sync = if live_run { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
         let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &cc.egui_ctx) } else { crate::screenshots::ScreenshotService::disabled() };
         let mut market_ui = pages::market::MarketUi::new(settings.market.clone());
@@ -331,7 +339,7 @@ impl NexusApp {
             last_jump_count: None,
             flight: Default::default(),
             // Test runs read journals nobody is writing: whether the game runs here says nothing about them.
-            game_process: crate::game_process::GameProcess::start(live_run),
+            game_process: crate::game_process::GameProcess::start(follow_game),
             game_seen_here: false,
             own_journals,
             clipboard: None,
@@ -373,7 +381,7 @@ impl NexusApp {
             if let Some(p) = self.nav.planned.as_mut() {
                 p.advance_for(gs);
             }
-            if crate::launch::isolated() {
+            if crate::launch::local_only() {
                 return;
             }
             // Counted with the setting off too, so switching it on never acts on an old jump.
@@ -513,7 +521,7 @@ impl NexusApp {
                     self.speaker.say(s.clone());
                 }
             self.overlay.alert(&a);
-            if !crate::launch::isolated() && self.settings.overlay.xsoverlay && self.shot.is_none() {
+            if !crate::launch::local_only() && self.settings.overlay.xsoverlay && self.shot.is_none() {
                 self.xsoverlay.send(&a);
             }
             self.notify(a);
@@ -959,7 +967,9 @@ impl NexusApp {
                         }
                     }
                 });
-                if crate::launch::isolated() {
+                if crate::launch::tracing_cockpit() {
+                    ui.label("Local diagnostics");
+                } else if crate::launch::isolated() {
                     ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
                         .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
                 }
@@ -984,7 +994,7 @@ impl NexusApp {
                 self.alert_history.show(&bell);
                 ui.add_space(6.0);
                 let ai = &self.settings.ai;
-                let background = !crate::launch::isolated() && self.objectives.ask_scope(&self.core.model.read())
+                let background = !crate::launch::local_only() && self.objectives.ask_scope(&self.core.model.read())
                     .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
                 let activity = if self.assistant.busy() { "Ask request in progress" }
                     else if self.assistant.draining() { "Stopping Ask request" }
@@ -1225,6 +1235,7 @@ impl NexusApp {
                 });
                 // Read under the same model guard as the rest of this frame.
                 let source = self.core.status.read().cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                crate::cockpit_trace::display(&source);
                 let context = Context { access, guidance, source };
                 #[cfg(debug_assertions)]
                 let context = if self.shot.is_some() && crate::launch::isolated() {
@@ -1448,7 +1459,7 @@ impl NexusApp {
                 market_goto = goto;
             }
             Page::Combat => {
-                let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated());
+                let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::local_only());
                 if let Some(pages::combat::CombatAction::PlotTo(s)) = pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
                     map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
                 }
@@ -1461,7 +1472,7 @@ impl NexusApp {
                 settings_changed |=
                     pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }
-            Page::Bindings | Page::Hud if crate::launch::isolated() => {
+            Page::Bindings | Page::Hud if crate::launch::local_only() => {
                 widgets::footnote(ui, "Game files are unavailable in an isolated run.");
             }
             Page::Bindings => settings_changed |= pages::bindings::show(ui, &mut self.binds, &self.data_dir, &mut self.settings.game_dir),
@@ -1588,7 +1599,7 @@ impl NexusApp {
             (None, None)
         };
         let commander_ready = name.is_some();
-        let isolated = crate::launch::isolated();
+        let isolated = crate::launch::local_only();
         let status = pages::accounts::StatusView {
             eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, isolated),
             eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
@@ -1629,13 +1640,13 @@ impl NexusApp {
             }
         }
         let ai = &self.settings.ai;
-        let memory_scope = if settings_page && !crate::launch::isolated() && ai.is_ready()
+        let memory_scope = if settings_page && !crate::launch::local_only() && ai.is_ready()
             && !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
         {
             self.objectives.ask_scope(&self.core.model.read())
                 .map(|(fid, source)| (fid.to_owned(), source.to_owned()))
         } else { None };
-        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        let can_save_support = self.live_run() && !crate::launch::local_only() && !self.settings_read_only;
         let save_state = if self.settings_read_only { "Read-only profile · edits apply for this run" }
             else if self.settings_save_failed { "Settings could not be saved · see the notice above" }
             else if self.settings_dirty.is_some() { "Saving settings…" }
@@ -1723,8 +1734,8 @@ impl NexusApp {
             self.sync.apply(&self.settings.accounts);
             self.shots.apply(&self.settings.screenshots);
             self.market.set_watches(&self.settings.price_watches);
-            self.market.set_listen(!crate::launch::isolated() && self.settings.accounts.eddn_listen, self.rt.handle());
-            let on = !crate::launch::isolated() && self.settings.ai.agents && self.shot.is_none();
+            self.market.set_listen(!crate::launch::local_only() && self.settings.accounts.eddn_listen, self.rt.handle());
+            let on = !crate::launch::local_only() && self.settings.ai.agents && self.shot.is_none();
             self.mcp.apply(on, || agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.agents_spansh), self.rt.handle());
         }
         if test_voice && !self.overrides.mute {
@@ -1852,7 +1863,7 @@ fn conversation_context<'a>(
 
 fn conversation_memory_enabled(ai: &crate::settings::AiSettings, objectives: &crate::objectives::ObjectiveService, model: &Model) -> bool {
     !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
-        && !crate::launch::isolated()
+        && !crate::launch::local_only()
         && objectives.ask_scope(model).is_some_and(|(fid, source)| ai.memory_enabled(fid, source))
 }
 
@@ -2190,7 +2201,7 @@ impl eframe::App for NexusApp {
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
             self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
-            if live && !crate::launch::isolated()
+            if live && !crate::launch::local_only()
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
                 && let Some(game) = model.active()
@@ -2216,7 +2227,7 @@ impl eframe::App for NexusApp {
             research_tools.caller = crate::ai_tools::Caller::LocalAsk;
             research_tools.budget = 5_000;
             research_tools.frontier = Some(self.frontier.cache());
-            let regional = (live && !crate::launch::isolated()).then(|| self.exo.regional_request()).flatten();
+            let regional = (live && !crate::launch::local_only()).then(|| self.exo.regional_request()).flatten();
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
                 &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             let target = if self.page == Page::Objectives {
@@ -2276,7 +2287,7 @@ impl eframe::App for NexusApp {
             crate::theme::apply(ui.ctx(), self.appearance);
             ui.ctx().request_repaint();
         }
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             ui.ctx().output_mut(|output| output.commands.clear());
         }
         // A frame that took long goes to praetorium.log with its page, so a report of the window freezing can be traced.
@@ -2329,7 +2340,7 @@ impl NexusApp {
                 objective: self.assistant.executive.overlay_for(&model, live),
                 pins: &self.settings.market.pins,
                 mining: &self.settings.mining,
-                auto_copy: !crate::launch::isolated() && self.settings.auto_copy_next_system,
+                auto_copy: !crate::launch::local_only() && self.settings.auto_copy_next_system,
                 high_value: self.settings.high_value_threshold,
                 now: nexus_journal::Timestamp::now().0,
             };
@@ -2442,7 +2453,7 @@ impl NexusApp {
         // The support card, after the welcome sheet on a first start: the sheet waits for the journals, so the card
         // does too, unless they can't be read (then no sheet comes).
         let welcome_ahead = !self.settings.welcomed && self.shot.is_none() && !matches!(self.core.status.read().phase, Phase::Error(_));
-        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        let can_save_support = self.live_run() && !crate::launch::local_only() && !self.settings_read_only;
         if !welcome_ahead && let Some(card) = self.support.as_mut() {
             match card.show(&ctx, can_save_support, self.brand_icon.id()) {
                 Some(crate::support::Close::ThisTime) => self.support = None,

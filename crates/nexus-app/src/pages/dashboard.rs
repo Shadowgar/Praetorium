@@ -584,6 +584,15 @@ pub(crate) fn show(
     use super::Page;
     let id = egui::Id::new("dashboard-details");
     let mut selected = ui.data_mut(|d| d.get_temp::<Section>(id));
+    let was_closed = selected.is_none();
+    let opener = id.with("opener");
+    // egui keeps the previous modal layer for one more pass. Wait until the
+    // tile can receive focus again, or interaction registration will clear it.
+    if was_closed && ui.memory(|m| m.allows_interaction(ui.layer_id()))
+        && let Some(target) = ui.data_mut(|d| d.remove_temp::<Option<egui::Id>>(opener).flatten())
+    {
+        ui.memory_mut(|m| m.request_focus(target));
+    }
     let mut destination = None;
     let mission = objective.and_then(|item| memory?.mission_view(item.id));
     let mut bounds = ui.available_rect_before_wrap();
@@ -760,6 +769,9 @@ pub(crate) fn show(
             data.remove_temp::<Option<Section>>(egui::Id::new("dashboard-section"))
                 .flatten()
         });
+        if was_closed && let Some(focused) = ui.memory(|m| m.focused()) {
+            ui.data_mut(|d| d.insert_temp(opener, Some(focused)));
+        }
         let mut close = false;
         let popup = egui::Modal::new(id).show(ui.ctx(), |ui| {
             ui.set_width(
@@ -768,11 +780,30 @@ pub(crate) fn show(
                     .min(if section == Section::Commander { 440.0 } else { 800.0 })
                     - 32.0,
             );
-            close = ui.button("Close").clicked();
+            let dismiss = ui.button("Close");
+            if was_closed {
+                dismiss.request_focus();
+            }
+            close = dismiss.clicked();
             egui::ScrollArea::vertical()
                 .id_salt(section as u8)
                 .max_height(bounds.height() - 80.0)
-                .show(ui, |ui| match section {
+                .show(ui, |ui| {
+                    // Move only the detail body. Keep the close button and Dashboard in place.
+                    let direction = ui.input_mut(|input| {
+                        use egui::{Key, Modifiers};
+                        if input.consume_key(Modifiers::NONE, Key::PageDown) {
+                            -1.0
+                        } else if input.consume_key(Modifiers::NONE, Key::PageUp) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    });
+                    if direction != 0.0 {
+                        ui.scroll_with_delta(egui::vec2(0.0, direction * (bounds.height() - 110.0)));
+                    }
+                    match section {
                     Section::Commander => commander(ui, gs),
                     Section::Session => {
                         session(ui, gs);
@@ -817,10 +848,15 @@ pub(crate) fn show(
                         objective_card(ui, gs, panel, &mut destination);
                         contract(ui, gs, &mut destination);
                     }
+                    }
                 });
         });
         if close || popup.should_close() || destination.is_some() {
             selected = None;
+            if destination.is_some() {
+                ui.data_mut(|d| d.remove::<Option<egui::Id>>(opener));
+            }
+            ui.ctx().request_repaint();
         }
     }
     ui.data_mut(|d| {
@@ -1202,6 +1238,15 @@ fn draft_height(ui: &Ui, input: &str, width: f32) -> f32 {
     56.0 + (rows - 1) as f32 * ui.text_style_height(&egui::TextStyle::Body)
 }
 
+fn name_control(response: &egui::Response, name: &'static str) {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+    if response.has_focus() {
+        response.ctx.layer_painter(response.layer_id).rect_stroke(
+            response.rect.expand(2.0), 22, Stroke::new(1.5, pal::accent()), egui::StrokeKind::Inside,
+        );
+    }
+}
+
 fn composer(ui: &mut Ui, objective: Option<&str>, input: &mut String, busy: bool) -> Option<Action> {
     let mut action = None;
     let rect = ui.available_rect_before_wrap();
@@ -1213,7 +1258,12 @@ fn composer(ui: &mut Ui, objective: Option<&str>, input: &mut String, busy: bool
     let mic = right.translate(egui::vec2(-CONTROL - GUTTER, 0.0));
     let plus = ui.put(left, egui::Button::new(RichText::new(icon::PLUS).size(23.0)).frame(false))
         .on_hover_text("Quick questions and conversation");
-    egui::Popup::menu(&plus).show(|ui| {
+    name_control(&plus, "Quick questions and conversation");
+    let menu = egui::Popup::menu(&plus);
+    if menu.is_open() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        plus.request_focus();
+    }
+    menu.show(|ui| {
         if objective.is_some() && ui.button("Open objective conversation").clicked() {
             action = Some(Action::OpenConversation);
         }
@@ -1237,7 +1287,7 @@ fn composer(ui: &mut Ui, objective: Option<&str>, input: &mut String, busy: bool
         let ui = &mut editor;
         let id = egui::Id::new("dashboard-composer");
         let band = egui::Rect::from_min_max(egui::pos2(field.left(), rect.top()), egui::pos2(field.right(), rect.bottom()));
-        if ui.interact(band, id.with("padding"), egui::Sense::click()).clicked() {
+        if ui.interact(band, id.with("padding"), egui::Sense::CLICK).clicked() {
             ui.memory_mut(|mem| mem.request_focus(id));
         }
         let mut composing = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or_default());
@@ -1272,22 +1322,29 @@ fn composer(ui: &mut Ui, objective: Option<&str>, input: &mut String, busy: bool
 
         egui::ScrollArea::vertical().min_scrolled_height(16.0).max_height(ui.available_height())
             .auto_shrink([false, true]).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(input).id(id).desired_width(ui.available_width()).desired_rows(1)
+            let edit = ui.add(egui::TextEdit::multiline(input).id(id).desired_width(ui.available_width()).desired_rows(1)
                 .margin(0).min_size(Vec2::new(0.0, line_height + 10.0)).vertical_align(Align::Center)
                 .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
                 .char_limit(nexus_ai::agent::MAX_QUESTION_BYTES).hint_text(if busy { "Ask in progress · draft a follow-up" } else { "Ask Praetorium" }).frame(Frame::new()));
+            edit.ctx.accesskit_node_builder(edit.id, |node| node.set_label("Ask Praetorium"));
         });
+        if focused {
+            ui.painter().with_clip_rect(rect).rect_stroke(rect, 28, Stroke::new(1.5, pal::accent()), egui::StrokeKind::Inside);
+        }
         enter
     };
     ui.add_enabled_ui(false, |ui| {
-        ui.put(mic, egui::Button::new(RichText::new(icon::MICROPHONE_SLASH).size(20.0)).frame(false))
+        let voice = ui.put(mic, egui::Button::new(RichText::new(icon::MICROPHONE_SLASH).size(20.0)).frame(false))
             .on_disabled_hover_text("Voice dictation unavailable");
+        name_control(&voice, "Voice dictation unavailable");
     });
     let enabled = !busy && !input.trim().is_empty();
     let clicked = ui.add_enabled_ui(enabled, |ui| {
-        ui.put(right, egui::Button::new(RichText::new(icon::ARROW_UP).size(20.0).color(pal::on_accent()))
+        let send = ui.put(right, egui::Button::new(RichText::new(icon::ARROW_UP).size(20.0).color(pal::on_accent()))
             .fill(pal::accent()).stroke(Stroke::NONE).corner_radius(20).min_size(Vec2::splat(CONTROL)))
-            .on_hover_text("Send · Enter (Shift+Enter for a new line)").clicked()
+            .on_hover_text("Send · Enter (Shift+Enter for a new line)");
+        name_control(&send, "Send");
+        send.clicked()
     }).inner;
     if enabled && (clicked || enter_pressed) { action = Some(Action::Ask(std::mem::take(input))); }
     action
@@ -1746,6 +1803,90 @@ fn session_balance(ui: &mut Ui, gs: &GameState) {
 mod tests {
     use super::*;
     use crate::interaction::Screen;
+
+    #[test]
+    fn fixed_dashboard_keyboard_details() {
+        let mut screen = Screen::new(705., 409.);
+        screen.ctx.enable_accesskit();
+        let media = Catalogue::load(&screen.ctx);
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        gs.fleet.ships.insert(7, nexus_model::fleet::Ship::new(7, "krait_light"));
+        let mut draft = String::new();
+        let ship = std::cell::Cell::new(egui::Id::NULL);
+        let mut draw = |ui: &mut Ui| {
+            ship.set(ui.id().with("Active ship"));
+            let _ = show(
+                ui,
+                DashboardData {
+                    gs: &gs,
+                    hidden_depots: &[],
+                    memory: None,
+                    live: false,
+                    media: &media,
+                    planned: None,
+                },
+                &mut draft,
+                false,
+                Context { access: Access::Unavailable, guidance: None, source: Source::Reading {
+                    data: std::sync::Arc::new(Default::default()),
+                    received: nexus_journal::Timestamp::now(), process: Some(true), retained: None,
+                } },
+            );
+        };
+        screen.settle(&mut draw);
+        assert!(screen.names.iter().any(|name| name == "Active ship details"));
+        for _ in 0..24 {
+            screen.key(egui::Key::Tab, &mut draw);
+            if screen.ctx.memory(|m| m.has_focus(ship.get())) {
+                break;
+            }
+        }
+        assert!(screen.ctx.memory(|m| m.has_focus(ship.get())));
+        screen.key(egui::Key::Enter, &mut draw);
+        screen.whole("Close");
+        screen.whole("Fleet & inventory");
+        assert!(screen.find("Shields show activation only").is_none());
+        screen.key(egui::Key::PageDown, &mut draw);
+        screen.settle(&mut draw);
+        screen.settle(&mut draw);
+        screen.rect("Shields show activation only");
+        screen.key(egui::Key::PageUp, &mut draw);
+        screen.settle(&mut draw);
+        screen.settle(&mut draw);
+        screen.whole("Fleet & inventory");
+        screen.key(egui::Key::Escape, &mut draw);
+        assert!(screen.find("Close").is_none());
+        assert!(screen.ctx.memory(|m| m.has_focus(ship.get())), "return focus to card");
+    }
+
+    #[test]
+    fn fixed_dashboard_keyboard_composer() {
+        let mut screen = Screen::new(705., 300.);
+        screen.ctx.enable_accesskit();
+        let mut draft = String::new();
+        let mut sent = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            if let Some(Action::Ask(text)) = composer(&mut child(ui, egui::Rect::from_min_size(egui::pos2(0., 240.), Vec2::new(705., 56.))), None, &mut draft, false) {
+                sent.push(text);
+            }
+        };
+        screen.settle(&mut draw);
+        screen.key(egui::Key::Tab, &mut draw);
+        screen.key(egui::Key::Enter, &mut draw);
+        screen.whole("Where am I?");
+        screen.key(egui::Key::Escape, &mut draw);
+        assert!(screen.find("Where am I?").is_none());
+        screen.key(egui::Key::Tab, &mut draw);
+        assert!(screen.ctx.memory(|m| m.has_focus(egui::Id::new("dashboard-composer"))));
+        screen.frame(vec![egui::Event::Text("Local draft".into())], &mut draw);
+        screen.key(egui::Key::Tab, &mut draw);
+        screen.key(egui::Key::Space, &mut draw);
+        assert_eq!(sent, ["Local draft"]);
+        for name in ["Quick questions and conversation", "Ask Praetorium", "Voice dictation unavailable", "Send"] {
+            assert!(screen.names.iter().any(|n| n == name), "{name} missing in {:?}", screen.names);
+        }
+    }
 
     #[test]
     fn fixed_dashboard_geometry() {
