@@ -233,7 +233,7 @@ pub fn show(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
         };
         st.refresh(ui.ctx(), installs);
     }
-    widgets::split(ui, 0.5, 400.0, |ui| controls(ui, st, installs, playing, game, rt), explain);
+    widgets::split_min(ui, 0.56, 444.0, 356.0, |ui| controls(ui, st, installs, playing, game, rt), explain);
 }
 
 /// Finishes a calibration from what the game exported.
@@ -255,6 +255,19 @@ fn finish(st: &mut CockpitUi, ctx: &egui::Context, installs: &[GameInstall], (ve
 
 fn controls(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: bool, game: GameBuild, rt: &tokio::runtime::Handle) {
     card(ui, "Cockpit-light dimmer", |ui| {
+        let (state, tint) = match &st.status {
+            _ if st.folder.is_none() => ("Game folder required", pal::warn()),
+            Some(Status::Installed { config }) if config.recording => ("Recording calibration", pal::warn()),
+            Some(Status::Installed { .. }) => ("Managed installation", pal::good()),
+            Some(Status::Unmanaged { .. }) => ("Unmanaged installation", pal::warn()),
+            Some(Status::Foreign { .. }) => ("Graphics hook conflict", pal::bad()),
+            Some(Status::None) => ("Not installed", pal::dim()),
+            None => ("Status unknown", pal::dim()),
+        };
+        ui.horizontal_wrapped(|ui| {
+            widgets::badge(ui, state, tint);
+            if playing { widgets::badge(ui, "Game running", pal::warn()); }
+        });
         let Some(folder) = st.folder.clone() else {
             let mut dir = nexus_hud::install::game_dir();
             let why = if dir.is_some() { "The dimmer goes into Elite Dangerous's folder.".to_string() } else { format!("The dimmer goes into Elite Dangerous's folder. {}", crate::folders::game_not_found()) };
@@ -264,6 +277,8 @@ fn controls(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
             }
             return;
         };
+        widgets::footnote(ui, &folder.display().to_string());
+        ui.separator();
         match st.status.clone() {
             Some(Status::Installed { .. }) => installed(ui, st, &folder, installs, playing, game, false),
             Some(Status::Unmanaged { .. }) => installed(ui, st, &folder, installs, playing, game, true),
@@ -279,8 +294,7 @@ fn controls(ui: &mut Ui, st: &mut CockpitUi, installs: &[GameInstall], playing: 
             ui.add(egui::Label::new(RichText::new(msg).size(size::FOOTNOTE).color(if *ok { pal::good() } else { pal::bad() })).wrap());
         }
         ui.add_space(4.0);
-        let path = folder.display().to_string();
-        ui.add(egui::Label::new(RichText::new(&path).size(size::FOOTNOTE).color(pal::dim())).truncate()).on_hover_text(path);
+
     });
 }
 
@@ -481,7 +495,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
         return;
     }
     let on = st.edit.on;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(if on { icon::LIGHTBULB_FILAMENT } else { icon::LIGHTBULB }).size(18.0).color(if on { pal::accent() } else { pal::dim() }));
         ui.label(RichText::new("Installed").font(display(size::BODY)).color(pal::text()));
     });
@@ -573,7 +587,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
             }
         });
     } else if st.cleanup.busy() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spinner();
             ui.label(RichText::new("Deleting the capture files…").color(pal::dim()));
         });
@@ -581,7 +595,7 @@ fn installed(ui: &mut Ui, st: &mut CockpitUi, folder: &Path, installs: &[GameIns
     section(ui, "Keys in the game");
     for (key, what) in &st.keys {
         let clash = st.clashes.iter().find(|c| c.key == *key);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             widgets::badge(ui, key, if clash.is_some() { pal::warn() } else { pal::accent() });
             ui.label(RichText::new(*what).color(pal::dim()));
         });
@@ -641,6 +655,7 @@ fn explain(ui: &mut Ui) {
 
 // A settings-row slider with its value on the left.
 fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = (ui.available_width() - 66.0).clamp(48.0, 120.0);
     ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format!("{:.*}{suffix}", decimals, *value)).color(pal::dim())));
     ui.add(egui::Slider::new(value, range).show_value(false)).changed()
 }
@@ -688,5 +703,25 @@ mod tests {
         let now: Vec<String> = current_keys().into_iter().map(|(k, _)| k).collect();
         assert!(clashes(Some(&Bindings::default()), &now).is_empty());
         assert_eq!(key_names(), "F9, F7 and F8");
+    }
+}
+
+
+#[test]
+fn design06_install_cancel_and_foreign_status() {
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let mut screen = crate::interaction::Screen::new(410.0, 1450.0);
+    let mut st = CockpitUi { folder: Some(std::env::temp_dir().join("fixture-only")), status: Some(Status::None), ..Default::default() };
+    let mut draw = |ui: &mut Ui| controls(ui, &mut st, &[], true, ("", ""), rt.handle());
+    screen.settle(&mut draw);
+    screen.click("Install the dimmer", &mut draw);
+    screen.rect("Download and install");
+    screen.click("Cancel", &mut draw);
+    assert!(!st.confirm_install && !st.download.busy());
+    for edhm in [true, false] {
+        st.status = Some(Status::Foreign { edhm });
+        screen.settle(|ui| controls(ui, &mut st, &[], false, ("", ""), rt.handle()));
+        screen.rect("Graphics hook conflict");
+        assert!(screen.find("Install the dimmer").is_none());
     }
 }

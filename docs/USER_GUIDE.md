@@ -120,7 +120,9 @@ In Exploration, filter the current survey by body or class, biological signals a
 
 In **Accounts & sync > EDSM**, keep the name registered on EDSM in **EDSM account name**. Fill in **In-game commander name** if the names differ. Only matching live journal events are eligible for EDSM. Editing either name or the API key clears consent for EDSM. For EDAstro, **At least N accepted** gives the lower bound confirmed by the provider's batch replies.
 
-HUD & cockpit verifies the same game folder when a dimmer download completes. If a game configuration changes before you apply an edit, reload it and review the changes before retrying. Graphics overrides keep their original backup. A glare-only edit leaves inherited ACES values in effect. In Bindings, **Only conflicts** includes axes.
+HUD & cockpit verifies the same game folder when a dimmer download completes. If a game configuration changes before you apply an edit, reload it and review the changes before retrying. Graphics overrides keep their original backup. A glare-only edit leaves inherited ACES values in effect. In Bindings, **Only conflicts** includes axes. Scroll the report down to the actions and pan the table sideways for secondary inputs and axes. **Recommended bindings** lists suggested controls when present. An unknown start preset or a fallback warning means the report cannot verify the complete active configuration.
+
+In HUD & cockpit, **Matches file** compares the editor with the last configuration read or saved. The game picks up changes on its next start. Cockpit lights shows hook ownership separately. A managed installation can still need calibration.
 
 Market › Database & feed reports pending write messages and write errors separately from stored snapshots. If an import finishes writing but its checkpoint is blocked, the committed rows remain in the database and its WAL. Close other readers before trying again. If the database opens only in a newer build, use that build or a separate profile and retain the database and its SQLite sidecar files together for recovery.
 

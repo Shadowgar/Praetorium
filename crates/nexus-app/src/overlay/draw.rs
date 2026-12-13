@@ -27,10 +27,10 @@ const TOP: f32 = 12.0;
 const INSET: f32 = 16.0;
 /// The expanded island's width, padding, gap between rows, and corner radius at most.
 const WIDE: f32 = 408.0;
-const PAD_X: f32 = 24.0;
-const PAD_Y: f32 = 18.0;
+const PAD_X: f32 = 18.0;
+const PAD_Y: f32 = 14.0;
 const ROW_GAP: f32 = 14.0;
-const CORNER: f32 = 44.0;
+const CORNER: f32 = 22.0;
 /// The capsule's height, the minimal island's width, and the space between pieces.
 const TALL: f32 = 37.0;
 const MINIMAL_W: f32 = 126.0;
@@ -206,6 +206,8 @@ impl Lay {
     /// Paints pieces left to right from `x`, centred on `y`, text cut short past `max_w`. Returns the right edge.
     fn pieces(&self, pieces: &[Piece], x: f32, y: f32, max_w: f32) -> f32 {
         let (k, end) = (self.k, x + max_w);
+        // Keep trailing units, state glyphs and evidence together when the leading name is long.
+        let tail = if pieces.len() > 1 { self.width(&pieces[1..]) + GAP * k } else { 0.0 };
         let mut x = x;
         for (i, piece) in pieces.iter().enumerate() {
             if i > 0 {
@@ -213,7 +215,8 @@ impl Lay {
             }
             match piece {
                 Piece::Text(s) => {
-                    let g = self.galley(s, (end - x).max(0.0));
+                    let room = end - x - if i == 0 { tail } else { 0.0 };
+                    let g = self.galley(s, room.max(0.0));
                     let size = g.size();
                     self.p.galley(Pos2::new(x, y - size.y / 2.0), g, paint::tint(s.tint));
                     x += size.x;
@@ -241,7 +244,11 @@ impl Lay {
     fn compact(&self, c: &Compact, rect: Rect) {
         let k = self.k;
         let y = rect.center().y;
-        let trail = self.width(&c.trail).min(rect.width() * 0.6);
+        let trail = self.width(&c.trail).min((rect.width() - 68.0 * k).max(0.0));
+        if trail > 0.0 && !c.lead.is_empty() {
+            let x = rect.right() - 20.0 * k - trail;
+            self.p.vline(x, y - 8.0 * k..=y + 8.0 * k, Stroke::new(k, pal::ISLAND_LINE));
+        }
         self.pieces(&c.trail, rect.right() - 14.0 * k - trail, y, trail);
         self.pieces(&c.lead, rect.left() + 9.0 * k, y, rect.width() - 23.0 * k - trail - 12.0 * k);
     }
@@ -265,12 +272,37 @@ impl Lay {
         self.pieces(&side_pieces(s), rect.left() + 10.0 * k + w + GAP * k, rect.center().y, rect.width());
     }
 
+    // Reserve the complete right-hand evidence before wrapping the two descriptive lines.
+    fn header_room(&self, lead: Option<&Glyph>, right: &[Vec<Piece>], width: f32) -> f32 {
+        let icon = lead.map_or(0.0, |g| paint::glyph_width(g, self.k) + 14.0 * self.k);
+        let figures = right.iter().map(|l| self.width(l)).fold(0.0, f32::max);
+        (width - icon - figures - if figures > 0.0 { 14.0 * self.k } else { 0.0 }).max(0.0)
+    }
+
+    fn header_text(&self, span: &Span, room: f32) -> Arc<egui::Galley> {
+        let line = self.galley(span, room);
+        if !line.elided || room < 1.0 { return line; }
+        self.p.layout(span.text.clone(), paint::font(span.style, self.k, self.min), paint::tint(span.tint), room)
+    }
+
+    fn height(&self, e: &Expanded, width: f32) -> f32 {
+        let base = expanded_height(e);
+        let Some(row @ Row::Header { lead, top, bottom, right }) = e.rows.first() else { return base };
+        let room = self.header_room(lead.as_ref(), right, width - 2.0 * PAD_X * self.k);
+        let text = self.header_text(top, room).size().y + self.header_text(bottom, room).size().y;
+        (base + (text / self.k + 2.0 - row_height(row)).max(0.0)).min(168.0)
+    }
+
     /// The expanded island's rows inside `rect` (its padding already taken off).
     fn rows(&self, e: &Expanded, rect: Rect) {
         let k = self.k;
         let mut y = rect.top();
-        for row in &e.rows {
-            let h = row_height(row) * k;
+        let spare = (rect.height() - (expanded_height(e) - 2.0 * PAD_Y) * k).max(0.0);
+        for (i, row) in e.rows.iter().enumerate() {
+            let h = row_height(row) * k + if i == 0 { spare } else { 0.0 };
+            if i > 0 {
+                self.p.hline(rect.x_range(), y - ROW_GAP * k / 2.0, Stroke::new(k, pal::ISLAND_LINE));
+            }
             self.row(row, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), h)));
             y += h + ROW_GAP * k;
         }
@@ -287,10 +319,13 @@ impl Lay {
                     paint::glyph(&self.p, g, Pos2::new(x + w / 2.0, cy), k);
                     x += w + 14.0 * k;
                 }
-                let right_w = right.iter().map(|l| self.width(l)).fold(0.0, f32::max);
-                let room = (rect.right() - x - if right_w > 0.0 { right_w + 14.0 * k } else { 0.0 }).max(0.0);
-                let (a, b) = (self.galley(top, room), self.galley(bottom, room));
+                let room = self.header_room(lead.as_ref(), right, rect.width());
                 let gap = 2.0 * k;
+                let (mut a, mut b) = (self.header_text(top, room), self.header_text(bottom, room));
+                if a.size().y + b.size().y + gap > rect.height() + 0.5 {
+                    a = self.galley(top, room);
+                    b = self.galley(bottom, room);
+                }
                 let ty = cy - (a.size().y + b.size().y + gap) / 2.0;
                 let hb = a.size().y;
                 self.p.galley(Pos2::new(x, ty), a, paint::tint(top.tint));
@@ -415,10 +450,10 @@ fn outline(lay: &Lay, view: &IslandView, size: Size, anchor: Anchor) -> Outline 
                 Anchor::Left => 0.0,
                 Anchor::Right => -side,
             };
-            Outline { w: lay.compact_width(c), h: TALL, r: TALL / 2.0, shift }
+            Outline { w: lay.compact_width(c).min((WIDE - side).max(0.0)), h: TALL, r: TALL / 2.0, shift }
         }
         (Size::Expanded, _, Some(e)) => {
-            let h = expanded_height(e);
+            let h = lay.height(e, WIDE * lay.k);
             Outline { w: WIDE, h, r: (h / 2.0).min(CORNER), shift: 0.0 }
         }
         _ => Outline::MINIMAL,
@@ -507,8 +542,12 @@ pub fn scale_of(ctx: &egui::Context, look: &Look) -> f32 {
 /// Paints the island for this frame and moves it on. `ui` covers the overlay's whole window.
 pub fn island(ui: &mut Ui, view: &IslandView, look: &Look, anim: &mut Anim) -> Output {
     let t = ui.input(|i| i.time);
-    let k = scale_of(ui.ctx(), look);
     let canvas = ui.max_rect();
+    let requested = scale_of(ui.ctx(), look);
+    // A cutout is already sized to its content. Full canvases may be constrained by the host.
+    let k = if look.cut() { requested } else {
+        requested.min((canvas.size() / look.canvas()).min_elem().max(0.01))
+    };
     let lay = Lay { p: ui.painter().clone(), k, min: look.min_text() };
     let mut out = Output::default();
     // Unlocked, it can be moved, and a click opens its page.
@@ -650,7 +689,7 @@ fn vr_panel(panel: &Lay, view: &IslandView, size: Size, canvas: Rect) {
         }
         Size::Expanded => {
             if let Some(e) = &view.expanded {
-                let h = expanded_height(e).min(canvas.height() / k) * k;
+                let h = panel.height(e, canvas.width()).min(canvas.height() / k) * k;
                 panel.rows(e, Rect::from_center_size(canvas.center(), Vec2::new(canvas.width(), h)).shrink2(Vec2::new(PAD_X * k, PAD_Y * k)));
             }
         }
@@ -662,9 +701,16 @@ fn vr_panel(panel: &Lay, view: &IslandView, size: Size, canvas: Rect) {
 /// own window (see-through off; the outline of that window dashed), and in VR's panel, for screenshots of every state.
 /// A grey stand-in for the game sits behind each, so the island's edges show.
 pub fn stage(ui: &mut Ui, name: &str, views: &(IslandView, IslandView), look: &Look) {
+    egui::ScrollArea::both().id_salt("overlay-stage").show(ui, |ui| {
+        let k = scale_of(ui.ctx(), look);
+        ui.set_min_size(Vec2::new(48.0 + (3.0 * CANVAS.x + 64.0) * k, 144.0 + (TALL + 168.0 + 4.0 * TOP + 24.0) * k));
+        stage_panels(ui, name, views, look, k);
+    });
+}
+
+fn stage_panels(ui: &mut Ui, name: &str, views: &(IslandView, IslandView), look: &Look, k: f32) {
     use crate::theme::{display, size as type_size};
-    let k = scale_of(ui.ctx(), look);
-    let area = ui.max_rect();
+    let area = ui.min_rect().union(ui.max_rect());
     let p = ui.painter().clone();
     p.rect_filled(area, CornerRadius::ZERO, Color32::from_rgb(4, 6, 12));
     p.text(area.left_top() + Vec2::new(24.0, 18.0), Align2::LEFT_TOP, format!("Overlay · {name}"), display(type_size::HEADLINE), pal::TEXT);
@@ -814,5 +860,34 @@ mod tests {
         assert_eq!(island_rect(canvas, o, Anchor::Left, 1.0).left(), INSET);
         assert_eq!(island_rect(canvas, o, Anchor::Right, 1.0).right(), CANVAS.x - INSET);
         assert_eq!(island_rect(canvas, o, Anchor::Centre, 2.0).top(), 2.0 * TOP, "the scale applies to the margins too");
+    }
+}
+
+
+#[test]
+fn design06_long_alert_and_window_input() {
+    let (_, mut v) = super::demo("alert").unwrap();
+    let Row::Header { bottom, .. } = &mut v.expanded.as_mut().unwrap().rows[0] else { unreachable!() };
+    let detail = "Hutton Orbital · 1,234,567,890 Cr · observed at last docking · 42 units remaining";
+    bottom.text = detail.into();
+    for (vr, see_through, scale) in [(true, false, 1.0), (false, false, 1.5), (false, true, 2.5)] {
+        let mut look = Look { scale, see_through, vr, anchor: Anchor::Right, locked: true };
+        let mut screen = crate::interaction::Screen::new(440.0 * scale, 260.0 * scale);
+        if look.cut() {
+            screen.frame(vec![], |_| {});
+            screen.size = cutout(&screen.ctx, &v, &look).unwrap().rect.size();
+        } else if vr {
+            screen.size = VR_CANVAS;
+        }
+        let mut anim = Anim::default();
+        let mut clicked = false;
+        for locked in [true, false] {
+            look.locked = locked;
+            let mut draw = |ui: &mut Ui| { clicked |= island(ui, &v, &look, &mut anim).clicked; };
+            for _ in 0..24 { screen.frame(vec![], &mut draw); }
+            screen.rect(detail);
+            screen.click(detail, &mut draw);
+            assert_eq!(clicked, !locked);
+        }
     }
 }

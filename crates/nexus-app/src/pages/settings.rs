@@ -600,6 +600,9 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     group(ui, |g| {
         changed |= g.switch(&mut o.enabled, "Show the overlay", "A small black island at the top of the game's screen: it says what's going on in a word or two, opens up for the moments that need you and fades away when nothing does.");
         changed |= g.switch(&mut o.locked, "Locked", "Clicks go through to the game, which keeps the focus. Unlock it to drag it elsewhere; a click on it then opens its page here.");
+    });
+    settings_section(ui, "Placement and scale");
+    group(ui, |g| {
         g.content(|ui| {
             ui.label(RichText::new("Where").color(pal::text()));
             let mut anchor = o.anchor;
@@ -621,6 +624,9 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 changed = true;
             }
         });
+    });
+    settings_section(ui, "Visibility and rendering");
+    group(ui, |g| {
         changed |= g.switch(&mut o.keep_minimal, "Keep it when idle", "A small empty island stays at the top instead of fading away when there's nothing to say.");
         changed |= g.switch(&mut o.always_visible, "Visible over every window", "Off, it shows only while Elite Dangerous or Praetorium is the window in front. Wayland and macOS don't say which window that is, so there it always shows.");
         let opaque = if cfg!(windows) {
