@@ -2,7 +2,29 @@
 
 Base `4332b475742e46349759e6d44eb9e5aebfa0810a` | alpha.15 | [register](../UI_PARITY_REGISTER.md) | [R6 baseline](../design-02a-r6/README.md). All linked source spans include conditional branches, units, tooltips, keyboard and pointer access. Unchanged items retain their in-page placements and checks.
 
-Draft branch `feature/design-02b-07`. The accompanying PR description supplies its number, immutable head, test disposition and handoff meter to avoid a self-referential commit. [Implementation and captures](#shell-implementation-and-verification) and [acceptance plan](#integrated-interface-acceptance-matrix). Independent oversight is next.
+Branch `feature/design-02b-07`. The accompanying PR description supplies its number, immutable head, test disposition and handoff meter to avoid a self-referential commit. [Implementation and captures](#shell-implementation-and-verification) and [acceptance plan](#integrated-interface-acceptance-matrix). Independent oversight is next.
+
+## Owner-directed Welcome and acknowledgments
+
+[PR #67 hold](https://github.com/Shadowgar/Praetorium/pull/67#issuecomment-7673425538) on `a0cda169d0a839d0657ab32af366649f628b9d51`. Revised source [5d416e97ce22e2fbeb80d0a997e2330d20346e61](https://github.com/Shadowgar/Praetorium/commit/5d416e97ce22e2fbeb80d0a997e2330d20346e61). This section supersedes the original support comparison below. PR #67 was already ready for review at the start of this follow-up. Hold integration for independent oversight, fresh exact-head checks and owner visual acceptance.
+
+| Windows Debug first view | Dark | Light | Short window |
+|---|---|---|---|
+| First-run setup | [Welcome](welcome-dark.png) | [Welcome](welcome-light.png) | [Light, 720 × 460](welcome-short-light.png) |
+| Recurring reminder | [Acknowledgments](support-dark.png) | [Acknowledgments](support-light.png) | [Dark, countdown](support-short-dark.png) |
+
+Six restored native captures, Orange, Settings behind the sheet, collapsed preference, top of scroll, 1920 × 1080 display, 1920 × 1020 work area, native 120 DPI (125%), text 100%, app zoom 100%. Client and PNG matched at 1400 × 938 pixels (1120 × 750.4 points) and 900 × 575 (720 × 460). All exited 0. Locked Rust 1.100.0 Dev.ps1 Build, SHA-256 `a176a6f907c279040dc2f6962867bc16d187205b6290ec0fb2a2f60997999b37`. The working source was committed after compilation. Isolated muted screenshot runs used disposable homes and synthetic journals. Tab welcome renders the existing first-run path with welcomed false. Support-close and support exercise the existing screenshot overrides. No automatic reminder in ordinary isolation. The disabled dismissal is intentional. Short-window content scrolls behind a separate action row.
+
+### Coverage and effects
+
+- [Shared reader](../../../../crates/nexus-app/src/credits.rs) opens from both sheets and Settings → About & support. The real emblem and build version lead both. The original journal counts and conditional carrier line remain. Sources separates inherited Elite Nexus code and subsequent adaptations, including Umut Piynar’s layout work, from transcribed data, reference schemas, bindings, HUD and glare contributors, media, external services, optional tools and runtime dependencies.
+- [Origin](../../../LICENSING.md), [adaptations](../../../GEN2_IMPROVEMENTS.md), [notices](../../../../NOTICE.md), [historical thanks](../../../UPSTREAM-ACKNOWLEDGMENTS.md) and [third-party texts](../../../THIRD-PARTY-LICENSES.txt) remain intact. People groups the original names and contributions. Licenses exposes 18 original documents offline, including the full acknowledgment source with links, GPL, additional terms, naming policy, fonts, schema licenses, media and data provenance. No new clearance or distribution conclusion.
+- Research groups public project names from existing ecosystem comparisons and all twelve specialist plans. Listing a reference confers no adoption, permission, activation or endorsement. No private source material was copied. No provider, dependency, sharing, persistence or timer policy changed.
+- **Ten distinct focused passes** across Dev.ps1 Test filters. The three credits::tests checks cover attribution separation, all four switches, both Welcome outcomes, both original support URL commands, credits return, enabled and disabled dismissal, and scrolling at 440 × 375 and 460 × 390. The 480 × 390 credits_about_reader test activates the actual About row, reaches the last Research and People entries, opens the GPL, returns, displays the complete historical source and closes the reader. Four support::tests checks cover ten visible seconds, background pause, startup exclusions and names. Two support_reminder checks cover About gating, failed saves, reload and restoration.
+- The first compile needed Debug on the scroll key. An initial About assertion overscrolled a heading and now checks the final acknowledgment paragraph. The first captures prompted singular count fixes and explicit isolation wording. Final About, inventory and setup checks passed after these changes. No unrelated navigation suite. The harness intercepted URL commands without opening browsers. Native input, assistive technology, other DPI and accents, actual live startup, and all earlier acceptance limits remain open.
+- Follow-up shared meter through report preparation moved from 37% to 73% five-hour and 38% to 43% weekly. C/D free moved from 62.18/198.26 to 62.01/198.26 GiB. Dev preflight retained required reserves. No Release, playable replacement, version change, production or game change, merge or Core work.
+
+## Original shell package
 
 ## C01 entry inventory
 
@@ -99,7 +121,7 @@ The journal capsule distinguishes isolated replay, and the EDDN tooltip follows 
 
 ### Native evidence
 
-Windows restored client, 1920 × 1080 display, 1920 × 1020 work area, native 120 DPI (125%), Windows text 100%, app zoom 100%, Orange, Settings at origin. Existing muted screenshot mode, fresh D-drive isolated homes, synthetic journal from 05 with a longer fixture commander. All sizes read from GetClientRect and matched PNG pixels. All listed processes exited 0. Posted pointer messages did not establish an open menu or drawer. The images evidence resting states only.
+Windows restored client, 1920 × 1080 display, 1920 × 1020 work area, native 120 DPI (125%), Windows text 100%, app zoom 100%, Orange, Settings at origin. Existing muted screenshot mode, fresh D-drive isolated homes, synthetic journal from 05 with a longer fixture commander. All sizes read from GetClientRect and matched PNG pixels. All listed processes exited 0. The capture script did not send the intended clicks for the menu or drawer. The images evidence resting states only.
 
 | State | Pixels / logical points | Before | Revised |
 |---|---|---|---|
