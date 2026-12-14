@@ -1,5 +1,16 @@
 # Mandatory UI functionality parity register
 
+## Dashboard R12 — approved design checkpoint (14 December 2026)
+
+[Approved presentation contract](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/README.md) · [Interactive reference](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/praetorium_dashboard_review12.html)
+
+The ten Dashboard instrument designs, adaptive composition R11 and eight refinements R12 are owner-approved at the **design level**. This supersedes older unresolved fixed-versus-adaptive composition wording, not the implementation hold. Reference is simulated, with generic commander identity; no shipped feature, live verification or native acceptance implied.
+
+Preserve the 22 native workspaces and stable IDs, existing source-item parity, R4 shared cockpit model, native themes, settings, data and permissions. Sidebar destinations open full pages; instruments open contextual details; approved first-view changes retain full field/action access. Watch stays visible; no outer Dashboard scrolling at supported idle/conversation sizes; truthful current/retained/unknown evidence, compact content-aware sizing, independent activity pin and layout lock, accessible persistent preferences and stable draft/detail transitions. Reuse existing Rust/egui models/services; do not embed the prototype or copy demonstration values, test controls or scripted replies.
+
+Documentation and implementation preparation only. PR #69 stays draft/unmerged and protected playable alpha.16 unchanged. No implementation, merge, rebase, version increment, release or new provider/control integration authorized. Before authorized implementation, inventory every affected native source item and reconcile current base/head. One coordinated native UI closure with focused evidence, then bounded Core comparative-intent/adequacy correction and related Objectives UX before original P01–P12; preserve all 181 requirements, original acceptance gates and conditional deferrals. Advanced capabilities belong to their specialist or separately authorized milestones. Previous records below retain historical context and all non-superseded safeguards.
+
+
 [DESIGN-02B-03 affected items and verification](design-02b-03/README.md) supplements Fleet, Engineering, Fleet carrier and Colonisation below. The source inventories remain authoritative.
 
 Baseline **0.1.0-alpha.14**, [`fe76f6efac9a2bb06d1cc9a853518498a0929fdc`](https://github.com/Shadowgar/Praetorium/tree/fe76f6efac9a2bb06d1cc9a853518498a0929fdc). The alpha.14 [Page registry](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/pages/mod.rs#L35-L59) and [dispatcher](https://github.com/Shadowgar/Praetorium/blob/fe76f6efac9a2bb06d1cc9a853518498a0929fdc/crates/nexus-app/src/app.rs#L755-L1089) define the 22 destinations. The permanent design supplies presentation. Existing UI determines what each page displays and does.
