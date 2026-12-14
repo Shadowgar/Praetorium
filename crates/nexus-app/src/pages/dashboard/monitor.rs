@@ -626,7 +626,9 @@ fn meters(ui: &mut Ui, gs: &GameState, snapshot: &State<'_>, large: bool) -> Str
             } else {
                 12.
             };
-            caption(col, label);
+            let compact = widgets::line_width(col, label, display(12.)) > col.available_width() - 2.;
+            let short = label.split_once(" · ").map_or(label, |(name, _)| name);
+            caption(col, if compact { short } else { label });
             line(col, text, size, pal::text());
             if gauges && let Some((fraction, color)) = meter {
                 bar(col, fraction, color, if large { 7. } else { 5. }, None);
@@ -658,7 +660,7 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
                 (31 - age).clamp(1, 31) as u64
             ));
     }
-    signals(ui, &snapshot);
+    // The persistent Watch owns current warnings. Inspection keeps their evidence.
     let st = snapshot.instruments();
     let wide = ui.available_width() >= 415.;
     let tall = ui.available_height() >= 230.;
@@ -671,9 +673,7 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         status
     };
     let available = ui.available_height();
-    if st.is_none() && tall {
-        ui.add_space(((available - 218.) / 4.).clamp(0., 33.));
-    }
+
     let height = if st.is_none() && tall {
         82.
     } else if tall {
@@ -707,6 +707,9 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     if tall {
         ui.add_space(if st.is_none() { 11. } else { 3. });
     }
+    if ui.available_width() < 320. && ui.available_height() >= 68. {
+        caption(ui, if matches!(snapshot, State::Observed(_)) { "Status · hull at loadout" } else { "Recorded ship readings" });
+    }
     let free = meters(ui, gs, &snapshot, tall);
     let mut facts = Vec::new();
     if !side {
@@ -736,6 +739,9 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         line(ui, text, size, pal::text());
     }
     if let Some(st) = st {
+        if ui.available_height() >= 85. {
+            caption(ui, if st.has(f::OVER_HEATING) { "Heat · overheating reported" } else { "Heat · no overheat flag" });
+        }
         if ui.available_height() >= 21. {
             distribution(ui, st);
         }
@@ -933,5 +939,30 @@ mod tests {
         assert_eq!(shield(&st), "Up");
         st.flags |= f::SUPERCRUISE;
         assert_eq!(switches(&st)[5].1, "N/A");
+    }
+}
+
+pub(super) fn watch(source: &Source) -> (Vec<&'static str>, String, bool) {
+    let snapshot = state(source);
+    (snapshot.current_warnings(), snapshot_label(&snapshot), matches!(snapshot, State::Observed(_)))
+}
+
+pub(super) fn fuel(gs: &GameState, source: &Source) -> String {
+    let (values, _) = condition(gs, &state(source));
+    format!("{} · {}", values[0].0, values[0].1.0)
+}
+
+
+pub(super) fn compact(ui: &mut Ui, gs: &GameState, source: &Source) {
+    let snapshot = state(source);
+    let (values, _) = condition(gs, &snapshot);
+    caption(ui, snapshot_label(&snapshot));
+    for (name, (value, _)) in values {
+        if ui.available_height() < 18. { break; }
+        let key = name.split_once(" · ").map_or(name, |(short, _)| short);
+        line(ui, format!("{key}   {value}"), 13., pal::text());
+    }
+    if ui.available_height() >= 18. {
+        caption(ui,format!("Shields · {}",snapshot.instruments().map_or("unknown",shield)));
     }
 }

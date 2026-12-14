@@ -1,5 +1,10 @@
 # Current development checkpoint · ALPHA-16 playable · 13 December 2026
 
+## DASH-R12-NATIVE · draft review checkpoint · 14 December 2026
+
+The owner authorized this native Dashboard assignment on PR #69. [Inventory, map and validation](design/unified-command-workspace/dashboard-r12/NATIVE.md). This branch keeps alpha.16, the integrated playable installation, original roadmap and all acceptance gates. Independent oversight and owner gameplay review remain pending. Earlier holds below are historical for this assignment only.
+
+
 ## Dashboard R12 — approved design checkpoint (14 December 2026)
 
 [Approved presentation contract](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/README.md) · [Interactive reference](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/praetorium_dashboard_review12.html)

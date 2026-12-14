@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "read_display")]
+    pub dashboard: crate::pages::dashboard::Preferences,
     /// Override for the journal folder (None = auto-detect Saved Games).
     pub journal_dir: Option<PathBuf>,
     /// The game's folder (None = found automatically): HUD & cockpit and Bindings' built-in presets use it.
@@ -494,6 +496,7 @@ pub struct Accounts {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            dashboard: Default::default(),
             journal_dir: None,
             game_dir: None,
             support_reminder_dismissed: false,
@@ -1394,4 +1397,16 @@ mod tests {
         assert!(!in_app_bundle(Path::new("/Users/cmdr/MacOS")));
         assert!(!in_app_bundle(Path::new("/Users/cmdr/Contents/MacOS")));
     }
+}
+
+// A malformed display preference must never put account settings into recovery.
+fn read_display<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::pages::dashboard::Preferences, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut display = serde_json::from_value::<crate::pages::dashboard::Preferences>(value).unwrap_or_default();
+    let mut unique = Vec::new();
+    for page in display.favorites {
+        if !unique.contains(&page) { unique.push(page); }
+    }
+    display.favorites = unique;
+    Ok(display)
 }

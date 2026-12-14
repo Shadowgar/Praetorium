@@ -467,7 +467,7 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
         .collect()
 }
 
-fn class_fuel_evidence(class: &str) -> Option<bool> {
+pub(super) fn class_fuel_evidence(class: &str) -> Option<bool> {
     if is_scoopable(class) {
         return Some(true);
     }
@@ -481,14 +481,14 @@ fn class_fuel_evidence(class: &str) -> Option<bool> {
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
-struct FuelEvidence {
-    scoopable: usize,
-    non_scoopable: usize,
-    unknown: usize,
-    longest_non_scoopable: usize,
+pub(super) struct FuelEvidence {
+    pub(super) scoopable: usize,
+    pub(super) non_scoopable: usize,
+    pub(super) unknown: usize,
+    pub(super) longest_non_scoopable: usize,
 }
 
-fn fuel_evidence(route: &[Waypoint]) -> FuelEvidence {
+pub(super) fn fuel_evidence(route: &[Waypoint]) -> FuelEvidence {
     let mut evidence = FuelEvidence::default();
     let mut run = 0;
     for waypoint in route {
@@ -637,7 +637,7 @@ fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypo
     changed
 }
 
-fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
+pub(super) fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
     let label = RichText::new(system).color(color);
     if crate::launch::local_only() {
         ui.label(label).on_hover_text("Clipboard copying is unavailable in isolated mode.");
@@ -1667,5 +1667,16 @@ mod tests {
         follow_switch(&mut on, &mut last, false);
         follow_switch(&mut on, &mut last, false);
         assert!(!on, "and off with a ship that hasn't got it");
+    }
+}
+
+impl NavUi {
+    pub(crate) fn route_request(&self) -> &'static str {
+        if self.job.busy() { return "Route request pending"; }
+        match &self.job.last {
+            Some(Err(_)) => "Last route request failed · review Navigation",
+            Some(Ok(_)) => "Last route result available",
+            None => "No route request result",
+        }
     }
 }

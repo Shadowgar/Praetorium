@@ -461,70 +461,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                         }
                     });
                 }
-                let width = ui.available_width();
-                for (index, ex) in svc.exchanges.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| {
-                    ui.add_space(if index == 0 { 12.0 } else { 26.0 });
-                    if let Some(mission) = &ex.mission {
-                        widgets::footnote(ui, mission);
-                    }
-                    question_bubble(ui, &ex.question, width);
-                    ui.add_space(18.0);
-                    ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
-                    ui.add_space(8.0);
-                    match &ex.answer {
-                        None if ex.stopped => {
-                            widgets::recommendation(ui, "Response stopped", |ui| {
-                                widgets::footnote(ui, "The question is available to edit and retry.");
-                            });
-                        }
-                        None => {
-                            widgets::recommendation(ui, svc.status.as_deref().unwrap_or("Thinking…"), |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    widgets::footnote(ui, "Waiting for the response");
-                                });
-                            });
-                        }
-                        Some(Ok(text)) => {
-                            let format = if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                ReplyFormat::Plain
-                            } else {
-                                ReplyFormat::Markdown
-                            };
-                            if let Some(selected) = super::response::show(ui, ex.presentation.content(text, format), media, embedded) {
-                                action = AskAction::Presentation(selected);
-                            }
-                            ui.add_space(6.0);
-                            let copied = ui.id().with("copy-reply");
-                            let now = ui.input(|input| input.time);
-                            let feedback = ui.ctx().data(|data| data.get_temp::<f64>(copied)).is_some_and(|until| until > now);
-                            if widgets::button(ui, if feedback { "Copied" } else { "Copy reply" }).clicked() {
-                                ui.ctx().copy_text(text.clone());
-                                ui.ctx().data_mut(|data| data.insert_temp(copied, now + 2.0));
-                                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-                            }
-                            if !ex.tools.is_empty() {
-                                // Each source once, in the order first used: two tools can share one ("Spansh").
-                                let mut nouns: Vec<&str> = Vec::new();
-                                for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
-                                    if !nouns.contains(&n) {
-                                        nouns.push(n);
-                                    }
-                                }
-                                ui.add_space(2.0);
-                                ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
-                            }
-                        }
-                        Some(Err(e)) => {
-                            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
-                        }
-                    }
-                    if ex.answer.is_some() || ex.stopped {
-                        usage_details(ui, ex);
-                    }
-                    });
-                }
+                render_exchanges(ui, svc, media, embedded, &mut action);
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
                     && (ex.stopped || matches!(ex.answer, Some(Err(_))))
@@ -930,4 +867,72 @@ fn refinement_objectives_drag_scroll_and_five_line_draft() {
     frame(wheel(200.0, -80.0));
     let (_, scrolled, same) = frame(vec![]);
     assert!(scrolled > 0.0 && (same - chat).abs() < 1.0, "{scrolled} {same} {chat}");
+}
+
+
+pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &crate::game_media::Catalogue, embedded: bool, action: &mut AskAction) {
+    let width = ui.available_width();
+    for (index, ex) in svc.exchanges.iter_mut().enumerate() {
+        ui.push_id(index, |ui| {
+        ui.add_space(if index == 0 { 12.0 } else { 26.0 });
+        if let Some(mission) = &ex.mission {
+            widgets::footnote(ui, mission);
+        }
+        question_bubble(ui, &ex.question, width);
+        ui.add_space(18.0);
+        ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
+        ui.add_space(8.0);
+        match &ex.answer {
+            None if ex.stopped => {
+                widgets::recommendation(ui, "Response stopped", |ui| {
+                    widgets::footnote(ui, "The question is available to edit and retry.");
+                });
+            }
+            None => {
+                widgets::recommendation(ui, svc.status.as_deref().unwrap_or("Thinking…"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        widgets::footnote(ui, "Waiting for the response");
+                    });
+                });
+            }
+            Some(Ok(text)) => {
+                let format = if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
+                    ReplyFormat::Plain
+                } else {
+                    ReplyFormat::Markdown
+                };
+                if let Some(selected) = super::response::show(ui, ex.presentation.content(text, format), media, embedded) {
+                    *action = AskAction::Presentation(selected);
+                }
+                ui.add_space(6.0);
+                let copied = ui.id().with("copy-reply");
+                let now = ui.input(|input| input.time);
+                let feedback = ui.ctx().data(|data| data.get_temp::<f64>(copied)).is_some_and(|until| until > now);
+                if widgets::button(ui, if feedback { "Copied" } else { "Copy reply" }).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    ui.ctx().data_mut(|data| data.insert_temp(copied, now + 2.0));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                }
+                if !ex.tools.is_empty() {
+                    // Each source once, in the order first used: two tools can share one ("Spansh").
+                    let mut nouns: Vec<&str> = Vec::new();
+                    for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
+                        if !nouns.contains(&n) {
+                            nouns.push(n);
+                        }
+                    }
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
+                }
+            }
+            Some(Err(e)) => {
+                ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            }
+        }
+        if ex.answer.is_some() || ex.stopped {
+            usage_details(ui, ex);
+        }
+        });
+    }
 }

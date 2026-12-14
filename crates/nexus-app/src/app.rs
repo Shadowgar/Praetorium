@@ -76,6 +76,7 @@ pub struct NexusApp {
     restore_navigation_focus: bool,
     focus_directory: bool,
     dashboard_question: String,
+    board: pages::dashboard::Board,
     narrow_conversation: bool,
     brand_icon: egui::TextureHandle,
     game_media: crate::game_media::Catalogue,
@@ -277,6 +278,7 @@ impl NexusApp {
             restore_navigation_focus: false,
             focus_directory: false,
             dashboard_question: String::new(),
+            board: Default::default(),
             narrow_conversation: shot_tab.as_deref() == Some("conversation"),
             settings,
             notices,
@@ -631,8 +633,8 @@ impl NexusApp {
         }).inner);
         // Wait for the modal to own interaction. Requesting focus from the
         // rail during the opening click loses it on the drawer sizing pass.
-        if drawer && self.focus_directory && let Some(field) = &search {
-            if ui.memory(|m| m.top_modal_layer() == Some(ui.layer_id())) {
+        if self.focus_directory && let Some(field) = &search {
+            if !drawer || ui.memory(|m| m.top_modal_layer() == Some(ui.layer_id())) {
                 field.request_focus();
                 self.focus_directory = false;
             } else {
@@ -678,6 +680,15 @@ impl NexusApp {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut destination = None;
             let mut jump_to_specialists = false;
+            if query.is_empty() && !self.settings.dashboard.favorites.is_empty() {
+                if wide { widgets::footnote(ui, "Favorites"); }
+                for &page in &self.settings.dashboard.favorites {
+                    if nav_row(ui, page.icon(), page.label(), self.page == page, wide).clicked() {
+                        destination = Some(page);
+                    }
+                }
+                ui.separator();
+            }
             for (i, (group, items)) in groups.iter().enumerate() {
                 if !items.iter().any(|(page, label)| matching(*page, label)) { continue; }
                 if i > 0 { ui.add_space(if wide { 13.0 } else { 8.0 }); }
@@ -863,13 +874,19 @@ impl NexusApp {
     /// Large title on the left; live status, credits and the HUD button as toolbar capsules on the right.
     fn page_header(&mut self, ui: &mut Ui, title: &str, subtitle: &str) {
         let status = self.core.status.read().clone();
-        let narrow = ui.available_width() < 860.0;
+        let narrow = ui.available_width() < 1040.0;
         // Toolbar items, left to right: credits, live feed, uploads, their pause, status.
         let mut items: Vec<CapItem> = Vec::new();
         {
             let model = self.core.model.read();
             let gs = model.active();
-            if gs.is_some() {
+            if let Some(state) = gs {
+                let name = format!("CMDR {}", state.cmdr.name);
+                let label = if narrow || widgets::line_width(ui, &name, display(size::FOOTNOTE)) > 175. { icon::USER.to_owned() } else { name.clone() };
+                items.push(CapItem::new(label, pal::text(), true).tip(format!("{name} · Commander profile")).action(CapAction::Profile));
+                let elapsed = if state.session.start.is_zero() { "Session unknown".to_string() }
+                    else { format!("Session {}", widgets::duration(state.session.duration_secs(nexus_journal::Timestamp::now()))) };
+                items.push(CapItem::new(if narrow { icon::TIMER.to_owned() } else { elapsed.clone() }, pal::dim(), false).tip(elapsed).action(CapAction::Finance));
                 use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
                 let live = self.live_run() && game_live(true, status.last_live, gs);
                 if let Some(balance) = BalanceEvidence::capture(AssessmentEvidence::capture(&model, live)) {
@@ -885,9 +902,9 @@ impl NexusApp {
                     if let Some(freshness) = balance.freshness_text() {
                         tip.push_str(&format!("\n{freshness}"));
                     }
-                    items.push(CapItem::new(label, pal::gold(), true).tip(tip));
+                    items.push(CapItem::new(label, pal::gold(), true).tip(tip).action(CapAction::Finance));
                 } else {
-                    items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed."));
+                    items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed.").action(CapAction::Finance));
                 }
             }
             if let Some((connected, per_min)) = self.market.feed_state() {
@@ -940,10 +957,10 @@ impl NexusApp {
                 "Error" => "Could not read the journal. Check the journal folder.",
                 _ => "Waiting for the game.",
             };
-            items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(tip));
+            items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(format!("{tip} Game and services")).action(CapAction::Connections));
         }
         let mut action = None;
-        ui.add_space(12.0);
+        ui.add_space(if self.page == Page::Dashboard { 4.0 } else { 12.0 });
         let page_label = self.page.label();
         let breadcrumb = |ui: &mut Ui| {
             ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
@@ -951,7 +968,7 @@ impl NexusApp {
             ui.label(RichText::new(page_label).font(display(14.0)));
         };
         let tight = ui.available_width() < 1040.0;
-        if tight { ui.horizontal(breadcrumb); }
+        if tight && self.page != Page::Dashboard { ui.horizontal(breadcrumb); }
         let mut settings = false;
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
             if !tight { breadcrumb(ui); }
@@ -1038,15 +1055,15 @@ impl NexusApp {
             });
         });
         if settings { self.page = Page::Settings; }
-        ui.add_space(12.0);
+        ui.add_space(5.0);
         let edge = ui.available_rect_before_wrap().left_top();
         ui.painter().hline(
             egui::Rangef::new(edge.x - 48.0, ui.max_rect().right() + 48.0),
             edge.y, Stroke::new(1.0, pal::separator()),
         );
-        ui.add_space(13.0);
+        ui.add_space(5.0);
         if self.page != Page::Dashboard {
-            let title_size = if matches!(self.page, Page::Ask | Page::Objectives) { 40.0 } else { size::LARGE_TITLE };
+            let title_size = if self.page == Page::Objectives { 20.0 } else if self.page == Page::Ask { 40.0 } else { size::LARGE_TITLE };
             ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
             if !subtitle.is_empty() {
                 ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
@@ -1054,6 +1071,10 @@ impl NexusApp {
             ui.add_space(14.0);
         }
         match action {
+            Some(item @ (CapAction::Profile | CapAction::Finance | CapAction::Connections)) => {
+                self.open_workspace(Page::Dashboard);
+                pages::dashboard::toolbar(ui.ctx(), matches!(item, CapAction::Finance), matches!(item, CapAction::Connections));
+            }
             Some(CapAction::MarketDb) => {
                 self.page = Page::Market;
                 self.market_ui.tab = pages::market::Tab::Database;
@@ -1231,9 +1252,11 @@ impl NexusApp {
                     else if self.objectives.busy() || memory.is_none() { Access::Loading }
                     else if self.objectives.read_only_notice().is_some() { Access::ReadOnly }
                     else { Access::Editable };
+                let mut options = Vec::new();
                 let guidance = active.and_then(|o| {
                     if memory?.has_current_mission(o.id) { return None; }
                     let plan = self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence);
+                    options = self.objective_ui.dashboard_options(o.id, plan);
                     self.objective_ui.cached_guidance(o.id, plan)
                 });
                 // Read under the same model guard as the rest of this frame.
@@ -1248,16 +1271,33 @@ impl NexusApp {
                 #[cfg(debug_assertions)]
                 let context = if self.shot.is_some() && crate::launch::isolated() {
                     pages::dashboard::preview_panel(ui.ctx(), self.overrides.tab.as_deref());
-                    pages::dashboard::preview(context, self.overrides.tab.as_deref(), &mut self.dashboard_question)
+                    if self.overrides.tab.as_deref() == Some("dashboard-r12-combat") {
+                        self.board.preview_thread();
+                        if self.dashboard_question.is_empty() {
+                            self.dashboard_question = "Which warnings are current?\nWhat did the cockpit report?\nKeep retained data separate.".into();
+                        }
+                    }
+                    pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.dashboard_question)
                 } else { context };
-                if let Some(destination) = pages::dashboard::show(
+                let previous = self.settings.dashboard.clone();
+                let connections = pages::dashboard::Connections {
+                    request: self.nav.route_request(), ai: self.settings.ai.is_ready(),
+                    feed: self.market.feed_state().map(|(online, rate)| if online { format!("Receiving · {rate}/min") } else { "Disconnected".to_owned() }),
+                    sync: self.sync.any_enabled(), voice: self.settings.tts_enabled,
+                    notices: self.notices.len(), save_failed: self.settings_save_failed,
+                };
+                let destination = pages::dashboard::render(
                     ui,
                     pages::dashboard::DashboardData {
                         gs, hidden_depots: &self.settings.colonisation.hidden, memory, live,
                         media: &self.game_media, planned: self.nav.planned.as_ref(),
                     },
-                    &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(), context,
-                ) {
+                    &mut self.dashboard_question, context, &mut self.board, &mut self.settings.dashboard,
+                    &mut self.assistant, &options, connections,
+                );
+                if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
+                if std::mem::take(&mut self.board.reset_rail) { self.appearance.collapsed = None; }
+                if let Some(destination) = destination {
                     match destination {
                         pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
                             self.narrow_conversation = false;
@@ -1267,9 +1307,15 @@ impl NexusApp {
                         pages::dashboard::Action::Open(destination) => self.page = destination,
                         pages::dashboard::Action::Ask(question) => {
                             use crate::assistant::mission::Target;
-                            let target = active.map_or(Target::Ask, |objective| Target::Objectives(Some(objective.id)));
+                            let target = active.filter(|_| !self.board.general).map_or(Target::Ask, |objective| Target::Objectives(Some(objective.id)));
                             ask_submission = Some((question, false, target));
-                            self.page = Page::Ask;
+                        }
+                        pages::dashboard::Action::ToggleThread | pages::dashboard::Action::Voice | pages::dashboard::Action::General(_) => {}
+                        pages::dashboard::Action::Review(id) => {
+                            if memory.is_some_and(|m| m.objective(id).is_some()) {
+                                self.objective_ui.select_for_review(id);
+                                self.page = Page::Objectives;
+                            }
                         }
                         pages::dashboard::Action::OpenConversation => {
                             self.objective_ui.show_active_conversation();
@@ -1436,7 +1482,9 @@ impl NexusApp {
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
-                            self.ask_ui.input.clear();                            self.dashboard_question.clear();
+                            self.ask_ui.input.clear();
+                            self.dashboard_question.clear();
+                            self.board = Default::default();
                         }
                         settings_changed = true;
                     }
@@ -1724,7 +1772,7 @@ impl NexusApp {
         if ai_changed {
             if self.assistant.sync_scope(&self.settings.ai, &self.core.model.read()) {
                 self.ask_ui.input.clear();
-                self.dashboard_question.clear();
+                self.dashboard_question.clear(); self.board = Default::default();
             }
             // Keep the same local save path as changes made from Ask.
             self.settings_dirty = Some(Instant::now());
@@ -1762,7 +1810,9 @@ impl NexusApp {
             self.retire_navigation_results();
             self.assistant.replace_source();
             self.frontier.retire_source();
-            self.ask_ui.input.clear();            self.dashboard_question.clear();
+            self.ask_ui.input.clear();
+            self.dashboard_question.clear();
+            self.board = Default::default();
             self.objective_ui = Default::default();
             self.narrow_conversation = false;
             self.objectives.clear_scope();
@@ -1912,6 +1962,7 @@ fn start_core(ctx: &egui::Context, journal_dir: Option<&PathBuf>, history: Optio
 
 #[derive(Clone, Copy)]
 enum CapAction {
+    Profile, Finance, Connections,
     MarketDb,
     Accounts,
     TogglePause,
@@ -1948,7 +1999,7 @@ impl CapItem {
 /// A toolbar capsule (macOS 26 glass) sized to its items, with hairline dividers between them.
 /// Returns the action of the item clicked.
 fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
-    const PAD: f32 = 16.0;
+    const PAD: f32 = 10.0;
     const GAP: f32 = 12.0;
     const H: f32 = 34.0;
     let galleys: Vec<_> = items
@@ -2233,7 +2284,9 @@ impl eframe::App for NexusApp {
                 self.nav.sync_carrier_selection(gs, self.settings.carrier, nexus_journal::Timestamp::now());
             }
             if self.assistant.sync_scope(&self.settings.ai, &model) {
-                self.ask_ui.input.clear();                self.dashboard_question.clear();
+                self.ask_ui.input.clear();
+                self.dashboard_question.clear();
+                self.board = Default::default();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
             let mut research_tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
@@ -2294,6 +2347,7 @@ impl eframe::App for NexusApp {
         let appearance = self.appearance;
         {
             let _palette = crate::theme::for_draw(ui.ctx().theme(), appearance.accent);
+            crate::theme::enhanced_contrast(self.settings.dashboard.contrast);
             self.draw(ui);
         }
         if appearance.theme != self.appearance.theme || appearance.accent != self.appearance.accent {
@@ -2391,7 +2445,11 @@ impl NexusApp {
         let wide = nav == 254.0;
         if wide {
             self.drawer_open = false;
-            self.focus_directory = false;
+        }
+        if ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            self.drawer_open = !wide;
+            self.focus_directory = true;
         }
         if !narrow {
             egui::Panel::left("nav")

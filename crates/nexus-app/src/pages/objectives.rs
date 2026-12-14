@@ -410,6 +410,15 @@ impl ObjectiveUi {
         }
     }
 
+    pub(crate) fn dashboard_options(&self, id: Id, input: PlanInput<'_>) -> Vec<String> {
+        let Some((key, Some(proposal))) = self.recommendation.as_ref() else { return Vec::new() };
+        if key != &input.display_revision(id) { return Vec::new(); }
+        let Some(plan) = &proposal.mission else { return Vec::new() };
+        plan.ranked_opportunities().iter().map(|item| {
+            format!("{} · {} · {} {} {}", item.short_action(), item.destination, item.outcome, item.requires, item.evidence)
+        }).collect()
+    }
+
     pub(crate) fn cached_guidance(&self, id: Id, input: PlanInput<'_>) -> Option<super::dashboard::Guidance> {
         use crate::objectives::executive::Decision;
         use super::dashboard::Guidance;
