@@ -1,5 +1,12 @@
 # Current development checkpoint · ALPHA-16 playable · 13 December 2026
 
+## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
+
+The [Praetorium Dual-Parity Implementation Standard](DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
+
+Stage 00 governance, then **Stage 01 only** (DASH-01 shell/sidebar/shared visual foundation) under a separate bounded execution prompt. Each subsequent stage requires independent review and explicit owner acceptance of the preceding stage. No automatic advance. Exact matched reference/native comparison and focused functional regression evidence are mandatory. The protected integrated alpha.16 and owner data remain unchanged; PR #69 stays draft/unmerged. No merge, release, version increment, provider/control expansion or production replacement authorized. Core/Objectives and P01–P12 remain held until integrated R12 acceptance. Preserve all 181 requirements, existing parity obligations, historic evidence and deferrals. This section supersedes older current-checkpoint, single-closure sequencing and conflicting visual dimensions below, not the original approved design or safety and functionality constraints.
+
+
 ## Dashboard R12 — approved design checkpoint (14 December 2026)
 
 [Approved presentation contract](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/README.md) · [Interactive reference](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/praetorium_dashboard_review12.html)
