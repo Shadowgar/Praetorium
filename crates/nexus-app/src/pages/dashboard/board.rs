@@ -8,6 +8,7 @@ use facts::Activity;
 #[serde(default)]
 pub(crate) struct Preferences {
     pub favorites: Vec<Page>,
+    pub about_pinned: bool,
     pub contrast: bool,
     hints: bool,
     locked: Option<Activity>,
@@ -1201,6 +1202,7 @@ mod tests {
             pin: Some(Trade),
             locked: Some(Combat),
             favorites: vec![Page::Ask, Page::Accounts],
+            about_pinned: true,
             hints: true,
             contrast: true,
         };

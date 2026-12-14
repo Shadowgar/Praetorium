@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- The draft R12 sidebar opens workspaces directly from the expanded list or compact rail. Search by name or group with Ctrl+K and star shortcuts. Galaxy map and HUD & cockpit remain available. The brand and version bar open the commander menu.
+
 - The Dashboard adapts to journal activity. Pin a view, lock placement, save favorite workspaces, inspect Watch conditions, and read replies alongside the instruments. The toolbar opens commander, session, holdings and service details. The shared cockpit retains its observation and ownership checks. Native validation and owner gameplay review are pending.
 - Keyboard navigation restores focus after closing details and supports paging. A fresh, local Debug profile can opt into bounded cockpit diagnostics.
 

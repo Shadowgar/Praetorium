@@ -1,5 +1,7 @@
 # Mandatory UI functionality parity register
 
+[Stage 01 shell and directory](dashboard-r12/SHELL.md) tracks the R12 visual and functional inventories separately for draft PR #69. Prior shell dimensions and group flyouts are superseded for this candidate.
+
 ## Dashboard R12 — approved design checkpoint (14 December 2026)
 
 [Approved presentation contract](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/README.md) · [Interactive reference](https://github.com/Shadowgar/Praetorium/blob/docs/dashboard-r12-approved/docs/design/unified-command-workspace/dashboard-r12/praetorium_dashboard_review12.html)

@@ -154,6 +154,10 @@ impl SettingsUi {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
     }
 
+    pub(crate) fn show_about(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "About & support");
+    }
+
     pub(crate) fn show_provider_fixture(&mut self, ctx: &egui::Context) {
         if self.section.is_none() {
             self.select(ctx, PROVIDERS);

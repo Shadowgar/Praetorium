@@ -2,7 +2,7 @@
 
 Praetorium is a development application based on Elite Nexus by CMDR Alka Uruskan and its contributors. Run the local `Praetorium.exe` build on Windows, `./Praetorium` on Linux or `Praetorium.app` on macOS. The app follows the selected journal folder. Launch normally (without `--isolated`, `--journal-dir` or `--screenshot`) to use the persistent profile and normal services. Each of those flags activates isolation, which disables service traffic, external links and protected game operations. Navigation marks next-system clipboard actions unavailable. In ordinary mode, your saved automatic copy setting applies, and you can copy a waypoint manually with that setting off. Unless a separate test profile is explicitly configured with `PRAETORIUM_HOME`, each isolated launch uses a new temporary profile. Normal-mode Spansh search and route planning are available through the bounded HTTPS client; Ask supports configured Gemini, Claude, Local, OpenAI Responses and OpenAI-compatible Custom connections with destination-bound credentials. Remote model addresses require HTTPS; cleartext HTTP remains limited to loopback. User-initiated model requests may incur provider charges. Community uploads remain disabled pending individual service review.
 
-**Development branch scaling.** In Settings → Accessibility, select a Praetorium preset or enter a whole percentage from 50 to 200 and press Enter. Reset or Ctrl+0 restores 100%. Ctrl+plus and Ctrl+minus still work. Windows scale multiplies the saved app zoom. At Windows 125%, optional 80% gives one pixel per point. Automatic navigation makes space for the expanded sidebar as the window grows. Expanded and Collapsed remain available under Appearance.
+**Development branch scaling.** In Settings → Accessibility, select a Praetorium preset or enter a whole percentage from 50 to 200 and press Enter. Reset or Ctrl+0 restores 100%. Ctrl+plus and Ctrl+minus still work. Windows scale multiplies the saved app zoom. At Windows 125%, optional 80% gives one pixel per point. Automatic navigation adjusts the sidebar width to the window. Expanded and Collapsed remain available under Appearance.
 
 Choose **Settings** to change the theme, accent and sidebar presentation. **System** follows the operating system appearance. Orange is the default accent. Open **Accounts & Sync** from the commander account menu or the Settings index.
 
@@ -60,7 +60,11 @@ Use Tab to reach a Dashboard card and Enter to open it. In details, use Page Dow
 
 The plus menu offers quick questions. Enter sends and Shift+Enter inserts a line break. Voice options link to spoken alert settings. Dictation is unavailable. Use the plus menu to choose general Ask or active objective context. Replies open beside the instruments. **Full Ask** opens the same conversation with provider controls, follow-ups and proposal review. From an active objective you can open the Objectives conversation. At narrow widths, use **Mission** and **Conversation** to switch views within Objectives.
 
-Expand groups in the **sidebar** or type a page name in **Find a workspace**. The compact rail opens labeled group flyouts. In a narrow window, choose **Navigation** to open the drawer. The expanded footer shows your commander, location and available fuel. Click the commander to open Dashboard or the adjacent menu for Accounts & Sync.
+Select a group heading to collapse or expand it. The compact rail opens pages directly. Hover over an icon for its name. In a narrow window, choose **Navigation** to open the drawer.
+
+Use **Search** or **Ctrl+K** to find a page by name or group. Use the arrow keys and Enter to open a result, or Escape to return. The star beside a result adds or removes a shortcut under **Pinned**. The ordinary listing stays in place. **Welcome / About** opens About & support in Settings. Odyssey has no dedicated workspace yet.
+
+Select the Praetorium brand or the version bar for commander details, available ship and fuel information, account links and **New conversation**. Opening **Ask** keeps the current conversation. **New conversation** clears it.
 
 Each page has a large title, and the **toolbar** at the top right shows, left to right: your credits, the live
 market feed (**EDDN n/min**: click it for the market database), uploads sent this session (once you enable a service;

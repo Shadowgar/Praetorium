@@ -12,6 +12,10 @@ use nexus_model::{Alert, Model, Priority};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "shell/mod.rs"]
+pub(crate) mod shell;
+use shell::shell_capacity;
+
 struct Toast {
     alert: Alert,
     born: Instant,
@@ -70,8 +74,11 @@ pub struct NexusApp {
     appearance: crate::theme::Appearance,
     workspace_search: String,
     workspace_match: usize,
+    highlight_match: bool,
     closed_nav_groups: std::collections::HashSet<&'static str>,
     drawer_open: bool,
+    directory_open: bool,
+    directory_maximized: bool,
     drawer_trigger: Option<egui::Id>,
     restore_navigation_focus: bool,
     focus_directory: bool,
@@ -272,8 +279,11 @@ impl NexusApp {
             appearance,
             workspace_search: String::new(),
             workspace_match: 0,
+            highlight_match: false,
             closed_nav_groups: Default::default(),
             drawer_open: false,
+            directory_open: false,
+            directory_maximized: false,
             drawer_trigger: None,
             restore_navigation_focus: false,
             focus_directory: false,
@@ -533,330 +543,39 @@ impl NexusApp {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, wide: bool, drawer: bool, expandable: bool) {
-        let panel = ui.max_rect();
-        ui.painter().vline(panel.right() - 0.5, panel.y_range(), Stroke::new(1.0, pal::separator()));
-        let pad = if wide { 14.0 } else { 10.0 };
-        let inner = panel.shrink2(Vec2::new(pad, 14.0));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
-        let ui = &mut ui;
-        // Reserve the footer first. On very short clients the header travels with
-        // the list instead of forcing Settings and the commander off the panel.
-        let footer_h = if wide { 124.0 } else { 100.0 };
-        let body_h = (inner.height() - footer_h - 8.0).max(1.0);
-        let mut body = ui.new_child(egui::UiBuilder::new()
-            .max_rect(Rect::from_min_size(inner.min, Vec2::new(inner.width(), body_h))));
-        body.set_clip_rect(body.clip_rect().intersect(body.max_rect()));
-        // Brand, optional rail toggle, conversation, search, gaps and one full row.
-        let header_h = 5.0 + 36.0 + 42.0 + if wide { 18.0 + 32.0 }
-            else if expandable { 12.0 + 38.0 + 3.0 + 38.0 } else { 3.0 + 38.0 };
-        let short = body_h < header_h + 5.0 * ui.spacing().item_spacing.y + 42.0;
-        if short {
-            egui::ScrollArea::vertical().id_salt(("short-nav", wide, drawer))
-                .min_scrolled_height(0.0).show(&mut body, |ui| self.navigation(ui, wide, drawer, expandable, true));
-        } else {
-            self.navigation(&mut body, wide, drawer, expandable, false);
-        }
-        self.commander_footer(ui, wide, footer_h);
-    }
-
-    fn navigation(&mut self, ui: &mut Ui, wide: bool, drawer: bool, expandable: bool, short: bool) {
-        let inner = ui.max_rect();
-        let toggle = if drawer { "Close navigation" } else if wide { "Collapse sidebar" } else { "Expand sidebar" };
-        let mut toggle_sidebar = false;
-        let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            if !wide { ui.add_space(((inner.width() - 36.0) / 2.0).max(0.0)); }
-            let (tile, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            paint_app_tile(ui.painter(), self.brand_icon.id(), tile, 1.0);
-            response.on_hover_text(about);
-            if wide {
-                ui.label(RichText::new(crate::identity::NAME).font(display(19.0))).on_hover_text(about);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    toggle_sidebar = toolbar_button(ui, icon::SIDEBAR_SIMPLE, toggle, false).clicked();
-                });
-            }
-        });
-        if !wide && expandable {
-            ui.add_space(12.0);
-            toggle_sidebar = nav_row(ui, icon::SIDEBAR_SIMPLE, toggle, false, false).clicked();
-        }
-        if toggle_sidebar {
-            if drawer { ui.close(); } else if expandable {
-                self.appearance.collapsed = Some(wide);
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(if wide { 18.0 } else { 3.0 });
-        let new_conversation = sidebar_row(ui, icon::NOTE_PENCIL, "New conversation", false, wide, true, false);
-        if new_conversation.clicked() {
-            self.assistant.clear();
-            self.open_workspace(Page::Ask);
-        }
-        if !wide {
-            let search = nav_row(ui, icon::MAGNIFYING_GLASS, "Find a workspace", false, false);
-            self.drawer_trigger = Some(search.id);
-            if search.clicked() {
-                self.drawer_open = true;
-                self.focus_directory = true;
-                ui.ctx().request_repaint();
-            }
-        }
-        let search_id = egui::Id::new("workspace-search");
-        if wide && !drawer && !self.workspace_search.is_empty()
-            && ui.memory(|m| m.had_focus_last_frame(search_id))
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.workspace_search.clear();
-            self.workspace_match = 0;
-            ui.memory_mut(|m| m.request_focus(search_id));
-        }
-        // Claim the arrows before TextEdit can use them to move its caret.
-        let (up, down, enter) = if wide && !self.workspace_search.trim().is_empty()
-            && ui.memory(|memory| memory.has_focus(search_id))
-        {
-            ui.input_mut(|input| (
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            ))
-        } else {
-            (false, false, false)
-        };
-        let search = wide.then(|| ui.horizontal(|ui| {
-            ui.add_space(11.0);
-            ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(16.0).color(pal::dim()));
-            ui.add_sized([ui.available_width(), 32.0], egui::TextEdit::singleline(&mut self.workspace_search)
-                .id(search_id).hint_text("Find a workspace").frame(Frame::new()))
-        }).inner);
-        // Wait for the modal to own interaction. Requesting focus from the
-        // rail during the opening click loses it on the drawer sizing pass.
-        if self.focus_directory && let Some(field) = &search {
-            if !drawer || ui.memory(|m| m.top_modal_layer() == Some(ui.layer_id())) {
-                field.request_focus();
-                self.focus_directory = false;
-            } else {
-                ui.ctx().request_repaint();
-            }
-        }
-        self.update.sidebar_line(ui, &self.settings.updates);
-        let query = if wide { self.workspace_search.trim().to_lowercase() } else { String::new() };
-        let groups: [(&str, &[(Page, &str)]); 4] = [
-            ("Workspace", &[(Page::Dashboard, "Dashboard"), (Page::Objectives, "Objectives"),
-                (Page::Navigation, "Navigation"), (Page::Fleet, "Fleet & inventory"), (Page::Logbook, "Activity")]),
-            ("Specialists", &[(Page::Exploration, "Exploration"), (Page::Exobiology, "Exobiology"), (Page::Market, "Market")]),
-            ("Conversations", &[(Page::Ask, "Current session")]),
-            ("All workspaces", &[(Page::GalaxyMap, "Galaxy map"), (Page::Mining, "Mining"), (Page::Colonisation, "Colonisation"),
-                (Page::Carrier, "Fleet carrier"), (Page::Engineering, "Engineering"), (Page::Missions, "Missions"),
-                (Page::Combat, "Combat"), (Page::Bgs, "BGS & Powerplay"), (Page::Statistics, "Statistics"),
-                (Page::Bindings, "Bindings"), (Page::Hud, "HUD & cockpit")]),
-        ];
-        let matching = |page: Page, label: &str| page.label().to_lowercase().contains(&query) || label.to_lowercase().contains(&query);
-        let matches = groups.iter().flat_map(|(_, items)| items.iter().copied())
-            .chain([(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")]);
-        let results: Vec<Page> = if query.is_empty() { Vec::new() } else {
-            matches.filter(|(page, label)| matching(*page, label)).map(|(page, _)| page).collect()
-        };
-        if let Some(search) = &search {
-            if search.changed() {
-                self.workspace_match = 0;
-            }
-            if !results.is_empty() && (search.has_focus() || search.lost_focus()) {
-                let last = results.len() - 1;
-                self.workspace_match = self.workspace_match.min(last);
-                if up { self.workspace_match = self.workspace_match.checked_sub(1).unwrap_or(last); }
-                if down { self.workspace_match = (self.workspace_match + 1) % results.len(); }
-                if enter {
-                    self.open_workspace(results[self.workspace_match]);
-                }
-            }
-        }
-        let highlighted = results.get(self.workspace_match).copied().filter(|_| search.as_ref().is_some_and(|r| r.has_focus()));
-        let reveal = highlighted.filter(|_| up || down || search.as_ref().is_some_and(egui::Response::changed));
-        ui.add_space(5.0);
-        let mut list = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut destination = None;
-            let mut jump_to_specialists = false;
-            if query.is_empty() && !self.settings.dashboard.favorites.is_empty() {
-                if wide { widgets::footnote(ui, "Favorites"); }
-                for &page in &self.settings.dashboard.favorites {
-                    if favorite_row(ui, page, self.page == page, wide).clicked() {
-                        destination = Some(page);
-                    }
-                }
-                ui.separator();
-            }
-            for (i, (group, items)) in groups.iter().enumerate() {
-                if !items.iter().any(|(page, label)| matching(*page, label)) { continue; }
-                if i > 0 { ui.add_space(if wide { 13.0 } else { 8.0 }); }
-                if wide {
-                    let open = !query.is_empty() || !self.closed_nav_groups.contains(group);
-                    let text = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-                    let response = group_heading(ui, group, text);
-                    if response.gained_focus() { response.scroll_to_me(None); }
-                    if !open && items.iter().any(|(page, _)| *page == self.page) {
-                        ui.painter().circle_filled(response.rect.left_center() + Vec2::new(3.0, 0.0), 3.0, pal::accent());
-                    }
-                    if query.is_empty() && response.clicked() {
-                        if open { self.closed_nav_groups.insert(group); }
-                        else { self.closed_nav_groups.remove(group); }
-                    }
-                    if !open { continue; }
-                } else {
-                    let glyph = [icon::STACK, icon::COMPASS, icon::CHATS, icon::LIST][i];
-                    let current = items.iter().any(|(page, _)| *page == self.page);
-                    let trigger = nav_row(ui, glyph, group, current, false);
-                    ui.painter().text(trigger.rect.right_center() - Vec2::new(4.0, 0.0),
-                        Align2::RIGHT_CENTER, icon::CARET_RIGHT, egui::FontId::proportional(11.0), pal::dim());
-                    workspace_popup(ui, &trigger, WorkspaceMenu::Group, |ui| {
-                        ui.strong(*group);
-                        for &(page, label) in *items {
-                            let row = nav_row(ui, page.icon(), label, page == self.page, true);
-                            if row.clicked() {
-                                destination = Some(page);
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                if i == 3 && query.is_empty() && wide {
-                    if jump_to_specialists { ui.scroll_to_cursor(Some(Align::TOP)); }
-                    for pair in items.chunks(2) {
-                        ui.columns(2, |columns| {
-                            for (ui, &(page, label)) in columns.iter_mut().zip(pair) {
-                                if sidebar_row(ui, page.icon(), label, self.page == page, wide, false, true).clicked() {
-                                    destination = Some(page);
-                                }
-                            }
-                        });
-                    }
-                    continue;
-                }
-                if i == 3 && jump_to_specialists { ui.scroll_to_cursor(Some(Align::TOP)); }
-                for &(page, label) in items.iter().filter(|(page, label)| matching(*page, label)) {
-                    let glyph = match page {
-                        Page::Dashboard => icon::SQUARES_FOUR,
-                        Page::Ask => icon::CHAT_CIRCLE,
-                        _ => page.icon(),
-                    };
-                    let row = nav_row(ui, glyph, label, self.page == page || highlighted == Some(page), wide);
-                    if row.clicked() { destination = Some(page); }
-                    if reveal == Some(page) {
-                        row.scroll_to_me(Some(Align::Center));
-                    }
-                }
-                if i == 1 && query.is_empty() && nav_row(ui, icon::DOTS_THREE, "All specialists", false, wide).clicked() {
-                    self.closed_nav_groups.remove("All workspaces");
-                    jump_to_specialists = true;
-                }
-                if i == 2 && wide && query.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(34.0);
-                        widgets::footnote(ui, "Available while app is open");
-                    });
-                }
-            }
-            for (page, label) in [(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")] {
-                if !query.is_empty() && matching(page, label) {
-                    let row = nav_row(ui, page.icon(), label, self.page == page || highlighted == Some(page), wide);
-                    if reveal == Some(page) {
-                        row.scroll_to_me(Some(Align::Center));
-                    }
-                    if row.clicked() { destination = Some(page); }
-                }
-            }
-            if !query.is_empty() && results.is_empty() {
-                widgets::footnote(ui, "No matching workspaces");
-            }
-            destination
-        };
-        let destination = if short {
-            list(ui)
-        } else {
-            egui::ScrollArea::vertical().id_salt(("nav", wide, drawer))
-                .min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, list).inner
-        };
-        if let Some(destination) = destination {
-            self.open_workspace(destination);
-        }
-    }
-
-    fn commander_footer(&mut self, ui: &mut Ui, wide: bool, footer_h: f32) {
+    fn commander_menu(&mut self, ui: &Ui, trigger: &egui::Response) {
         let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
         let model = self.core.model.clone();
         let model = model.read();
         let gs = model.active();
-        let rest = ui.available_rect_before_wrap();
-        let card = Rect::from_min_max(egui::pos2(rest.left(), rest.bottom() - footer_h), rest.max);
-        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
-        if nav_row(&mut footer, Page::Settings.icon(), Page::Settings.label(), self.page == Page::Settings, wide).clicked() {
-            self.open_workspace(Page::Settings);
-        }
-        footer.separator();
-        let trigger = if wide {
-            footer.horizontal(|ui| {
-                let name = gs.map_or("Commander account", |gs| gs.cmdr.name.as_str());
-                let profile_width = (ui.available_width() - 34.0 - ui.spacing().item_spacing.x).max(0.0);
-                let account = ui.scope(|ui| {
-                    ui.set_width(profile_width);
-                    account_row(ui, name, self.page == Page::Accounts)
-                }).inner;
-                let detail = gs.map(|gs| {
-                    let ship = gs.fleet.current().map(|ship| {
-                        let name = if ship.name.trim().is_empty() { &ship.type_name } else { &ship.name };
-                        format!("{name} · {:.1} / {:.0} t fuel\n", gs.fleet.fuel_main, ship.fuel_main_capacity)
-                    }).unwrap_or_default();
-                    format!("CMDR {name}\n{ship}{} · {}", gs.location.system, gs.location.situation())
-                }).unwrap_or_default();
-                let avatar_at = account.rect.left_center() + Vec2::new(22.0, 0.0);
-                if account.on_hover_text(&detail).clicked() { self.open_workspace(Page::Accounts); }
-                let avatar = Rect::from_center_size(avatar_at, Vec2::splat(36.0));
-                let response = ui.interact(avatar, ui.make_persistent_id("commander-overview"), Sense::click());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Commander overview"));
-                ui.painter().circle_filled(avatar_at, 18.0, if response.hovered() { pal::control() } else { pal::card_hi() });
-                let initials: String = name.split_whitespace().take(2).filter_map(|name| name.chars().next()).collect();
-                ui.painter().text(avatar_at, Align2::CENTER_CENTER, initials, display(12.0), pal::dim());
-                if response.on_hover_text(detail).clicked() { self.open_workspace(Page::Dashboard); }
-                toolbar_button(ui, icon::DOTS_THREE, "Commander account menu", false)
-            }).inner
-        } else {
-            let response = nav_row(&mut footer, icon::USER_CIRCLE, "Accounts & sync", self.page == Page::Accounts, false);
-            if response.clicked() { self.open_workspace(Page::Accounts); }
-            response
-        };
-        if wide && let Some(gs) = gs
-            && let Some(ship) = gs.fleet.current().filter(|ship| ship.fuel_main_capacity > 0.0)
-        {
-            let fuel = gs.fleet.fuel_main;
-            let capacity = ship.fuel_main_capacity;
-            let fraction = (fuel / capacity) as f32;
-            let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
-            widgets::bar(&mut footer, fraction, color, 3.0, None)
-                .on_hover_text(format!("{fuel:.1} / {capacity:.0} t fuel · {}", gs.location.system));
-        }
-        workspace_popup(&footer, &trigger, if wide { WorkspaceMenu::Account } else { WorkspaceMenu::Context }, |ui| {
+        workspace_popup(ui, trigger, |ui| {
+            if nav_row(ui, icon::NOTE_PENCIL, "New conversation", false).clicked() {
+                self.assistant.clear();
+                self.open_workspace(Page::Ask);
+                ui.close();
+            }
             if let Some(gs) = gs {
                 ui.strong(format!("CMDR {}", gs.cmdr.name));
                 if let Some(ship) = gs.fleet.current() {
                     let name = if ship.name.trim().is_empty() { ship.type_name.clone() } else { format!("{} · {}", ship.name, ship.type_name) };
                     widgets::footnote(ui, &name);
                     if ship.fuel_main_capacity > 0.0 {
+                        let fraction = (gs.fleet.fuel_main / ship.fuel_main_capacity) as f32;
+                        let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
+                        widgets::bar(ui, fraction, color, 3.0, None);
                         widgets::footnote(ui, &format!("{:.1} / {:.0} t fuel", gs.fleet.fuel_main, ship.fuel_main_capacity));
                     }
                 }
                 widgets::footnote(ui, &format!("{} · {}", gs.location.system, gs.location.situation()));
             }
             widgets::footnote(ui, about);
-            if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false, true).clicked() {
+            if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false).clicked() {
                 pages::dashboard::request_profile(ui.ctx());
                 self.open_workspace(Page::Dashboard);
                 ui.close();
             }
             for (page, label) in [(Page::Dashboard, "Commander overview"), (Page::Accounts, "Accounts & Sync"), (Page::Settings, "Settings")] {
-                if nav_row(ui, page.icon(), label, page == self.page, true).clicked() {
+                if nav_row(ui, page.icon(), label, page == self.page).clicked() {
                     self.open_workspace(page);
                     ui.close();
                 }
@@ -867,6 +586,7 @@ impl NexusApp {
     fn open_workspace(&mut self, page: Page) {
         self.page = page;
         self.drawer_open = false;
+        self.directory_open = false;
         self.workspace_search.clear();
         self.workspace_match = 0;
     }
@@ -2118,16 +1838,10 @@ fn paint_app_tile(painter: &egui::Painter, texture: egui::TextureId, rect: Rect,
     painter.image(texture, rect, uv, Color32::WHITE.gamma_multiply(fade));
 }
 
-enum WorkspaceMenu { Group, Account, Context }
-
-fn workspace_popup(ui: &Ui, trigger: &egui::Response, menu: WorkspaceMenu, content: impl FnOnce(&mut Ui)) {
+fn workspace_popup(ui: &Ui, trigger: &egui::Response, content: impl FnOnce(&mut Ui)) {
     let id = trigger.id.with("workspace-popup");
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
-    let popup = match menu {
-        WorkspaceMenu::Group => egui::Popup::menu(trigger).align(egui::RectAlign::RIGHT_START),
-        WorkspaceMenu::Account => egui::Popup::menu(trigger).align(egui::RectAlign::TOP_END),
-        WorkspaceMenu::Context => egui::Popup::context_menu(trigger),
-    };
+    let popup = egui::Popup::menu(trigger);
     popup.id(id).gap(6.0).width(228.0)
         .frame(widgets::popover_frame(ui.style())).show(|ui| {
             egui::ScrollArea::vertical().id_salt("popup-scroll")
@@ -2141,97 +1855,9 @@ fn workspace_popup(ui: &Ui, trigger: &egui::Response, menu: WorkspaceMenu, conte
     }
 }
 
-fn group_heading(ui: &mut Ui, label: &str, glyph: &str) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 30.0));
-    let response = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let painter = ui.painter();
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
-    }
-    painter.text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, label, display(12.0), pal::dim());
-    painter.text(rect.right_center() - Vec2::new(11.0, 0.0), Align2::RIGHT_CENTER, glyph, egui::FontId::proportional(12.0), pal::faint());
-    response
-}
-
-fn account_row(ui: &mut Ui, name: &str, selected: bool) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 46.0));
-    let response = ui.interact(rect, ui.make_persistent_id("commander-account"), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, "Accounts & sync"));
-    let painter = ui.painter().with_clip_rect(rect);
-    if selected || response.hovered() { painter.rect_filled(rect, 8.0, pal::card_hi()); }
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
-    }
-    let at = rect.left_center() + Vec2::new(46.0, 0.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), display(14.0), pal::text());
-    job.wrap.max_width = (rect.right() - at.x - 4.0).max(1.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = painter.layout_job(job);
-    painter.galley(at - Vec2::new(0.0, 9.0 + galley.size().y / 2.0), galley, pal::text());
-    painter.text(at + Vec2::new(0.0, 10.0), Align2::LEFT_CENTER, "Accounts & sync", egui::FontId::proportional(12.0), pal::faint());
-    response
-}
-
-fn favorite_row(ui: &mut Ui, page: Page, selected: bool, wide: bool) -> egui::Response {
-    ui.push_id(("favorite", page as u8), |ui| {
-        nav_row(ui, page.icon(), page.label(), selected, wide)
-    }).inner
-}
-
-fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) -> egui::Response {
-    sidebar_row(ui, glyph, label, selected, wide, false, false)
-}
-
-fn sidebar_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool, prominent: bool, compact: bool) -> egui::Response {
-    let compact_label = (compact && wide).then(|| {
-        let font = if selected { display(12.5) } else { egui::FontId::proportional(12.5) };
-        ui.painter().layout(label.to_owned(), font, pal::text(), (ui.available_width() - 22.0).max(1.0))
-    });
-    let height = if compact {
-        compact_label.as_ref().map_or(25.0, |label| (label.size().y + 4.0).max(25.0))
-    } else if wide || prominent { 42.0 } else { 38.0 };
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), height));
-    let response = ui.interact(rect, ui.make_persistent_id((glyph, label)), Sense::click());
-    response.widget_info(|| if prominent {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    } else {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label)
-    });
-    if response.gained_focus() { response.scroll_to_me(None); }
-    let painter = ui.painter();
-    if selected || prominent || response.hovered() {
-        painter.rect_filled(rect, 8.0, pal::card_hi());
-    }
-    if prominent {
-        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
-    }
-    if selected {
-        let marker = Rect::from_center_size(rect.left_center() + Vec2::new(2.0, 0.0), Vec2::new(3.0, 20.0));
-        painter.rect_filled(marker, 2.0, pal::accent());
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
-    }
-    let (position, alignment) = if wide {
-        (rect.left_center() + Vec2::new(if compact { 4.0 } else { 13.0 }, 0.0), Align2::LEFT_CENTER)
-    } else {
-        (rect.center(), Align2::CENTER_CENTER)
-    };
-    painter.text(position, alignment, glyph, egui::FontId::proportional(if compact { 14.0 } else { 17.0 }), if selected { pal::text() } else { pal::dim() });
-    if let Some(galley) = compact_label {
-        let offset = Vec2::new(20.0, -galley.size().y / 2.0);
-        painter.with_clip_rect(rect).galley(rect.left_center() + offset, galley, pal::text());
-    } else if wide {
-        let font = if selected || prominent { display(14.0) } else { egui::FontId::proportional(14.0) };
-        painter.with_clip_rect(rect).text(rect.left_center() + Vec2::new(42.0, 0.0), Align2::LEFT_CENTER, label, font, pal::text());
-        if prominent {
-            painter.text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER,
-                icon::ARROW_RIGHT, egui::FontId::proportional(14.0), pal::dim());
-        }
-    }
-    response.on_hover_text(label)
+fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
+    ui.add(egui::Button::selectable(selected, format!("{glyph}  {label}"))
+        .min_size(Vec2::new(ui.available_width(), 32.0)))
 }
 
 fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {
@@ -2456,64 +2082,25 @@ impl NexusApp {
         let width = ui.available_width();
         let (nav, left, right) = shell_capacity(width, self.appearance.collapsed);
         let narrow = nav == 0.0;
-        let expandable = shell_capacity(width, Some(false)).0 == 254.0;
-        let wide = nav == 254.0;
-        if wide {
-            self.drawer_open = false;
-        }
-        if ctx.memory(|m| m.top_modal_layer().is_none())
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-            self.drawer_open = !wide;
-            self.focus_directory = true;
-        }
+        let colors = self.shell_colors(&ctx);
+        self.navigation_shortcut(&ctx);
         if !narrow {
-            egui::Panel::left("nav")
-                .exact_size(nav)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(pal::sidebar()))
-                .show(ui, |ui| self.sidebar(ui, wide, false, expandable));
+            self.drawer_open = false;
+            egui::Panel::left("nav").exact_size(nav).resizable(false)
+                .show_separator_line(false).frame(Frame::new().fill(colors.side))
+                .show(ui, |ui| self.sidebar(ui, nav > 54.0, false));
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 if narrow {
                     let button = widgets::button(ui, "Navigation");
+                    if !self.directory_open && !self.restore_navigation_focus { self.drawer_trigger = Some(button.id); }
                     if button.clicked() { self.drawer_open = true; }
-                    self.drawer_trigger = Some(button.id);
                 }
                 self.content(ui);
             });
-        if self.drawer_open {
-            let id = egui::Id::new("navigation-drawer");
-            let size = Vec2::new(254.0_f32.min(width), ctx.content_rect().height());
-            let drawer = egui::Modal::new(id)
-                .area(egui::Modal::default_area(id).anchor(Align2::LEFT_TOP, Vec2::ZERO))
-                .frame(Frame::new().fill(pal::sidebar())).show(&ctx, |ui| {
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    self.sidebar(ui, true, true, false);
-                });
-            if drawer.should_close() || !self.drawer_open {
-                self.drawer_open = false;
-                self.workspace_search.clear();
-                self.workspace_match = 0;
-                self.focus_directory = false;
-                self.restore_navigation_focus = true;
-                ctx.request_repaint();
-            }
-        } else if self.restore_navigation_focus {
-            // egui blocks interaction below the previous frame's modal layer.
-            let drawer_layer = egui::Id::new("navigation-drawer");
-            if ctx.memory(|m| m.top_modal_layer().is_none_or(|layer| layer.id != drawer_layer)) {
-                if let Some(trigger) = self.drawer_trigger.take() {
-                    ctx.memory_mut(|m| m.request_focus(trigger));
-                }
-                self.restore_navigation_focus = false;
-            } else {
-                ctx.request_repaint();
-            }
-        }
+        self.navigation_modals(&ctx);
         let welcome_capture = self.shot.is_some() && self.overrides.tab.as_deref() == Some("welcome");
         if !self.settings.welcomed && (self.shot.is_none() || welcome_capture)
             && matches!(self.core.status.read().phase, Phase::Live)
@@ -2584,72 +2171,6 @@ mod tests {
 
 
 
-/// Make room for navigation gradually in the gutters before changing modes.
-/// Keep the body at least as wide on the first expanded frame as on the last rail frame.
-fn shell_capacity(width: f32, collapsed: Option<bool>) -> (f32, i8, i8) {
-    const BODY: f32 = 1400.0;
-    // R6 minimum usable workspace widths after both gutters and navigation.
-    const RAIL_BODY: f32 = 692.0;
-    const EXPANDED_BODY: f32 = 814.0;
-    let expanded_min = if collapsed == Some(false) { EXPANDED_BODY } else { BODY };
-    let (nav, limit) = if width - 76.0 - 32.0 < RAIL_BODY {
-        (0.0, RAIL_BODY)
-    } else if collapsed != Some(true) && width - 254.0 - 32.0 < expanded_min {
-        (76.0, expanded_min)
-    } else if collapsed == Some(true) {
-        (76.0, BODY + 178.0)
-    } else {
-        (254.0, BODY)
-    };
-    let transitioning = nav == 0.0 || (nav == 76.0 && collapsed != Some(true));
-    let total = (width - nav - limit).floor().clamp(32.0, if transitioning { 210.0 } else { 96.0 }) as u8;
-    (nav, (total / 2) as i8, total.div_ceil(2) as i8)
-}
-
-
-#[test]
-fn design_02a_r6_navigation_preserves_body_and_preferences() {
-    for preference in [None, Some(false), Some(true)] {
-        let mut last = 0.0;
-        for width in 720..=2048 {
-            let (nav, left, right) = shell_capacity(width as f32, preference);
-            let body = width as f32 - nav - f32::from(left) - f32::from(right);
-            assert!(body >= last, "{preference:?} at {width}");
-            if width >= 1100 && let Some(collapsed) = preference {
-                assert_eq!(nav, if collapsed { 76.0 } else { 254.0 });
-            }
-            last = body;
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod shell_tests;
-
-
-#[cfg(test)]
-#[test]
-fn dashboard_favorites_are_independent_navigation_targets() {
-    use crate::interaction::Screen;
-    let mut screen = Screen::new(254., 170.);
-    for &page in Page::GROUPS.iter().flat_map(|(_, group)| group.iter()) {
-        let favorite = std::cell::Cell::new(Rect::NOTHING);
-        let ordinary = std::cell::Cell::new(Rect::NOTHING);
-        let selected = std::cell::Cell::new(None);
-        let mut draw = |ui: &mut Ui| {
-            let a = favorite_row(ui, page, false, true);
-            let b = nav_row(ui, page.icon(), page.label(), false, true);
-            assert_ne!(a.id, b.id);
-            favorite.set(a.rect);
-            ordinary.set(b.rect);
-            if a.clicked() { selected.set(Some((page, true))); }
-            if b.clicked() { selected.set(Some((page, false))); }
-        };
-        screen.settle(&mut draw);
-        screen.click_at(favorite.get().center(), &mut draw);
-        assert_eq!(selected.take(), Some((page, true)));
-        screen.click_at(ordinary.get().center(), &mut draw);
-        assert_eq!(selected.take(), Some((page, false)));
-    }
-}
