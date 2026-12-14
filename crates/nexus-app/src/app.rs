@@ -683,7 +683,7 @@ impl NexusApp {
             if query.is_empty() && !self.settings.dashboard.favorites.is_empty() {
                 if wide { widgets::footnote(ui, "Favorites"); }
                 for &page in &self.settings.dashboard.favorites {
-                    if nav_row(ui, page.icon(), page.label(), self.page == page, wide).clicked() {
+                    if favorite_row(ui, page, self.page == page, wide).clicked() {
                         destination = Some(page);
                     }
                 }
@@ -874,7 +874,7 @@ impl NexusApp {
     /// Large title on the left; live status, credits and the HUD button as toolbar capsules on the right.
     fn page_header(&mut self, ui: &mut Ui, title: &str, subtitle: &str) {
         let status = self.core.status.read().clone();
-        let narrow = ui.available_width() < 1040.0;
+        let narrow = ui.available_width() < 1110.0;
         // Toolbar items, left to right: credits, live feed, uploads, their pause, status.
         let mut items: Vec<CapItem> = Vec::new();
         {
@@ -885,7 +885,10 @@ impl NexusApp {
                 let label = if narrow || widgets::line_width(ui, &name, display(size::FOOTNOTE)) > 175. { icon::USER.to_owned() } else { name.clone() };
                 items.push(CapItem::new(label, pal::text(), true).tip(format!("{name} · Commander profile")).action(CapAction::Profile));
                 let elapsed = if state.session.start.is_zero() { "Session unknown".to_string() }
-                    else { format!("Session {}", widgets::duration(state.session.duration_secs(nexus_journal::Timestamp::now()))) };
+                    else {
+                        let clock = if self.live_run() { nexus_journal::Timestamp::now() } else { state.last_event };
+                        format!("Session {}", widgets::duration(state.session.duration_secs(clock)))
+                    };
                 items.push(CapItem::new(if narrow { icon::TIMER.to_owned() } else { elapsed.clone() }, pal::dim(), false).tip(elapsed).action(CapAction::Finance));
                 use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
                 let live = self.live_run() && game_live(true, status.last_live, gs);
@@ -967,7 +970,7 @@ impl NexusApp {
             ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
             ui.label(RichText::new(page_label).font(display(14.0)));
         };
-        let tight = ui.available_width() < 1040.0;
+        let tight = ui.available_width() < if self.page == Page::Dashboard { 1330.0 } else { 1040.0 };
         if tight && self.page != Page::Dashboard { ui.horizontal(breadcrumb); }
         let mut settings = false;
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
@@ -2027,7 +2030,13 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
         let hit = Rect::from_min_size(egui::pos2(x - GAP / 2.0, rect.top()), Vec2::new(w + GAP, H));
         let r = ui.interact(hit, resp.id.with(i), if it.action.is_some() { Sense::click() } else { Sense::hover() });
         if it.action.is_some() {
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &it.text));
+            let name = match it.action {
+                Some(CapAction::Profile) => "Commander profile",
+                Some(CapAction::Connections) => "Game and services",
+                Some(CapAction::Finance) => "Session finances and holdings",
+                _ => &it.text,
+            };
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
             if r.has_focus() {
                 p.rect_stroke(hit.shrink(2.0), 8, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
             }
@@ -2163,6 +2172,12 @@ fn account_row(ui: &mut Ui, name: &str, selected: bool) -> egui::Response {
     painter.galley(at - Vec2::new(0.0, 9.0 + galley.size().y / 2.0), galley, pal::text());
     painter.text(at + Vec2::new(0.0, 10.0), Align2::LEFT_CENTER, "Accounts & sync", egui::FontId::proportional(12.0), pal::faint());
     response
+}
+
+fn favorite_row(ui: &mut Ui, page: Page, selected: bool, wide: bool) -> egui::Response {
+    ui.push_id(("favorite", page as u8), |ui| {
+        nav_row(ui, page.icon(), page.label(), selected, wide)
+    }).inner
 }
 
 fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) -> egui::Response {
@@ -2611,3 +2626,30 @@ fn design_02a_r6_navigation_preserves_body_and_preferences() {
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod shell_tests;
+
+
+#[cfg(test)]
+#[test]
+fn dashboard_favorites_are_independent_navigation_targets() {
+    use crate::interaction::Screen;
+    let mut screen = Screen::new(254., 170.);
+    for &page in Page::GROUPS.iter().flat_map(|(_, group)| group.iter()) {
+        let favorite = std::cell::Cell::new(Rect::NOTHING);
+        let ordinary = std::cell::Cell::new(Rect::NOTHING);
+        let selected = std::cell::Cell::new(None);
+        let mut draw = |ui: &mut Ui| {
+            let a = favorite_row(ui, page, false, true);
+            let b = nav_row(ui, page.icon(), page.label(), false, true);
+            assert_ne!(a.id, b.id);
+            favorite.set(a.rect);
+            ordinary.set(b.rect);
+            if a.clicked() { selected.set(Some((page, true))); }
+            if b.clicked() { selected.set(Some((page, false))); }
+        };
+        screen.settle(&mut draw);
+        screen.click_at(favorite.get().center(), &mut draw);
+        assert_eq!(selected.take(), Some((page, true)));
+        screen.click_at(ordinary.get().center(), &mut draw);
+        assert_eq!(selected.take(), Some((page, false)));
+    }
+}

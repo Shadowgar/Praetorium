@@ -173,7 +173,7 @@ fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, des
         if generous {
             ui.add_space(9.);
         }
-        if ui.available_height() >= 96.0 {
+        if ui.available_height() >= 81.0 {
             wrapped(ui, reason, if generous { 15. } else { 13. }, 2, pal::dim());
         }
         if generous {
@@ -884,7 +884,7 @@ fn card(
     };
     line(&mut heading, label, 13.0, pal::accent_soft());
     if rect.height() > 115. {
-        inner.painter().hline(rect.x_range().shrink(1.),bar.bottom(),Stroke::new(1.,pal::separator()));
+        inner.painter().hline(rect.x_range().shrink(1.),bar.bottom() + 4.,Stroke::new(1.,pal::separator()));
         inner.add_space(5.);
     }
     let clicked = response.clicked();
@@ -1381,7 +1381,7 @@ fn session(ui: &mut Ui, gs: &GameState) {
             });
         }, |ui| {
             meta(ui, "Flight activity");
-            let now = if s.active() { Timestamp::now() } else { s.end.unwrap_or(gs.last_event) };
+            let now = if s.active() && !crate::launch::isolated() { Timestamp::now() } else { s.end.unwrap_or(gs.last_event) };
             figures(ui, &[
                 ("Elapsed", duration(s.duration_secs(now)), pal::text()),
                 ("Jumps", s.jumps.to_string(), pal::text()),

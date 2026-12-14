@@ -692,7 +692,7 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     if ui.available_height() >= 73. || recorded {
         let text = if height == 0. && !s.name.trim().is_empty() {
             format!("{status} · {}", s.name)
-        } else if !side && let Some(st) = st {
+        } else if !side && ui.available_width() > 325. && let Some(st) = st {
             format!("{status} · {}", flight(st))
         } else {
             status
@@ -775,6 +775,12 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
             2,
             pal::dim(),
         );
+        if ui.available_height() > 91. && !s.loadout_ts.is_zero() {
+            ui.separator();
+            caption(ui, "Recorded loadout");
+            if s.max_jump_range > 0. { line(ui,format!("Maximum jump  {:.1} ly",s.max_jump_range),14.,pal::text()); }
+            if ui.available_height() > 24. && !s.modules.is_empty() { line(ui,format!("{} fitted modules",s.modules.len()),14.,pal::text()); }
+        }
     }
 }
 

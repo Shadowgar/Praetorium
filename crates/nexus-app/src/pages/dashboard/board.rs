@@ -214,7 +214,7 @@ fn layout(
     use Section::*;
     let short = r.height() < 340.;
     let environment = environment && !short && r.width() >= 725.;
-    let goal = (goal / r.height()).clamp(0.29, 0.57);
+    let goal = (goal / r.height()).clamp(0.26, 0.57);
     if r.width() < 705. {
         let (left, right) = split(r, 0.45, true);
         let (sys, ship) = split(left, 0.29, false);
@@ -700,8 +700,38 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Location => lines(ui, &sys, false, mode),
-            Section::Route => lines(ui, &route, false, mode),
+            Section::Location => {
+                lines(ui, &sys, false, mode);
+                if ui.available_height() > 52.
+                    && !env.is_empty()
+                    && (mode == Degraded || !b.environment)
+                {
+                    caption(ui, "Recorded environment");
+                    lines(ui, &env, false, mode);
+                }
+            }
+            Section::Route => {
+                lines(ui, &route, false, mode);
+                if ui.available_height() > 78. && !gs.session.start.is_zero() && shown != Travel {
+                    ui.separator();
+                    caption(ui, "Session travel");
+                    line(
+                        ui,
+                        format!(
+                            "{} jumps · {:.1} ly",
+                            gs.session.jumps, gs.session.distance_ly
+                        ),
+                        14.,
+                        pal::text(),
+                    );
+                    if ui.available_height() > 24. {
+                        caption(
+                            ui,
+                            format!("{} systems visited", gs.session.systems_visited),
+                        );
+                    }
+                }
+            }
             Section::Environment => lines(ui, &env, false, mode),
             Section::Ship if ui.available_height() < 126. || ui.available_width() < 207. => {
                 monitor::compact(ui, gs, source);
@@ -747,7 +777,7 @@ pub(crate) fn render(
                 if ui.available_height() > 86. && !gs.feed.is_empty() {
                     ui.separator();
                     caption(ui, "Recent journal");
-                    for e in gs.feed.iter().rev().take(5) {
+                    for e in gs.feed.iter().rev().take(12) {
                         if ui.available_height() < 21. {
                             break;
                         }
@@ -1174,13 +1204,28 @@ mod tests {
             hints: true,
             contrast: true,
         };
+        // Verify the persisted bytes in a fresh process without egui memory.
+        const REOPEN: &str = "PRAETORIUM_R12_TEST_REOPEN";
+        if let Some(dir) = std::env::var_os(REOPEN) {
+            let (loaded, issue) = Settings::load(std::path::Path::new(&dir));
+            assert!(issue.is_none());
+            assert_eq!(loaded.dashboard, settings.dashboard);
+            return;
+        }
         let dir =
             std::env::temp_dir().join(format!("praetorium-r12-display-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         settings.save(&dir).unwrap();
-        let (loaded, issue) = Settings::load(&dir);
-        assert!(issue.is_none());
-        assert_eq!(loaded.dashboard, settings.dashboard);
+        let reopened = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("dashboard_preferences_reopen")
+            .env(REOPEN, &dir)
+            .output()
+            .unwrap();
+        assert!(
+            reopened.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reopened.stdout)
+        );
         let old: Settings = serde_json::from_str(r#"{"tts_enabled":false}"#).unwrap();
         assert_eq!(old.dashboard, original.dashboard);
         let broken: Settings =
