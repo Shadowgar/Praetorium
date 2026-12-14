@@ -469,9 +469,8 @@ pub(super) fn route(
             "Longest non-scoopable run · {}",
             f.longest_non_scoopable
         ));
-        if plan.is_none() && gs.route_remaining().len() == gs.nav_route.len() {
-            rows.push("Current system outside recorded route".into());
-        }
+        // The model consumes the route origin and each reached hop. A remaining
+        // sequence alone cannot tell whether the commander has deviated.
     } else {
         rows.push(
             if planned.is_some_and(|p| p.complete()) {
@@ -775,6 +774,26 @@ pub(super) fn intelligence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dashboard_remaining_route_does_not_imply_deviation() {
+        let mut gs = GameState::default();
+        gs.location.system_address = 1;
+        gs.location.star_pos = Some([0.; 3]);
+        for (address, x, class) in [(2, 15., "K"), (3, 30., "")] {
+            gs.nav_route.push(nexus_journal::companion::RouteHop {
+                system_address: address,
+                star_system: format!("System {address}"),
+                star_pos: [x, 0., 0.],
+                star_class: class.into(),
+            });
+        }
+        let rows = route(&gs, None, &Source::Offline, None);
+        assert_eq!(rows[0], "Journal · System 2 · 15.0 ly");
+        assert!(rows.iter().any(|r| r.contains("2 jumps · 30.0 ly")));
+        assert!(rows.iter().any(|r| r.contains("1 scoopable · 1 unknown")));
+        assert!(!rows.iter().any(|r| r.contains("outside recorded route")));
+    }
+
     #[test]
     fn dashboard_context_evidence() {
         let mut gs = GameState::default();
