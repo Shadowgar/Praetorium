@@ -35,18 +35,8 @@ fn has_status(s: &ServiceStatus) -> bool {
     s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
 }
 
-fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
-    if !status.commander_ready && !crate::launch::local_only() {
-        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
-        return;
-    }
-    let transport = service.transport(&status.uplink);
-    let (label, color) = match service.state(
-        acc,
-        status.live_upload_source,
-        crate::launch::local_only(),
-        transport,
-    ) {
+pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
+    match state {
         UploadState::Isolated => ("Isolated", pal::gray()),
         UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
         UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
@@ -61,7 +51,21 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
         UploadState::Active => ("Active", pal::good()),
         UploadState::Failed => ("Failed. Review the service message below.", pal::bad()),
-    };
+    }
+}
+
+fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    if !status.commander_ready && !crate::launch::local_only() {
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
+        return;
+    }
+    let transport = service.transport(&status.uplink);
+    let (label, color) = upload_label(service.state(
+        acc,
+        status.live_upload_source,
+        crate::launch::local_only(),
+        transport,
+    ));
     g.content(|ui| { badge(ui, label, color); });
     status_row(g, transport, service);
 }

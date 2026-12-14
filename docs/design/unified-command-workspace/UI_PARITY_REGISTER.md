@@ -1,5 +1,7 @@
 # Mandatory UI functionality parity register
 
+[Stage 02 toolbar and records](dashboard-r12/TOOLBAR.md) maps T01–T05 and F02-01–F02-10 to the draft Dashboard implementation and matched review captures. Independent review and owner acceptance remain pending.
+
 [Stage 01 shell and directory](dashboard-r12/SHELL.md) tracks the R12 visual and functional inventories separately for draft PR #69. Prior shell dimensions and group flyouts are superseded for this candidate.
 
 ## Dashboard R12 — approved design checkpoint (14 December 2026)

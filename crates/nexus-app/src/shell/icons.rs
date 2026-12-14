@@ -2,7 +2,7 @@
 //! Rasterize each mask once per physical size, then tint in the egui painter.
 use super::*;
 
-pub(super) fn paint(ui: &Ui, name: &'static str, center: egui::Pos2, size: f32, color: Color32) {
+pub(crate) fn paint(ui: &Ui, name: &'static str, center: egui::Pos2, size: f32, color: Color32) {
     let pixels = (size * ui.ctx().pixels_per_point()).round() as u32;
     let id = egui::Id::new(("shell-icon", name, pixels));
     let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
@@ -35,6 +35,10 @@ pub(super) fn paint(ui: &Ui, name: &'static str, center: egui::Pos2, size: f32, 
             "odyssey" => r##"<circle cx="12" cy="4" r="2"/><path d="m9 8 3 2 3-2 3 5m-6-3-2 6-4 5m4-5 5 1 2 4"/>"##,
             "fleetcarrier" => r##"<rect x="3" y="8" width="18" height="8" rx="2"/><path d="M7 5v14m10-14v14M3 12h18"/>"##,
             "settings2" => r##"<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="#10141a"/><circle cx="15" cy="12" r="2" fill="#10141a"/><circle cx="8" cy="18" r="2" fill="#10141a"/>"##,
+            "user" => r##"<circle cx="12" cy="8" r="3.5"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"##,
+            "wallet" => r##"<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 8h15M21 11h-6v5h6"/><path d="M17 13.5h.01"/>"##,
+            "clock" => r##"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>"##,
+            "down" => r##"<path d="m6 9 6 6 6-6"/>"##,
             _ => unreachable!("static shell icon"),
         };
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{pixels}" height="{pixels}" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">{paths}</svg>"#);

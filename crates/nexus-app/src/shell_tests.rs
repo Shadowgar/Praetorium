@@ -195,6 +195,30 @@ fn design07_navigation() {
     screen.settle(|ui| app.draw(ui));
     screen.click("Close", |ui| app.draw(ui));
     assert!(app.notices.is_empty());
+    // Empty isolated journals must still expose the toolbar and setup actions.
+    screen.size = vec2(1440., 760.);
+    screen.settle(|ui| app.draw(ui));
+    for (label, title) in [("GAME & SERVICES", "Connections & services"), ("BALANCE", "Credits, session & holdings"), ("COMMANDER", "Commander profile"), ("Session unknown", "Credits, session & holdings")] {
+        assert!(screen.rect(label).bottom() < 48.);
+        screen.click(label, |ui| app.draw(ui));
+        screen.whole(title);
+        screen.key(Key::Escape, |ui| app.draw(ui));
+        assert!(screen.find(title).is_none());
+    }
+    screen.size = vec2(1040., 680.);
+    screen.settle(|ui| app.draw(ui));
+    assert!(screen.find("Session unknown").is_none());
+    let options = screen.rect("GAME & SERVICES").left() - 38.;
+    screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
+    screen.whole(icon::BELL);
+    screen.click(icon::CHART_BAR, |ui| app.draw(ui));
+    screen.whole("Model attempts");
+    screen.key(Key::Escape, |ui| app.draw(ui));
+    screen.click("GAME & SERVICES", |ui| app.draw(ui));
+    screen.key(Key::PageDown, |ui| app.draw(ui));
+    screen.click("Open Accounts & sync", |ui| app.draw(ui));
+    assert_eq!(app.page, Page::Accounts);
+    app.open_workspace(Page::Dashboard);
     let mut store = Store::default();
     eframe::App::save(&mut app, &mut store);
     assert_eq!(eframe::get_value::<Page>(&store, "page"), Some(Page::Dashboard));

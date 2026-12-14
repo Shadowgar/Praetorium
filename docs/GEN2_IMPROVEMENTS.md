@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+[Stage 02 toolbar and records](design/unified-command-workspace/dashboard-r12/TOOLBAR.md) presents existing journal, objective, service and sharing evidence in three native windows on the draft Dashboard. Provider policies and the other workspaces retain their existing behavior.
+
 [Stage 01 shell recovery](design/unified-command-workspace/dashboard-r12/SHELL.md) replaces the draft sidebar presentation and adds a native workspace directory. The 22 page identities and existing profile, provider and data boundaries remain in place. This is a Praetorium interface change with no upstream service changes.
 
 [Dashboard R12](design/unified-command-workspace/dashboard-r12/NATIVE.md) adds native adaptive placement, Watch, shared Ask history, instrument details and display preferences on the draft branch. Praetorium-specific presentation, with no proposed upstream service changes. Verification and remaining limits are recorded with the implementation.

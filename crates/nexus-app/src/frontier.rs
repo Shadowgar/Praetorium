@@ -954,7 +954,7 @@ impl Frontier {
         );
     }
 
-    fn status(&self) -> &'static str {
+    pub(crate) fn status(&self) -> &'static str {
         if !self.enabled {
             return if cfg!(windows) {
                 "Unavailable in this run"

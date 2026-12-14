@@ -32,6 +32,14 @@ pub(crate) struct Board {
 }
 #[derive(Default)]
 pub(crate) struct Connections {
+    pub colors: Option<crate::app::shell::foundation::Colors>,
+    pub balance: Option<crate::objectives::assessment::BalanceEvidence>,
+    pub process: Option<bool>,
+    pub route: Option<crate::core::SnapshotStatus>,
+    pub frontier: &'static str,
+    pub verified: bool,
+    pub uploads: [&'static str; 4],
+    pub totals: String,
     pub request: &'static str,
     pub ai: bool,
     pub feed: Option<String>,
@@ -868,297 +876,222 @@ pub(crate) fn render(
         }
         let mut close = false;
         let mut next = section;
-        let dialog = egui::Modal::new(id);
-        let draw_details = |ui: &mut Ui| {
-            let available = ui.ctx().content_rect().size() - Vec2::splat(56.);
-            let width = if b.expanded {
-                available.x
-            } else {
-                match section {
-                    Section::Commander | Section::Voice => 560.,
-                    Section::Help | Section::Display | Section::Watch | Section::Connections => {
-                        760.
-                    }
-                    _ => 1050.,
-                }
+        let dismissed = if records::handles(section) {
+            let data = records::Records {
+                gs: Some(gs), hidden_depots, objective, mission: mission.as_ref(), live, status: &status, observed,
+                services: &connections, watch: Some((&label, tint)),
+                activity: (mode != arrangement).then(|| mode.label()),
             };
-            ui.set_width(available.x.min(width));
-            ui.horizontal_wrapped(|ui| {
-                let dismiss = ui.button("Close");
-                if was_closed {
-                    dismiss.request_focus();
-                }
-                close = dismiss.clicked();
-                if ui
-                    .button(if b.expanded { "Restore" } else { "Expand" })
-                    .clicked()
-                {
-                    b.expanded = !b.expanded;
-                }
-                if section == Section::Watch
-                    && let Some(old) = b.previous
-                    && ui.button("Back to details").clicked()
-                {
-                    next = old;
-                }
-                if section != Section::Watch
-                    && ui
-                        .button(RichText::new(format!("Watch · {label}")).color(tint))
+            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination);
+            if next == Section::Watch { b.previous = Some(section); }
+            dismissed
+        } else {
+            let dialog = egui::Modal::new(id);
+            let draw_details = |ui: &mut Ui| {
+                let available = ui.ctx().content_rect().size() - Vec2::splat(56.);
+                let width = if b.expanded {
+                    available.x
+                } else {
+                    match section {
+                        Section::Voice => 560.,
+                        Section::Help | Section::Display | Section::Watch => {
+                            760.
+                        }
+                        _ => 1050.,
+                    }
+                };
+                ui.set_width(available.x.min(width));
+                ui.horizontal_wrapped(|ui| {
+                    let dismiss = ui.button("Close");
+                    if was_closed {
+                        dismiss.request_focus();
+                    }
+                    close = dismiss.clicked();
+                    if ui
+                        .button(if b.expanded { "Restore" } else { "Expand" })
                         .clicked()
-                {
-                    b.previous = Some(section);
-                    next = Section::Watch;
-                }
-                if mode != arrangement {
-                    ui.label(format!("Current activity · {}", mode.label()));
-                }
-            });
-            let area = egui::ScrollArea::vertical()
-                .id_salt(section as u8)
-                .max_height(available.y - 52.);
-            let content = |ui: &mut Ui| {
-                let direction = ui.input_mut(|i| {
-                    if i.consume_key(Modifiers::NONE, Key::PageDown) {
-                        -1.
-                    } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
-                        1.
-                    } else {
-                        0.
+                    {
+                        b.expanded = !b.expanded;
+                    }
+                    if section == Section::Watch
+                        && let Some(old) = b.previous
+                        && ui.button("Back to details").clicked()
+                    {
+                        next = old;
+                    }
+                    if section != Section::Watch
+                        && ui
+                            .button(RichText::new(format!("Watch · {label}")).color(tint))
+                            .clicked()
+                    {
+                        b.previous = Some(section);
+                        next = Section::Watch;
+                    }
+                    if mode != arrangement {
+                        ui.label(format!("Current activity · {}", mode.label()));
                     }
                 });
-                if direction != 0. {
-                    ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.)));
-                }
-                if matches!(
-                    section,
-                    Section::Route | Section::Location | Section::Environment
-                ) && let Some(record) = &b.selected_record
-                {
-                    ui.label(format!("Selected record at opening · {record}"));
-                }
-                match section {
-                    Section::Commander => commander(ui, gs),
-                    Section::Session | Section::Holdings => {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .selectable_label(section == Section::Session, "Session finances")
-                                .clicked()
-                            {
-                                next = Section::Session;
-                            }
-                            if ui
-                                .selectable_label(section == Section::Holdings, "Holdings")
-                                .clicked()
-                            {
-                                next = Section::Holdings;
-                            }
-                            shortcuts(ui, &[Page::Statistics], &mut destination);
-                        });
-                        if section == Section::Holdings {
-                            holdings(ui, gs, hidden_depots);
+                let area = egui::ScrollArea::vertical()
+                    .id_salt(section as u8)
+                    .max_height(available.y - 52.);
+                let content = |ui: &mut Ui| {
+                    let direction = ui.input_mut(|i| {
+                        if i.consume_key(Modifiers::NONE, Key::PageDown) {
+                            -1.
+                        } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
+                            1.
                         } else {
-                            session(ui, gs);
-                            anchor(ui, Section::Session, target);
-                            detail(ui, icon::TIMER, "Session balance observations", |ui| {
-                                let samples = balance_samples(gs);
-                                if samples.is_empty() {
-                                    meta(ui, "No balance observations recorded in this session.");
-                                }
-                                for (at, n) in samples {
-                                    ui.label(format!("{}   {}", facts::stamp(at), credits(n)));
-                                }
-                            });
+                            0.
                         }
+                    });
+                    if direction != 0. {
+                        ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.)));
                     }
-                    Section::Ship => {
-                        ui.horizontal_wrapped(|ui| {
-                            if link(ui, "Fleet & inventory").clicked() {
-                                destination = Some(Action::Open(Page::Fleet));
-                            }
-                            shortcuts(ui, &[Page::Engineering], &mut destination);
-                        });
-                        monitor::inspect(ui, gs, source, media);
+                    if matches!(
+                        section,
+                        Section::Route | Section::Location | Section::Environment
+                    ) && let Some(record) = &b.selected_record
+                    {
+                        ui.label(format!("Selected record at opening · {record}"));
                     }
-                    Section::Location | Section::System | Section::Environment => {
-                        shortcuts(
-                            ui,
-                            &[Page::Exploration, Page::Exobiology, Page::Bgs, Page::Market],
-                            &mut destination,
-                        );
-                        if section == Section::Environment {
-                            for row in &env {
-                                ui.label(row);
-                            }
-                        }
-                        let mut open = None;
-                        location(ui, gs, media, target, &mut open);
-                        if let Some(page) = open {
-                            destination = Some(Action::Open(page));
-                        }
-                        survey(ui, gs, true);
-                        facts::records(ui, gs, &mut b.selected_record);
-                    }
-                    Section::Route => {
-                        shortcuts(ui, &[Page::Navigation, Page::GalaxyMap], &mut destination);
-                        if !live {
-                            ui.label("Retained route · journal not live");
-                        }
-                        navigation(ui, gs, planned, advice.as_ref(), mission.as_ref());
-                        ui.separator();
-                        facts::route(gs, planned, source, Some((ui, &mut b.selected_record)));
-                    }
-                    Section::Objective => {
-                        objective_card(ui, gs, panel, &mut destination);
-                        if let Some(m) = mission.as_ref() {
-                            use crate::presentation::StepState;
-                            ui.strong(if m.historical {
-                                "Mission history"
-                            } else {
-                                "Accepted plan"
-                            });
-                            for text in &m.progress {
-                                ui.label(text);
-                            }
-                            for step in &m.timeline {
-                                let phase = match step.state {
-                                    StepState::Completed => "Done",
-                                    StepState::Current => "Next",
-                                    StepState::Blocked => "Blocked",
-                                    StepState::Pending => "Pending",
-                                };
-                                ui.label(format!("{phase} · {}", step.title));
-                                for text in &step.evidence {
-                                    meta(ui, text);
-                                }
-                            }
-                            for row in &m.reward_rows {
-                                ui.label(format!("{} · {} · {}", row.label, row.value, row.basis));
-                            }
-                        }
-                        if !options.is_empty() {
-                            ui.strong("Proposed options · review in Objectives before accepting");
-                            for value in options {
-                                ui.label(value);
-                            }
-                        }
-                        contract(ui, gs, &mut destination);
-                    }
-                    Section::ActivityView | Section::Current => {
-                        if let Some((a, rows)) = &b.inspection {
-                            ui.strong(format!("{} · recorded at opening", a.title()));
-                            shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
-                            for row in rows {
-                                ui.label(row);
-                            }
-                            if *a == Survey {
-                                survey(ui, gs, true);
-                            }
-                        }
-                        ui.separator();
-                        ui.strong("Recent activity · journal");
-                        if gs.feed.is_empty() {
-                            ui.label("No recent events");
-                        }
-                        for e in gs.feed.iter().rev().take(40) {
-                            ui.label(format!("{}   {}   {}", facts::stamp(e.ts), e.event, e.text));
-                        }
-                    }
-                    Section::Watch => {
-                        ui.heading("Operational Watch");
-                        ui.label(&status);
-                        ui.label(format!("Journal · {}", facts::stamp(gs.last_event)));
-                        if alerts.is_empty() {
-                            ui.label("No reported conditions. Coverage is limited to available observations.");
-                        }
-                        for notice in &alerts {
-                            ui.separator();
-                            ui.strong(format!("{} · {}", notice.severity, notice.text));
-                            ui.label(notice.response);
+                    match section {
+                        Section::Commander | Section::Session | Section::Holdings | Section::Connections => unreachable!("toolbar records have their own layout"),
+                        Section::Ship => {
                             ui.horizontal_wrapped(|ui| {
-                                if b.acknowledged.contains(&notice.text) {
-                                    ui.label("Acknowledged · unresolved");
-                                } else if ui.button("Acknowledge").clicked() {
-                                    b.acknowledged.push(notice.text);
+                                if link(ui, "Fleet & inventory").clicked() {
+                                    destination = Some(Action::Open(Page::Fleet));
                                 }
-                                if link(ui, notice.page.label()).clicked() {
-                                    destination = Some(Action::Open(notice.page));
-                                }
+                                shortcuts(ui, &[Page::Engineering], &mut destination);
                             });
+                            monitor::inspect(ui, gs, source, media);
+                        }
+                        Section::Location | Section::System | Section::Environment => {
+                            shortcuts(
+                                ui,
+                                &[Page::Exploration, Page::Exobiology, Page::Bgs, Page::Market],
+                                &mut destination,
+                            );
+                            if section == Section::Environment {
+                                for row in &env {
+                                    ui.label(row);
+                                }
+                            }
+                            let mut open = None;
+                            location(ui, gs, media, target, &mut open);
+                            if let Some(page) = open {
+                                destination = Some(Action::Open(page));
+                            }
+                            survey(ui, gs, true);
+                            facts::records(ui, gs, &mut b.selected_record);
+                        }
+                        Section::Route => {
+                            shortcuts(ui, &[Page::Navigation, Page::GalaxyMap], &mut destination);
+                            if !live {
+                                ui.label("Retained route · journal not live");
+                            }
+                            navigation(ui, gs, planned, advice.as_ref(), mission.as_ref());
+                            ui.separator();
+                            facts::route(gs, planned, source, Some((ui, &mut b.selected_record)));
+                        }
+                        Section::Objective => {
+                            objective_card(ui, gs, panel, &mut destination);
+                            if let Some(m) = mission.as_ref() {
+                                use crate::presentation::StepState;
+                                ui.strong(if m.historical {
+                                    "Mission history"
+                                } else {
+                                    "Accepted plan"
+                                });
+                                for text in &m.progress {
+                                    ui.label(text);
+                                }
+                                for step in &m.timeline {
+                                    let phase = match step.state {
+                                        StepState::Completed => "Done",
+                                        StepState::Current => "Next",
+                                        StepState::Blocked => "Blocked",
+                                        StepState::Pending => "Pending",
+                                    };
+                                    ui.label(format!("{phase} · {}", step.title));
+                                    for text in &step.evidence {
+                                        meta(ui, text);
+                                    }
+                                }
+                                for row in &m.reward_rows {
+                                    ui.label(format!("{} · {} · {}", row.label, row.value, row.basis));
+                                }
+                            }
+                            if !options.is_empty() {
+                                ui.strong("Proposed options · review in Objectives before accepting");
+                                for value in options {
+                                    ui.label(value);
+                                }
+                            }
+                            contract(ui, gs, &mut destination);
+                        }
+                        Section::ActivityView | Section::Current => {
+                            if let Some((a, rows)) = &b.inspection {
+                                ui.strong(format!("{} · recorded at opening", a.title()));
+                                shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
+                                for row in rows {
+                                    ui.label(row);
+                                }
+                                if *a == Survey {
+                                    survey(ui, gs, true);
+                                }
+                            }
+                            ui.separator();
+                            ui.strong("Recent activity · journal");
+                            if gs.feed.is_empty() {
+                                ui.label("No recent events");
+                            }
+                            for e in gs.feed.iter().rev().take(40) {
+                                ui.label(format!("{}   {}   {}", facts::stamp(e.ts), e.event, e.text));
+                            }
+                        }
+                        Section::Watch => {
+                            ui.heading("Operational Watch");
+                            ui.label(&status);
+                            ui.label(format!("Journal · {}", facts::stamp(gs.last_event)));
+                            if alerts.is_empty() {
+                                ui.label("No reported conditions. Coverage is limited to available observations.");
+                            }
+                            for notice in &alerts {
+                                ui.separator();
+                                ui.strong(format!("{} · {}", notice.severity, notice.text));
+                                ui.label(notice.response);
+                                ui.horizontal_wrapped(|ui| {
+                                    if b.acknowledged.contains(&notice.text) {
+                                        ui.label("Acknowledged · unresolved");
+                                    } else if ui.button("Acknowledge").clicked() {
+                                        b.acknowledged.push(notice.text);
+                                    }
+                                    if link(ui, notice.page.label()).clicked() {
+                                        destination = Some(Action::Open(notice.page));
+                                    }
+                                });
+                            }
+                        }
+                        Section::Display => preferences(ui, p, b),
+                        Section::Help => glossary(ui, b, &mut destination),
+                        Section::Voice => {
+                            ui.strong("Voice options");
+                            ui.label("Microphone dictation is unavailable. Use the keyboard to ask a question.");
+                            ui.label(if connections.voice {
+                                "Spoken alerts enabled in settings"
+                            } else {
+                                "Spoken alerts disabled in settings"
+                            });
+                            shortcuts(ui, &[Page::Settings], &mut destination);
                         }
                     }
-                    Section::Connections => {
-                        ui.heading("Game and services");
-                        ui.label(format!(
-                            "Journal · {} · last event {}",
-                            if live {
-                                "Live"
-                            } else if crate::launch::isolated() {
-                                "Replay"
-                            } else {
-                                "Offline"
-                            },
-                            facts::stamp(gs.last_event)
-                        ));
-                        ui.label(format!(
-                            "Telemetry · {} · {status}",
-                            if observed { "Current" } else { "Unverified" }
-                        ));
-                        ui.label(format!(
-                            "EDDN feed · {}",
-                            connections.feed.as_deref().unwrap_or("No feed report")
-                        ));
-                        ui.label(format!(
-                            "Sharing · {}",
-                            if connections.sync {
-                                "Services enabled · check individual permissions and failures"
-                            } else {
-                                "No enabled service reported"
-                            }
-                        ));
-                        ui.label(format!("Spansh · on request · {}", connections.request));
-                        ui.label(format!(
-                            "Ask provider · {} · authorization and limits apply per request",
-                            if connections.ai {
-                                "configured"
-                            } else {
-                                "not ready"
-                            }
-                        ));
-                        ui.label("Frontier · check authorization and synchronization results in Accounts & sync");
-                        if crate::launch::local_only() {
-                            ui.label("Local only · external requests disabled");
-                        }
-                        shortcuts(
-                            ui,
-                            &[
-                                Page::Accounts,
-                                Page::Navigation,
-                                Page::Market,
-                                Page::Ask,
-                                Page::Settings,
-                            ],
-                            &mut destination,
-                        );
-                    }
-                    Section::Display => preferences(ui, p, b),
-                    Section::Help => glossary(ui, b, &mut destination),
-                    Section::Voice => {
-                        ui.strong("Voice options");
-                        ui.label("Microphone dictation is unavailable. Use the keyboard to ask a question.");
-                        ui.label(if connections.voice {
-                            "Spoken alerts enabled in settings"
-                        } else {
-                            "Spoken alerts disabled in settings"
-                        });
-                        shortcuts(ui, &[Page::Settings], &mut destination);
-                    }
-                }
+                };
+                area.show(ui, content);
             };
-            area.show(ui, content);
+            dialog.show(ui.ctx(), draw_details).should_close()
         };
-        let popup = dialog.show(ui.ctx(), draw_details);
         selected = Some(next);
-        if close || popup.should_close() || destination.is_some() {
+        if close || dismissed || destination.is_some() {
             b.expanded = false;
             selected = None;
             b.inspection = None;
@@ -1424,6 +1357,13 @@ mod tests {
         screen.whole("Acknowledged · unresolved");
         screen.click("Back to details", &mut draw);
         screen.whole("Demand · recorded at opening");
+        screen.key(Key::Escape, &mut draw);
+        toolbar(&screen.ctx, false, true);
+        screen.settle(&mut draw);
+        screen.whole("Connections & services");
+        screen.click("Watch · Immediate · Low fuel", &mut draw);
+        screen.click("Back to details", &mut draw);
+        screen.whole("Connections & services");
         screen.key(Key::Escape, &mut draw);
         assert_eq!(draft, "First\nSecond\nThird");
         assert_eq!(prefs.pin, Some(Trade));

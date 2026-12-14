@@ -4,7 +4,8 @@ use crate::theme::{Accent, bold};
 use egui::{FontId, Id, Response, StrokeKind, WidgetInfo, WidgetType, pos2, vec2};
 mod directory;
 pub(crate) mod foundation;
-mod icons;
+pub(crate) mod icons;
+mod toolbar;
 use foundation::Colors;
 
 pub(super) fn shell_capacity(width: f32, collapsed: Option<bool>) -> (f32, i8, i8) {
@@ -209,7 +210,7 @@ const ENTRIES: &[Entry] = &[
     ),
 ];
 
-fn hit(
+pub(crate) fn hit(
     ui: &Ui,
     r: Rect,
     key: impl std::hash::Hash + std::fmt::Debug,
@@ -237,7 +238,7 @@ fn hit(
     }
 }
 
-fn focus(ui: &Ui, response: &Response, c: Colors) {
+pub(crate) fn focus(ui: &Ui, response: &Response, c: Colors) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
@@ -248,7 +249,7 @@ fn focus(ui: &Ui, response: &Response, c: Colors) {
     }
 }
 
-fn tracked(ui: &Ui, at: egui::Pos2, text: &str, font: FontId, spacing: f32, color: Color32) {
+pub(crate) fn tracked(ui: &Ui, at: egui::Pos2, text: &str, font: FontId, spacing: f32, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.sections[0].format.extra_letter_spacing = spacing;
     let galley = ui.painter().layout_job(job);

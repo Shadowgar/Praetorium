@@ -10,6 +10,8 @@ use nexus_model::GameState;
 
 mod monitor;
 mod board;
+mod records;
+pub(crate) use records::unavailable;
 mod facts;
 pub(crate) use board::{Board, Connections, Preferences, render, toolbar};
 pub(crate) use monitor::Source;
@@ -451,6 +453,9 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
     match tab {
+        Some("dashboard-r12-commander") => toolbar(ctx, false, false),
+        Some("dashboard-r12-connections") => toolbar(ctx, false, true),
+        Some("dashboard-r12-finances") => toolbar(ctx, true, false),
         Some("dashboard-r4-credits") => crate::credits::open(ctx),
         Some("dashboard-r4-details" | "dashboard-r4-history") => {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Ship));
@@ -599,14 +604,6 @@ fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     frame(16).inner_margin(egui::Margin::symmetric(16, inset)).show(ui, |ui| {
         ui.set_min_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
-        add(ui);
-    });
-}
-
-fn detail(ui: &mut Ui, glyph: &str, title: &str, add: impl FnOnce(&mut Ui)) {
-    panel(ui, |ui| {
-        header(ui, glyph, title, |_| {});
-        ui.add_space(4.0);
         add(ui);
     });
 }
@@ -1106,63 +1103,6 @@ fn sub(ui: &mut Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text.into()).size(size::CALLOUT).color(color)).wrap());
 }
 
-fn commander(ui: &mut Ui, gs: &GameState) {
-    let c = &gs.cmdr;
-    detail(ui, icon::USER_CIRCLE, "Commander", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("CMDR {}", c.name)).font(display(18.0)));
-            ui.label(RichText::new(credits(c.credits)).font(display(14.0)).color(pal::gold()));
-            if let Some(l) = &gs.legal_state {
-                badge(ui, l, if l == "Clean" { pal::good() } else { pal::bad() });
-            }
-            if !c.game_mode.is_empty() {
-                badge(ui, &c.game_mode, pal::cyan());
-            }
-        });
-        let ranks = [RankKind::Combat, RankKind::Trade, RankKind::Explore, RankKind::Soldier,
-            RankKind::Exobiologist, RankKind::Empire, RankKind::Federation];
-        let rank_rows = |ui: &mut Ui, ranks: &[RankKind], id: &str| {
-            Grid::new(id).max_col_width(ui.available_width()).num_columns(3).min_row_height(17.0).spacing([8.0, 2.0]).show(ui, |ui| {
-                for &kind in ranks {
-                    ui.label(RichText::new(kind.label()).size(13.0).color(pal::dim()));
-                    ui.label(RichText::new(c.rank_name(kind)).size(13.0).color(pal::text()));
-                    ui.scope(|ui| {
-                        ui.set_width(56.0);
-                        ui.add_space(3.0);
-                        match c.rank_progress(kind) {
-                            Some(p) => bar(ui, p as f32 / 100.0, pal::accent(), 5.0, None).on_hover_text(format!("{p}% to the next rank")),
-                            None => bar(ui, 0.0, pal::faint(), 5.0, None).on_hover_text("Promoted since the game last reported your progress: it does again when you next log in."),
-                        };
-                    });
-                    ui.end_row();
-                }
-            });
-        };
-        ui.add_space(3.0);
-        if ui.available_width() >= 548.0 {
-            ui.columns(2, |columns| {
-                rank_rows(&mut columns[0], &ranks[..4], "ranks-first");
-                rank_rows(&mut columns[1], &ranks[4..], "ranks-second");
-            });
-        } else {
-            rank_rows(ui, &ranks, "ranks-all");
-        }
-        ui.add_space(3.0);
-        ui.horizontal_wrapped(|ui| {
-            let unlocked = c.unlocked_engineers().count();
-            sub(ui, format!("{} {} engineers unlocked", icon::WRENCH, unlocked), pal::dim());
-            if let Some(sq) = &c.squadron {
-                sub(ui, format!("{} Squadron: {}", icon::USERS_THREE, sq.name), pal::dim());
-            } else if !c.squadron_applications.is_empty() {
-                sub(ui, format!("{} Applied to {}", icon::USERS_THREE, c.squadron_applications.join(", ")), pal::dim());
-            }
-            if let Some(pp) = &c.powerplay {
-                sub(ui, format!("{} {} · rank {} · {} merits", icon::CROWN, pp.power, pp.rank, pp.merits), pal::purple());
-            }
-        });
-    });
-}
-
 fn ship(ui: &mut Ui, gs: &GameState, media: &Catalogue, readiness: [Reading; 3]) {
     panel(ui, |ui| {
         header(ui, icon::ROCKET_LAUNCH, "Active ship", |_| {});
@@ -1349,74 +1289,6 @@ fn figure(ui: &mut Ui, title: &str, value: String, color: Color32) {
     });
 }
 
-fn session(ui: &mut Ui, gs: &GameState) {
-    let s = &gs.session;
-    panel(ui, |ui| {
-        header(ui, icon::WALLET, "Finances & session", |ui| {
-            if link(ui, "Session details").clicked() { jump(ui, Section::Session); }
-        });
-        ui.add_space(3.0);
-        if s.start.is_zero() {
-            meta(ui, "Session unavailable · no session start recorded");
-            return;
-        }
-        let delta = gs.cmdr.credits.saturating_sub(s.start_credits);
-        let balance = credits(gs.cmdr.credits);
-        let required = widgets::line_width(ui, &balance, display(29.0));
-        let change = short_credits(delta);
-        let change_width = widgets::line_width(ui, &change, display(19.0)).max(108.0);
-        widgets::split_min(ui, 0.58, required.max(240.0), 240.0, |ui| {
-            widgets::split_min(ui, 1.0, required, change_width, |ui| {
-                meta(ui, "Credit balance");
-                ui.label(RichText::new(balance).font(display(29.0)));
-            }, |ui| {
-                figure(ui, "Balance change", change, if delta >= 0 { pal::good() } else { pal::bad() });
-            });
-            ui.add_space(3.0);
-            session_balance(ui, gs);
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                money(ui, "Income", s.income, pal::good());
-                money(ui, "Spent", s.expenses.saturating_neg(), pal::bad());
-            });
-        }, |ui| {
-            meta(ui, "Flight activity");
-            let now = if s.active() && !crate::launch::isolated() { Timestamp::now() } else { s.end.unwrap_or(gs.last_event) };
-            figures(ui, &[
-                ("Elapsed", duration(s.duration_secs(now)), pal::text()),
-                ("Jumps", s.jumps.to_string(), pal::text()),
-                ("Distance", format!("{:.0} ly", s.distance_ly), pal::text()),
-            ]);
-            ui.separator();
-            metric(ui, "Bodies scanned / mapped", format!("{} / {}", s.bodies_scanned, s.bodies_mapped));
-            metric(ui, "Organics analysed", s.organics_analysed.to_string());
-            metric(ui, "Missions completed", s.missions_completed.to_string());
-            ui.add_space(4.0);
-            let width = (ui.available_width() - 12.0).max(0.0);
-            Frame::new().fill(pal::field()).corner_radius(10).inner_margin(6).show(ui, |ui| {
-                ui.set_min_width(width);
-                meta(ui, "Unredeemed data · estimates");
-                metric(ui, "Cartographics", short_credits(gs.exploration.unsold_value()));
-                metric(ui, "Exobiology", short_credits(gs.exobio.unsold_value()));
-            });
-        });
-    });
-}
-
-fn metric(ui: &mut Ui, label: &str, value: String) {
-    let reserve = widgets::line_width(ui, &value, display(13.0));
-    widgets::split_min(ui, 1.0, 108.0, reserve, |ui| {
-        ui.label(RichText::new(label).size(13.0).color(pal::dim()));
-    }, |ui| {
-        ui.label(RichText::new(value).font(display(13.0)));
-    });
-}
-
-fn money(ui: &mut Ui, label: &str, value: i64, tint: Color32) {
-    ui.label(RichText::new(format!("{label}  {}", short_credits(value))).size(13.0).color(tint))
-        .on_hover_text(credits(value));
-}
-
 fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::SystemScan>) {
     let Some(sys) = system else {
         sub(ui, "No scan data for this system yet.", pal::dim());
@@ -1455,26 +1327,26 @@ fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::System
 }
 
 fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
-    detail(ui, icon::VAULT, "Holdings", |ui| {
+    ui.vertical(|ui| {
         ui.label(format!("Unredeemed estimates · Cartographics {} · Exobiology {}",
-            credits(gs.exploration.unsold_value()), credits(gs.exobio.unsold_value())));
+            records::estimate(gs.exploration.unsold_value()), records::estimate(gs.exobio.unsold_value())));
         if gs.exobio.doubtful_sales().next().is_some() {
             meta(ui, "Some samples may already have been sold. The biological estimate may be overstated.");
         }
         Grid::new("holdgrid").max_col_width((ui.available_width() - 96.0).max(86.0)).num_columns(2).min_row_height(18.0).spacing([8.0, 2.0]).show(ui, |ui| {
-            kv(ui, "Ships owned", format!("{} ({})", gs.fleet.ships.len(), short_credits(gs.fleet.total_value())));
+            kv(ui, "Ships owned", if gs.fleet.ships.is_empty() { "None recorded".into() } else { format!("{} ({} recorded value)", gs.fleet.ships.len(), credits(gs.fleet.total_value())) });
             let m = &gs.inventory.materials;
             kv(
                 ui,
                 "Materials",
-                format!(
+                if m.updated.is_zero() { "Unavailable".into() } else { format!(
                     "{} raw · {} mfd · {} enc",
                     m.total(nexus_model::inventory::MaterialCategory::Raw),
                     m.total(nexus_model::inventory::MaterialCategory::Manufactured),
                     m.total(nexus_model::inventory::MaterialCategory::Encoded)
-                ),
+                ) },
             );
-            kv(ui, "Ship locker", format!("{} items", gs.inventory.ship_locker.total()));
+            kv(ui, "Ship locker", if gs.inventory.ship_locker.updated.is_zero() { "Unavailable".into() } else { format!("{} items", gs.inventory.ship_locker.total()) });
             kv(ui, "Active missions", gs.missions.active.len().to_string());
         });
         // The commander's own carrier and their squadron's; a scrapped one isn't a holding any more.

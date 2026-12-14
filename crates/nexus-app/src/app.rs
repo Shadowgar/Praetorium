@@ -593,6 +593,7 @@ impl NexusApp {
 
     /// Large title on the left; live status, credits and the HUD button as toolbar capsules on the right.
     fn page_header(&mut self, ui: &mut Ui, title: &str, subtitle: &str) {
+        if self.page == Page::Dashboard { return; }
         let status = self.core.status.read().clone();
         let narrow = ui.available_width() < 1110.0;
         // Toolbar items, left to right: credits, live feed, uploads, their pause, status.
@@ -630,41 +631,7 @@ impl NexusApp {
                     items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed.").action(CapAction::Finance));
                 }
             }
-            if let Some((connected, per_min)) = self.market.feed_state() {
-                let text = match (connected, narrow) {
-                    (true, false) => format!("{} EDDN {per_min}/min", icon::BROADCAST),
-                    (true, true) => format!("{} {per_min}/min", icon::BROADCAST),
-                    (false, _) => format!("{} EDDN…", icon::BROADCAST),
-                };
-                items.push(CapItem::new(text, if connected { pal::dim() } else { pal::warn() }, false).action(CapAction::MarketDb).tip(if connected { "Live market feed from EDDN. Click for the market database." } else { "EDDN disconnected. Click for the market database." }));
-            }
-            if self.sync.any_enabled() {
-                let st = self.sync.status();
-                let all = [&st.eddn, &st.edsm, &st.inara, &st.edastro];
-                let sent: u64 = all.iter().map(|x| x.sent).sum();
-                let queued: usize = all.iter().map(|x| x.queued).sum();
-                let trouble = all.iter().any(|x| x.paused.is_some() || (x.last_error.is_some() && x.last_success.is_none()));
-                let text = if queued > 0 { format!("{} {sent} · {queued} queued", icon::CLOUD_ARROW_UP) } else { format!("{} {sent}", icon::CLOUD_ARROW_UP) };
-                items.push(CapItem::new(text, if trouble { pal::warn() } else { pal::dim() }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
-            }
-            // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
-            let uploads = self.sync.uploads();
-            if !uploads.is_empty() {
-                let names: Vec<&str> = uploads.iter().map(|(service, _)| service.name()).collect();
-                let paused: Vec<&str> = uploads.iter().filter(|(_, paused)| *paused).map(|(service, _)| service.name()).collect();
-                let what = if let [(one, _)] = uploads.as_slice() { one.name() } else { "uploads" };
-                let item = if paused.is_empty() {
-                    let mut tip = format!("Stop sharing with {}, e.g. to keep where you are to yourself. What happens while paused is dropped, not sent later.", crate::settings::and_list(&names));
-                    if names.contains(&"EDDN") {
-                        tip += " Prices go to EDDN only when you undock, so pausing while docked keeps a market you just found to yourself.";
-                    }
-                    CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::text(), false).tip(tip)
-                } else {
-                    let tip = format!("Paused: {}. What happens meanwhile is dropped, not sent later. Click to share again.", crate::settings::and_list(&paused));
-                    CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::warn(), false).tip(tip)
-                };
-                items.push(item.action(CapAction::TogglePause));
-            }
+            self.sharing_controls(narrow, &mut items);
             let (label, col) = match &status.phase {
                 Phase::Live if !self.live_run() => ("Replay", pal::dim()),
                 Phase::Live => {
@@ -683,98 +650,20 @@ impl NexusApp {
             items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(format!("{tip} Game and services")).action(CapAction::Connections));
         }
         let mut action = None;
-        ui.add_space(if self.page == Page::Dashboard { 4.0 } else { 12.0 });
+        ui.add_space(12.0);
         let page_label = self.page.label();
         let breadcrumb = |ui: &mut Ui| {
             ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
             ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
             ui.label(RichText::new(page_label).font(display(14.0)));
         };
-        let tight = ui.available_width() < if self.page == Page::Dashboard { 1330.0 } else { 1040.0 };
-        if tight && self.page != Page::Dashboard { ui.horizontal(breadcrumb); }
+        let tight = ui.available_width() < 1040.0;
+        if tight { ui.horizontal(breadcrumb); }
         let mut settings = false;
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
             if !tight { breadcrumb(ui); }
             ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
-                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(3).show(ui, |ui| {
-                    self.accent_controls(ui);
-                });
-                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(2).show(ui, |ui| {
-                    for (theme, glyph, label) in [
-                        (egui::ThemePreference::System, icon::MONITOR, "Follow system appearance"),
-                        (egui::ThemePreference::Light, icon::SUN, "Light appearance"),
-                        (egui::ThemePreference::Dark, icon::MOON, "Dark appearance"),
-                    ] {
-                        if toolbar_button(ui, glyph, label, self.appearance.theme == theme).clicked() {
-                            self.appearance.theme = theme;
-                        }
-                    }
-                });
-                if crate::launch::tracing_cockpit() {
-                    ui.label("Local diagnostics");
-                } else if crate::launch::isolated() {
-                    ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
-                        .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
-                }
-                for item in items.iter().rev() {
-                    action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
-                }
-                settings |= toolbar_button(ui, icon::PALETTE, "Appearance settings", false).clicked();
-                // The alert history, at the far right as macOS keeps its notifications.
-                let unseen = self.alert_history.unseen();
-                let tip = match unseen {
-                    0 => "Alerts: every banner shown since Praetorium started, newest first, with its time".to_string(),
-                    1 => "1 new alert since you last looked. Click for the alert history.".to_string(),
-                    n => format!("{n} new alerts since you last looked. Click for the alert history."),
-                };
-                let bell = toolbar_button(ui, icon::BELL, &tip, self.alert_history.is_open());
-                if unseen > 0 {
-                    bell_badge(ui.painter(), bell.rect, unseen);
-                }
-                if bell.clicked() {
-                    self.alert_history.toggle();
-                }
-                self.alert_history.show(&bell);
-                ui.add_space(6.0);
-                let ai = &self.settings.ai;
-                let background = !crate::launch::local_only() && self.objectives.ask_scope(&self.core.model.read())
-                    .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
-                let activity = if self.assistant.busy() { "Ask request in progress" }
-                    else if self.assistant.draining() { "Stopping Ask request" }
-                    else { self.assistant.executive.activity() };
-                let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
-                egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
-                    let bounds = ui.ctx().content_rect().size() - Vec2::splat(48.0);
-                    egui::ScrollArea::both().max_width(bounds.x.min(520.0)).max_height(bounds.y)
-                        .show(ui, |ui| pages::ask::session_usage(ui, &self.assistant, ai, background, activity));
-                });
-                ui.add_space(6.0);
-                let ov = &mut self.settings.overlay;
-                // Wayland doesn't let a window keep itself above the others; XWayland does.
-                let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-                let tip = match (ov.enabled, wayland) {
-                    (true, _) => "Overlay on: the island at the top of the game's screen. Click to switch it off.",
-                    (false, true) => {
-                        "Overlay: a small island at the top of the game's screen that says what's going on. Wayland doesn't let apps stay on top: to keep it above the game, start Praetorium as WAYLAND_DISPLAY= ./Praetorium (it then runs through XWayland)."
-                    }
-                    (false, false) => "Overlay: a small island at the top of the game's screen that says what's going on",
-                };
-                if toolbar_button(ui, icon::PICTURE_IN_PICTURE, tip, ov.enabled).clicked() {
-                    ov.enabled = !ov.enabled;
-                    self.settings_dirty = Some(Instant::now());
-                }
-                if ov.enabled {
-                    ui.add_space(6.0);
-                    let (glyph, tip) = if ov.locked {
-                        (icon::LOCK_SIMPLE, "Locked: clicks go to the game. Click to unlock the overlay, then drag it where you want it.")
-                    } else {
-                        (icon::LOCK_SIMPLE_OPEN, "Unlocked: drag the overlay to move it, or click it to open its page here. Click to lock it again.")
-                    };
-                    if toolbar_button(ui, glyph, tip, !ov.locked).clicked() {
-                        ov.locked = !ov.locked;
-                        self.settings_dirty = Some(Instant::now());
-                    }
-                }
+                (action, settings) = self.toolbar_tools(ui, &items);
             });
         });
         if settings { self.page = Page::Settings; }
@@ -793,6 +682,133 @@ impl NexusApp {
             }
             ui.add_space(14.0);
         }
+        self.toolbar_action(ui, action);
+    }
+
+    fn sharing_controls(&self, narrow: bool, items: &mut Vec<CapItem>) {
+        if let Some((connected, per_min)) = self.market.feed_state() {
+            let text = match (connected, narrow) {
+                (true, false) => format!("{} EDDN {per_min}/min", icon::BROADCAST),
+                (true, true) => format!("{} {per_min}/min", icon::BROADCAST),
+                (false, _) => format!("{} EDDN…", icon::BROADCAST),
+            };
+            items.push(CapItem::new(text, if connected { pal::dim() } else { pal::warn() }, false).action(CapAction::MarketDb).tip(if connected { "Live market feed from EDDN. Click for the market database." } else { "EDDN disconnected. Click for the market database." }));
+        }
+        if self.sync.any_enabled() {
+            let st = self.sync.status();
+            let all = [&st.eddn, &st.edsm, &st.inara, &st.edastro];
+            let sent: u64 = all.iter().map(|x| x.sent).sum();
+            let queued: usize = all.iter().map(|x| x.queued).sum();
+            let trouble = all.iter().any(|x| x.paused.is_some() || (x.last_error.is_some() && x.last_success.is_none()));
+            let text = if queued > 0 { format!("{} {sent} · {queued} queued", icon::CLOUD_ARROW_UP) } else { format!("{} {sent}", icon::CLOUD_ARROW_UP) };
+            items.push(CapItem::new(text, if trouble { pal::warn() } else { pal::dim() }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
+        }
+        // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
+        let uploads = self.sync.uploads();
+        if !uploads.is_empty() {
+            let names: Vec<&str> = uploads.iter().map(|(service, _)| service.name()).collect();
+            let paused: Vec<&str> = uploads.iter().filter(|(_, paused)| *paused).map(|(service, _)| service.name()).collect();
+            let what = if let [(one, _)] = uploads.as_slice() { one.name() } else { "uploads" };
+            let item = if paused.is_empty() {
+                let mut tip = format!("Stop sharing with {}, e.g. to keep where you are to yourself. What happens while paused is dropped, not sent later.", crate::settings::and_list(&names));
+                if names.contains(&"EDDN") {
+                    tip += " Prices go to EDDN only when you undock, so pausing while docked keeps a market you just found to yourself.";
+                }
+                CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::text(), false).tip(tip)
+            } else {
+                let tip = format!("Paused: {}. What happens meanwhile is dropped, not sent later. Click to share again.", crate::settings::and_list(&paused));
+                CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::warn(), false).tip(tip)
+            };
+            items.push(item.action(CapAction::TogglePause));
+        }
+    }
+
+    fn toolbar_tools(&mut self, ui: &mut Ui, items: &[CapItem]) -> (Option<CapAction>, bool) {
+        let mut action = None;
+        let mut settings = false;
+        Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(3).show(ui, |ui| {
+            self.accent_controls(ui);
+        });
+        Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(2).show(ui, |ui| {
+            for (theme, glyph, label) in [
+                (egui::ThemePreference::System, icon::MONITOR, "Follow system appearance"),
+                (egui::ThemePreference::Light, icon::SUN, "Light appearance"),
+                (egui::ThemePreference::Dark, icon::MOON, "Dark appearance"),
+            ] {
+                if toolbar_button(ui, glyph, label, self.appearance.theme == theme).clicked() {
+                    self.appearance.theme = theme;
+                }
+            }
+        });
+        if crate::launch::tracing_cockpit() {
+            ui.label("Local diagnostics");
+        } else if crate::launch::isolated() {
+            ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
+                .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
+        }
+        for item in items.iter().rev() {
+            action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
+        }
+        settings |= toolbar_button(ui, icon::PALETTE, "Appearance settings", false).clicked();
+        // The alert history, at the far right as macOS keeps its notifications.
+        let unseen = self.alert_history.unseen();
+        let tip = match unseen {
+            0 => "Alerts: every banner shown since Praetorium started, newest first, with its time".to_string(),
+            1 => "1 new alert since you last looked. Click for the alert history.".to_string(),
+            n => format!("{n} new alerts since you last looked. Click for the alert history."),
+        };
+        let bell = toolbar_button(ui, icon::BELL, &tip, self.alert_history.is_open());
+        if unseen > 0 {
+            bell_badge(ui.painter(), bell.rect, unseen);
+        }
+        if bell.clicked() {
+            self.alert_history.toggle();
+        }
+        self.alert_history.show(&bell);
+        ui.add_space(6.0);
+        let ai = &self.settings.ai;
+        let background = !crate::launch::local_only() && self.objectives.ask_scope(&self.core.model.read())
+            .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
+        let activity = if self.assistant.busy() { "Ask request in progress" }
+            else if self.assistant.draining() { "Stopping Ask request" }
+            else { self.assistant.executive.activity() };
+        let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
+        egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
+            let bounds = ui.ctx().content_rect().size() - Vec2::splat(48.0);
+            egui::ScrollArea::both().max_width(bounds.x.min(520.0)).max_height(bounds.y)
+                .show(ui, |ui| pages::ask::session_usage(ui, &self.assistant, ai, background, activity));
+        });
+        ui.add_space(6.0);
+        let ov = &mut self.settings.overlay;
+        // Wayland doesn't let a window keep itself above the others; XWayland does.
+        let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let tip = match (ov.enabled, wayland) {
+            (true, _) => "Overlay on: the island at the top of the game's screen. Click to switch it off.",
+            (false, true) => {
+                "Overlay: a small island at the top of the game's screen that says what's going on. Wayland doesn't let apps stay on top: to keep it above the game, start Praetorium as WAYLAND_DISPLAY= ./Praetorium (it then runs through XWayland)."
+            }
+            (false, false) => "Overlay: a small island at the top of the game's screen that says what's going on",
+        };
+        if toolbar_button(ui, icon::PICTURE_IN_PICTURE, tip, ov.enabled).clicked() {
+            ov.enabled = !ov.enabled;
+            self.settings_dirty = Some(Instant::now());
+        }
+        if ov.enabled {
+            ui.add_space(6.0);
+            let (glyph, tip) = if ov.locked {
+                (icon::LOCK_SIMPLE, "Locked: clicks go to the game. Click to unlock the overlay, then drag it where you want it.")
+            } else {
+                (icon::LOCK_SIMPLE_OPEN, "Unlocked: drag the overlay to move it, or click it to open its page here. Click to lock it again.")
+            };
+            if toolbar_button(ui, glyph, tip, !ov.locked).clicked() {
+                ov.locked = !ov.locked;
+                self.settings_dirty = Some(Instant::now());
+            }
+        }
+        (action, settings)
+    }
+
+    fn toolbar_action(&mut self, ui: &Ui, action: Option<CapAction>) {
         match action {
             Some(item @ (CapAction::Profile | CapAction::Finance | CapAction::Connections)) => {
                 self.open_workspace(Page::Dashboard);
@@ -1003,12 +1019,7 @@ impl NexusApp {
                     pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.dashboard_question)
                 } else { context };
                 let previous = self.settings.dashboard.clone();
-                let connections = pages::dashboard::Connections {
-                    request: self.nav.route_request(), ai: self.settings.ai.is_ready(),
-                    feed: self.market.feed_state().map(|(online, rate)| if online { format!("Receiving · {rate}/min") } else { "Disconnected".to_owned() }),
-                    sync: self.sync.any_enabled(), voice: self.settings.tts_enabled,
-                    notices: self.notices.len(), save_failed: self.settings_save_failed,
-                };
+                let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
                 let destination = pages::dashboard::render(
                     ui,
                     pages::dashboard::DashboardData {
@@ -2089,6 +2100,9 @@ impl NexusApp {
             egui::Panel::left("nav").exact_size(nav).resizable(false)
                 .show_separator_line(false).frame(Frame::new().fill(colors.side))
                 .show(ui, |ui| self.sidebar(ui, nav > 54.0, false));
+        }
+        if self.page == Page::Dashboard {
+            self.dashboard_toolbar(ui, colors);
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
