@@ -430,7 +430,7 @@ impl Symbol {
 
 // Paint only whole lines that fit this tile. The accessible parent retains the
 // complete identity even when an unusually long journal name needs an ellipsis.
-fn line_at(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, color: Color32) {
+pub(super) fn line_at(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, color: Color32) {
     if w <= 0. {
         return;
     }
@@ -797,13 +797,13 @@ pub(super) fn links(ui: &mut Ui, dest: &mut Option<Action>) {
     }
 }
 
-fn note(ui: &mut Ui, c: Colors, text: impl Into<String>) {
+pub(super) fn note(ui: &mut Ui, c: Colors, text: impl Into<String>) {
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
         ui.add(egui::Label::new(RichText::new(text.into()).size(12.).color(c.muted)).wrap());
     });
 }
 
-fn grid(ui: &mut Ui, n: usize, mut draw: impl FnMut(&mut Ui, usize)) {
+pub(super) fn grid(ui: &mut Ui, n: usize, mut draw: impl FnMut(&mut Ui, usize)) {
     if ui.ctx().content_rect().width() <= 800. {
         for i in 0..n {
             if i > 0 {
@@ -959,32 +959,7 @@ impl View<'_> {
         }
         self.summary(ui, l);
         ui.add_space(12.);
-        ui.spacing_mut().item_spacing = vec2(5., 5.);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = vec2(10., 7.);
-            for (i, title) in TABS.iter().enumerate() {
-                let active = state.tab == i;
-                let button = egui::Button::new(RichText::new(*title).size(12.).color(if active {
-                    c.accent
-                } else {
-                    c.text
-                }))
-                .selected(active)
-                .fill(if active {
-                    c.selected
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .corner_radius(5)
-                .stroke(Stroke::new(1., if active { c.accent } else { c.divider }))
-                .min_size(vec2(0., 33.));
-                if ui.add(button).clicked() {
-                    state.tab = i;
-                }
-            }
-        });
-        ui.spacing_mut().item_spacing = vec2(10., 0.);
-        ui.add_space(7.);
+        tabs(ui, c, &TABS, &mut state.tab);
         match state.tab {
             0 => grid(ui, 4, |ui, i| match i {
                 0 => self.local(ui, l),
@@ -2009,6 +1984,7 @@ mod tests {
                 &mut expanded,
                 &mut dest,
                 Some((&v, &mut state)),
+                None,
             );
         };
         screen.settle(&mut draw);

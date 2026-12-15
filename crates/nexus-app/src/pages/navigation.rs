@@ -451,8 +451,11 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
     {
         return p.remaining().to_vec();
     }
-    gs.route_remaining()
-        .iter()
+    journal_waypoints(gs.route_remaining())
+}
+
+pub(super) fn journal_waypoints(hops: &[nexus_journal::companion::RouteHop]) -> Vec<Waypoint> {
+    hops.iter()
         .map(|h| Waypoint {
             system: h.star_system.clone(),
             pos: Some(h.star_pos),

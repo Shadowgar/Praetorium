@@ -1,6 +1,6 @@
 use super::super::{
     Page,
-    navigation::{Waypoint, active_route, class_fuel_evidence, fuel_evidence},
+    navigation::class_fuel_evidence,
 };
 use super::*;
 
@@ -357,150 +357,6 @@ pub(super) fn records(ui: &mut Ui, gs: &GameState, selected: &mut Option<String>
     });
 }
 
-fn waypoint(w: &Waypoint) -> String {
-    format!(
-        "{} · {} · {}{}{}",
-        w.system,
-        w.star_class.as_deref().unwrap_or("Class unknown"),
-        scoop(w.scoopable),
-        if w.neutron { " · neutron" } else { "" },
-        if w.refuel { " · refuel stop" } else { "" }
-    )
-}
-
-pub(super) fn route(
-    gs: &GameState,
-    planned: Option<&super::super::navigation::PlannedRoute>,
-    source: &Source,
-    details: Option<(&mut Ui, &mut Option<String>)>,
-) -> Vec<String> {
-    let points = active_route(gs, planned);
-    let plan = planned.filter(|p| !p.complete());
-    let mut rows = Vec::new();
-    let origin = if plan.is_some_and(|p| p.carrier().is_some()) {
-        None
-    } else {
-        gs.location.star_pos
-    };
-    if let Some(next) = points.first() {
-        let leg = origin
-            .zip(next.pos)
-            .map(|(a, b)| nexus_model::location::distance(a, b));
-        let kind = if plan.is_some() { "Plan" } else { "Journal" };
-        let distance = leg
-            .filter(|d| d.is_finite())
-            .map_or(String::new(), |d| format!(" · {d:.1} ly"));
-        rows.push(format!("{kind} · {}{distance}", next.system));
-        rows.push(format!(
-            "{} · {}",
-            next.star_class.as_deref().unwrap_or("Class unknown"),
-            scoop(next.scoopable)
-        ));
-        if plan.is_some() && points.iter().all(|w| w.jumps > 0) {
-            let jumps: u64 = points.iter().map(|w| u64::from(w.jumps)).sum();
-            rows.push(format!("{jumps} planned jumps"));
-        }
-        let mut prev = origin;
-        let total = points.iter().try_fold(0., |sum, w| {
-            let d = nexus_model::location::distance(prev?, w.pos?);
-            prev = w.pos;
-            d.is_finite().then_some(sum + d)
-        });
-        let unit = if plan.is_some() { "waypoints" } else { "jumps" };
-        let remaining = total.map_or("distance unknown".into(), |t| format!("{t:.1} ly"));
-        rows.push(format!(
-            "To {} · {} {unit} · {remaining}",
-            points.last().unwrap_or(next).system,
-            points.len()
-        ));
-        let f = fuel_evidence(&points);
-        rows.push(format!("{} scoopable · {} unknown", f.scoopable, f.unknown));
-        rows.push(format!(
-            "Longest non-scoopable run · {}",
-            f.longest_non_scoopable
-        ));
-        // The model consumes the route origin and each reached hop. A remaining
-        // sequence alone cannot tell whether the commander has deviated.
-    } else {
-        rows.push(
-            if planned.is_some_and(|p| p.complete()) {
-                "Plan complete"
-            } else if gs.nav_route.is_empty() {
-                "No recorded route"
-            } else {
-                "End of recorded route"
-            }
-            .into(),
-        );
-        if let Some(t) = &gs.location.fsd_target {
-            rows.push(format!("Target · {} · {}", t.name, star(&t.star_class)));
-        } else {
-            rows.push("Choose a destination in Navigation".into());
-        }
-    }
-    rows.push(monitor::fuel(gs, source));
-    if let Some((ui, selected)) = details {
-        for row in &rows {
-            ui.label(row);
-        }
-        meta(
-            ui,
-            "Legs measure straight lines between known coordinates. A plan does not plot the game route. No fuel sufficiency forecast.",
-        );
-        let prior = gs
-            .nav_route
-            .len()
-            .saturating_sub(gs.route_remaining().len());
-        for (i, h) in gs.nav_route.iter().take(prior).enumerate() {
-            let phase = if i + 1 == prior {
-                "Current"
-            } else {
-                "Earlier or skipped"
-            };
-            ui.label(format!(
-                "{phase} · {} · {}",
-                h.star_system,
-                star(&h.star_class)
-            ));
-        }
-        if let Some(p) = planned {
-            ui.strong(&p.summary);
-            let passed = p.waypoints.len() - p.remaining().len();
-            for w in &p.waypoints[..passed] {
-                ui.label(format!("Passed or skipped · {}", w.system));
-            }
-        }
-        for (i, w) in points.iter().enumerate() {
-            ui.push_id((planned.map(|p| p.id), gs.nav_route_revision, i), |ui| {
-                let response = ui.collapsing(format!("{}   {}", i + 1, waypoint(w)), |ui| {
-                    if let Some(pos) = w.pos {
-                        ui.label(format!(
-                            "Coordinates   {:.1}  {:.1}  {:.1}",
-                            pos[0], pos[1], pos[2]
-                        ));
-                    }
-                    if w.jumps > 0 {
-                        ui.label(format!("{} jumps", w.jumps));
-                    }
-                    if !w.note.is_empty() {
-                        ui.label(&w.note);
-                    }
-                    super::super::navigation::copy_route_system(ui, &w.system, pal::accent_soft());
-                });
-                if response.header_response.clicked() {
-                    *selected = Some(format!(
-                        "From {} · {} · {}",
-                        gs.location.system,
-                        waypoint(w),
-                        w.note
-                    ));
-                }
-            });
-        }
-    }
-    rows
-}
-
 pub(super) fn intelligence(
     gs: &GameState,
     mode: Activity,
@@ -737,11 +593,16 @@ mod tests {
                 star_class: class.into(),
             });
         }
-        let rows = route(&gs, None, &Source::Offline, None);
-        assert_eq!(rows[0], "Journal · System 2 · 15.0 ly");
-        assert!(rows.iter().any(|r| r.contains("2 jumps · 30.0 ly")));
-        assert!(rows.iter().any(|r| r.contains("1 scoopable · 1 unknown")));
-        assert!(!rows.iter().any(|r| r.contains("outside recorded route")));
+        let view = records::route::View::new(&gs, None, &Source::Offline, false, false, false, None);
+        assert_eq!(view.next_name(), "System 2");
+        assert_eq!(view.distance(), None); // no matched route origin
+        assert_eq!(view.counts(), (1, 1));
+        gs.nav_route.insert(0, nexus_journal::companion::RouteHop {
+            system_address: 1, star_system: "Here".into(), ..Default::default()
+        });
+        gs.location.system = "Here".into();
+        let view = records::route::View::new(&gs, None, &Source::Offline, false, false, false, None);
+        assert_eq!(view.distance(), Some(30.));
     }
 
     #[test]

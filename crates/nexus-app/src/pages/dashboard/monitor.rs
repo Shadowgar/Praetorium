@@ -377,11 +377,7 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
     values[1].0 = "Hull · recorded";
     values[2].0 = "Cargo · recorded";
     if let State::Observed(st) = snapshot {
-        if let Some(main) = st
-            .fuel
-            .and_then(|tank| tank.main)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
+        if let Some(main) = status_main(st) {
             values[0] = (
                 "Fuel · Status",
                 match ev.fuel_capacity.filter(|cap| *cap > 0.) {
@@ -953,11 +949,42 @@ pub(super) fn watch(source: &Source) -> (Vec<&'static str>, String, bool) {
     (snapshot.current_warnings(), snapshot_label(&snapshot), matches!(snapshot, State::Observed(_)))
 }
 
-pub(super) fn fuel(gs: &GameState, source: &Source) -> String {
-    let (values, _) = condition(gs, &state(source));
-    format!("{} · {}", values[0].0, values[0].1.0)
+pub(super) struct Tank {
+    pub main: Option<f64>,
+    pub capacity: Option<f64>,
+    pub observed: bool,
+    pub at: Timestamp,
+    pub source: &'static str,
 }
 
+impl Tank {
+    pub fn ratio(&self) -> Option<f32> {
+        let (main, capacity) = (self.main?, self.capacity?);
+        (main <= capacity).then(|| (main / capacity) as f32)
+    }
+}
+
+fn status_main(st: &Status) -> Option<f64> {
+    st.fuel.and_then(|tank| tank.main).filter(|v| v.is_finite() && *v >= 0.)
+}
+
+pub(super) fn tank(gs: &GameState, source: &Source, current: bool) -> Tank {
+    let ev = &gs.fleet.measurements;
+    let capacity = ev.fuel_capacity.filter(|v| v.is_finite() && *v > 0.);
+    if let State::Observed(st) = state(source)
+        && gs.in_own_main_ship()
+        && let Some(main) = status_main(st)
+    {
+        return Tank { main: Some(main), capacity, observed: current, at: st.timestamp, source: "Status" };
+    }
+    Tank {
+        main: ev.fuel.filter(|v| v.is_finite() && *v >= 0.),
+        capacity,
+        observed: false,
+        at: ev.fuel_observed_at,
+        source: "Ship journal",
+    }
+}
 
 pub(super) fn compact(ui: &mut Ui, gs: &GameState, source: &Source) {
     let snapshot = state(source);

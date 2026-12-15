@@ -315,7 +315,7 @@ fn navigation(
         line(ui, format!("{kind} · {}", goal.target), 15.0, pal::text());
     }
     let plan = planned.filter(|p| !p.complete());
-    let hops = gs.route_remaining();
+    let hops = records::route::journal(gs);
     if let Some(p) = plan {
         let waypoints = p.remaining();
         if let Some(next) = waypoints.first() {
@@ -453,6 +453,12 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
     match tab {
+        Some(tab) if tab.starts_with("dashboard-r12-route-") => {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("dashboard-details"),Section::Route);
+                d.insert_temp(egui::Id::new("route-preview"),tab["dashboard-r12-route-".len()..].to_owned());
+            });
+        }
         Some(tab) if tab.starts_with("dashboard-r12-system-") => {
             let mode=tab.trim_start_matches("dashboard-r12-system-");
             ctx.data_mut(|d| {
@@ -1644,7 +1650,8 @@ mod tests {
             ("Active ship", "Fleet & inventory", Page::Fleet),
             ("Active objective", "All objectives", Page::Objectives),
             ("CURRENT SYSTEM", "Open navigation", Page::Navigation),
-            ("Navigation", "Navigation", Page::Navigation),
+            ("NAVIGATION", "Navigation", Page::Navigation),
+            ("NAVIGATION", "Galaxy map", Page::GalaxyMap),
         ] {
             screen.click(tile, &mut draw);
             screen.click(&format!("{label}  {}", icon::CARET_RIGHT), &mut draw);
@@ -1846,9 +1853,12 @@ mod tests {
         ] {
             screen.whole(label);
         }
+        gs.location.system_address = 1;
+        gs.location.system = "Here".into();
         gs.nav_route = ["Here", "Delta", "Omega"]
             .map(|name| nexus_journal::companion::RouteHop {
                 star_system: name.into(),
+                system_address: if name=="Here" {1} else {2},
                 ..Default::default()
             })
             .to_vec();

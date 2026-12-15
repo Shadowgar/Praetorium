@@ -99,6 +99,10 @@ pub struct GameState {
     pub session: Session,
     pub nav_route: Vec<RouteHop>,
     pub nav_route_revision: u64,
+    /// Immutable admitted record, before progression consumes the origin and reached stops.
+    pub route_record: Option<Arc<nexus_journal::companion::NavRouteFile>>,
+    pub route_clear_at: Option<Timestamp>,
+    pub route_missing_positions: Vec<usize>,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
     pub shipyard: Option<Arc<ShipyardFile>>,
@@ -657,6 +661,9 @@ impl GameState {
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
             Event::NavRouteClear(_) => {
+                self.route_record = None;
+                self.route_missing_positions.clear();
+                self.route_clear_at = Some(ts);
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
@@ -1637,7 +1644,19 @@ impl GameState {
             Companion::Market(m, _) => self.market = Some(m.clone()),
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
-            Companion::NavRoute(r, _) => {
+            Companion::NavRoute(r, raw) => {
+                self.route_record = Some(r.clone());
+                self.route_clear_at = (r.event == "NavRouteClear").then_some(r.timestamp);
+                self.route_missing_positions.clear();
+                // RouteHop defaults absent StarPos to zero. Preserve real zero coordinates.
+                if r.route.iter().any(|h| h.star_pos == [0.; 3]) {
+                    let file = serde_json::from_str::<serde_json::Value>(raw).ok();
+                    for (i, hop) in r.route.iter().enumerate() {
+                        if hop.star_pos == [0.; 3] && file.as_ref().and_then(|v| v["Route"][i].get("StarPos")).is_none() {
+                            self.route_missing_positions.push(i);
+                        }
+                    }
+                }
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
                 if r.route.is_empty() || r.event == "NavRouteClear" {
                     self.nav_route.clear();

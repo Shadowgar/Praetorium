@@ -3,7 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
-use records::system;
+use records::{route, system};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -29,6 +29,7 @@ pub(crate) struct Board {
     expanded: bool,
     selected_record: Option<String>,
     system: system::Selection,
+    route: route::Selection,
     retained: Option<(Activity, String, Vec<String>)>,
     environment: bool,
 }
@@ -661,7 +662,9 @@ pub(crate) fn render(
             format!("Pinned · records only · {}", facts::stamp(gs.last_event)),
         );
     }
-    let route = facts::route(gs, planned, source, None);
+    let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
+        matches!(mode, Survey | Sampling), connections.route);
+    b.route.bind(&route);
     for (section, rect) in plan.tiles {
         if section == Section::Location {
             if sys.card(ui,rect,level(rect),colors,&mut destination) {
@@ -669,8 +672,13 @@ pub(crate) fn render(
             }
             continue;
         }
+        if section == Section::Route {
+            if route.card(ui, rect, colors, &mut b.route, &mut destination) {
+                selected = Some(section);
+            }
+            continue;
+        }
         let (title, glyph, links): (&str, &str, &[(&str, Page)]) = match section {
-            Section::Route => ("Navigation", icon::COMPASS, &[("Open", Page::Navigation)]),
             Section::Environment => (mode.environment(), icon::PLANET, &[]),
             Section::Objective => (
                 "Active objective",
@@ -713,28 +721,6 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Route => {
-                lines(ui, &route, false, mode);
-                if ui.available_height() > 78. && !gs.session.start.is_zero() && shown != Travel {
-                    ui.separator();
-                    caption(ui, "Session travel");
-                    line(
-                        ui,
-                        format!(
-                            "{} jumps · {:.1} ly",
-                            gs.session.jumps, gs.session.distance_ly
-                        ),
-                        14.,
-                        pal::text(),
-                    );
-                    if ui.available_height() > 24. {
-                        caption(
-                            ui,
-                            format!("{} systems visited", gs.session.systems_visited),
-                        );
-                    }
-                }
-            }
             Section::Environment => lines(ui, &env, false, mode),
             Section::Ship if ui.available_height() < 126. || ui.available_width() < 207. => {
                 monitor::compact(ui, gs, source);
@@ -882,7 +868,12 @@ pub(crate) fn render(
                 b.system.preview(ui.ctx(), &sys);
                 (&sys,&mut b.system)
             });
-            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination,system);
+            let navigation = (section == Section::Route).then(|| {
+                #[cfg(debug_assertions)]
+                b.route.preview(ui.ctx(), &route);
+                (&route, &mut b.route, advice.as_ref())
+            });
+            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination,system,navigation);
             if next == Section::Watch { b.previous = Some(section); }
             dismissed
         } else {
@@ -949,13 +940,13 @@ pub(crate) fn render(
                     }
                     if matches!(
                         section,
-                        Section::Route | Section::Environment
+                        Section::Environment
                     ) && let Some(record) = &b.selected_record
                     {
                         ui.label(format!("Selected record at opening · {record}"));
                     }
                     match section {
-                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System => unreachable!("structured records use the shared frame"),
+                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
                             ui.horizontal_wrapped(|ui| {
                                 if link(ui, "Fleet & inventory").clicked() {
@@ -983,15 +974,6 @@ pub(crate) fn render(
                             }
                             survey(ui, gs, true);
                             facts::records(ui, gs, &mut b.selected_record);
-                        }
-                        Section::Route => {
-                            shortcuts(ui, &[Page::Navigation, Page::GalaxyMap], &mut destination);
-                            if !live {
-                                ui.label("Retained route · journal not live");
-                            }
-                            navigation(ui, gs, planned, advice.as_ref(), mission.as_ref());
-                            ui.separator();
-                            facts::route(gs, planned, source, Some((ui, &mut b.selected_record)));
                         }
                         Section::Objective => {
                             objective_card(ui, gs, panel, &mut destination);
@@ -1097,6 +1079,7 @@ pub(crate) fn render(
             b.inspection = None;
             b.selected_record = None;
             b.system = Default::default();
+            b.route = Default::default();
             b.previous = None;
             if destination.is_some() {
                 ui.data_mut(|d| d.remove::<Option<egui::Id>>(opener));
@@ -1358,6 +1341,12 @@ mod tests {
         screen.whole("Acknowledged · unresolved");
         screen.click("Back to details", &mut draw);
         screen.whole("Demand · recorded at opening");
+        screen.key(Key::Escape, &mut draw);
+        screen.click("NAVIGATION", &mut draw);
+        screen.click("Fuel & refueling", &mut draw);
+        screen.click("Watch · Immediate · Low fuel", &mut draw);
+        screen.click("Back to details", &mut draw);
+        screen.whole("FUEL & RANGE");
         screen.key(Key::Escape, &mut draw);
         toolbar(&screen.ctx, false, true);
         screen.settle(&mut draw);

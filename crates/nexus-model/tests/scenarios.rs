@@ -1246,8 +1246,24 @@ fn plotted_route_drops_the_systems_behind_you() {
     feed(&mut m, &[jump("2026-10-01T10:06:00Z", "Gamma", 300, 20.0).as_str()]);
     assert_eq!(route_names(&m), ["Delta"]);
     assert_eq!(ahead(&m), ["Delta"]);
+    let state = m.active().unwrap();
+    assert_eq!(state.route_record.as_ref().unwrap().route.len(), 4);
+    assert!(state.route_missing_positions.is_empty());
     feed(&mut m, &[jump("2026-10-01T10:07:00Z", "Delta", 400, 30.0).as_str()]);
     assert!(ahead(&m).is_empty());
+}
+
+#[test]
+fn route_missing_positions_and_clear_are_distinct() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let record = nexus_journal::Companion::parse(nexus_journal::CompanionKind::NavRoute,
+        r#"{"event":"NavRoute","Route":[{"StarSystem":"Sol","StarPos":[0,0,0]},{"StarSystem":"Other"}]}"#).unwrap();
+    m.apply_companion(&record, true, &mut Alerts::live());
+    assert_eq!(m.active().unwrap().route_missing_positions, [1]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:06:00Z","event":"NavRouteClear"}"#]);
+    let gs = m.active().unwrap();
+    assert!(gs.route_record.is_none() && gs.route_clear_at.is_some() && gs.nav_route.is_empty());
 }
 
 /// NavRoute.json read again in the middle of a route (as after a restart): what's behind is skipped.
