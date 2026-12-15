@@ -4,6 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Current System on the draft Dashboard opens six views of local journal evidence. Select a scanned body to inspect conditions, mapping estimates and recorded signals. The inspector distinguishes replay and retained locations from live arrivals.
 - The draft Dashboard toolbar opens Commander, Credits, session & holdings, and Connections & services. The three-dot menu keeps alerts, AI usage, sharing, appearance and overlay controls together.
 - The draft R12 sidebar opens workspaces directly from the expanded list or compact rail. Search by name or group with Ctrl+K and star shortcuts. Galaxy map and HUD & cockpit remain available. The brand and version bar open the commander menu.
 

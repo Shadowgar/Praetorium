@@ -453,6 +453,13 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
     match tab {
+        Some(tab) if tab.starts_with("dashboard-r12-system-") => {
+            let mode=tab.trim_start_matches("dashboard-r12-system-");
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("dashboard-details"),Section::Location);
+                d.insert_temp(egui::Id::new("system-preview"),mode.to_owned());
+            });
+        }
         Some("dashboard-r12-commander") => toolbar(ctx, false, false),
         Some("dashboard-r12-connections") => toolbar(ctx, false, true),
         Some("dashboard-r12-finances") => toolbar(ctx, true, false),
@@ -1621,7 +1628,7 @@ mod tests {
         for (tile, detail) in [
             ("Active ship", "Fleet & inventory"),
             ("Active objective", "All objectives"),
-            ("Current system", "Open navigation"),
+            ("CURRENT SYSTEM", "Open navigation"),
             ("Recovery", "Logbook"),
         ] {
             screen.click(tile, &mut draw);
@@ -1630,11 +1637,13 @@ mod tests {
             assert!(screen.find("Close").is_none());
         }
         for (tile, label, page) in [
-            ("Current system", "Exploration", Page::Exploration),
-            ("Current system", "Exobiology", Page::Exobiology),
+            ("CURRENT SYSTEM", "Exploration", Page::Exploration),
+            ("CURRENT SYSTEM", "Exobiology", Page::Exobiology),
+            ("CURRENT SYSTEM", "BGS", Page::Bgs),
+            ("CURRENT SYSTEM", "Market", Page::Market),
             ("Active ship", "Fleet & inventory", Page::Fleet),
             ("Active objective", "All objectives", Page::Objectives),
-            ("Current system", "Open navigation", Page::Navigation),
+            ("CURRENT SYSTEM", "Open navigation", Page::Navigation),
             ("Navigation", "Navigation", Page::Navigation),
         ] {
             screen.click(tile, &mut draw);
@@ -1920,7 +1929,7 @@ mod tests {
                 "Active ship",
                 "Navigation",
                 "Ask Praetorium",
-                "Current system",
+                "CURRENT SYSTEM",
                 "Shields",
                 "Hull",
                 "Cargo",

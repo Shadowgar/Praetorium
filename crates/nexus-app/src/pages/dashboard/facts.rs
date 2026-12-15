@@ -191,56 +191,6 @@ fn star(class: &str) -> String {
     }
     format!("{class} · {}", scoop(class_fuel_evidence(class)))
 }
-pub(super) fn system(gs: &GameState) -> Vec<String> {
-    let l = &gs.location;
-    let info = &l.info;
-    let sys = gs.exploration.current_system();
-    let mut rows = vec![if l.system.is_empty() {
-        "System unknown".into()
-    } else {
-        l.system.clone()
-    }];
-    if l.situation() != l.system {
-        rows.push(l.situation());
-    }
-    let class = gs
-        .nav_route
-        .iter()
-        .find(|h| {
-            l.system_address != 0
-                && h.system_address == l.system_address
-                && !h.star_class.is_empty()
-        })
-        .map(|h| h.star_class.as_str())
-        .or_else(|| {
-            sys?.bodies
-                .values()
-                .find(|b| b.has_scan && b.distance_ls == 0. && b.star_type.is_some())?
-                .star_type
-                .as_deref()
-        });
-    rows.push(star(class.unwrap_or_default()));
-    for (name, v) in [
-        ("Security", &info.security),
-        ("Government", &info.government),
-        ("Economy", &info.economy),
-        ("Allegiance", &info.allegiance),
-    ] {
-        if !v.is_empty() {
-            rows.push(format!("{name}   {v}"));
-        }
-    }
-    if let Some(sys) = sys {
-        rows.push(format!(
-            "{} scanned · {} biological signals",
-            sys.scanned_bodies(),
-            sys.bio_signal_total()
-        ));
-    }
-    rows.push(format!("Journal arrival · {}", stamp(l.last_arrival)));
-    rows
-}
-
 pub(super) fn environment(gs: &GameState, mode: Activity) -> Vec<String> {
     let l = &gs.location;
     let mut rows = Vec::new();

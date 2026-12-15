@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+[Stage 03 Current System](design/unified-command-workspace/dashboard-r12/SYSTEM.md) adds a native stellar summary, six journal-backed views and system-scoped body selection to the draft Dashboard. It reuses existing estimates, service evidence and workspaces without upstream or provider changes.
+
 [Stage 02 toolbar and records](design/unified-command-workspace/dashboard-r12/TOOLBAR.md) presents existing journal, objective, service and sharing evidence in three native windows on the draft Dashboard. Provider policies and the other workspaces retain their existing behavior.
 
 [Stage 01 shell recovery](design/unified-command-workspace/dashboard-r12/SHELL.md) replaces the draft sidebar presentation and adds a native workspace directory. The 22 page identities and existing profile, provider and data boundaries remain in place. This is a Praetorium interface change with no upstream service changes.

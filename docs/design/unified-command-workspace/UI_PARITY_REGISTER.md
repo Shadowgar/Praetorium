@@ -1,6 +1,8 @@
 # Mandatory UI functionality parity register
 
-[Stage 02 toolbar and records](dashboard-r12/TOOLBAR.md) maps T01–T05 and F02-01–F02-10 to the draft Dashboard implementation and matched review captures. Independent review and owner acceptance remain pending.
+[Stage 03 Current System](dashboard-r12/SYSTEM.md) tracks S03-01 through S03-09 and F03-01 through F03-10 on draft PR #69. Phase 02 is owner-approved including T01 and deferred verification. F13 remains deferred to integrated accessibility acceptance.
+
+[Stage 02 toolbar and records](dashboard-r12/TOOLBAR.md) maps T01–T05 and F02-01–F02-10 to the draft Dashboard implementation and matched review captures. The owner accepted this phase at f32c626.
 
 [Stage 01 shell and directory](dashboard-r12/SHELL.md) tracks the R12 visual and functional inventories separately for draft PR #69. Prior shell dimensions and group flyouts are superseded for this candidate.
 

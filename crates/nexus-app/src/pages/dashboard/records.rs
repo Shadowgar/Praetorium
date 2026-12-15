@@ -5,13 +5,14 @@ use crate::app::shell::{focus, foundation::Colors, hit, icons, tracked};
 use crate::theme::bold;
 use egui::{FontId, Id, Key, Margin, Modifiers, Rect, pos2, vec2};
 use facts::stamp;
+pub(super) mod system;
 
 const UNKNOWN: &str = "Unavailable";
 
 pub(super) fn handles(section: Section) -> bool {
     matches!(
         section,
-        Section::Commander | Section::Session | Section::Holdings | Section::Connections
+        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System
     )
 }
 
@@ -32,7 +33,7 @@ pub(crate) fn unavailable(ui: &Ui, services: &Connections, status: &str) -> Opti
     let id = Id::new("dashboard-details");
     let Some(mut section) = ui
         .data(|d| d.get_temp::<Section>(id))
-        .filter(|s| handles(*s))
+        .filter(|s| handles(*s) && !matches!(s, Section::Location | Section::System))
     else {
         return None;
     };
@@ -52,7 +53,7 @@ pub(crate) fn unavailable(ui: &Ui, services: &Connections, status: &str) -> Opti
         watch: None,
         activity: None,
     };
-    let close = data.show(ui.ctx(), &mut section, &mut expanded, &mut action);
+    let close = data.show(ui.ctx(), &mut section, &mut expanded, &mut action, None);
     ui.data_mut(|d| d.insert_temp(id.with("expanded"), expanded && !close));
     if close || action.is_some() {
         let target = ui.data_mut(|d| {
@@ -109,6 +110,7 @@ impl Records<'_> {
         next: &mut Section,
         expanded: &mut bool,
         destination: &mut Option<Action>,
+        system: Option<(&system::View<'_>, &mut system::Selection)>,
     ) -> bool {
         let section = *next;
         let c = self
@@ -133,10 +135,12 @@ impl Records<'_> {
             screen.y - 48.
         };
         let title = match section {
+            Section::Location | Section::System => "System overview",
             Section::Commander => "Commander profile",
             Section::Connections => "Connections & services",
             _ => "Credits, session & holdings",
         };
+        let system_links = system.is_some() && width >= 815.;
         let finance = matches!(section, Section::Session | Section::Holdings);
         let mut close = false;
         let frame = Frame::new()
@@ -227,11 +231,14 @@ impl Records<'_> {
             }
             let footer = if width < 355. && finance { 78. } else { 43. };
             let height = (max_height - head.height() - footer - 3.).max(1.);
-            let area = egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt(("records", section as u8))
                 .max_height(height)
                 .min_scrolled_height(0.)
                 .auto_shrink([false, true]);
+            if let Some((view, state)) = &system {
+                area = area.id_salt(("system",view.address(),state.tab));
+            }
             let content = |ui: &mut Ui| {
                 let direction = ui.input_mut(|i| {
                     if i.consume_key(Modifiers::NONE, Key::PageDown) {
@@ -256,6 +263,10 @@ impl Records<'_> {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing=vec2(12.,0.);
                     let layout=LayoutSpec(c);
+                    if let Some((view, state)) = system {
+                        view.inspect(ui,layout,state,next,destination,system_links);
+                        return;
+                    }
                     match (section,self.gs){
                         (Section::Connections,_)=>self.connections(ui,layout,destination),
                         (Section::Commander,Some(gs))=>self.commander(ui,layout,gs,next),
@@ -297,6 +308,9 @@ impl Records<'_> {
                 {
                     *next = Section::Watch;
                 }
+            }
+            if system_links {
+                system::links(&mut row,destination);
             }
             if finance && self.gs.is_some() {
                 for (key, title) in [
@@ -409,6 +423,10 @@ impl LayoutSpec {
         }
     }
     fn table(self, ui: &mut Ui, head: &[&str], rows: &[Vec<String>], mono: bool) {
+        let widths:&[f32]=if head.len()==2 { &[0.4,0.6] }else{ &[0.32,0.28,0.4] };
+        self.columns_table(ui,head,rows,mono,widths);
+    }
+    fn columns_table(self,ui:&mut Ui,head:&[&str],rows:&[Vec<String>],mono:bool,widths:&[f32]){
         let c = self.0;
         for i in 0..=rows.len() {
             if i > 0 {
@@ -420,11 +438,7 @@ impl LayoutSpec {
             let mut h: f32 = 0.;
             let mut cells = Vec::new();
             for j in 0..n {
-                let cw = if n == 2 {
-                    w * if j == 0 { 0.4 } else { 0.6 }
-                } else {
-                    w * [0.32, 0.28, 0.4][j]
-                };
+                let cw = w * widths[j];
                 let font = if i == 0 {
                     FontId::proportional(10.)
                 } else if j == 1 && mono {
@@ -1318,7 +1332,7 @@ mod tests {
         let mut expanded = false;
         let mut destination = None;
         let mut draw = |ui: &mut Ui| {
-            records.show(ui.ctx(), &mut section, &mut expanded, &mut destination);
+            records.show(ui.ctx(), &mut section, &mut expanded, &mut destination, None);
         };
         screen.settle(&mut draw);
         screen.whole("CMDR Test");

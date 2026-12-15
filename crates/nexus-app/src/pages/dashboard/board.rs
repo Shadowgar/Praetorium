@@ -3,6 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
+use records::system;
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -27,6 +28,7 @@ pub(crate) struct Board {
     previous: Option<Section>,
     expanded: bool,
     selected_record: Option<String>,
+    system: system::Selection,
     retained: Option<(Activity, String, Vec<String>)>,
     environment: bool,
 }
@@ -160,7 +162,7 @@ fn queue(
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Level {
+pub(super) enum Level {
     Full,
     Compact,
     Summary,
@@ -517,7 +519,8 @@ pub(crate) fn render(
         b.layout = Some(p.locked.unwrap_or(mode));
     }
     let arrangement = b.layout.unwrap_or(mode);
-    let sys = facts::system(gs);
+    let sys = system::View::new(gs, live, crate::launch::isolated(), matches!(mode, Survey | Sampling));
+    let colors = connections.colors.unwrap_or_else(||crate::app::shell::foundation::Colors::new(ui.ctx().theme(),Default::default(),p.contrast));
     let env = facts::environment(gs, mode);
     if !interacting && (p.locked.is_none() || !env.is_empty()) {
         b.environment = !env.is_empty() && mode != Degraded;
@@ -539,7 +542,7 @@ pub(crate) fn render(
         arrangement,
         b.environment && !env.is_empty(),
         measured,
-        78. + sys.len() as f32 * 20.,
+        sys.height(ui),
     );
     ui.advance_cursor_after_rect(bounds);
     let primary = alerts
@@ -660,12 +663,13 @@ pub(crate) fn render(
     }
     let route = facts::route(gs, planned, source, None);
     for (section, rect) in plan.tiles {
+        if section == Section::Location {
+            if sys.card(ui,rect,level(rect),colors,&mut destination) {
+                selected=Some(Section::Location);
+            }
+            continue;
+        }
         let (title, glyph, links): (&str, &str, &[(&str, Page)]) = match section {
-            Section::Location => (
-                "Current system",
-                icon::MAP_PIN,
-                &[("Explore", Page::Exploration)],
-            ),
             Section::Route => ("Navigation", icon::COMPASS, &[("Open", Page::Navigation)]),
             Section::Environment => (mode.environment(), icon::PLANET, &[]),
             Section::Objective => (
@@ -709,16 +713,6 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Location => {
-                lines(ui, &sys, false, mode);
-                if ui.available_height() > 52.
-                    && !env.is_empty()
-                    && (mode == Degraded || !b.environment)
-                {
-                    caption(ui, "Recorded environment");
-                    lines(ui, &env, false, mode);
-                }
-            }
             Section::Route => {
                 lines(ui, &route, false, mode);
                 if ui.available_height() > 78. && !gs.session.start.is_zero() && shown != Travel {
@@ -858,7 +852,7 @@ pub(crate) fn render(
                 .flatten()
         });
         if was_closed {
-            let focused = ui.memory(|m| m.focused());
+            let focused = if section==Section::Location {Some(ui.id().with("Current system"))} else {ui.memory(|m| m.focused())};
             ui.data_mut(|d| d.insert_temp(opener, focused));
         }
         if matches!(section, Section::Current | Section::ActivityView) && b.inspection.is_none() {
@@ -882,7 +876,13 @@ pub(crate) fn render(
                 services: &connections, watch: Some((&label, tint)),
                 activity: (mode != arrangement).then(|| mode.label()),
             };
-            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination);
+            let system = matches!(section,Section::Location | Section::System).then(|| {
+                b.system.bind(&sys);
+                #[cfg(debug_assertions)]
+                b.system.preview(ui.ctx(), &sys);
+                (&sys,&mut b.system)
+            });
+            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination,system);
             if next == Section::Watch { b.previous = Some(section); }
             dismissed
         } else {
@@ -949,13 +949,13 @@ pub(crate) fn render(
                     }
                     if matches!(
                         section,
-                        Section::Route | Section::Location | Section::Environment
+                        Section::Route | Section::Environment
                     ) && let Some(record) = &b.selected_record
                     {
                         ui.label(format!("Selected record at opening · {record}"));
                     }
                     match section {
-                        Section::Commander | Section::Session | Section::Holdings | Section::Connections => unreachable!("toolbar records have their own layout"),
+                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
                             ui.horizontal_wrapped(|ui| {
                                 if link(ui, "Fleet & inventory").clicked() {
@@ -965,7 +965,7 @@ pub(crate) fn render(
                             });
                             monitor::inspect(ui, gs, source, media);
                         }
-                        Section::Location | Section::System | Section::Environment => {
+                        Section::Environment => {
                             shortcuts(
                                 ui,
                                 &[Page::Exploration, Page::Exobiology, Page::Bgs, Page::Market],
@@ -1096,6 +1096,7 @@ pub(crate) fn render(
             selected = None;
             b.inspection = None;
             b.selected_record = None;
+            b.system = Default::default();
             b.previous = None;
             if destination.is_some() {
                 ui.data_mut(|d| d.remove::<Option<egui::Id>>(opener));
@@ -1364,6 +1365,13 @@ mod tests {
         screen.click("Watch · Immediate · Low fuel", &mut draw);
         screen.click("Back to details", &mut draw);
         screen.whole("Connections & services");
+        screen.key(Key::Escape, &mut draw);
+        screen.click("CURRENT SYSTEM", &mut draw);
+        screen.click("Evidence", &mut draw);
+        screen.click("Watch · Immediate · Low fuel", &mut draw);
+        screen.click("Back to details", &mut draw);
+        screen.key(Key::PageDown, &mut draw);
+        screen.rect("INTERPRETATION RULES");
         screen.key(Key::Escape, &mut draw);
         assert_eq!(draft, "First\nSecond\nThird");
         assert_eq!(prefs.pin, Some(Trade));
