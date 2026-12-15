@@ -410,21 +410,20 @@ impl ObjectiveUi {
         }
     }
 
-    pub(crate) fn dashboard_options(&self, id: Id, input: PlanInput<'_>) -> Vec<String> {
-        let Some((key, Some(proposal))) = self.recommendation.as_ref() else { return Vec::new() };
-        if key != &input.display_revision(id) { return Vec::new(); }
-        let Some(plan) = &proposal.mission else { return Vec::new() };
-        plan.ranked_opportunities().iter().map(|item| {
-            format!("{} · {} · {} {} {}", item.short_action(), item.destination, item.outcome, item.requires, item.evidence)
-        }).collect()
+    pub(crate) fn dashboard_proposal(&self, id: Id, input: PlanInput<'_>) -> Option<&std::sync::Arc<PlanProposal>> {
+        let (key, proposal) = self.recommendation.as_ref()?;
+        if key != &input.display_revision(id) { return None; }
+        proposal.as_ref()
     }
 
     pub(crate) fn cached_guidance(&self, id: Id, input: PlanInput<'_>) -> Option<super::dashboard::Guidance> {
+        Self::proposal_guidance(self.dashboard_proposal(id, input)?)
+    }
+
+    pub(crate) fn proposal_guidance(proposal: &PlanProposal) -> Option<super::dashboard::Guidance> {
         use crate::objectives::executive::Decision;
         use super::dashboard::Guidance;
-        let (key, proposal) = self.recommendation.as_ref()?;
-        if key != &input.display_revision(id) { return None; }
-        let mission = proposal.as_ref()?.mission.as_ref()?;
+        let mission = proposal.mission.as_ref()?;
         let (label, item) = match mission.executive_decision() {
             Some(Decision::Conditional { candidate, .. }) => ("Verify preparation first", candidate),
             Some(Decision::Insufficient(_)) => return None,
@@ -1402,7 +1401,7 @@ fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
     });
 }
 
-fn fact_label(fact: Fact) -> &'static str {
+pub(super) fn fact_label(fact: Fact) -> &'static str {
     match fact {
         Fact::Baseline => "Progress evidence available",
         Fact::SavedConditions => "Saved conditions verified",

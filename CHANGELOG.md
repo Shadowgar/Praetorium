@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Draft Dashboard Objective details now separates proposals, accepted plans, candidate comparison, results and lifecycle records. Review opens the existing Objectives workspace.
+
 - Draft Dashboard Environment now follows actual activity, hides when coverage is lost and opens structured local records with system and workspace links.
 
 - The draft Dashboard now shows Navigation as a selectable route sequence with itinerary, refueling and source details. Recorded stops stay distinct from verified arrivals and companion plans stay separate from the plotted route.

@@ -8,6 +8,7 @@ use facts::stamp;
 pub(super) mod system;
 pub(super) mod route;
 pub(super) mod environment;
+pub(super) mod objective;
 
 fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
         ui.spacing_mut().item_spacing = vec2(5., 5.);
@@ -43,7 +44,7 @@ const UNKNOWN: &str = "Unavailable";
 pub(super) fn handles(section: Section) -> bool {
     matches!(
         section,
-        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment
+        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment | Section::Objective
     )
 }
 
@@ -84,7 +85,7 @@ pub(crate) fn unavailable(ui: &Ui, services: &Connections, status: &str) -> Opti
         watch: None,
         activity: None,
     };
-    let close = data.show(ui.ctx(), &mut section, &mut expanded, &mut action, None, None, None);
+    let close = data.show(ui.ctx(), &mut section, &mut expanded, &mut action, None, None, None, None);
     ui.data_mut(|d| d.insert_temp(id.with("expanded"), expanded && !close));
     if close || action.is_some() {
         let target = ui.data_mut(|d| {
@@ -144,6 +145,7 @@ impl Records<'_> {
         system: Option<(&system::View<'_>, &mut system::Selection)>,
         route: Option<(&route::View<'_>, &mut route::Selection, Option<&Guidance>)>,
         environment: Option<environment::Panel<'_, '_>>,
+        goal: Option<(&objective::View<'_>, &mut objective::Selection)>,
     ) -> bool {
         let section = *next;
         let c = self
@@ -171,6 +173,7 @@ impl Records<'_> {
             Section::Location | Section::System => "System overview",
             Section::Route => "Route & navigation",
             Section::Environment => "Contextual environment",
+            Section::Objective => "Objective & mission",
             Section::Commander => "Commander profile",
             Section::Connections => "Connections & services",
             _ => "Credits, session & holdings",
@@ -277,6 +280,9 @@ impl Records<'_> {
             if let Some((_, state, _)) = &route {
                 area = area.id_salt(("route", state.scroll_id()));
             }
+            if let Some((view, state)) = &goal {
+                area = area.id_salt(("objective", view.identity, state.tab));
+            }
             if let Some(panel) = &environment {
                 area = area.id_salt(("environment", panel.view.identity));
             }
@@ -310,6 +316,10 @@ impl Records<'_> {
                     }
                     if let Some((view, state, advice)) = route {
                         view.inspect(ui,layout,state,advice,self.mission,destination,width >= 735.);
+                        return;
+                    }
+                    if let Some((view, state)) = goal {
+                        view.inspect(ui, layout, state, next, destination);
                         return;
                     }
                     if let Some(panel) = environment {
@@ -1384,7 +1394,7 @@ mod tests {
         let mut expanded = false;
         let mut destination = None;
         let mut draw = |ui: &mut Ui| {
-            records.show(ui.ctx(), &mut section, &mut expanded, &mut destination, None, None, None);
+            records.show(ui.ctx(), &mut section, &mut expanded, &mut destination, None, None, None, None);
         };
         screen.settle(&mut draw);
         screen.whole("CMDR Test");

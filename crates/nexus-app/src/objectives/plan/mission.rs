@@ -1316,13 +1316,15 @@ impl Mission {
             .map(|i| &context.offers[i]).collect()
     }
 
-    pub(crate) fn options(&self) -> Vec<String> {
+    // Keep the stable candidate key alongside the existing presentation so that
+    // unranked and rejected evaluations can also be inspected by the Dashboard.
+    pub(crate) fn candidate_records(&self) -> Vec<(String, String, String)> {
         let order = self
             .frontier
             .iter()
             .copied()
             .chain((0..self.candidates.len()).filter(|index| !self.frontier.contains(index)));
-        let mut lines: Vec<_> = order
+        order
             .take(MAX_SHOWN)
             .map(|index| {
                 let candidate = &self.candidates[index];
@@ -1365,9 +1367,13 @@ impl Mission {
                         line.push_str(REFRESH_BALANCE);
                     }
                 }
-                line
+                (candidate.key(), format!("{} · {state}", candidate.name), line)
             })
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn options(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.candidate_records().into_iter().map(|(_, _, line)| line).collect();
         if self.candidates.len() > MAX_SHOWN {
             lines.push(format!(
                 "{} evaluated options omitted here.",

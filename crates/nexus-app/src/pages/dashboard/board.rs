@@ -3,7 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
-use records::{environment, route, system};
+use records::{environment, objective as goal, route, system};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -29,6 +29,7 @@ pub(crate) struct Board {
     expanded: bool,
     system: system::Selection,
     route: route::Selection,
+    pub(super) goal: goal::Selection,
     retained: Option<(Activity, String, Vec<String>)>,
 }
 #[derive(Default)]
@@ -463,7 +464,7 @@ pub(crate) fn render(
     b: &mut Board,
     p: &mut Preferences,
     svc: &mut crate::assistant::AssistantService,
-    options: &[String],
+    proposal: Option<&std::sync::Arc<crate::objectives::plan::PlanProposal>>,
     connections: Connections,
 ) -> Option<Action> {
     let DashboardData {
@@ -476,15 +477,19 @@ pub(crate) fn render(
     } = data;
     let objective = memory.and_then(|m| m.objectives.iter().find(|o| Some(o.id) == m.active));
     let mission = objective.and_then(|o| memory?.mission_view(o.id));
-    let advice = objective.map(|o| guidance(o, mission.as_ref(), context.guidance.as_ref()));
-    let panel = ObjectivePanel {
-        objective,
-        memory,
-        mission: mission.as_ref(),
-        advice: advice.as_ref(),
-        live,
-        access: context.access,
-    };
+    let proposal = proposal.filter(|p| objective.is_some_and(|o| o.status == GoalStatus::Running
+        && p.objective_id() == o.id && p.goal() == &o.draft && !mission.as_ref().is_some_and(|m| !m.historical))
+        && matches!(context.access, Access::Editable | Access::ReadOnly));
+    let cached = proposal.and(context.guidance.as_ref());
+    let advice = objective.map(|o| guidance(o, mission.as_ref(), cached));
+    let panel = goal::View::new(gs, memory, mission.as_ref(), advice.as_ref(), proposal, live, context.access);
+    b.goal.bind(&panel);
+    #[cfg(debug_assertions)]
+    if let Some(tab) = ui.data(|d| d.get_temp::<usize>(egui::Id::new("objective-preview"))) {
+        b.goal.tab = tab;
+    }
+    let activity_options = panel.activity_options();
+    let options = activity_options.as_slice();
     let source = &context.source;
     let id = egui::Id::new("dashboard-details");
     let opener = id.with("opener");
@@ -529,7 +534,7 @@ pub(crate) fn render(
             pal::text(),
             (bounds.width() * 0.34).max(100.),
         );
-        170. + galley.size().y
+        246. + galley.size().y.min(62.)
     });
     let plan = layout(
         bounds,
@@ -679,12 +684,13 @@ pub(crate) fn render(
             }
             continue;
         }
+        if section == Section::Objective {
+            if let Some(open) = panel.card(ui, rect, colors, &mut b.goal, &mut destination) {
+                selected = Some(open);
+            }
+            continue;
+        }
         let (title, glyph, links): (&str, &str, &[(&str, Page)]) = match section {
-            Section::Objective => (
-                "Active objective",
-                icon::TARGET,
-                &[("Objectives", Page::Objectives)],
-            ),
             Section::Ship => (
                 "Active ship",
                 icon::ROCKET_LAUNCH,
@@ -699,7 +705,6 @@ pub(crate) fn render(
         let variant = level(rect);
         let direct = if variant != Level::Minimal
             && rect.width() > 235.
-            && (section != Section::Objective || rect.width() > 270.)
         {
             links
         } else {
@@ -725,24 +730,6 @@ pub(crate) fn render(
                 monitor::compact(ui, gs, source);
             }
             Section::Ship => monitor::summary(ui, gs, source, media),
-            Section::Objective => {
-                if ui.available_height() < 80. {
-                    if let Some(g) = &advice {
-                        lines(ui, std::slice::from_ref(&g.action), false, mode);
-                    } else if context.access == Access::Editable
-                        && memory.is_some_and(|m| m.objectives.is_empty())
-                        && ui.available_height() >= 32.
-                    {
-                        if widgets::primary_button(ui, "Create objective").clicked() {
-                            destination = Some(Action::Create);
-                        }
-                    } else {
-                        caption(ui, "Review objectives");
-                    }
-                } else {
-                    objective_summary(ui, gs, panel, &mut destination);
-                }
-            }
             _ => {
                 if shown == mode
                     && shown == Sampling
@@ -836,6 +823,7 @@ pub(crate) fn render(
             let focused = match section {
                 Section::Location => Some(ui.id().with("Current system")),
                 Section::Environment => Some(ui.id().with("Environment")),
+                Section::Objective => Some(ui.id().with("Active objective")),
                 _ => ui.memory(|m| m.focused()),
             };
             ui.data_mut(|d| d.insert_temp(opener, focused));
@@ -878,7 +866,8 @@ pub(crate) fn render(
                 b.route.preview(ui.ctx(), &route);
                 (&route, &mut b.route, advice.as_ref())
             });
-            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination, system, navigation, environment);
+            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination, system, navigation, environment,
+                (section == Section::Objective).then_some((&panel, &mut b.goal)));
             if next == Section::Watch { b.previous = Some(section); }
             dismissed
         } else {
@@ -944,7 +933,7 @@ pub(crate) fn render(
                         ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.)));
                     }
                     match section {
-                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment => unreachable!("structured records use the shared frame"),
+                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment | Section::Objective => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
                             ui.horizontal_wrapped(|ui| {
                                 if link(ui, "Fleet & inventory").clicked() {
@@ -953,42 +942,6 @@ pub(crate) fn render(
                                 shortcuts(ui, &[Page::Engineering], &mut destination);
                             });
                             monitor::inspect(ui, gs, source, media);
-                        }
-                        Section::Objective => {
-                            objective_card(ui, gs, panel, &mut destination);
-                            if let Some(m) = mission.as_ref() {
-                                use crate::presentation::StepState;
-                                ui.strong(if m.historical {
-                                    "Mission history"
-                                } else {
-                                    "Accepted plan"
-                                });
-                                for text in &m.progress {
-                                    ui.label(text);
-                                }
-                                for step in &m.timeline {
-                                    let phase = match step.state {
-                                        StepState::Completed => "Done",
-                                        StepState::Current => "Next",
-                                        StepState::Blocked => "Blocked",
-                                        StepState::Pending => "Pending",
-                                    };
-                                    ui.label(format!("{phase} · {}", step.title));
-                                    for text in &step.evidence {
-                                        meta(ui, text);
-                                    }
-                                }
-                                for row in &m.reward_rows {
-                                    ui.label(format!("{} · {} · {}", row.label, row.value, row.basis));
-                                }
-                            }
-                            if !options.is_empty() {
-                                ui.strong("Proposed options · review in Objectives before accepting");
-                                for value in options {
-                                    ui.label(value);
-                                }
-                            }
-                            contract(ui, gs, &mut destination);
                         }
                         Section::ActivityView | Section::Current => {
                             if let Some((a, rows)) = &b.inspection {
@@ -1058,6 +1011,7 @@ pub(crate) fn render(
             b.inspection = None;
             b.system = Default::default();
             b.route = Default::default();
+            b.goal = Default::default();
             b.previous = None;
             if destination.is_some() {
                 ui.data_mut(|d| d.remove::<Option<egui::Id>>(opener));
@@ -1163,6 +1117,7 @@ mod tests {
                 let bounds = Rect::from_min_size(egui::pos2(20., 50.), egui::vec2(w, h));
                 for (thread, draft) in [(false, 56.), (true, 130.)] {
                     let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220.);
+                    assert_eq!(p.tiles.iter().filter(|(s,_)| *s == Section::Objective).count(), 1, "{mode:?}");
                     let mut all = vec![p.watch, p.ask];
                     assert_eq!(p.watch.top(), bounds.top());
                     assert_eq!(p.ask.bottom(), bounds.bottom());
@@ -1238,13 +1193,14 @@ mod tests {
                         &mut board,
                         &mut prefs,
                         &mut svc,
-                        &[],
+                        None,
                         Connections::default(),
                     );
                 });
                 screen.whole("Watch");
                 screen.whole("Active ship");
                 screen.rect("Third");
+                assert_eq!(screen.labels().iter().filter(|s| **s == "ACTIVE OBJECTIVE").count(), 1);
                 if mode == Combat {
                     screen.whole("Danger");
                     screen.whole("Full Ask");
@@ -1276,7 +1232,7 @@ mod tests {
             render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
                 live: live.get(), media: &media, planned: None }, &mut draft,
                 Context { access: Access::Loading, guidance: None, source: Source::Offline },
-                &mut board, &mut prefs, &mut service, &[], Connections::default());
+                &mut board, &mut prefs, &mut service, None, Connections::default());
         };
         screen.settle(&mut draw);
         screen.whole("FLIGHT ENVIRONMENT");
@@ -1346,7 +1302,7 @@ mod tests {
                 &mut board,
                 &mut prefs,
                 &mut service,
-                &[],
+                None,
                 Connections::default(),
             );
         };

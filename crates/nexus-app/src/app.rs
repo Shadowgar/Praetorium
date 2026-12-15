@@ -991,11 +991,11 @@ impl NexusApp {
                     else if self.objectives.busy() || memory.is_none() { Access::Loading }
                     else if self.objectives.read_only_notice().is_some() { Access::ReadOnly }
                     else { Access::Editable };
-                let mut options = Vec::new();
+                let mut proposal = None;
                 let guidance = active.and_then(|o| {
                     if memory?.has_current_mission(o.id) { return None; }
                     let plan = self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence);
-                    options = self.objective_ui.dashboard_options(o.id, plan);
+                    proposal = self.objective_ui.dashboard_proposal(o.id, plan);
                     self.objective_ui.cached_guidance(o.id, plan)
                 });
                 // Read under the same model guard as the rest of this frame.
@@ -1018,6 +1018,15 @@ impl NexusApp {
                     }
                     pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.dashboard_question)
                 } else { context };
+                #[cfg(debug_assertions)]
+                let shot_goal = if self.shot.is_some() && crate::launch::isolated() {
+                    self.overrides.tab.as_deref().and_then(|tab| pages::dashboard::objective_shot(ui.ctx(), tab, &model))
+                } else { None };
+                #[cfg(debug_assertions)]
+                let (memory, proposal, context) = if let Some((fixture, plan)) = &shot_goal {
+                    let guidance = plan.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                    (Some(fixture), plan.as_ref(), Context { access: Access::Editable, guidance, ..context })
+                } else { (memory, proposal, context) };
                 let previous = self.settings.dashboard.clone();
                 let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
                 let destination = pages::dashboard::render(
@@ -1027,7 +1036,7 @@ impl NexusApp {
                         media: &self.game_media, planned: self.nav.planned.as_ref(),
                     },
                     &mut self.dashboard_question, context, &mut self.board, &mut self.settings.dashboard,
-                    &mut self.assistant, &options, connections,
+                    &mut self.assistant, proposal, connections,
                 );
                 if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
                 if std::mem::take(&mut self.board.reset_rail) { self.appearance.collapsed = None; }

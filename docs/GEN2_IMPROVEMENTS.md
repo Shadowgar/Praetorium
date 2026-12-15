@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+[Stage 06 Active Objective](design/unified-command-workspace/dashboard-r12/OBJECTIVE.md) presents existing proposals, evaluated candidates, accepted mission evidence and outcome records on the draft Dashboard. Management and consent remain in Objectives.
+
 [Stage 05 Contextual Environment](design/unified-command-workspace/dashboard-r12/ENVIRONMENT.md) adds eight activity views and a shared record window using existing journal and cockpit evidence. No new provider or upstream changes.
 
 [Stage 04 Navigation](design/unified-command-workspace/dashboard-r12/NAVIGATION.md) uses existing navigation, class and cockpit evidence for a selectable route diagram and three record views. Local presentation retains the admitted plot across progression. No upstream, planner, provider or game control changes.

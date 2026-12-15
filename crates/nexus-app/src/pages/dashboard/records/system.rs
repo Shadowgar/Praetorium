@@ -1996,6 +1996,7 @@ mod tests {
                 Some((&v, &mut state)),
                 None,
                 None,
+                None,
             );
         };
         screen.settle(&mut draw);

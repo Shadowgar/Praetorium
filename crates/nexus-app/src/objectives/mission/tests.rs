@@ -457,6 +457,9 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
                 let view = settled.memory.mission_view(id).unwrap();
+                assert_eq!(view.settlement.net_rate.as_deref(), Some("300"));
+                assert_eq!(view.settlement.recorded_expenses, Some("0 Cr recorded through Vista sale"));
+                assert!(view.settlement.work_time.is_some());
                 assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "150 Cr"));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed Vista sale" && row.basis.starts_with("Vista Genomics journal")));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.value == "—"));
@@ -483,6 +486,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             "expense" | "cartographic batch" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
                 assert!(lines.contains("Net Cr/h unknown") && !lines.contains("999 Cr"), "{lines}");
+                assert!(settled.memory.mission_view(id).unwrap().settlement.net_rate.is_none());
             }
             "death" => {
                 assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");

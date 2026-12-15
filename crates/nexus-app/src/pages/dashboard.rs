@@ -102,202 +102,6 @@ fn guidance(o: &Objective, mission: Option<&MissionView>, cached: Option<&Guidan
     )
 }
 
-#[derive(Clone, Copy)]
-struct ObjectivePanel<'a> {
-    objective: Option<&'a Objective>,
-    memory: Option<&'a crate::objectives::Memory>,
-    mission: Option<&'a MissionView>,
-    advice: Option<&'a Guidance>,
-    live: bool,
-    access: Access,
-}
-
-fn objective_summary(ui: &mut Ui, gs: &GameState, panel: ObjectivePanel<'_>, destination: &mut Option<Action>) {
-    let ObjectivePanel {
-        objective: item,
-        memory,
-        mission,
-        advice,
-        live,
-        access,
-    } = panel;
-    let Some(o) = item else {
-        let generous = ui.available_height() >= 230.;
-        if generous {
-            ui.add_space(3.);
-        }
-        let empty = memory.is_some_and(|m| m.objectives.is_empty());
-        let (heading, reason, button) = match access {
-            Access::Loading => (
-                "Loading objectives",
-                "Waiting for this commander’s records.",
-                "Open Objectives",
-            ),
-            Access::Unavailable => (
-                "Objective storage unavailable",
-                "Review storage and reload options in Objectives.",
-                "Review storage",
-            ),
-            Access::Unbound => (
-                "Commander connection unavailable",
-                "Check the commander and journal folder in Objectives.",
-                "Open Objectives",
-            ),
-            Access::ReadOnly => (
-                "Objectives are read-only",
-                "Open Objectives to check storage access.",
-                "Open Objectives",
-            ),
-            Access::Editable if empty => (
-                "What would you like to accomplish, Commander?",
-                "Start your first goal. Track earnings, a journey or a survey.",
-                "Create objective",
-            ),
-            Access::Editable => (
-                "No active objective selected",
-                "Choose a saved objective or start another one.",
-                "Choose objective",
-            ),
-        };
-        wrapped(
-            ui,
-            heading,
-            if generous {
-                18.0
-            } else if ui.available_height() > 175.0 {
-                17.0
-            } else {
-                16.0
-            },
-            2,
-            pal::text(),
-        );
-        if generous {
-            ui.add_space(9.);
-        }
-        if ui.available_height() >= 81.0 {
-            wrapped(ui, reason, if generous { 15. } else { 13. }, 2, pal::dim());
-        }
-        if generous {
-            ui.add_space(11.);
-        }
-        if widgets::primary_button(ui, button).clicked() {
-            *destination = Some(if access == Access::Editable && empty {
-                Action::Create
-            } else {
-                Action::Open(super::Page::Objectives)
-            });
-        }
-        if generous {
-            ui.add_space(9.);
-        }
-        if ui.available_height() >= 75.0 && access == Access::Editable {
-            meta(
-                ui,
-                "Review the draft before saving. Track progress with journal evidence or your own reports.",
-            );
-        }
-        return;
-    };
-    let Some(g) = advice else { return };
-    let room = ui.available_height();
-    let compact = room < 215.0;
-    let blocked = mission.is_some_and(|m| m.blocked);
-    line(ui, g.label, 13.0, if blocked { pal::warn() } else { pal::accent() });
-    // Measure the actual action before sacrificing lines to the secondary description.
-    let allowance = (ui.available_height() - if room >= 160. { 79. } else { 46. }).max(18.);
-    let mut action_size = if compact { 16. } else { 18. };
-    loop {
-        let lines = ui.painter().layout(
-            g.action.clone(),
-            display(action_size),
-            pal::text(),
-            ui.available_width(),
-        );
-        if lines.size().y <= allowance || action_size <= 14. {
-            break;
-        }
-        action_size -= 1.;
-    }
-    let row_height = ui
-        .painter()
-        .layout_no_wrap("Mg".into(), display(action_size), pal::text())
-        .size()
-        .y;
-    let rows = (allowance / row_height).floor().clamp(1., 5.) as usize;
-    wrapped(ui, &g.action, action_size, rows, pal::text());
-    if !compact && ui.available_height() >= 112. {
-        ui.add_space(7.0);
-        ui.separator();
-        ui.add_space(5.0);
-    }
-    if ui.available_height() < 19.0 {return;}
-    wrapped(
-        ui,
-        &o.draft.title,
-        if compact { 13.0 } else { 16.0 },
-        if ui.available_height() > 96.0 { 2 } else { 1 },
-        pal::dim(),
-    );
-    if ui.available_height() < 33.0 {return;}
-    if let Some(p) = o.current_progress(live.then_some(gs)) {
-        let c = &o.draft.criterion;
-        let target = c.target();
-        if target > 0 {
-            line(
-                ui,
-                format!("{} of {}", c.amount(p.confirmed), c.amount(target)),
-                15.0,
-                pal::text(),
-            );
-            bar(
-                ui,
-                p.confirmed.min(target) as f32 / target as f32,
-                pal::accent(),
-                6.0,
-                None,
-            );
-        }
-        if ui.available_height() < 18.0 {
-            return;
-        }
-        let at = p
-            .observed_at
-            .map(|t| format!(" · {}", t.to_local_string("%d %b %H:%M")))
-            .unwrap_or_default();
-        caption(
-            ui,
-            format!("{}{at}{}", p.source.label(), if live { "" } else { " · offline" }),
-        );
-    } else {
-        caption(ui, "Progress unavailable · check evidence in Objectives");
-    }
-    if access != Access::Editable && ui.available_height() >= 20.0 {
-        caption(ui, "Recorded view · check objective storage");
-    }
-    if let Some(m) = mission
-        && ui.available_height() >= 22.0
-    {
-        caption(
-            ui,
-            if m.historical {
-                format!("History · {}", m.status)
-            } else {
-                m.status.clone()
-            },
-        );
-    }
-    if !g.reason.is_empty() && ui.available_height() >= 22.0 {
-        let rows = (ui.available_height() / 17.0).floor().clamp(1.0, 3.0) as usize;
-        wrapped(ui, &g.reason, 13.0, rows, pal::dim());
-    }
-    if ui.available_height() >= 72.0 {
-        ui.add_space(8.0);
-        line(ui, "Completion condition", 13.0, pal::dim());
-        wrapped(ui, &o.draft.criterion.summary(), 14.0, 2, pal::text());
-    }
-}
-
 fn navigation(
     ui: &mut Ui,
     gs: &GameState,
@@ -449,6 +253,43 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
     }
 }
 
+// Only invoked by the isolated debug screenshot harness. These records never
+// enter the service, its activation path, or the commander's objective database.
+#[cfg(debug_assertions)]
+pub(crate) fn objective_shot(ctx: &egui::Context, tab: &str, model: &nexus_model::Model)
+    -> Option<(crate::objectives::Memory, Option<std::sync::Arc<crate::objectives::plan::PlanProposal>>)> {
+    use crate::objectives::{Author, Criterion, Draft, HistoryEntry, HistoryKind, Memory};
+    let shot = tab.strip_prefix("dashboard-r12-objective-")?;
+    let (scenario, detail) = shot.split_once('-').unwrap_or((shot, ""));
+    let mut memory = Memory::default();
+    if scenario == "none" { return Some((memory,None)); }
+    let gs = model.active()?;
+    let draft = Draft { title:"Fund an exploration expedition".into(),
+        description:"exploration".into(), criterion:Criterion::CreditBalance(300_000_000), ..Default::default() };
+    memory.active = Some(1);
+    memory.objectives.push(Objective { id:1, author:Author::Commander,
+        status:if scenario=="paused" {GoalStatus::Paused} else {GoalStatus::Running},
+        progress:crate::objectives::evaluate(&draft.criterion,gs), draft,
+        history:vec![HistoryEntry{at:gs.session.start,change:HistoryKind::Created}] });
+    if scenario == "paused" { memory.active = None; }
+    let proposal = match scenario {
+        "proposed" => crate::objectives::plan::fixture_input(&memory,1,model,true).generate(1).ok().map(std::sync::Arc::new),
+        "accepted" | "blocked" => {
+            crate::objectives::mission::populate_mission_fixture(&mut memory, scenario=="blocked");
+            None
+        }
+        "active" | "paused" => None,
+        _ => return None,
+    };
+    if let Some(index) = ["decision","plan","alternatives","results","lifecycle"].iter().position(|s|*s==detail) {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("dashboard-details"),Section::Objective);
+            d.insert_temp(egui::Id::new("objective-preview"),index);
+        });
+    }
+    Some((memory,proposal))
+}
+
 /// Isolated screenshot data only. Never applied to GameState, journal storage or the assistant.
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
@@ -591,7 +432,7 @@ pub(crate) struct DashboardData<'a> {
 #[cfg(test)]
 fn show(ui: &mut Ui, data: DashboardData<'_>, input: &mut String, _busy: bool, context: Context) -> Option<Action> {
     render(ui, data, input, context, &mut Board::default(), &mut Preferences::default(),
-        &mut crate::assistant::AssistantService::default(), &[], Connections::default())
+        &mut crate::assistant::AssistantService::default(), None, Connections::default())
 }
 
 fn gap(ui: &mut Ui) {
@@ -627,82 +468,6 @@ fn link(ui: &mut Ui, text: &str) -> egui::Response {
 
 fn meta(ui: &mut Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).size(12.0).color(pal::faint())).wrap());
-}
-
-fn objective_card(ui: &mut Ui, gs: &GameState, data: ObjectivePanel<'_>, action: &mut Option<Action>) {
-    let ObjectivePanel {objective, memory, mission, live, advice, ..} = data;
-    use super::Page;
-    panel(ui, |ui| {
-        header(ui, icon::TARGET, "Active objective", |ui| {
-            if link(ui, "All objectives").clicked() { *action = Some(Action::Open(Page::Objectives)); }
-        });
-        ui.add_space(3.0);
-        widgets::split_min(ui, 0.59, 250.0, 220.0, |ui| {
-            if let Some(objective) = objective {
-                hero(ui, &objective.draft.title);
-                sub(ui, objective.draft.criterion.summary(), pal::dim());
-                ui.add_space(4.0);
-                if let Some(progress) = objective.current_progress(live.then_some(gs)) {
-                    let criterion = &objective.draft.criterion;
-                    let target = criterion.target();
-                    if target > 0 {
-                        let confirmed = criterion.amount(progress.confirmed);
-                        let goal = criterion.amount(target);
-                        let amount = format!("{confirmed} of {goal}");
-                        if widgets::line_width(ui, &amount, display(28.0)) <= ui.available_width() {
-                            ui.label(RichText::new(amount).font(display(28.0)));
-                        } else {
-                            ui.label(RichText::new(confirmed).font(display(28.0)));
-                            ui.label(RichText::new(format!("of {goal}")).font(display(28.0)));
-                        }
-                        let fraction = progress.confirmed.min(target) as f32 / target as f32;
-                        if target <= 10 && ui.available_width() >= 220.0 {
-                            ui.columns(target as usize, |columns| {
-                                for (i, ui) in columns.iter_mut().enumerate() {
-                                    bar(ui, if (i as u64) < progress.confirmed { 1.0 } else { 0.0 }, pal::accent(), 7.0, None);
-                                }
-                            });
-                        } else {
-                            bar(ui, fraction, pal::accent(), 7.0, None);
-                        }
-                    }
-                    let mut source = progress.source.label().to_owned();
-                    if let Some(at) = progress.observed_at {
-                        source.push_str(&format!(" · {}", at.to_local_string("%d %b %Y, %H:%M:%S")));
-                    }
-                    meta(ui, source);
-                } else {
-                    meta(ui, "Current progress unavailable.");
-                }
-            } else {
-                hero(ui, if memory.is_some() { "No active objective" } else { "Objective records unavailable" });
-            }
-            if !live { meta(ui, "Journal offline · showing available recorded data"); }
-        }, |ui| {
-            let width = (ui.available_width() - 24.0).max(0.0);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                Frame::new().fill(pal::accent_bg()).corner_radius(12).inner_margin(12).show(ui, |ui| {
-                    ui.allocate_ui_with_layout(Vec2::new(width, 82.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(width);
-                        if let Some(g) = advice {
-                            ui.strong(g.label);
-                            ui.label(&g.action);
-                            if !g.target.is_empty() { ui.label(&g.target); }
-                            if !g.reason.is_empty() { meta(ui, &g.reason); }
-                        }
-                        ui.add_space(3.0);
-                        if crate::widgets::primary_button(ui, "Open Objectives").clicked() {
-                            *action = Some(Action::Open(Page::Objectives));
-                        }
-                    });
-                });
-            });
-        });
-        if let Some(mission) = mission {
-            ui.separator();
-            ui.strong(mission.status.as_str());
-        }
-    });
 }
 
 fn contract(ui: &mut Ui, gs: &GameState, action: &mut Option<Action>) {
@@ -1513,7 +1278,7 @@ mod tests {
         screen.key(egui::Key::Escape, &mut draw);
         for (tile, detail) in [
             ("Active ship", "Fleet & inventory"),
-            ("Active objective", "All objectives"),
+            ("ACTIVE OBJECTIVE", "All objectives"),
             ("CURRENT SYSTEM", "Open navigation"),
             ("Recovery", "Logbook"),
         ] {
@@ -1528,7 +1293,7 @@ mod tests {
             ("CURRENT SYSTEM", "BGS", Page::Bgs),
             ("CURRENT SYSTEM", "Market", Page::Market),
             ("Active ship", "Fleet & inventory", Page::Fleet),
-            ("Active objective", "All objectives", Page::Objectives),
+            ("ACTIVE OBJECTIVE", "All objectives", Page::Objectives),
             ("CURRENT SYSTEM", "Open navigation", Page::Navigation),
             ("NAVIGATION", "Navigation", Page::Navigation),
             ("NAVIGATION", "Galaxy map", Page::GalaxyMap),
@@ -1817,7 +1582,7 @@ mod tests {
                 "Create objective",
                 "Watch",
                 "Active ship",
-                "Navigation",
+                "NAVIGATION",
                 "Ask Praetorium",
                 "CURRENT SYSTEM",
                 "Shields",

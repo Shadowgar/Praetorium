@@ -1601,6 +1601,7 @@ mod tests {
                     selection: &mut state,
                     media: &media,
                 }),
+                None,
             );
             if close {
                 closed.set(true)
