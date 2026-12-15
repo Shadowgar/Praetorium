@@ -62,19 +62,6 @@ impl Activity {
             Degraded => Page::Accounts,
         }
     }
-    pub(super) fn environment(self) -> &'static str {
-        match self {
-            Docked => "Station facilities",
-            Travel => "Flight environment",
-            Survey => "Body environment",
-            Sampling => "Surface conditions",
-            Trade => "Delivery access",
-            Mining => "Mining site",
-            Combat => "Local encounter",
-            Redemption => "Redemption services",
-            Degraded => "Last location",
-        }
-    }
 }
 
 fn sale(event: &str) -> bool {
@@ -161,7 +148,7 @@ pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activit
     Travel
 }
 
-fn local_market(gs: &GameState) -> Option<&nexus_journal::companion::MarketFile> {
+pub(super) fn local_market(gs: &GameState) -> Option<&nexus_journal::companion::MarketFile> {
     let l = &gs.location;
     let station = l.station.as_ref()?;
     gs.market.as_deref().filter(|m| {
@@ -191,172 +178,6 @@ fn star(class: &str) -> String {
     }
     format!("{class} · {}", scoop(class_fuel_evidence(class)))
 }
-pub(super) fn environment(gs: &GameState, mode: Activity) -> Vec<String> {
-    let l = &gs.location;
-    let mut rows = Vec::new();
-    if let Some(station) = l.station.as_ref().filter(|_| l.docked) {
-        rows.push(station.display_name().into());
-        if !station.station_type.is_empty() {
-            rows.push(station.station_type.clone());
-        }
-        if let Some(p) = &station.pads {
-            rows.push(format!(
-                "Pads   L {}   M {}   S {}",
-                p.large, p.medium, p.small
-            ));
-        }
-        rows.extend(station.services.chunks(3).map(|s| s.join(" · ")));
-        if station.services.is_empty() {
-            rows.push("Facilities unreported".into());
-        }
-    } else {
-        if l.landed || l.on_foot || l.in_srv {
-            rows.push(l.situation());
-            if let Some((lat, lon)) = l.lat_lon {
-                rows.push(format!("Latitude {lat:.4}° · Longitude {lon:.4}°"));
-            }
-        }
-        if let Some(b) = gs
-            .exploration
-            .current_system()
-            .and_then(|s| s.bodies.get(&l.body_id?))
-        {
-            rows.push(b.name.clone());
-            if b.has_scan {
-                rows.extend(b.planet_class.clone());
-                if let Some(g) = b.gravity_g() {
-                    rows.push(format!("Gravity {g:.2} g"));
-                }
-                if let Some(k) = b.temperature_k {
-                    rows.push(format!("Surface {k:.0} K"));
-                }
-                rows.extend(b.atmosphere.clone().filter(|s| !s.is_empty()));
-                for ring in &b.rings {
-                    rows.push(format!("{} · {}", ring.name, ring.class));
-                }
-            }
-        }
-        if mode == Travel {
-            if let Some((to, class)) = gs.jumping_to() {
-                rows.push(format!("In transit · {to} · {}", star(class)));
-            } else if let Some(t) = &l.fsd_target {
-                rows.push(format!("Target star · {}", star(&t.star_class)));
-            }
-        }
-        if mode == Combat {
-            if let Some(state) = &gs.legal_state {
-                rows.push(format!("Legal status · {state}"));
-            }
-            rows.extend(l.info.controlling_faction.clone());
-        }
-    }
-    rows
-}
-pub(super) fn records(ui: &mut Ui, gs: &GameState, selected: &mut Option<String>) {
-    let l = &gs.location;
-    ui.heading("Journal records");
-    ui.label(format!(
-        "System information · {} · partial coverage",
-        stamp(l.info.updated)
-    ));
-    if let Some(st) = &l.station {
-        ui.label(format!(
-            "{} · {}",
-            st.display_name(),
-            st.services.join(" · ")
-        ));
-    }
-    ui.columns(2, |col| {
-        let ui = &mut col[0];
-        ui.strong("Stars, bodies and signals");
-        if let Some(s) = gs.exploration.current_system() {
-            for b in s.bodies.values() {
-                ui.push_id((s.address, b.id), |ui| {
-                    let response = ui.collapsing(&b.name, |ui| {
-                        ui.label(format!(
-                            "{} · {}",
-                            if b.has_scan {
-                                "Scanned"
-                            } else {
-                                "Partial record"
-                            },
-                            stamp(b.scanned)
-                        ));
-                        if let Some(c) = &b.star_type {
-                            ui.label(star(c));
-                        }
-                        if let Some(c) = &b.planet_class {
-                            ui.label(c);
-                        }
-                        if b.has_scan {
-                            ui.label(format!(
-                                "{:.1} ls · estimate {}",
-                                b.distance_ls,
-                                credits(b.value.current)
-                            ));
-                        }
-                        for (name, n) in &b.signals {
-                            ui.label(format!("{name} · {n}"));
-                        }
-                        for o in &b.organics {
-                            ui.label(format!("{} · {} samples", o.species, o.samples));
-                        }
-                        for r in &b.rings {
-                            ui.label(format!("{} · {}", r.name, r.class));
-                        }
-                    });
-                    if response.header_response.clicked() {
-                        *selected = Some(format!(
-                            "{} · {} · {} · {} · {} bio signals",
-                            s.name,
-                            b.name,
-                            stamp(b.scanned),
-                            b.star_type
-                                .as_ref()
-                                .or(b.planet_class.as_ref())
-                                .map_or("No class", String::as_str),
-                            b.bio_signals
-                        ));
-                    }
-                });
-            }
-            for signal in &s.signals {
-                ui.label(&signal.name);
-            }
-        } else {
-            ui.label("No scan record");
-        }
-        let ui = &mut col[1];
-        ui.strong("Factions and conflicts");
-        if l.info.factions.is_empty() {
-            ui.label("No faction report");
-        }
-        for faction in &l.info.factions {
-            ui.collapsing(&faction.name, |ui| {
-                ui.label(format!(
-                    "{} · {} · {} · {:.1}% influence",
-                    faction.government,
-                    faction.allegiance,
-                    faction.state,
-                    faction.influence * 100.
-                ));
-                ui.label(format!(
-                    "Active {} · pending {} · recovering {}",
-                    faction.active_states.join(", "),
-                    faction.pending_states.join(", "),
-                    faction.recovering_states.join(", ")
-                ));
-            });
-        }
-        for c in &l.info.conflicts {
-            ui.label(format!(
-                "{} / {} · {} · {}",
-                c.faction1.name, c.faction2.name, c.war_type, c.status
-            ));
-        }
-    });
-}
-
 pub(super) fn intelligence(
     gs: &GameState,
     mode: Activity,

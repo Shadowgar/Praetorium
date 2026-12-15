@@ -33,6 +33,13 @@ fn state(source: &Source) -> State<'_> {
     }
 }
 
+pub(super) fn observed_status(source: &Source) -> Option<&Status> {
+    match state(source) {
+        State::Observed(st) => Some(st),
+        _ => None,
+    }
+}
+
 fn warnings(st: &Status) -> Vec<&'static str> {
     [
         (f::OVER_HEATING, "Overheating"),

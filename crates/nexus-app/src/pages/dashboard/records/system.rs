@@ -68,8 +68,8 @@ impl Scope {
 
 pub(in crate::pages::dashboard) struct View<'a> {
     gs: &'a GameState,
-    scan: Option<&'a SystemScan>,
-    station: Option<&'a StationInfo>,
+    pub(super) scan: Option<&'a SystemScan>,
+    pub(super) station: Option<&'a StationInfo>,
     primary: Option<&'a Body>,
     class: Option<&'a str>,
     class_source: &'static str,
@@ -106,6 +106,16 @@ impl Selection {
                 .and_then(|s| s.bodies.keys().next().map(|&id| (address, id)));
         }
     }
+    pub(super) fn open_record(&mut self, view: &View<'_>, tab: usize, body: Option<u32>) {
+        self.bind(view);
+        self.tab = tab;
+        if let Some(id) = body
+            && view.scan.is_some_and(|s| s.bodies.contains_key(&id))
+        {
+            self.body = Some((view.address(), id));
+        }
+    }
+
     fn selected<'a>(&self, v: &View<'a>) -> Option<&'a Body> {
         let (address, id) = self.body?;
         v.scan.filter(|s| s.address == address)?.bodies.get(&id)
@@ -224,7 +234,7 @@ impl<'a> View<'a> {
         }
         self.situation()
     }
-    fn situation(&self) -> String {
+    pub(super) fn situation(&self) -> String {
         let l = &self.gs.location;
         if l.hyperspace {
             return "In hyperspace · last observed system".into();
@@ -1984,6 +1994,7 @@ mod tests {
                 &mut expanded,
                 &mut dest,
                 Some((&v, &mut state)),
+                None,
                 None,
             );
         };

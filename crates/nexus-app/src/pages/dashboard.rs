@@ -453,6 +453,9 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
     match tab {
+        Some("dashboard-r12-environment") => {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Environment));
+        }
         Some(tab) if tab.starts_with("dashboard-r12-route-") => {
             ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("dashboard-details"),Section::Route);
@@ -574,17 +577,6 @@ enum Section {
     Holdings,
     Objective,
     Ship,
-}
-
-fn jump(ui: &Ui, section: Section) {
-    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("dashboard-section"), Some(section)));
-    ui.ctx().request_repaint();
-}
-
-fn anchor(ui: &mut Ui, section: Section, target: Option<Section>) {
-    if target == Some(section) {
-        ui.scroll_to_cursor(Some(Align::TOP));
-    }
 }
 
 pub(crate) struct DashboardData<'a> {
@@ -1168,118 +1160,6 @@ fn media_tile(ui: &mut Ui, texture: &egui::TextureHandle, height: f32, subject: 
         .max_size(Vec2::new(ui.available_width(), height)).corner_radius(8.0).alt_text(subject);
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         ui.add(image).on_hover_text(crate::game_media::ATTRIBUTION);
-    });
-}
-
-fn location(
-    ui: &mut Ui, gs: &GameState, media: &Catalogue, section: Option<Section>, open: &mut Option<super::Page>,
-) {
-    let l = &gs.location;
-    let system = gs.exploration.current_system();
-    panel(ui, |ui| {
-        let inline_links = ui.available_width() >= 492.0;
-        let nav_links = |ui: &mut Ui| {
-            if link(ui, "System details").clicked() { jump(ui, Section::System); }
-            if link(ui, "Location details").clicked() { jump(ui, Section::Location); }
-        };
-        header(ui, icon::MAP_PIN, "Current location", |ui| {
-            if link(ui, "Open navigation").clicked() { *open = Some(super::Page::Navigation); }
-            if inline_links { nav_links(ui); }
-        });
-        crate::widgets::split(ui, 0.53, 145.0, |ui| {
-            hero(ui, if l.system.is_empty() { "Unknown" } else { &l.system });
-            if let Some(station) = l.station.as_ref().filter(|_| l.docked) {
-                ui.strong(&station.name);
-                meta(ui, format!("Docked · {}", station.station_type));
-                if let Some(texture) = media.image(Subject::StationClass, &station.station_type) {
-                    media_tile(ui, texture, 62.0, "Representative station class");
-                    meta(ui, "Representative station class");
-                }
-                if let Some(p) = &station.pads {
-                    meta(ui, format!("Pads L{} M{} S{}", p.large, p.medium, p.small));
-                }
-                let available = services(|key| station.has_service(key));
-                if !available.is_empty() { sub(ui, available, pal::dim()); }
-            } else {
-                sub(ui, l.situation(), pal::accent_soft());
-            }
-            if let Some(b) = &l.body
-                && !b.is_empty()
-                && l.station.as_ref().is_none_or(|s| !l.docked || (s.name != *b && s.journal_name != *b))
-            {
-                sub(ui, format!("{} {}", icon::PLANET, b), pal::dim());
-            }
-        }, |ui| {
-            anchor(ui, Section::System, section);
-            if let Some(target) = &l.fsd_target {
-                ui.strong("Navigation target");
-                ui.label(RichText::new(&target.name).font(display(18.0)));
-                meta(ui, format!("{}{}", target.star_class,
-                    target.remaining_jumps.map(|jumps| format!(" · {jumps} jumps left")).unwrap_or_default()));
-            } else if let Some(body) = system.and_then(|survey| {
-                survey.bodies.values().filter(|body| body.has_scan && body.planet_class.is_some())
-                    .max_by_key(|body| (l.body.as_deref() == Some(body.name.as_str()), body.mapped, body.value.mapped, &body.name))
-            }) {
-                let class = body.planet_class.as_deref().unwrap_or_default();
-                ui.label(RichText::new(&body.name).font(display(18.0)));
-                meta(ui, if body.mapped { format!("Mapped · {class}") } else { class.to_owned() });
-                if let Some(texture) = media.image(Subject::BodyClass, class) {
-                    media_tile(ui, texture, 62.0, "Representative body class");
-                    meta(ui, "Representative body class");
-                }
-            } else {
-                meta(ui, "No planetary scan recorded in this system.");
-            }
-        });
-        system_readings(ui, system);
-        let route = gs.route_remaining();
-        if let Some(dest) = route.last() {
-            let jumps = if route.len() == 1 { "1 jump".to_string() } else { format!("{} jumps", route.len()) };
-            sub(ui, format!("{} Route: {jumps} to {}", icon::PATH, dest.star_system), pal::dim());
-        }
-        ui.separator();
-        anchor(ui, Section::Location, section);
-        let i = &l.info;
-        let mut facts = Vec::new();
-        if i.population > 0 {
-            facts.push(("Population", nexus_data::names::compact_credits(i.population as i64)));
-            facts.push(("Allegiance", i.allegiance.clone()));
-            facts.push(("Government", i.government.clone()));
-            let economy = if i.second_economy.is_empty() || i.second_economy == "None" {
-                i.economy.clone()
-            } else {
-                format!("{} / {}", i.economy, i.second_economy)
-            };
-            facts.push(("Economy", economy));
-            facts.push(("Security", i.security.clone()));
-            if let Some(f) = &i.controlling_faction { facts.push(("Controlled by", f.clone())); }
-        } else if !l.system.is_empty() {
-            facts.push(("Population", "Unpopulated".to_owned()));
-        }
-        if let Some(p) = &i.controlling_power {
-            facts.push(("Power", format!("{} ({})", p, i.powerplay_state.as_deref().unwrap_or_default())));
-        }
-        if let Some(pos) = l.star_pos {
-            facts.push(("From Sol", format!("{:.1} ly", nexus_model::location::distance(pos, [0.0, 0.0, 0.0]))));
-        }
-        let render_facts = |ui: &mut Ui, id: &str, rows: &[(&str, String)]| {
-            Grid::new(id).num_columns(2).max_col_width((ui.available_width() - 75.0).max(82.0))
-                .min_row_height(18.0).spacing([8.0, 1.0]).show(ui, |ui| {
-                    for (label, value) in rows {
-                        kv(ui, label, egui::RichText::new(value).size(13.0));
-                    }
-                });
-        };
-        if facts.len() > 1 && ui.available_width() >= 425.0 {
-            let (left, right) = facts.split_at(facts.len().div_ceil(2));
-            ui.columns(2, |columns| {
-                render_facts(&mut columns[0], "location-facts-left", left);
-                render_facts(&mut columns[1], "location-facts-right", right);
-            });
-        } else {
-            render_facts(ui, "location-facts", &facts);
-        }
-        if !inline_links { ui.horizontal(nav_links); }
     });
 }
 

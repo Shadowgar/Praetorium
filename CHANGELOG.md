@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Draft Dashboard Environment now follows actual activity, hides when coverage is lost and opens structured local records with system and workspace links.
+
 - The draft Dashboard now shows Navigation as a selectable route sequence with itinerary, refueling and source details. Recorded stops stay distinct from verified arrivals and companion plans stay separate from the plotted route.
 
 - Current System on the draft Dashboard opens six views of local journal evidence. Select a scanned body to inspect conditions, mapping estimates and recorded signals. The inspector distinguishes replay and retained locations from live arrivals.

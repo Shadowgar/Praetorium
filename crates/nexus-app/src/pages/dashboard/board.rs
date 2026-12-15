@@ -3,7 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
-use records::{route, system};
+use records::{environment, route, system};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -27,11 +27,9 @@ pub(crate) struct Board {
     inspection: Option<(Activity, Vec<String>)>,
     previous: Option<Section>,
     expanded: bool,
-    selected_record: Option<String>,
     system: system::Selection,
     route: route::Selection,
     retained: Option<(Activity, String, Vec<String>)>,
-    environment: bool,
 }
 #[derive(Default)]
 pub(crate) struct Connections {
@@ -522,10 +520,7 @@ pub(crate) fn render(
     let arrangement = b.layout.unwrap_or(mode);
     let sys = system::View::new(gs, live, crate::launch::isolated(), matches!(mode, Survey | Sampling));
     let colors = connections.colors.unwrap_or_else(||crate::app::shell::foundation::Colors::new(ui.ctx().theme(),Default::default(),p.contrast));
-    let env = facts::environment(gs, mode);
-    if !interacting && (p.locked.is_none() || !env.is_empty()) {
-        b.environment = !env.is_empty() && mode != Degraded;
-    }
+    let env = environment::View::new(gs, &sys, mode, live, replay, source);
     let bounds = ui.available_rect_before_wrap();
     let measured = advice.as_ref().map_or(162., |g| {
         let galley = ui.painter().layout(
@@ -541,7 +536,7 @@ pub(crate) fn render(
         draft_height(ui, input, bounds.width()),
         b.thread,
         arrangement,
-        b.environment && !env.is_empty(),
+        env.visible(),
         measured,
         sys.height(ui),
     );
@@ -678,8 +673,13 @@ pub(crate) fn render(
             }
             continue;
         }
+        if section == Section::Environment {
+            if env.card(ui, rect, colors) {
+                selected = Some(section);
+            }
+            continue;
+        }
         let (title, glyph, links): (&str, &str, &[(&str, Page)]) = match section {
-            Section::Environment => (mode.environment(), icon::PLANET, &[]),
             Section::Objective => (
                 "Active objective",
                 icon::TARGET,
@@ -721,7 +721,6 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Environment => lines(ui, &env, false, mode),
             Section::Ship if ui.available_height() < 126. || ui.available_width() < 207. => {
                 monitor::compact(ui, gs, source);
             }
@@ -833,12 +832,12 @@ pub(crate) fn render(
         selected = None;
     }
     if let Some(section) = selected {
-        let target = ui.data_mut(|d| {
-            d.remove_temp::<Option<Section>>(egui::Id::new("dashboard-section"))
-                .flatten()
-        });
         if was_closed {
-            let focused = if section==Section::Location {Some(ui.id().with("Current system"))} else {ui.memory(|m| m.focused())};
+            let focused = match section {
+                Section::Location => Some(ui.id().with("Current system")),
+                Section::Environment => Some(ui.id().with("Environment")),
+                _ => ui.memory(|m| m.focused()),
+            };
             ui.data_mut(|d| d.insert_temp(opener, focused));
         }
         if matches!(section, Section::Current | Section::ActivityView) && b.inspection.is_none() {
@@ -862,18 +861,24 @@ pub(crate) fn render(
                 services: &connections, watch: Some((&label, tint)),
                 activity: (mode != arrangement).then(|| mode.label()),
             };
-            let system = matches!(section,Section::Location | Section::System).then(|| {
-                b.system.bind(&sys);
-                #[cfg(debug_assertions)]
-                b.system.preview(ui.ctx(), &sys);
-                (&sys,&mut b.system)
-            });
+            let (system, environment) = match section {
+                Section::Location | Section::System => {
+                    b.system.bind(&sys);
+                    #[cfg(debug_assertions)]
+                    b.system.preview(ui.ctx(), &sys);
+                    (Some((&sys, &mut b.system)), None)
+                }
+                Section::Environment => (None, Some(environment::Panel {
+                    view: &env, system: &sys, selection: &mut b.system, media,
+                })),
+                _ => (None, None),
+            };
             let navigation = (section == Section::Route).then(|| {
                 #[cfg(debug_assertions)]
                 b.route.preview(ui.ctx(), &route);
                 (&route, &mut b.route, advice.as_ref())
             });
-            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination,system,navigation);
+            let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination, system, navigation, environment);
             if next == Section::Watch { b.previous = Some(section); }
             dismissed
         } else {
@@ -938,15 +943,8 @@ pub(crate) fn render(
                     if direction != 0. {
                         ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.)));
                     }
-                    if matches!(
-                        section,
-                        Section::Environment
-                    ) && let Some(record) = &b.selected_record
-                    {
-                        ui.label(format!("Selected record at opening · {record}"));
-                    }
                     match section {
-                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route => unreachable!("structured records use the shared frame"),
+                        Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
                             ui.horizontal_wrapped(|ui| {
                                 if link(ui, "Fleet & inventory").clicked() {
@@ -955,25 +953,6 @@ pub(crate) fn render(
                                 shortcuts(ui, &[Page::Engineering], &mut destination);
                             });
                             monitor::inspect(ui, gs, source, media);
-                        }
-                        Section::Environment => {
-                            shortcuts(
-                                ui,
-                                &[Page::Exploration, Page::Exobiology, Page::Bgs, Page::Market],
-                                &mut destination,
-                            );
-                            if section == Section::Environment {
-                                for row in &env {
-                                    ui.label(row);
-                                }
-                            }
-                            let mut open = None;
-                            location(ui, gs, media, target, &mut open);
-                            if let Some(page) = open {
-                                destination = Some(Action::Open(page));
-                            }
-                            survey(ui, gs, true);
-                            facts::records(ui, gs, &mut b.selected_record);
                         }
                         Section::Objective => {
                             objective_card(ui, gs, panel, &mut destination);
@@ -1077,7 +1056,6 @@ pub(crate) fn render(
             b.expanded = false;
             selected = None;
             b.inspection = None;
-            b.selected_record = None;
             b.system = Default::default();
             b.route = Default::default();
             b.previous = None;
@@ -1275,6 +1253,47 @@ mod tests {
                 assert_eq!(board.layout, Some(mode));
             }
         }
+    }
+
+    #[test]
+    fn environment_actual_activity_watch_and_loss_of_coverage() {
+        let mut screen = Screen::new(1440., 930.);
+        let media = Catalogue::load(&screen.ctx);
+        let mut gs = GameState::default();
+        gs.session.start = Timestamp(10);
+        gs.location.last_arrival = Timestamp(11);
+        gs.journal_arrival_in_session = true;
+        gs.location.system = "Fixture".into();
+        gs.location.system_address = 17;
+        let live = std::cell::Cell::new(true);
+        let opener = std::cell::Cell::new(egui::Id::NULL);
+        let mut board = Board::default();
+        let mut prefs = Preferences { pin: Some(Trade), locked: Some(Docked), ..Default::default() };
+        let mut service = crate::assistant::AssistantService::default();
+        let mut draft = String::new();
+        let mut draw = |ui: &mut Ui| {
+            opener.set(ui.id().with("Environment"));
+            render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
+                live: live.get(), media: &media, planned: None }, &mut draft,
+                Context { access: Access::Loading, guidance: None, source: Source::Offline },
+                &mut board, &mut prefs, &mut service, &[], Connections::default());
+        };
+        screen.settle(&mut draw);
+        screen.whole("FLIGHT ENVIRONMENT");
+        screen.ctx.memory_mut(|m| m.request_focus(opener.get()));
+        screen.key(Key::Enter, &mut draw);
+        screen.whole("Contextual environment");
+        screen.click("Watch ·", &mut draw);
+        screen.click("Back to details", &mut draw);
+        screen.whole("Contextual environment");
+        screen.key(Key::Escape, &mut draw);
+        assert!(screen.ctx.memory(|m| m.has_focus(opener.get())));
+        screen.click("FLIGHT ENVIRONMENT", &mut draw);
+        live.set(false);
+        screen.settle(&mut draw);
+        screen.whole("Local conditions unverified");
+        screen.key(Key::Escape, &mut draw);
+        assert!(screen.find("FLIGHT ENVIRONMENT").is_none());
     }
 
     #[test]

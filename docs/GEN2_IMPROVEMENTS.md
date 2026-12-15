@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+[Stage 05 Contextual Environment](design/unified-command-workspace/dashboard-r12/ENVIRONMENT.md) adds eight activity views and a shared record window using existing journal and cockpit evidence. No new provider or upstream changes.
+
 [Stage 04 Navigation](design/unified-command-workspace/dashboard-r12/NAVIGATION.md) uses existing navigation, class and cockpit evidence for a selectable route diagram and three record views. Local presentation retains the admitted plot across progression. No upstream, planner, provider or game control changes.
 
 [Stage 03 Current System](design/unified-command-workspace/dashboard-r12/SYSTEM.md) adds a native stellar summary, six journal-backed views and system-scoped body selection to the draft Dashboard. It reuses existing estimates, service evidence and workspaces without upstream or provider changes.
