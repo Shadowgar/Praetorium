@@ -129,6 +129,10 @@ struct Editor {
 }
 
 impl Editor {
+    fn describe() -> Self {
+        Self { goal_text: Some(String::new()), ..Self::new(None, Draft::default()) }
+    }
+
     fn new(id: Option<Id>, draft: Draft) -> Self {
         let (metric, target) = match &draft.criterion {
             Criterion::OngoingIncome => (Metric::Income, String::new()),
@@ -227,7 +231,7 @@ impl Editor {
                 .horizontal_wrapped(|ui| {
                     if widgets::primary_button(ui, "Review draft").clicked() {
                         Some(true)
-                    } else if widgets::button(ui, "Back to manual entry").clicked() {
+                    } else if widgets::button(ui, "Manual entry").clicked() {
                         Some(false)
                     } else {
                         None
@@ -406,7 +410,7 @@ impl ObjectiveUi {
     pub(crate) fn dashboard_entry(&mut self, create: bool) {
         if self.editor.is_none() && self.note.is_none() && self.confirm.is_none() {
             self.selected = None;
-            if create { self.editor = Some(Editor::new(None, Draft::default())); }
+            if create { self.editor = Some(Editor::describe()); }
         }
     }
 
@@ -669,7 +673,7 @@ fn show_memory(
     }
     ui.horizontal_wrapped(|ui| {
         if editable && ui.button("New objective").clicked() {
-            state.editor = Some(Editor::new(None, Draft::default()));
+            state.editor = Some(Editor::describe());
         }
         if !memory.objectives.is_empty() {
             ui.label("View objective");
@@ -1721,7 +1725,7 @@ mod tests {
         assert!(state.cached_guidance(1, input).is_some());
         assert!(state.cached_guidance(1, fixture_input(&memory,2,&model,true)).is_none());
         state.dashboard_entry(true);
-        assert!(state.editor.is_some());
+        assert!(state.editor.as_ref().unwrap().goal_text.is_some());
         state.dashboard_entry(false);
         assert!(state.editor.is_some());
     }
@@ -1774,6 +1778,25 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn core_regression_01_dashboard_creation_reviews_balance_before_save() {
+        let mut state = ObjectiveUi::default();
+        state.dashboard_entry(true);
+        let editor = state.editor.as_mut().unwrap();
+        *editor.goal_text.as_mut().unwrap() =
+            "Make as much money as possible in this area. I want 7 billion".into();
+        let ctx = context();
+        let entry = render(&ctx, frame(), |ui| assert!(editor.show(ui, None, true).is_none()));
+        let _ = render(&ctx, click(entry, "Review draft"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        let Command::CreateActive(draft) = editor.command(true).unwrap() else { panic!() };
+        assert_eq!(draft.criterion, Criterion::CreditBalance(7_000_000_000));
+        assert!(crate::objectives::goal::researches_income(&draft));
+        let manual = Draft { title: draft.title.clone(), criterion: Criterion::Manual(7_000_000_000), ..draft };
+        assert!(!crate::objectives::goal::researches_income(&manual));
     }
 
     #[test]

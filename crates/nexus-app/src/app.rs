@@ -1369,6 +1369,13 @@ impl NexusApp {
                     }
                 }, ui.ctx());
             });
+            // R12 keeps ordinary conversation inline. Objective confirmation
+            // still lives in Ask and must be reachable before the offer expires.
+            if self.page == Page::Dashboard
+                && self.assistant.objective_offer(&model, Instant::now()).is_some_and(|(_, local)| local)
+            {
+                self.page = Page::Ask;
+            }
         }
         if let Some(pages::galaxy_map::MapAction::PlotTo(system)) = map_action {
             self.nav.to = system;

@@ -445,7 +445,7 @@ impl Mission {
                 Some(Domain::Exobiology)
             }
             (Criterion::CreditBalance(_), Some(domain), _) => Some(domain),
-            (Criterion::OngoingIncome, _, Some(intent)) => {
+            (Criterion::OngoingIncome | Criterion::CreditBalance(_), _, Some(intent)) => {
                 match (intent.allows(IncomeDomain::Exploration), intent.allows(IncomeDomain::Exobiology)) {
                     (true, true) => Some(Domain::Both),
                     (true, false) => Some(Domain::Exploration),
@@ -871,7 +871,7 @@ impl Mission {
                         else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
                 });
         }
-        if assessment.objective.draft.criterion == Criterion::OngoingIncome {
+        if super::super::goal::researches_income(&assessment.objective.draft) {
             self.rank_income_offers(&mut offers);
         }
         if !offers.is_empty() {
