@@ -2,6 +2,15 @@
 
 Phase 06 is provisionally owner-accepted with manual verification deferred. This correction is pending independent review. Earlier holds including Phase 11 composition and Phase 12 detail density remain open.
 
+## Live A/B follow-up · profile mismatch confirmed
+
+The corrected executable is from `2a3d32f13f4fb703bf6e88a6b3add520e5268155`. This follow-up changes documentation only. The comparison did not use equivalent profiles. Both candidate launchers explicitly set `PRAETORIUM_HOME=%~dp0profile` in different directories while leaving journal selection at its live default. Startup logs confirmed separate application directories. This is normal live mode with independent storage, distinct from the application's isolated review mode.
+
+- [Profile selection](../../../../crates/nexus-app/src/settings.rs) chooses the explicit directory before the Windows default. [Objective binding](../../../../crates/nexus-app/src/objectives/service.rs) uses verified commander identity and absolute journal source within that profile. Matching journal telemetry cannot recreate saved goals, approvals or evidence. Read-only inspection found the existing production history intact, the earlier manual save in its own profile and an empty objective database in the latest candidate. No evidence of data loss or criterion conversion. The earlier entry fixes cannot restore a different profile's state.
+- Provider settings and sealed credentials are profile-specific. Resolution requires a matching destination. Neither candidate had a configured credential. Ask shows Local answers when configuration is unready. No credential decryption or provider request was performed.
+- Both revisions read fleet hull measurements. Loadout supplies a reading, qualifying player hull damage updates it and RepairAll resets it. Dashboard Status overlays do not replace hull. A qualifying damage event between launches is consistent with the reported readings. There is no synchronized post-event sample proving or excluding stale display. The loadout-only caption is incomplete.
+- The single-instance lock is per profile. Avoid concurrent live instances because external services can process the same journal twice. No production profile was copied, migrated or redirected. Equivalent-profile verification requires a separately authorized plan. Keep all prior review holds.
+
 ## Evidence
 
 Both Windows binaries identify as 0.1.0-alpha.16. The protected executable matched its build receipt and the development executable matched the Phase 06 inventory.
@@ -32,6 +41,6 @@ cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium -- core_regressi
 cargo +1.100.0 build --locked -p nexus-app -j 4
 ```
 
-One incremental locked Windows build passed. The separate live alpha.16 executable matches the build output, SHA-256 `483B2F546495EDD31BA87D8711D6317A48C7648E5B75A3B20D3E94961E7C3369`. Its source is the commit adding this record.
+One incremental locked Windows build passed. The separate live alpha.16 executable matches the build output, SHA-256 `483B2F546495EDD31BA87D8711D6317A48C7648E5B75A3B20D3E94961E7C3369`. Its source is 2a3d32f13f4fb703bf6e88a6b3add520e5268155.
 
 For owner verification, use Dashboard Create or general Ask with “Make as much money as possible in this area. I want 7 billion”. Verify the balance criterion and research scope, then explicitly activate if correct. Compare available candidates and review the mission before any approval. Availability depends on current journal evidence, permissions, equipment and supported opportunities. No live provider, actual mission acceptance or owner gameplay verification is claimed.
