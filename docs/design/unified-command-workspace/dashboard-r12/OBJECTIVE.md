@@ -10,7 +10,7 @@ An active objective, an accepted mission, a historical mission and an observed j
 - Distinguish observed or recorded activity from Praetorium acceptance. Mapping and landing do not satisfy a sampling step. A mapping-only plan may legitimately finish at mapping. Collection, analysis and settlement remain distinct.
 - Retain guided creation, explicit approval and separate mission consent. Preserve this distinction after restart and when a proposal is available.
 
-The previous captures below document earlier review checkpoints. A proposal now appears in the context line while the objective remains active. Owner gameplay verification remains pending.
+The previous captures below document earlier review checkpoints. A proposal now appears in the context line while the objective remains active. [CORE-REGRESSION-03 verification and Windows launcher](CORE-REGRESSION-03.md) supersede the earlier gameplay launcher. Owner gameplay verification remains pending.
 
 Phase 06 is provisionally owner-accepted with manual verification deferred. See [CORE-REGRESSION-01](CORE-REGRESSION-01.md) for the subsequent live entry and approval correction. All earlier holds remain. The interactive candidate below remains at `7d2341d`.
 
