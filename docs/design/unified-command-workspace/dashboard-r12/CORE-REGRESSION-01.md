@@ -2,6 +2,14 @@
 
 Phase 06 is provisionally owner-accepted with manual verification deferred. This correction is pending independent review. Earlier holds including Phase 11 composition and Phase 12 detail density remain open.
 
+## Equivalent-profile verification · ready for owner testing
+
+The Windows candidate remains 0.1.0-alpha.16 at `2a3d32f13f4fb703bf6e88a6b3add520e5268155`, SHA-256 `483B2F546495EDD31BA87D8711D6317A48C7648E5B75A3B20D3E94961E7C3369`. Use `D:\PraetoriumTest\CORE-REGRESSION-01\equivalent\Play-Equivalent-Profile.cmd`. Close all other instances first. The launcher checks the binary, profile files and running processes. Keep the protected application closed throughout the session. Normal services can resume under copied permissions, including uploads or paid requests. Test changes stay in the copy and do not sync back.
+
+Both instances were closed before copying. All files including database sidecars matched by SHA-256. The private Windows copy retains sealed credential settings. The corrected executable recognized the existing active objective, completed analysis evidence and configured Responses provider in isolated offline checks using copied objective storage and settings with real journals. Database checks passed and objective storage matched byte for byte after verification. Four existing tests passed for natural-language creation, persistence, recommendations and explicit approval without accepting a real mission. No compilation, external AI request or production migration.
+
+Owner verification remains open for the normal live session, provider connectivity, fresh recommendations and synchronized hull readings. Check history and configuration first, review a draft and cancel before activation unless intentionally proceeding. Preserve all prior holds including Phase 11 composition and Phase 12 density. This supersedes the earlier fresh-profile instructions for this comparison only.
+
 ## Live A/B follow-up · profile mismatch confirmed
 
 The corrected executable is from `2a3d32f13f4fb703bf6e88a6b3add520e5268155`. This follow-up changes documentation only. The comparison did not use equivalent profiles. Both candidate launchers explicitly set `PRAETORIUM_HOME=%~dp0profile` in different directories while leaving journal selection at its live default. Startup logs confirmed separate application directories. This is normal live mode with independent storage, distinct from the application's isolated review mode.

@@ -1,5 +1,7 @@
 # Phase 06 · Active Objective
 
+[Equivalent-profile verification and gameplay launcher](CORE-REGRESSION-01.md) are ready for owner testing.
+
 Phase 06 is provisionally owner-accepted with manual verification deferred. See [CORE-REGRESSION-01](CORE-REGRESSION-01.md) for the subsequent live entry and approval correction. All earlier holds remain. The interactive candidate below remains at `7d2341d`.
 
 Draft PR [#69](https://github.com/Shadowgar/Praetorium/pull/69) · alpha.16 · independent review pending. The interactive review correction starts at `2662e9f23119f8551f7bc1c3c847b8fa0b3ee4ee`. The containing commit identifies the corrected candidate. See the [seven interactive launchers and review steps](objective-review/README.md).
