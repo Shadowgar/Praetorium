@@ -1,0 +1,60 @@
+# R12 presentation completion and recovery
+
+16 December 2026 · Draft PR #69 · Native Rust/egui · Development only
+
+This is the current sequence for R12. It overrides earlier per-stage stops and Stage 01-only instructions for this assignment. The [approved reference and requirements](README.md) and [dual-parity standard](../../../DUAL_PARITY_STANDARD.md) still govern final acceptance. No implementation starts merely by reading this document.
+
+## Checkpoints and scope
+
+- Compare cumulative changes to `1f263de9a85aca74b8fe0d528a3c61366ef83de3` (implementation `9497aceac3d3dd50bc3c76fddcc22feff0d42060`). This reference has known defects. Keep the integrated alpha.16 executable and owner storage untouched. Alpha.12 `c16d98bcdd39c44418d3a45a0e4d9e7722ab9085` is a historical gameplay reference only.
+- Retain scoped 01–05 decisions including 05 instrument-only approval. Composition remains open at 11. Phase 06 is implemented with acceptance outstanding. Deferral grants no pass. Preserve CORE-REGRESSION-01/03 corrections and prior evidence.
+- The owner may issue 07–12 as one presentation assignment with logical commits and one combined review. No automatic move into stabilization. Preserve all 181 requirement IDs, STR-14, OBJ-UX, REC and DIFF obligations, approved deferrals and the separate comparative-intent milestone. Keep P01–P12 on hold.
+
+## Functional freeze
+
+Keep live services running normally. Freeze changes to their behavior. Before editing, identify the rendering functions and existing data/action paths needed for the current surface. Review changed hunks by responsibility even inside allowed files.
+
+| Under crates/nexus-app/src | Permitted work | Protected behavior |
+|---|---|---|
+| pages/dashboard.rs, pages/dashboard/board.rs, monitor.rs and records modules under pages/dashboard/ | Drawing, sizing, text, detail navigation, local focus, selection, expansion and placement. Add adjacent rendering modules as needed. | No changes to evidence selection, command dispatch semantics, alert eligibility, resolution, acknowledgement rules, activity inference, cache keys or data freshness. |
+| shell/, theme.rs, app.rs | Use one shared header and rail across regular workspaces. Only shared shell rendering and layout integration needed by R12. Preserve setup exceptions and all 22 destinations including Galaxy Map and HUD. | No new global state owners, route IDs, background tasks, update-loop changes, new settings schema or altered dispatch. |
+| Existing Ask and specialist surfaces | Reuse existing renderers and validated actions. Preserve drafts, permissions, confirmation and accessible full-page paths. | No page-dependent research, new calls, side effects on render, duplicate workflows or changes to other workspace logic. |
+
+Default protection covers everything else, including dashboard/facts.rs interpretation, pages/objectives.rs planning and acceptance, objectives/, assistant/, core/, alert_history.rs, journal and route models, providers, audio, controls, all other crates, manifests, lockfiles, builds and persistent data. Allow focused presentation checks and one evidence record. Existing display preferences may use their existing validated path. No broad cleanup.
+
+Read current values without redefining them. Keep missing, stale, retained and confirmed states distinct. Never infer acceptance from selection or travel. Preserve existing controls. If a requested element requires a new action or missing backend data, record the gap and continue independent work. No fake values, scripted responses, silent substitutions or new all-clear claims. If a change removes an existing action, conceals a warning or changes functional behavior, isolate or undo that change before continuing. Escalate only the blocked scope.
+
+## Bounded implementation assignment
+
+Use the approved native contract sections 2–5 and existing evidence. HTML is a visual reference only. Preserve the existing design and implement the remaining visual and interaction requirements within the freeze.
+
+| Phase | Presentation deliverable | Boundary |
+|---|---|---|
+| 07 Activity | Planning, travel, survey, sampling, trade, mining, combat, redemption and degraded views with relevant detail and workspace links. | Display existing evidence and estimates. No reranking, new estimators or recommendation generation. |
+| 08 Ship | Condition, systems, readiness and evidence. Distinguish ship, SRV, suit and retained readings. | Reuse R4 telemetry. Never manufacture shield strength or heat values. |
+| 09 Watch | Anchored priority strip and accessible queue, including while details are open. Preserve visible unresolved urgent items. | Use existing alert information. Keep missing neutron warning delivery open until verified. |
+| 10 Ask | Anchored multiline composer, integrated thread, focus, context, send and cancellation through existing paths. | Preserve draft, conversation identity, provider budget and consent. No paid calls for design verification. |
+| 11 Composition | Review the nine contexts together with the thread open and closed. Reclaim unused space, keep Watch and composer accessible, avoid outer Dashboard scrolling. | Layout must never change current activity, telemetry, mission or recommendation. |
+| 12 Refinements | Personalization, independent pin, space use, conversation sizing, beginner help, navigation, transitions and accessibility per section 4. | Preserve existing settings, critical updates, focus and draft. Defer unsupported behavior explicitly. |
+
+## One defect register
+
+Evidence combines owner observations with source inspection at the frozen reference. Reproduce uncertain causes during stabilization. Append only new findings or changed status here.
+
+| ID | Observed or unresolved | Stabilization exit condition |
+|---|---|---|
+| R1 | Alternatives empty before workspace visits. Guidance disappears during travel. Dashboard consumes a revision-sensitive Objectives UI cache. Exact invalidation event unconfirmed. | Shared recommendations refresh without opening other pages. Explain stale/reassessing states and avoid repeated provider calls. |
+| R2 | Candidate highlight means inspection. No obvious handoff to accept that exact choice. | Carry stable identity to validated preview, explicitly accept an eligible current choice or explain why unavailable. Reject stale choices without substitution. |
+| R3 | Historical completion confused with current progress. Dashboard badge corrected in CORE-REGRESSION-03. Other surfaces need review. | Keep history destination-qualified across Dashboard, Objectives and conversation. Preserve active goals, unrelated missions and evidence. |
+| R4 | Neutron warning heard and logged, no prominent Watch warning reported. Timing unverified. | Verify the same event across Watch, history and speech, including acknowledgement, expiry and no repeated speech. |
+| R5 | Final jump shows route cleared and arrival target unverified during transit. | Separate route exhaustion, journal jump target and confirmed arrival. Keep accepted destination through transit. |
+| R6 | Header and sidebar consistency reported across workspaces. Extent unverified. | Check common shell across 22 destinations and returns. Preserve documented exceptions. |
+| R7 | Different candidates share alpha.16 display version. | Record revision, clean/dirty state, profile type and executable SHA-256 for each candidate. Make builds distinguishable without unauthorized version changes. |
+
+## Review and follow-through
+
+Use incremental compilation, relevant existing checks and representative matched captures. Review cumulative `git diff --name-status 1f263de9a85aca74b8fe0d528a3c61366ef83de3` plus actual hunks in mixed files and untracked files. File names alone cannot establish compliance. Keep one compact record of visual and functional results, gaps, affected earlier surfaces and evidence paths. Avoid repeated matrices, unchanged screenshots, per-stage release builds and repeated gameplay requests. Report partial work honestly. Stop after 12 for independent review and owner visual disposition.
+
+After visual approval, separately scope targeted extraction and repairs together. Move recommendation ownership out of page rendering, reuse validated mission actions, unify alert evidence and separate jump facts from route display. Use narrow Rust interfaces and module visibility. Leave working crates alone. Preserve layout unless an explicit exception is needed.
+
+Before declaring a playable baseline, reconcile both inventories, perform a focused isolated replay and one integrated owner session covering startup without specialist visits, comparison, acceptance, two-hop travel with warning, arrival, landing, partial and final sampling, restart, redemption and follow-on. Check wrong-target events and duplicate replay without affecting owner data. Report remaining provider, accessibility and performance limits. Preserve unknown reward attribution. Require explicit owner gameplay acceptance. Keep PR draft. No merge, rollback, migration, release, version bump, distribution or profile replacement.
