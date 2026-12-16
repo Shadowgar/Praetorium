@@ -477,11 +477,14 @@ pub(crate) fn render(
     } = data;
     let objective = memory.and_then(|m| m.objectives.iter().find(|o| Some(o.id) == m.active));
     let mission = objective.and_then(|o| memory?.mission_view(o.id));
+    // Only the objective inspector owns history. Activity, navigation and cash
+    // instruments must never inherit a terminal plan from the latest record.
+    let current = mission.as_ref().filter(|m| !m.historical);
     let proposal = proposal.filter(|p| objective.is_some_and(|o| o.status == GoalStatus::Running
-        && p.objective_id() == o.id && p.goal() == &o.draft && !mission.as_ref().is_some_and(|m| !m.historical))
+        && p.objective_id() == o.id && p.goal() == &o.draft && current.is_none())
         && matches!(context.access, Access::Editable | Access::ReadOnly));
     let cached = proposal.and(context.guidance.as_ref());
-    let advice = objective.map(|o| guidance(o, mission.as_ref(), cached));
+    let advice = objective.map(|o| guidance(o, current, cached));
     #[cfg(debug_assertions)]
     let saved = memory.and_then(|m| context.access.record(m)).filter(|_| objective.is_none())
         .map(|o| guidance(o, None, None));
@@ -514,7 +517,7 @@ pub(crate) fn render(
             ui.memory_mut(|m| m.request_focus(main));
         }
     }
-    let alerts = queue(gs, source, live, &connections, mission.as_ref());
+    let alerts = queue(gs, source, live, &connections, current);
     b.acknowledged
         .retain(|name| alerts.iter().any(|a| a.text == *name));
     let (warnings, status, observed) = monitor::watch(source);
@@ -758,6 +761,7 @@ pub(crate) fn render(
                         }
                     });
                 }
+                caption(ui, panel.activity_scope());
                 lines(ui, &activity, p.hints, shown);
                 if ui.available_height() > 86. && !gs.feed.is_empty() {
                     ui.separator();
@@ -855,7 +859,7 @@ pub(crate) fn render(
         let mut next = section;
         let dismissed = if records::handles(section) {
             let data = records::Records {
-                gs: Some(gs), hidden_depots, objective, mission: mission.as_ref(), live, status: &status, observed,
+                gs: Some(gs), hidden_depots, objective, mission: current, live, status: &status, observed,
                 services: &connections, watch: Some((&label, tint)),
                 activity: (mode != arrangement).then(|| mode.label()),
             };
@@ -956,6 +960,7 @@ pub(crate) fn render(
                         Section::ActivityView | Section::Current => {
                             if let Some((a, rows)) = &b.inspection {
                                 ui.strong(format!("{} · recorded at opening", a.title()));
+                                ui.label(panel.activity_scope());
                                 shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
                                 for row in rows {
                                     ui.label(row);

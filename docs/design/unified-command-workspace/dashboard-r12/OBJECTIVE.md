@@ -1,6 +1,16 @@
 # Phase 06 · Active Objective
 
-[Equivalent-profile verification and gameplay launcher](CORE-REGRESSION-01.md) are ready for owner testing.
+## Permanent behavioral requirement · CORE-REGRESSION-03
+
+An active objective, an accepted mission, a historical mission and an observed journal activity have separate lifecycles. For F06-01 through F06-05, F06-07 and F06-09, apply the following rules to the Dashboard, its details and accessibility descriptions.
+
+- A running objective with no nonterminal mission stays **Active**. Research and proposals are reviewable context. Neither constitutes acceptance.
+- Keep accepted, executing, blocked and suspended plans linked to their actual destination even when the commander travels elsewhere. Commander and objective binding determine ownership. Location alone cannot create, replace or finish a plan.
+- Identify completed work as history with its destination. When a card cannot fit the destination, defer the completion to the wrapping detail view and expose its full identity through the accessible name. Historical evidence and receipts remain available in objective records. Exclude them from current instructions, session mission accounting and observed gameplay progress.
+- Distinguish observed or recorded activity from Praetorium acceptance. Mapping and landing do not satisfy a sampling step. A mapping-only plan may legitimately finish at mapping. Collection, analysis and settlement remain distinct.
+- Retain guided creation, explicit approval and separate mission consent. Preserve this distinction after restart and when a proposal is available.
+
+The previous captures below document earlier review checkpoints. A proposal now appears in the context line while the objective remains active. Owner gameplay verification remains pending.
 
 Phase 06 is provisionally owner-accepted with manual verification deferred. See [CORE-REGRESSION-01](CORE-REGRESSION-01.md) for the subsequent live entry and approval correction. All earlier holds remain. The interactive candidate below remains at `7d2341d`.
 

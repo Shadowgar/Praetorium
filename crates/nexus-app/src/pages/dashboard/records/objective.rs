@@ -196,16 +196,6 @@ impl<'a> View<'a> {
                 "Executing"
             };
         }
-        if let Some(p) = self.proposal {
-            return if p.steps.is_empty() {
-                "Research"
-            } else {
-                "Proposed"
-            };
-        }
-        if self.mission.is_some_and(|m| m.completed) {
-            return "Mission complete";
-        }
         "Active"
     }
     fn scope(&self) -> &'static str {
@@ -221,19 +211,40 @@ impl<'a> View<'a> {
             Access::Editable => "Commander record",
         }
     }
+    pub(in crate::pages::dashboard) fn activity_scope(&self) -> String {
+        let source = if self.live { "Observed activity" } else { "Recorded activity" };
+        let scope = match self.access {
+            Access::Loading | Access::Unbound | Access::Unavailable => "Mission status unavailable".into(),
+            _ => match self.mission.filter(|m| !m.historical) {
+                Some(m) => format!("Accepted mission · {}", m.status),
+                None => "No accepted Praetorium mission".into(),
+            },
+        };
+        format!("{source} · {scope}")
+    }
     fn context(&self) -> String {
         if let Some(m) = self.mission.filter(|m| !m.historical) {
             return format!("Accepted mission · {}", m.status);
         }
-        if self.proposal.is_some() {
-            return "Proposal for review · no current mission".into();
+        if let Some(p) = self.proposal {
+            let stage = if p.steps.is_empty() { "Research" } else { "Proposed" };
+            return format!("{stage} · no accepted mission");
         }
         if let Some(m) = self.mission {
-            return format!("Mission history · {}", m.status);
+            return format!("No accepted mission · History · {}", m.status);
         }
-        self.advice
-            .map_or("No accepted mission", |a| a.label)
-            .into()
+        "No accepted mission".into()
+    }
+    fn card_context(&self, ui: &Ui, width: f32) -> String {
+        let text = self.context();
+        // Keep the full destination in the inspector, tooltip and accessible name.
+        if self.mission.is_some_and(|m| m.historical) && self.proposal.is_none()
+            && widgets::line_width(ui, &text, FontId::proportional(11.)) > width
+        {
+            "No accepted mission · History in details".into()
+        } else {
+            text
+        }
     }
     fn decision(&self) -> (String, String) {
         let Some(g) = self.advice else {
@@ -366,13 +377,15 @@ impl View<'_> {
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (decision, reason) = self.decision();
         let info = format!(
-            "Active objective · {} · {} · {} · {} · {}",
+            "Active objective · {} · {} · {} · {} · {} · {}",
             self.item.map_or("", |o| o.draft.title.as_str()),
             self.state(),
+            self.context(),
             decision,
             reason,
             self.evidence()
         );
+        let res = res.on_hover_text(&info);
         res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info));
         ui.painter().rect(
             r,
@@ -517,7 +530,7 @@ impl View<'_> {
                 ui,
                 pos2(x, top + 6.),
                 w,
-                &self.context(),
+                &self.card_context(ui, w),
                 FontId::proportional(11.),
                 c.muted,
             );
@@ -650,6 +663,8 @@ impl View<'_> {
                 ui.painter()
                     .hline(x..=x + w, y + 10., Stroke::new(1., c.rule));
                 let (paid, key, other) = self.ledger();
+                let prior = format!("Prior {}", key.to_lowercase());
+                let historical = self.mission.is_some_and(|m| m.historical);
                 for (i, (k, v, tone)) in [
                     (
                         if self.mission.is_some_and(|m| m.historical) {
@@ -660,7 +675,7 @@ impl View<'_> {
                         paid,
                         c.green,
                     ),
-                    (key, other, c.accent),
+                    (if historical { prior.as_str() } else { key }, other, c.accent),
                 ]
                 .into_iter()
                 .enumerate()
@@ -778,7 +793,7 @@ impl View<'_> {
                             );
                         }
                         if let Some(m) = memory.mission_view(saved.id) {
-                            note(ui, c, m.status);
+                            note(ui, c, format!("{} · {}", if m.historical { "History" } else { "Accepted mission" }, m.status));
                         }
                         if action(ui, c, &format!("Review #{} ↗", saved.id)) {
                             *dest = Some(Action::Review(saved.id))
@@ -937,6 +952,9 @@ impl View<'_> {
             });
             } else {
                 l.group(ui,"Milestones & completion evidence",|ui|{
+                if proposal.is_none() && let Some(m) = self.mission.filter(|m| m.historical) {
+                    note(ui, c, format!("Mission history · {}", m.status));
+                }
                 let mut rows:Vec<Vec<String>>=Vec::new();
                 if let Some(p)=proposal{
                     for step in &p.steps{rows.push(vec![p.step_text(step),"Not accepted".into()])}
@@ -1067,7 +1085,7 @@ impl View<'_> {
                         ui.add_space(8.);
                     }
                     l.facts(ui, &[
-                        ("Realized mission proceeds", paid.clone()),
+                        (if self.mission.is_some_and(|m| m.historical) { "Prior mission proceeds" } else { "Realized mission proceeds" }, paid.clone()),
                         (key, other.clone()),
                         ("Progress", self.progress()),
                         ("Goal estimate", estimate.unwrap_or_else(|| UNKNOWN.into())),
@@ -1090,8 +1108,8 @@ impl View<'_> {
                     if o.tracks_current_arrival() && self.progress.is_none() {
                         note(ui, c, Objective::ARRIVAL_UNAVAILABLE)
                     }
-                    note(ui, c, self.context());
                     if let Some(m) = self.mission {
+                        note(ui, c, &m.status);
                         for reward in &m.rewards {
                             ui.add_space(6.);
                             note(ui, c, reward)
@@ -1105,6 +1123,7 @@ impl View<'_> {
             if let Some(m) = self.mission
                 && !m.reward_rows.is_empty()
             {
+                note(ui, c, &m.status);
                 let rows = m
                     .reward_rows
                     .iter()
@@ -1170,7 +1189,7 @@ impl View<'_> {
                             note(
                                 ui,
                                 c,
-                                "Mission complete. Check receipts separately for settlement.",
+                                "Check receipts separately for settlement.",
                             )
                         }
                     }
@@ -1214,7 +1233,8 @@ mod tests {
             true,
             Access::Editable,
         );
-        assert_eq!(v.state(), "Proposed");
+        assert_eq!(v.state(), "Active");
+        assert_eq!(v.context(), "Proposed · no accepted mission");
         assert!(matches!(v.review(), Action::Review(1)));
         assert!(plan.mission.as_ref().unwrap().candidate_records().len() >= 2);
         let mut state = Selection::default();
@@ -1268,6 +1288,7 @@ mod tests {
     fn objective_accepted_blocked_and_ledger() {
         let (model, mut memory) = mapping_fixture();
         let gs = model.active().unwrap();
+        memory.objectives[0].draft.criterion = Criterion::OngoingIncome;
         for blocked in [false, true] {
             crate::objectives::populate_mission_fixture(&mut memory, blocked);
             let mut m = memory.mission_view(1).unwrap();
@@ -1282,6 +1303,8 @@ mod tests {
                 Access::Editable,
             );
             assert_eq!(view.state(), if blocked { "Blocked" } else { "Accepted" });
+            assert_ne!(gs.location.system, m.destination);
+            assert!(view.activity_scope().contains(&m.destination));
             assert_eq!(view.ledger().0, "Unknown");
             assert!(!view.decision().0.is_empty());
             m.acquisition_cost = Some(35);
@@ -1316,19 +1339,13 @@ mod tests {
             );
             m.historical = true;
             m.completed = true;
-            assert_eq!(
-                View::new(
-                    gs,
-                    Some(&memory),
-                    Some(&m),
-                    None,
-                    None,
-                    true,
-                    Access::Editable
-                )
-                .state(),
-                "Mission complete"
-            );
+            m.suspended = false;
+            m.status = format!("{} · Complete", m.destination);
+            let history = View::new(gs, Some(&memory), Some(&m), None, None, true, Access::Editable);
+            assert_eq!(history.state(), "Active");
+            assert!(history.context().contains(&m.status));
+            assert!(history.activity_scope().contains("No accepted Praetorium mission"));
+            assert!(!history.activity_scope().contains(&m.destination));
         }
     }
     #[test]
