@@ -482,7 +482,13 @@ pub(crate) fn render(
         && matches!(context.access, Access::Editable | Access::ReadOnly));
     let cached = proposal.and(context.guidance.as_ref());
     let advice = objective.map(|o| guidance(o, mission.as_ref(), cached));
-    let panel = goal::View::new(gs, memory, mission.as_ref(), advice.as_ref(), proposal, live, context.access);
+    #[cfg(debug_assertions)]
+    let saved = memory.and_then(|m| context.access.record(m)).filter(|_| objective.is_none())
+        .map(|o| guidance(o, None, None));
+    let panel_advice = advice.as_ref();
+    #[cfg(debug_assertions)]
+    let panel_advice = panel_advice.or(saved.as_ref());
+    let panel = goal::View::new(gs, memory, mission.as_ref(), panel_advice, proposal, live, context.access);
     b.goal.bind(&panel);
     #[cfg(debug_assertions)]
     if let Some(tab) = ui.data(|d| d.get_temp::<usize>(egui::Id::new("objective-preview"))) {
@@ -685,6 +691,10 @@ pub(crate) fn render(
             continue;
         }
         if section == Section::Objective {
+            #[cfg(debug_assertions)]
+            if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("objective-review-ready"))).is_some() {
+                tracing::info!(state = panel.state(), "Interactive objective card");
+            }
             if let Some(open) = panel.card(ui, rect, colors, &mut b.goal, &mut destination) {
                 selected = Some(open);
             }

@@ -25,7 +25,23 @@ pub(crate) struct Guidance {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Access { Loading, Unbound, Unavailable, ReadOnly, Editable }
+pub(crate) enum Access {
+    Loading, Unbound, Unavailable, ReadOnly, Editable,
+    #[cfg(debug_assertions)]
+    SavedReview,
+}
+
+impl Access {
+    fn record(self, memory: &crate::objectives::Memory) -> Option<&Objective> {
+        // The isolated review can inspect a saved, inactive record without
+        // selecting it for tracking, Ask or any mission command.
+        #[cfg(debug_assertions)]
+        if self == Self::SavedReview {
+            return memory.objectives.first().filter(|o| o.status != GoalStatus::Running);
+        }
+        memory.objective(memory.active?)
+    }
+}
 
 pub(crate) struct Context {
     pub access: Access,
@@ -253,42 +269,10 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
     }
 }
 
-// Only invoked by the isolated debug screenshot harness. These records never
-// enter the service, its activation path, or the commander's objective database.
 #[cfg(debug_assertions)]
-pub(crate) fn objective_shot(ctx: &egui::Context, tab: &str, model: &nexus_model::Model)
-    -> Option<(crate::objectives::Memory, Option<std::sync::Arc<crate::objectives::plan::PlanProposal>>)> {
-    use crate::objectives::{Author, Criterion, Draft, HistoryEntry, HistoryKind, Memory};
-    let shot = tab.strip_prefix("dashboard-r12-objective-")?;
-    let (scenario, detail) = shot.split_once('-').unwrap_or((shot, ""));
-    let mut memory = Memory::default();
-    if scenario == "none" { return Some((memory,None)); }
-    let gs = model.active()?;
-    let draft = Draft { title:"Fund an exploration expedition".into(),
-        description:"exploration".into(), criterion:Criterion::CreditBalance(300_000_000), ..Default::default() };
-    memory.active = Some(1);
-    memory.objectives.push(Objective { id:1, author:Author::Commander,
-        status:if scenario=="paused" {GoalStatus::Paused} else {GoalStatus::Running},
-        progress:crate::objectives::evaluate(&draft.criterion,gs), draft,
-        history:vec![HistoryEntry{at:gs.session.start,change:HistoryKind::Created}] });
-    if scenario == "paused" { memory.active = None; }
-    let proposal = match scenario {
-        "proposed" => crate::objectives::plan::fixture_input(&memory,1,model,true).generate(1).ok().map(std::sync::Arc::new),
-        "accepted" | "blocked" => {
-            crate::objectives::mission::populate_mission_fixture(&mut memory, scenario=="blocked");
-            None
-        }
-        "active" | "paused" => None,
-        _ => return None,
-    };
-    if let Some(index) = ["decision","plan","alternatives","results","lifecycle"].iter().position(|s|*s==detail) {
-        ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new("dashboard-details"),Section::Objective);
-            d.insert_temp(egui::Id::new("objective-preview"),index);
-        });
-    }
-    Some((memory,proposal))
-}
+mod objective_review;
+#[cfg(debug_assertions)]
+pub(crate) use objective_review::ObjectiveReview;
 
 /// Isolated screenshot data only. Never applied to GameState, journal storage or the assistant.
 #[cfg(debug_assertions)]

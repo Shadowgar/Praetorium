@@ -1,6 +1,6 @@
 # Phase 06 · Active Objective
 
-Draft PR [#69](https://github.com/Shadowgar/Praetorium/pull/69) · alpha.16 · independent review pending. The containing commit is the review head. Its parent is `6e9243f22b200af6b798f7084f57286549a31a6a`.
+Draft PR [#69](https://github.com/Shadowgar/Praetorium/pull/69) · alpha.16 · independent review pending. The interactive review correction starts at `2662e9f23119f8551f7bc1c3c847b8fa0b3ee4ee`. The containing commit identifies the corrected candidate. See the [seven interactive launchers and review steps](objective-review/README.md).
 
 [Phase 06 preflight](https://github.com/Shadowgar/Praetorium/blob/b97ed6ec6bad3056c3b5a4e9b74b35cc3db138fa/docs/design/unified-command-workspace/dashboard-r12/STAGE06_PREFLIGHT.md) · [Approved R12 HTML](praetorium_dashboard_review12.html#L129-L149) · HTML blob `7e32be619902f010f3cd668867c633325d8f56a2`.
 
@@ -17,9 +17,9 @@ The left side of each pair shows the R12 demonstration. The right side shows Win
 | S06-03 | Interaction checked | [Decision, plan and comparison](objective-evidence/decisions.png) and [results and lifecycle](objective-evidence/results.png). Shared header, summary, five tabs, wrapping controls, internal overflow, Watch and focus return. With no selection, access and lifecycle replace inactive tabs. |
 | S06-04 | Fixture checked | Decision shows source, supporting reason, target, goal constraints and commander. Activity, Navigation, Ship and Connections links use existing sections. |
 | S06-05 | Fixture and interaction checked | Plan distinguishes a proposal awaiting consent, accepted steps, retained history, the saved checklist and recovery. Milestone evidence stays with each step. |
-| S06-06 | Selection checked | Candidate details follow the selected native offer or evaluation. Conditional, unranked and rejected records keep the planner's reasons. Comparison adds no ranking. |
+| S06-06 | Selection checked | The mixed-list interaction test checked the detail text for both ranked offers, an additional unranked evaluation and a rejected candidate. Conditional, unranked and rejected records keep the planner's reasons. Comparison adds no ranking. |
 | S06-07 | Fixture and interaction checked | Accounting keeps receipts, goal progress, estimates and costs separate. The financial details action opens Session finances. |
-| S06-08 | Bounded check | Lifecycle shows real tracking, changes, saved records and mission status. No simulated state controls. Paused or completed records can be reviewed without selecting them as active. |
+| S06-08 | Bounded check | Lifecycle shows real tracking, changes, saved records and mission status. No simulated state controls. The interactive Paused and Completed fixtures open the saved record on the Dashboard while the active objective ID stays empty. |
 | S06-09 | Bounded check | [Constrained comparison](objective-evidence/compact.png) and [light appearance](objective-evidence/native-decision-light.png). No new outer scroll. Compact buttons and fields depend on space. Board allocation and shared detail density remain open. |
 
 ## Functional parity
@@ -33,14 +33,14 @@ Local disposition — 9/11 verified in focused fixtures, 0 missing, 1 unverified
 | F06-03 | Tested | Native current_progress, source, observation time, estimate and criterion rules. Running arrival requires current coverage. Paused progress remains frozen. Unsupported values stay unknown. |
 | F06-04 | Tested | The exact cached proposal is read under the current commander, evidence and snapshot revision. Review(id) selects the objective in Objectives. Only that workspace can revalidate the current proposal and obtain acceptance. |
 | F06-05 | Tested with fixtures | Mission ID, revision, destination, timeline, evidence, collection and status come from Memory. Pending descriptions never count as verified milestones. Completion alone does not establish settlement. |
-| F06-06 | Tested | Selection compares existing ranked opportunities and bounded native candidate records identified by their original keys. Readiness and available timing, costs and limitations come from native evidence. No new planner, ranking or comparative-intent logic. |
+| F06-06 | Tested | The identity check found no mismatch. Selection compares existing ranked opportunities and bounded native candidate records identified by their original keys. Readiness and available timing, costs and limitations come from native evidence. No new planner, ranking or comparative-intent logic. |
 | F06-07 | Tested with fixtures | Existing Vista and cartographic reward rows, attribution basis and commercial journal amounts retained. Trade purchase and gross sale stay separate. The existing outcome statement supplies covered expenses, time to finish or close and supported net rate. A verified 150 Cr sale over 30 minutes yields 300 Cr/h. Ambiguous attribution keeps the rate unknown. Collection-specific times and fuel remain in their original evidence lines. |
 | F06-08 | Partial interaction coverage | Separate journal contract and Missions route retained. Review, Objectives, Watch and Finances exercised. The other supporting links and live game contracts were not each exercised end to end. |
 | F06-09 | Source and fixture check | No new write, acceptance, provider request or activation action. Pin and layout selection do not select the objective. Replay records are isolated from owner storage. |
-| F06-10 | Interaction checked | Enter, Escape, modal expansion and restore, tab changes, candidate selection, Watch round trip, focus restoration and financial dispatch exercised. Revision and commander changes reset selection. |
+| F06-10 | Interaction checked | Enter, Escape, modal expansion and restore, tab changes, candidate selection, Watch round trip, focus restoration and financial dispatch exercised. The interactive replay retains the same proposal across frames. Revision and commander changes reset selection. |
 | F06-11 | Focused regressions | Layout assertions count exactly one Objective across activity modes and existing thread and size fixtures. [Trade comparison](objective-evidence/states.png) records the short layout. Existing toolbar, System, Navigation and Environment checks included. |
 
-## Verification and review
+## Original verification at `2662e9f`
 
 The focused group passed 20 tests with Rust 1.100.0. Inspection after the first build exposed a summary that always marked duration, costs and net rate unavailable even when the receipt narrative could verify them. The correction shares those verified values. All nine affected and related checks passed before the corrective build. These groups overlap. Initial failures exposed pending milestone text being treated as execution and a ranked list omitting an evaluated mapping option. Both were corrected. The compact regression now matches the existing uppercase Navigation heading instead of a wrapped body sentence. Navigation rendering was unchanged.
 
@@ -50,9 +50,26 @@ cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium -- dashboard::re
 cargo +1.100.0 build --locked -p nexus-app -j 4
 ```
 
-Windows development build · `0.1.0-alpha.16`. Existing manifest warnings remain. Run `D:/PraetoriumTest/R12-06/candidate/Review.cmd` for interactive isolated replay. Trade and Travel launchers use separate synthetic journal folders. The review profile starts without a preactivated mission. The proposed, active, accepted and blocked captures use debug-only in-memory records during isolated screenshots. The proposal uses the existing planner over synthetic journal observations for an undocked ship with a scanner. The first mismatched commander fixture produced no proposal. The matching synthetic FID restored research without relaxing that guard. Docked coverage alone required verification. Accepted and blocked states reuse the native mission test fixture. No acceptance request was submitted. The 13 native captures, HTML comparisons, executable and verification logs are in the review installation.
+The original alpha.16 Windows executable SHA-256 was `16CA82D6209857B9C8A36A4D4E03C9E39477DA4DCE0B2750173ED886D689E2E8`. The matched captures above document that revision. Its populated fixtures were screenshot-only. The correction reuses that visual evidence.
 
-Executable SHA-256 · `16CA82D6209857B9C8A36A4D4E03C9E39477DA4DCE0B2750173ED886D689E2E8`
+## Interactive review correction
+
+Use [the seven launcher instructions](objective-review/README.md) in `D:/PraetoriumTest/R12-06/candidate/`. Each launcher opens the native Dashboard with a new test profile. The populated fixtures require a debug build, isolation, a journal override and the dedicated synthetic commander. The None case uses normal empty isolated storage. Populated Objectives views are read-only. The app never submits a fixture acceptance or saves the in-memory mission.
+
+An interactive session must retain its proposal across frames. Regenerating a screenshot proposal every frame would cause the normal identity check to clear the selection. The [review fixture](../../../../crates/nexus-app/src/pages/dashboard/objective_review.rs) now caches the native proposal by display revision. The candidate comparison itself passed without changes. The test selects a rejected evaluation, a matched ranked offer, an unranked evaluation and a ranked offer without an evaluation. It verifies the right-hand detail text after every click.
+
+Seven directly affected tests passed with Rust 1.100.0. The command below is the only development build for this correction. No screenshot matrix or unrelated suites were repeated.
+
+```powershell
+cargo +1.100.0 test --locked -p nexus-app -j 4 --bin Praetorium -- dashboard::records::objective::tests dashboard::objective_review::tests fixed_dashboard_create_and_access objective_checklist_click_is_targeted_and_read_only_disables_it
+cargo +1.100.0 build --locked -p nexus-app -j 4
+```
+
+All seven Windows launchers passed. Each started the candidate executable in its own profile, opened a responsive native window, reported the expected state from the Dashboard card and closed cleanly. The states were No active objective, Active, Proposed, Accepted, Blocked, Paused and Completed. The check enabled info logging in the verification process. See `launcher-verification.txt` beside the installed executable. Interaction coverage comes from focused UI tests. Manual inspection of each window remains with the owner.
+
+Candidate SHA-256 is `029B26BFB6B022B7DA81E28523DAD3DA36C571A96235EA91C03674FA163F9BAC`.
+
+Interactive review of conditional states is required for subsequent phases. No new phase is authorized by this correction.
 
 ## Outstanding review
 

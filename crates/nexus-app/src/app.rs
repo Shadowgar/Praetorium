@@ -84,6 +84,8 @@ pub struct NexusApp {
     focus_directory: bool,
     dashboard_question: String,
     board: pages::dashboard::Board,
+    #[cfg(debug_assertions)]
+    objective_review: Option<pages::dashboard::ObjectiveReview>,
     narrow_conversation: bool,
     brand_icon: egui::TextureHandle,
     game_media: crate::game_media::Catalogue,
@@ -289,6 +291,8 @@ impl NexusApp {
             focus_directory: false,
             dashboard_question: String::new(),
             board: Default::default(),
+            #[cfg(debug_assertions)]
+            objective_review: None,
             narrow_conversation: shot_tab.as_deref() == Some("conversation"),
             settings,
             notices,
@@ -951,6 +955,11 @@ impl NexusApp {
             self.settings_or_journal_setup(ui, &status, Some((icon::USER, "No commander found", hint)));
             return;
         };
+        #[cfg(debug_assertions)]
+        if crate::launch::isolated() && self.overrides.journal_dir.is_some() {
+            pages::dashboard::ObjectiveReview::sync(&mut self.objective_review, ui.ctx(),
+                self.overrides.tab.as_deref(), &model, self.shot.is_some());
+        }
         let (title, mut subtitle) = page_heading(self.page, gs);
         if self.page == Page::Objectives
             && let Some(memory) = self.objectives.memory(&model)
@@ -958,6 +967,10 @@ impl NexusApp {
         {
             let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected objective" };
             subtitle = format!("{scope} / {}", objective.draft.title);
+        }
+        #[cfg(debug_assertions)]
+        if self.page == Page::Objectives && self.objective_review.is_some() {
+            subtitle = "Isolated objective review · read-only".into();
         }
         drop(model);
         self.page_header(ui, &title, &subtitle);
@@ -1019,14 +1032,22 @@ impl NexusApp {
                     pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.dashboard_question)
                 } else { context };
                 #[cfg(debug_assertions)]
-                let shot_goal = if self.shot.is_some() && crate::launch::isolated() {
-                    self.overrides.tab.as_deref().and_then(|tab| pages::dashboard::objective_shot(ui.ctx(), tab, &model))
-                } else { None };
-                #[cfg(debug_assertions)]
-                let (memory, proposal, context) = if let Some((fixture, plan)) = &shot_goal {
-                    let guidance = plan.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
-                    (Some(fixture), plan.as_ref(), Context { access: Access::Editable, guidance, ..context })
+                let (memory, proposal, context) = if let Some(review) = &self.objective_review {
+                    let guidance = review.plan.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                    (Some(&review.memory), review.plan.as_ref(), Context { access: review.access(), guidance, ..context })
                 } else { (memory, proposal, context) };
+                #[cfg(debug_assertions)]
+                if crate::launch::isolated() && self.shot.is_none() && access == Access::Editable
+                    && self.overrides.tab.as_deref() == Some("dashboard-r12-objective-none")
+                    && memory.is_some_and(|m| m.objectives.is_empty()) {
+                    ui.data_mut(|d| {
+                        let key = egui::Id::new("objective-empty-ready");
+                        if d.get_temp::<bool>(key).is_none() {
+                            d.insert_temp(key, true);
+                            d.insert_temp(egui::Id::new("objective-review-ready"), true);
+                        }
+                    });
+                }
                 let previous = self.settings.dashboard.clone();
                 let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
                 let destination = pages::dashboard::render(
@@ -1069,6 +1090,14 @@ impl NexusApp {
                 }
             }
             Page::Objectives => {
+                #[cfg(debug_assertions)]
+                if let Some(review) = &self.objective_review {
+                    egui::ScrollArea::vertical().id_salt("objective-review").show(ui, |ui| {
+                        if ui.button("Back to Dashboard").clicked() { self.page = Page::Dashboard; }
+                        pages::objectives::show_review(ui, &mut self.objective_ui, &review.memory, &model);
+                    });
+                    return;
+                }
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
@@ -1556,6 +1585,8 @@ impl NexusApp {
             self.ask_ui.input.clear();
             self.dashboard_question.clear();
             self.board = Default::default();
+            #[cfg(debug_assertions)]
+            { self.objective_review = None; }
             self.objective_ui = Default::default();
             self.narrow_conversation = false;
             self.objectives.clear_scope();

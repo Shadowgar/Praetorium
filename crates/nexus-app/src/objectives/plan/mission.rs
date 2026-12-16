@@ -1316,6 +1316,19 @@ impl Mission {
             .map(|i| &context.offers[i]).collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn append_rejected_mapping_fixture(&mut self) {
+        self.candidates.push(Candidate {
+            id: CandidateId::Map { system: 10477373803, body: 3 },
+            name: "Sol C".into(),
+            observed_at: Timestamp(5),
+            equipment_at: None,
+            metrics: Metrics::Mapping { added_credits: Some(123), arrival_ls: Some(65_f64.to_bits()) },
+            requirements: vec![(Requirement::Equipment, PrerequisiteState::Unmet)],
+            held_samples: Vec::new(),
+        });
+    }
+
     // Keep the stable candidate key alongside the existing presentation so that
     // unranked and rejected evaluations can also be inspected by the Dashboard.
     pub(crate) fn candidate_records(&self) -> Vec<(String, String, String)> {

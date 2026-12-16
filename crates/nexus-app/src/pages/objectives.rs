@@ -625,6 +625,13 @@ pub fn show(
     .inner
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn show_review(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory, model: &Model) {
+    let input = crate::objectives::plan::fixture_input(memory, 1, model, true);
+    // No service or submission path in this read-only presentation.
+    let _ = show_memory(ui, state, memory, Some(input), false);
+}
+
 fn show_memory(
     ui: &mut Ui,
     state: &mut ObjectiveUi,

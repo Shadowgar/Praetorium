@@ -64,7 +64,7 @@ impl<'a> View<'a> {
         live: bool,
         access: Access,
     ) -> Self {
-        let item = memory.and_then(|m| m.objective(m.active?));
+        let item = memory.and_then(|m| access.record(m));
         let identity = Id::new((
             &gs.cmdr.fid,
             &gs.cmdr.name,
@@ -172,7 +172,7 @@ impl<'a> View<'a> {
             Action::Open(Page::Objectives)
         }
     }
-    fn state(&self) -> &'static str {
+    pub(in crate::pages::dashboard) fn state(&self) -> &'static str {
         let Some(o) = self.item else {
             return self.empty().0;
         };
@@ -214,6 +214,8 @@ impl<'a> View<'a> {
             Access::Unbound => "Unbound · retained",
             Access::Unavailable => "Storage unavailable · retained",
             Access::ReadOnly => "Read-only",
+            #[cfg(debug_assertions)]
+            Access::SavedReview => "Isolated replay · saved record",
             Access::Editable if crate::launch::isolated() => "Isolated replay",
             Access::Editable if !self.live => "Offline · retained",
             Access::Editable => "Commander record",
@@ -1329,6 +1331,72 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn mixed_candidate_identity_matches_selected_detail() {
+        let (model, memory) = mapping_fixture();
+        let mut proposal = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+        let mission = proposal.mission.as_mut().unwrap();
+        mission.append_rejected_mapping_fixture();
+        // A ranked offer without a matching evaluation precedes the matching
+        // ranked record. Both change the indices of the remaining evaluations.
+        let offers = &mut mission.decision_context.as_mut().unwrap().offers;
+        assert_eq!(offers.len(), 1);
+        let mut extra = offers[0].clone();
+        extra.id = "map/10477373803/4".into();
+        extra.destination = "Sol D".into();
+        extra.action = "Review the distant body".into();
+        offers.insert(0, extra);
+        let plan = Arc::new(proposal);
+        let mission = plan.mission.as_ref().unwrap();
+        let ranked = mission.ranked_opportunities();
+        let evaluated = mission.candidate_records();
+        assert_eq!(ranked[1].id, evaluated[0].0);
+        assert!(evaluated[1].1.starts_with("Sol B"));
+        assert_eq!(evaluated[2].1, "Sol C · Rejected");
+        let v = View::new(
+            model.active().unwrap(),
+            Some(&memory),
+            None,
+            None,
+            Some(&plan),
+            true,
+            Access::Editable,
+        );
+        let mut state = Selection::default();
+        let mut screen = Screen::new(1250., 850.);
+        let mut draw = |ui: &mut Ui| {
+            state.bind(&v);
+            let l = LayoutSpec(Colors::new(ui.ctx().theme(), Default::default(), false));
+            v.alternatives(ui, l, &mut state, &mut Section::Objective);
+        };
+        screen.settle(&mut draw);
+        for (label, detail) in [
+            ("Sol C · Rejected", evaluated[2].2.as_str()),
+            ("Map · Sol A", ranked[1].action.as_str()),
+            ("Sol B ·", evaluated[1].2.as_str()),
+            ("Map · Sol D", ranked[0].action.as_str()),
+        ] {
+            let row = screen
+                .text
+                .iter()
+                .find(|(s, r, _, _)| r.left() < 600. && s.starts_with(label))
+                .unwrap()
+                .1;
+            screen.click_at(row.center(), &mut draw);
+            screen.settle(&mut draw);
+            assert!(
+                screen
+                    .text
+                    .iter()
+                    .any(|(s, r, _, _)| r.left() > 600. && s == detail),
+                "{label} selected the wrong detail: {:?}",
+                screen.labels()
+            );
+        }
+        assert_eq!(memory.active, Some(1));
+        assert!(memory.mission_view(1).is_none());
+    }
+
     #[test]
     fn objective_actions_and_candidate_selection() {
         use std::cell::Cell;
