@@ -50,6 +50,9 @@ Evidence combines owner observations with source inspection at the frozen refere
 | R5 | Final jump shows route cleared and arrival target unverified during transit. | Separate route exhaustion, journal jump target and confirmed arrival. Keep accepted destination through transit. |
 | R6 | Header and sidebar consistency reported across workspaces. Extent unverified. | Check common shell across 22 destinations and returns. Preserve documented exceptions. |
 | R7 | Different candidates share alpha.16 display version. | Record revision, clean/dirty state, profile type and executable SHA-256 for each candidate. Make builds distinguishable without unauthorized version changes. |
+| R8 | Dashboard planning receives formatted opportunity summaries without structured lower and upper net rates. A comparison scale cannot safely use the simulated ranges. | Verify authoritative rate coverage and units during stabilization. Keep unsupported intervals unranked. |
+
+[Consolidated presentation review and evidence for 07–12](PRESENTATION-07-12.md) · Visual disposition pending. Phase 06 gameplay acceptance remains open.
 
 ## Review and follow-through
 
