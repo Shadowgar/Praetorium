@@ -1,5 +1,6 @@
 //! Presentation only. Rows retain their original order and evidence text.
 use super::*;
+use crate::objectives::opportunities::Opportunity;
 use facts::Activity::{self, *};
 
 fn heading(mode: Activity) -> &'static str {
@@ -32,8 +33,6 @@ fn limit(mode: Activity) -> &'static str {
     }
 }
 
-use crate::objectives::opportunities::Opportunity;
-
 pub(in crate::pages::dashboard) fn title(mode: Activity, width: f32) -> &'static str {
     if width < 325. {
         return mode.title();
@@ -52,7 +51,8 @@ pub(in crate::pages::dashboard) fn title(mode: Activity, width: f32) -> &'static
 pub(in crate::pages::dashboard) fn height(mode: Activity, rows: f32) -> f32 {
     match mode {
         Docked => 145. + rows * 76.,
-        Survey | Sampling | Mining | Trade | Redemption => 176. + rows * 45.,
+        Sampling => 148. + rows * 39.,
+        Survey | Mining | Trade | Redemption => 176. + rows * 45.,
         _ => 112. + rows * 39.,
     }
 }
@@ -153,7 +153,7 @@ pub(in crate::pages::dashboard) fn evaluations(
             "Net credits per hour unverified · Select a candidate to inspect",
         );
     }
-    let h = (ui.available_height() / records.len() as f32 - 4.).clamp(41., 94.);
+    let h = (ui.available_height() / records.len() as f32 - 4.).clamp(41., 144.);
     for (i, (_, title, text)) in records.iter().enumerate() {
         if ui.available_height() < h {
             break;
@@ -177,19 +177,34 @@ pub(in crate::pages::dashboard) fn evaluations(
             bold(12.),
             c.accent,
         );
-        for (j, part) in text.lines().skip(1).take(4).enumerate() {
-            let y = 31. + j as f32 * 18.;
-            if y + 8. > h {
+        // Preserve the supplied units and measurements. Let long evidence wrap
+        // independently so two candidates with equal estimates remain distinguishable.
+        let mut y = r.top() + 22.;
+        for (j, part) in text.lines().skip(1).enumerate() {
+            let lines = ((r.bottom() - y - 2.) / 16.).floor() as usize;
+            if lines == 0 {
                 break;
             }
-            system::line_at(
-                ui,
-                pos2(x, r.top() + y),
-                w,
+            let part = if j == 0 {
+                part.replace("Estimated added mapping value ", "Mapping gain est. ")
+                    .replace("Distance from system arrival ", "From arrival ")
+            } else {
+                part.to_owned()
+            };
+            let mut job = egui::text::LayoutJob::simple(
                 part,
-                display(12.),
+                FontId::proportional(12.),
                 if j == 0 { c.text } else { c.muted },
+                w.max(1.),
             );
+            job.wrap.max_rows = lines.min(2);
+            let galley = ui.painter().layout_job(job);
+            if y + galley.size().y > r.bottom() {
+                break;
+            }
+            let height = galley.size().y;
+            ui.painter().galley(pos2(x, y), galley, c.text);
+            y += height + 3.;
         }
     }
     open
@@ -274,10 +289,35 @@ fn cargo(ui: &mut Ui, c: Colors, mode: Activity, gs: &GameState) {
                 .map(|(i, v)| (v.count as f32 / cap as f32, palette(c, i)))
                 .collect();
             track(ui, c, &parts, None);
+            if ui.available_height() > 115. && !cargo.items.is_empty() {
+                let (_, legend) = ui.allocate_space(vec2(ui.available_width(), 18.));
+                let mut x = legend.left();
+                for (i, item) in cargo.items.iter().enumerate() {
+                    let label = format!("{} {} t", item.name, item.count);
+                    if legend.right() - x < 52. {
+                        break;
+                    }
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(pos2(x + 5., legend.center().y), vec2(8., 8.)),
+                        2,
+                        palette(c, i),
+                    );
+                    system::line_at(
+                        ui,
+                        pos2(x + 14., legend.center().y),
+                        legend.right() - x - 14.,
+                        &label,
+                        display(12.),
+                        c.muted,
+                    );
+                    x += widgets::line_width(ui, &label, display(12.)) + 28.;
+                }
+            }
         }
         return;
     }
     if let Some(m) = facts::local_market(gs) {
+        let mut labelled = false;
         for item in &cargo.items {
             if ui.available_height() < 110. {
                 break;
@@ -289,6 +329,13 @@ fn cargo(ui: &mut Ui, c: Colors, mode: Activity, gs: &GameState) {
                 .and_then(|i| i.demand)
                 && item.count > 0
             {
+                if !labelled && ui.available_height() >= 145. {
+                    caption(
+                        ui,
+                        "Local buyer · Bar shows recorded demand · Marker shows cargo",
+                    );
+                    labelled = true;
+                }
                 let scale = (n as f32).max(item.count as f32);
                 let tone = if (n as f32) < item.count as f32 {
                     c.warn
@@ -543,11 +590,20 @@ pub(in crate::pages::dashboard) fn activity(
             );
         }
     }
-    if mode == Redemption && gs.is_some() && ui.available_height() > 45. && roomy {
+    if mode == Redemption
+        && let Some(gs) = gs
+        && ui.available_height() > 45.
+        && roomy
+    {
+        let receipts = if gs.exploration.sales.is_empty() && gs.exobio.sales.is_empty() {
+            ("No data receipts", c.muted)
+        } else {
+            ("Sale receipts", c.green)
+        };
         ui.columns(3, |cols| {
             for (col, (label, tone)) in cols.iter_mut().zip([
                 ("Held estimates", c.accent),
-                ("Sale receipts", c.green),
+                receipts,
                 ("Attribution unknown", c.muted),
             ]) {
                 let (_, r) = col.allocate_space(vec2(col.available_width(), 27.));
@@ -564,12 +620,7 @@ pub(in crate::pages::dashboard) fn activity(
             }
         });
     }
-    if ui.available_height() > 41.
-        && matches!(
-            mode,
-            Survey | Sampling | Mining | Redemption | Trade | Docked
-        )
-    {
+    if ui.available_height() > 41. && matches!(mode, Survey | Sampling | Mining | Docked) {
         wrapped(ui, limit(mode), 12., 2, c.muted);
     }
     open

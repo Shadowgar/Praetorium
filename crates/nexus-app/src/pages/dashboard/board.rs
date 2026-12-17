@@ -756,7 +756,7 @@ pub(crate) fn render(
     if p.locked.is_none() {
         let desired = if evaluations.is_empty() {
             instruments::height(shown, activity.len().min(20) as f32)
-        } else { 155. + 97. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
+        } else { 155. + 147. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
         for i in 0..plan.tiles.len() {
             let (section, rect) = plan.tiles[i];
             let last = rect.bottom() >= lower_edge - 1.;
@@ -865,8 +865,8 @@ pub(crate) fn render(
                 hint(ui, p.hints, shown);
                 if ui.available_height() >= 32. && ui.available_width() >= 260. {
                     ui.horizontal(|ui| {
-                        if ui.button("Inspect records ↗").clicked() { selected = Some(section); }
-                        if ui.button("Explain terms").clicked() { selected = Some(Section::Help); }
+                        if ui.button(RichText::new("Inspect records ↗").size(12.).color(colors.accent)).clicked() { selected = Some(section); }
+                        if ui.button(RichText::new("Explain terms").size(12.)).clicked() { selected = Some(Section::Help); }
                     });
                 }
             }
