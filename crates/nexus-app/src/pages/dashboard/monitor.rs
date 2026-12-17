@@ -767,7 +767,7 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     let free = meters(ui, gs, &snapshot, tall);
     let mut facts = Vec::new();
     if !side {
-        facts.push(format!("Shields {}", st.map_or("unknown", shield)));
+        facts.push(format!("{} {}", if recorded { "Shields last" } else { "Shields" }, st.map_or("unknown", shield)));
     }
     if !free.is_empty() {
         facts.push(format!("Cargo {free}"));
@@ -794,12 +794,13 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     }
     if let Some(st) = st {
         if ui.available_height() >= 85. {
-            caption(ui, if st.has(f::OVER_HEATING) { "Heat · overheating reported" } else { "Heat · no overheat flag" });
+            let heat = if st.has(f::OVER_HEATING) { "overheating reported" } else { "no overheat flag" };
+            caption(ui, format!("{} · {heat}", if recorded { "Last heat flag" } else { "Heat" }));
         }
         if ui.available_height() >= 112. {
             line(ui, "Shield activation · strength unknown", 12., pal::dim());
             ui.separator();
-            caption(ui, "POWER ALLOCATION");
+            caption(ui, if recorded { "LAST POWER ALLOCATION" } else { "POWER ALLOCATION" });
         }
         if ui.available_height() >= 21. {
             distribution(ui, st);

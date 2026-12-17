@@ -560,9 +560,16 @@ pub(crate) fn render(
         .iter()
         .find(|a| a.severity == "Immediate" || !b.acknowledged.contains(&a.text))
         .or(alerts.first());
-    let label = primary.map_or("No reported conditions".to_owned(), |a| {
-        format!("{} · {}", a.severity, a.text)
-    });
+    // The queue still owns priority and acknowledgement. Keep every immediate
+    // reading in the presentation, including in a pinned or compact workspace.
+    let urgent_names = alerts.iter().filter(|a| a.severity == "Immediate")
+        .map(|a| a.text).collect::<Vec<_>>().join(" · ");
+    let headline = match primary {
+        Some(a) if a.severity == "Immediate" => urgent_names.as_str(),
+        Some(a) => a.text,
+        None => "No reported conditions",
+    };
+    let label = primary.map_or_else(|| headline.to_owned(), |a| format!("{} · {headline}", a.severity));
     let tint = match primary.map(|a| a.severity) {
         Some("Immediate") => pal::bad(),
         Some("Before action") => pal::warn(),
@@ -654,8 +661,9 @@ pub(crate) fn render(
             if roomy {
                 let slot = ui.available_rect_before_wrap();
                 let mut row = child(ui,slot);
-                let title = objective.map_or("No active selection", |o| o.draft.title.as_str());
-                line(&mut row, format!("{}   ·   {title}   /   {}", mode.label().to_uppercase(), panel.state()),12.,colors.text);
+                let title = objective.map_or_else(|| panel.state().to_owned(),
+                    |o| format!("{}   /   {}", o.draft.title, panel.state()));
+                line(&mut row, format!("{}   ·   {title}", mode.label().to_uppercase()), 12., colors.text);
                 return;
             }
             let width = ui.available_width().max(1.);
@@ -664,13 +672,15 @@ pub(crate) fn render(
                 Some("Opportunity") => icon::TARGET,
                 _ => icon::INFO,
             };
-            let brief = primary.map_or("No reported conditions", |a| a.text);
+            let brief = headline;
             let full = format!("Watch {}   {symbol}   {label}", alerts.len());
             let compact = format!("Watch   {symbol}   {brief}");
             let text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width { full } else { compact };
-            let watch = ui.add_sized([width,29.], egui::Button::new(
-                RichText::new(text).font(display(12.)).color(tint))
-                .truncate().frame(false));
+            let wrap = urgent && widgets::line_width(ui, &text, display(12.)) + 20. > width;
+            let button = egui::Button::new(RichText::new(text).font(display(if wrap { 11. } else { 12. })).color(tint))
+                .frame(false);
+            if wrap { ui.spacing_mut().button_padding.y = 0.; }
+            let watch = ui.add_sized([width, 30.], if wrap { button.wrap() } else { button.truncate() });
             watch.ctx.accesskit_node_builder(watch.id, |node| node.set_label(format!("Watch · {label}")));
             if watch.on_hover_text(&label).clicked() {
                 selected = Some(Section::Watch);
@@ -681,7 +691,7 @@ pub(crate) fn render(
         let res = ui.interact(band,ui.id().with("watch-queue"),egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let message = primary.map_or("Only reported observations are shown.", |a| a.response);
-        let brief = primary.map_or("No reported conditions", |a| a.text);
+        let brief = headline;
         let info = format!("Watch {} · {label} · {message}", alerts.len());
         res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,true,&info));
         if res.clicked() { selected = Some(Section::Watch); }
@@ -728,7 +738,21 @@ pub(crate) fn render(
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
         matches!(mode, Survey | Sampling), connections.route);
     b.route.bind(&route);
-    for (section, rect) in plan.tiles {
+    let lower_edge = plan.ask.top() - 9.;
+    for (section, mut rect) in plan.tiles {
+        // Only trim the final surface in a column. Never shift an open record
+        // or change which observations belong to the instrument.
+        if rect.bottom() >= lower_edge - 1. && p.locked.is_none() {
+            if section == Section::ActivityView {
+                let rows = activity.len().min(20) as f32;
+                let journal = gs.feed.len().min(12) as f32;
+                let extras = if p.hints { 50. } else { 0. };
+                let desired = 163. + 39. * rows + 21. * journal + extras;
+                rect.set_height(rect.height().min(desired));
+            } else if section == Section::Route {
+                rect.set_height(rect.height().min(route.summary_limit()));
+            }
+        }
         if section == Section::Location {
             if sys.card(ui,rect,level(rect),colors,&mut destination) {
                 selected=Some(Section::Location);

@@ -634,6 +634,10 @@ impl View<'_> {
             line_at(ui, at + vec2(0., 15.), w - 2., &val, bold(13.), c.text);
         }
     }
+    pub(in crate::pages::dashboard) fn summary_limit(&self) -> f32 {
+        if self.ahead == 0 && !self.active && !self.arrived { 169. } else { f32::INFINITY }
+    }
+
     pub(in crate::pages::dashboard) fn card(
         &self,
         ui: &mut Ui,

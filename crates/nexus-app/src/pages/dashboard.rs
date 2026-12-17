@@ -1559,7 +1559,9 @@ mod tests {
                 screen.whole(label);
             }
             #[cfg(debug_assertions)]
-            screen.rect("Overheating");
+            for alert in ["Overheating", "Low fuel", "Interdiction", "Danger"] {
+                screen.rect(alert);
+            }
             for (text, r, clip, _) in &screen.text {
                 if !text.is_empty() {
                     assert!(clip.expand(1.).contains_rect(*r), "{w} {h} {text} {r:?} {clip:?}");
