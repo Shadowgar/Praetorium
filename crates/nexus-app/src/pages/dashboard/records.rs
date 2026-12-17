@@ -11,7 +11,7 @@ pub(super) mod environment;
 pub(super) mod objective;
 pub(super) mod instruments;
 
-fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
+pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
         ui.spacing_mut().item_spacing = vec2(5., 5.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(10., 7.);

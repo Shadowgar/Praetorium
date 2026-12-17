@@ -183,6 +183,7 @@ fn distribution(ui: &mut Ui, st: &Status) {
                 display(12.0),
                 pal::text(),
             );
+            if r.width() < 77. { continue; }
             let pitch = ((r.width() - 56.0) / 4.0).clamp(5.0, 27.0);
             for i in 0..4 {
                 let mut block = egui::Rect::from_min_size(
@@ -430,7 +431,16 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
     (values, free)
 }
 
-pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Catalogue) {
+fn vehicle(gs: &GameState) -> &'static str {
+    let location = &gs.location;
+    if location.on_foot { "On foot · ship readings separate from suit" }
+    else if location.in_srv { "In SRV · ship readings separate from rover" }
+    else if location.docked { "Docked · departure readiness unverified" }
+    else if location.landed { "Landed · surface conditions separate" }
+    else { "Ship · journal context" }
+}
+
+pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Catalogue, tab: usize) {
     let snapshot = state(source);
     let (measured, free) = condition(gs, &snapshot);
     #[cfg(debug_assertions)]
@@ -438,6 +448,48 @@ pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         ui.strong("Simulated cockpit · isolated replay");
     }
     ui.strong(snapshot_label(&snapshot));
+    ui.label(format!("{} · journal {}", vehicle(gs), facts::stamp(gs.last_event)));
+    signals(ui, &snapshot);
+    ui.separator();
+    if tab == 0 {
+        ship(ui, gs, media, measured);
+        if !free.is_empty() { ui.label(format!("Cargo space · {free}")); }
+        let st = snapshot.instruments();
+        ui.label(format!("Shield activation · {} · strength unknown", st.map_or("unknown", shield)));
+        ui.label(match st {
+            Some(st) if st.has(f::OVER_HEATING) => "Heat · overheating reported",
+            Some(_) => "Heat · no overheat flag · percentage unavailable",
+            None => "Heat · unknown",
+        });
+        if let Some(st) = st { distribution(ui, st); }
+        return;
+    }
+    if tab == 2 {
+        let Some(s) = gs.fleet.current() else {
+            ui.label("No ship loadout recorded. Review known ships in Fleet.");
+            return;
+        };
+        ui.strong(format!("{} · {}", s.type_name, s.ident));
+        ui.label(format!("Loadout · {} · {} fitted · {} engineered", facts::stamp(s.loadout_ts),
+            s.modules.len(), s.engineered_modules()));
+        ui.label("Check module integrity and departure requirements in the game.");
+        for module in &s.modules {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&module.slot);
+                ui.label(&module.item);
+                ui.label(if module.on { "Enabled at loadout" } else { "Disabled at loadout" });
+            });
+        }
+        return;
+    }
+    if tab == 3 {
+        ui.strong("Observation register");
+        for (label, (value, _)) in &measured {
+            ui.label(format!("{label} · {value}"));
+        }
+        ui.label(format!("Journal fuel observation · {}", facts::stamp(gs.fleet.measurements.fuel_observed_at)));
+    }
     if let Source::Reading {
         received, process, ..
     } = source
@@ -455,7 +507,6 @@ pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
             ),
         );
     }
-    signals(ui, &snapshot);
     if let Some(st) = snapshot.instruments() {
         if matches!(snapshot, State::Recorded(..)) {
             ui.label("Historical cockpit readings. Check the game for current conditions.");
@@ -493,7 +544,7 @@ pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
     }
     meta(
         ui,
-        "Shields show activation only. Hull is recorded at loadout. Fuel and cargo use separately labeled readings. Times are local.",
+        "Shields show activation only. Hull follows recorded ship events. Fuel and cargo use separately labeled readings. Times are local.",
     );
     if let Some(s) = gs.fleet.current() {
         if let Some(place) = s.location.system.as_deref() {
@@ -509,7 +560,6 @@ pub(super) fn inspect(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
             );
         }
     }
-    ship(ui, gs, media, measured);
 }
 
 fn reserve(st: &Status) -> Option<f64> {
@@ -708,10 +758,11 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         );
     }
     if tall {
-        ui.add_space(if st.is_none() { 11. } else { 3. });
+        caption(ui, vehicle(gs));
+        ui.add_space(3.);
     }
     if ui.available_width() < 320. && ui.available_height() >= 68. {
-        caption(ui, if matches!(snapshot, State::Observed(_)) { "Status · hull at loadout" } else { "Recorded ship readings" });
+        caption(ui, if matches!(snapshot, State::Observed(_)) { "Status · recorded hull" } else { "Recorded ship readings" });
     }
     let free = meters(ui, gs, &snapshot, tall);
     let mut facts = Vec::new();
@@ -745,8 +796,16 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
         if ui.available_height() >= 85. {
             caption(ui, if st.has(f::OVER_HEATING) { "Heat · overheating reported" } else { "Heat · no overheat flag" });
         }
+        if ui.available_height() >= 112. {
+            line(ui, "Shield activation · strength unknown", 12., pal::dim());
+            ui.separator();
+            caption(ui, "POWER ALLOCATION");
+        }
         if ui.available_height() >= 21. {
             distribution(ui, st);
+        }
+        if ui.available_height() >= 115. {
+            caption(ui, if gs.location.docked { "DEPARTURE CONFIGURATION" } else { "FLIGHT SYSTEMS" });
         }
         indicators(ui, st, false);
     } else if ui.available_height() >= 44. {
@@ -778,9 +837,16 @@ pub(super) fn summary(ui: &mut Ui, gs: &GameState, source: &Source, media: &Cata
             2,
             pal::dim(),
         );
+        if ui.available_height() > 116. {
+            caption(ui, "Heat · unknown    Power allocation · unknown");
+            caption(ui, "Flight systems · no verified cockpit report");
+        }
         if ui.available_height() > 91. && !s.loadout_ts.is_zero() {
             ui.separator();
-            caption(ui, "Recorded loadout");
+            caption(ui, "RECORDED LOADOUT");
+            if let Some(place) = s.location.system.as_deref() {
+                line(ui, format!("Ship location · {place}"), 13., pal::text());
+            }
             if s.max_jump_range > 0. { line(ui,format!("Maximum jump  {:.1} ly",s.max_jump_range),14.,pal::text()); }
             if ui.available_height() > 24. && !s.modules.is_empty() { line(ui,format!("{} fitted modules",s.modules.len()),14.,pal::text()); }
         }

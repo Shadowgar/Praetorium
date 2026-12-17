@@ -25,6 +25,7 @@ pub(crate) struct Board {
     query: String,
     acknowledged: Vec<&'static str>,
     activity_row: usize,
+    ship_tab: usize,
     inspection: Option<(Activity, Vec<String>)>,
     previous: Option<Section>,
     expanded: bool,
@@ -914,7 +915,9 @@ pub(crate) fn render(
                                 }
                                 shortcuts(ui, &[Page::Engineering], &mut destination);
                             });
-                            monitor::inspect(ui, gs, source, media);
+                            records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence"], &mut b.ship_tab);
+                            ui.add_space(8.);
+                            monitor::inspect(ui, gs, source, media, b.ship_tab);
                         }
                         Section::ActivityView | Section::Current => {
                             if let Some((a, rows)) = &b.inspection {
@@ -982,6 +985,7 @@ pub(crate) fn render(
             selected = None;
             b.inspection = None;
             b.activity_row = 0;
+            b.ship_tab = 0;
             b.system = Default::default();
             b.route = Default::default();
             b.goal = Default::default();
