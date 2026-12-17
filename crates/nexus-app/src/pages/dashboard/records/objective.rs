@@ -406,7 +406,8 @@ impl View<'_> {
         let head = if small { 21. } else { 28. };
         let y = top + head / 2.;
         icons::paint(ui, "target", pos2(x + 8., y), 15., c.accent);
-        let show_link = w >= 242.;
+        let title_width = widgets::line_width(ui, "ACTIVE OBJECTIVE", bold(if small { 11. } else { 12. }));
+        let show_link = w >= 136. + title_width;
         line_at(
             ui,
             pos2(x + 22., y),

@@ -208,7 +208,8 @@ fn layout(
     system: f32,
 ) -> LayoutPlan {
     let mut watch = bounds;
-    watch.max.y = watch.top() + if bounds.height() > 640. { 46. } else { 36. };
+    let session = bounds.width() >= 900. && bounds.height() >= 617.;
+    watch.max.y = watch.top() + if session { 78. } else { 36. };
     let mut ask = bounds;
     ask.min.y = ask.bottom() - draft.min((bounds.height() * 0.30).max(56.));
     let body = Rect::from_min_max(
@@ -347,9 +348,13 @@ fn shortcuts(ui: &mut Ui, choices: &[Page], destination: &mut Option<Action>) {
 }
 
 fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
+    ui.heading("Dashboard preferences");
+    ui.label("Lock keeps panel positions. Pin keeps an activity view while Watch and ship observations continue to update.");
+    ui.separator();
     ui.checkbox(&mut p.hints, "Contextual beginner help");
     ui.checkbox(&mut p.contrast, "Enhanced contrast");
-    ui.label("Pin an activity independently of the layout");
+    ui.add_space(6.);
+    ui.strong("Activity pin");
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut p.pin, None, "Follow activity");
         for a in Activity::ALL {
@@ -358,15 +363,17 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
     });
     ui.separator();
     ui.strong("Favorite workspaces");
-    ui.columns(3, |columns| {
+    let count = if ui.available_width() < 520. { 2 } else { 3 };
+    ui.columns(count, |columns| {
         for (i, page) in Page::GROUPS
             .iter()
             .flat_map(|(_, pages)| pages.iter().copied())
             .enumerate()
         {
             let mut favorite = p.favorites.contains(&page);
-            if columns[i % 3]
-                .checkbox(&mut favorite, page.label())
+            if columns[i % count]
+                .checkbox(&mut favorite, format!("{}  {}", page.icon(), page.label()))
+                .on_hover_text(format!("Favorite · {}", page.label()))
                 .changed()
             {
                 if favorite {
@@ -388,12 +395,20 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
     );
 }
 fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
+    ui.heading("Dashboard guide");
     ui.label(
         "Ctrl+K   Find workspace     Alt+D   Dashboard content     Alt+H   Help     Esc   Close",
     );
-    ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms"));
+    ui.label("Enter sends a question. Shift+Enter adds a line. Page Up and Page Down move through details.");
+    let search = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(ui.available_width()));
+    search.ctx.accesskit_node_builder(search.id, |node| node.set_label("Search Dashboard terminology"));
+    let mut found = false;
     let query = b.query.trim().to_lowercase();
     for (term, text, page) in [
+        ("Mission history", "A completed mission belongs to its recorded destination. An ongoing objective can remain active between missions.", Page::Objectives),
+        ("Watch", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Logbook),
+        ("Demand", "The amount a buyer reported wanting at the time of a market observation. Check again before selling.", Page::Market),
+        ("Power allocation", "SYS, ENG and WEP show how power is distributed. Capacitor charge is separate.", Page::Fleet),
         (
             "Scoopable",
             "A fuel scoop can gather fuel from O, B, A, F, G, K and M stars.",
@@ -431,11 +446,14 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
         ),
     ] {
         if format!("{term} {text}").to_lowercase().contains(&query) {
+            found = true;
+            ui.separator();
             ui.strong(term);
             ui.label(text);
             shortcuts(ui, &[page], destination);
         }
     }
+    if !found { ui.label("No matching term. Try a shorter search."); }
 }
 
 pub(crate) fn render(
@@ -550,15 +568,22 @@ pub(crate) fn render(
         Some("Before action") => pal::warn(),
         _ => pal::accent_soft(),
     };
-    let mut strip = child(ui, plan.watch);
+    let mut band = plan.watch;
+    let roomy = band.height() > 60.;
+    let mut controls = band;
+    if roomy {
+        controls.max.y = controls.top() + 26.;
+        band.min.y += 29.;
+    }
+    let mut strip = child(ui, controls);
     let urgent = primary.is_some_and(|a| a.severity == "Immediate");
-    strip.painter().rect(plan.watch, 6, colors.panel,
+    ui.painter().rect(band, 6, colors.panel,
         Stroke::new(1., if urgent { colors.red } else { colors.border }), egui::StrokeKind::Inside);
-    strip.painter().rect_filled(Rect::from_min_size(plan.watch.min + egui::vec2(1., 4.),
-        egui::vec2(3.,plan.watch.height()-8.)), 2, tint);
+    ui.painter().rect_filled(Rect::from_min_size(band.min + egui::vec2(1., 4.),
+        egui::vec2(3.,band.height()-8.)), 2, tint);
     let wide = plan.watch.width() >= 915.;
     strip.allocate_ui_with_layout(
-        plan.watch.size(),
+        controls.size(),
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 5.;
@@ -580,6 +605,7 @@ pub(crate) fn render(
             }
             if ui
                 .button(if wide { "Preferences" } else { "Prefs" })
+                .on_hover_text("Display preferences, activity pin and favorites")
                 .clicked()
             {
                 selected = Some(Section::Display);
@@ -620,7 +646,17 @@ pub(crate) fn render(
                     selected = Some(Section::Current);
                 }
             } else if wide {
-                ui.strong(mode.label());
+                let label = if p.locked.is_some() && mode != arrangement {
+                    format!("{} · {} layout", mode.label(), arrangement.label())
+                } else if roomy { format!("{} layout", arrangement.label()) } else { mode.label().to_owned() };
+                ui.label(RichText::new(label).strong().color(colors.muted));
+            }
+            if roomy {
+                let slot = ui.available_rect_before_wrap();
+                let mut row = child(ui,slot);
+                let title = objective.map_or("No active selection", |o| o.draft.title.as_str());
+                line(&mut row, format!("{}   ·   {title}   /   {}", mode.label().to_uppercase(), panel.state()),12.,colors.text);
+                return;
             }
             let width = ui.available_width().max(1.);
             let symbol = match primary.map(|a| a.severity) {
@@ -629,7 +665,7 @@ pub(crate) fn render(
                 _ => icon::INFO,
             };
             let brief = primary.map_or("No reported conditions", |a| a.text);
-            let full = format!("Watch · {}   {symbol}   {label}", alerts.len());
+            let full = format!("Watch {}   {symbol}   {label}", alerts.len());
             let compact = format!("Watch   {symbol}   {brief}");
             let text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width { full } else { compact };
             let watch = ui.add_sized([width,29.], egui::Button::new(
@@ -641,6 +677,35 @@ pub(crate) fn render(
             }
         },
     );
+    if roomy {
+        let res = ui.interact(band,ui.id().with("watch-queue"),egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let message = primary.map_or("Only reported observations are shown.", |a| a.response);
+        let brief = primary.map_or("No reported conditions", |a| a.text);
+        let info = format!("Watch {} · {label} · {message}", alerts.len());
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,true,&info));
+        if res.clicked() { selected = Some(Section::Watch); }
+        if res.has_focus() || res.hovered() {
+            ui.painter().rect_stroke(band,6,Stroke::new(1.,colors.focus),egui::StrokeKind::Inside);
+        }
+        let x = band.left()+12.;
+        let y = band.center().y;
+        let paint = |at: egui::Pos2, text: &str, size, color| {
+            ui.painter().text(at,egui::Align2::LEFT_CENTER,text,display(size),color);
+        };
+        paint(egui::pos2(x,y-9.),"Watch",12.,colors.text);
+        paint(egui::pos2(x,y+9.),&format!("{} total ↗", alerts.len()),11.,colors.muted);
+        ui.painter().vline(x+84.,band.y_range().shrink(1.),Stroke::new(1.,colors.rule));
+        paint(egui::pos2(x+95.,y),if primary.is_some(){icon::WARNING}else{icon::INFO},16.,tint);
+        paint(egui::pos2(x+122.,y-9.),brief,12.,colors.text);
+        let detail = egui::Rect::from_min_size(egui::pos2(x+122.,y+1.),egui::vec2(band.width()-160.,19.));
+        caption(&mut child(ui,detail),message);
+        if let Some(a) = primary {
+            ui.painter().text(egui::pos2(band.right()-10.,y-9.),egui::Align2::RIGHT_CENTER,
+                a.severity.to_uppercase(),display(10.),tint);
+        }
+        res.on_hover_text(info);
+    }
     let mut activity = facts::intelligence(gs, shown, options, source, &connections);
     if p.pin.is_none() {
         b.retained = None;
@@ -734,7 +799,9 @@ pub(crate) fn render(
             }
             Section::Ship => monitor::summary(ui, gs, source, media),
             _ => {
-                let scope = panel.activity_scope();
+                let scope = if p.pin.is_some() {
+                    format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
+                } else { panel.activity_scope() };
                 if let Some(index) = instruments::activity(ui, colors, shown, &activity,
                     (shown == mode).then_some(gs), &scope) {
                     b.activity_row = index;
@@ -848,6 +915,8 @@ pub(crate) fn render(
     if let Some(section) = selected {
         if was_closed {
             let focused = match section {
+                Section::Ship => Some(ui.id().with("Active ship")),
+                Section::ActivityView => Some(ui.id().with(shown.title())),
                 Section::Location => Some(ui.id().with("Current system")),
                 Section::Environment => Some(ui.id().with("Environment")),
                 Section::Objective => Some(ui.id().with("Active objective")),
@@ -898,7 +967,8 @@ pub(crate) fn render(
             if next == Section::Watch { b.previous = Some(section); }
             dismissed
         } else {
-            let dialog = egui::Modal::new(id);
+            let dialog = egui::Modal::new(id).frame(Frame::new().fill(colors.dialog)
+                .stroke(Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15));
             let draw_details = |ui: &mut Ui| {
                 let available = ui.ctx().content_rect().size() - Vec2::splat(56.);
                 let width = if b.expanded {
@@ -948,7 +1018,7 @@ pub(crate) fn render(
                     }
                 });
                 let area = egui::ScrollArea::vertical()
-                    .id_salt(section as u8)
+                    .id_salt((section as u8, b.ship_tab, b.watch_tab))
                     .max_height((ui.available_height() - 8.).max(1.));
                 let content = |ui: &mut Ui| {
                     let direction = ui.input_mut(|i| {
@@ -980,6 +1050,9 @@ pub(crate) fn render(
                             if let Some((a, rows)) = &b.inspection {
                                 ui.strong(format!("{} · recorded at opening", a.title()));
                                 ui.label(panel.activity_scope());
+                                if shown != mode && section == Section::ActivityView {
+                                    ui.label(format!("Pinned view · live context follows {}", mode.label()));
+                                }
                                 shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
                                 instruments::inspect(ui, colors, *a, rows, &mut b.activity_row);
                                 if *a == Survey {

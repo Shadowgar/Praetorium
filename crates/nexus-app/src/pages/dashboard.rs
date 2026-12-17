@@ -600,11 +600,14 @@ fn card(
         }
     }
     let mut heading = child(&mut inner, strip.translate(egui::vec2(0., (head - 15.) / 2.)));
-    line(&mut heading, format!("{glyph}  {title}"), 12., c.text);
+    let heading_text = if strip.width() > widgets::line_width(&heading, title, display(12.)) + 25. {
+        format!("{glyph}  {title}")
+    } else { title.to_owned() };
+    line(&mut heading, heading_text, 12., c.text);
     inner.painter().hline(rect.x_range().shrink(1.), strip.bottom(), Stroke::new(1., c.rule));
     inner.add_space(3.);
     let clicked = response.clicked();
-    response.on_hover_text(help);
+    response.on_hover_text(format!("{title} · {help}"));
     (inner, clicked)
 }
 
@@ -665,11 +668,15 @@ fn composer(
         plus.request_focus();
     }
     menu.show(|ui| {
-        ui.strong("Conversation & context");
-        if let Some(title) = objective {
-            ui.add(egui::Label::new(RichText::new(title).size(12.)).truncate()).on_hover_text(title);
+        if ui.ctx().content_rect().height() >= 430. {
+            ui.strong("Conversation & context");
+            if let Some(title) = objective {
+                ui.add(egui::Label::new(RichText::new(title).size(12.)).truncate()).on_hover_text(title);
+            }
+            ui.separator();
+        } else {
+            ui.spacing_mut().item_spacing.y = 2.;
         }
-        ui.separator();
         if ui.button("Show or hide conversation").clicked() { action = Some(Action::ToggleThread); }
         if ui.button("Full Ask · provider and usage").clicked() { action = Some(Action::Open(super::Page::Ask)); }
         if objective.is_some() {
@@ -692,8 +699,7 @@ fn composer(
                 "Explain session earnings",
             ]
         };
-        ui.separator();
-        ui.strong("Quick questions");
+        if ui.ctx().content_rect().height() >= 430. { ui.separator(); ui.strong("Quick questions"); }
         for prompt in prompts {
             if ui.add_enabled(!busy, egui::Button::new(prompt)).clicked() {
                 action = Some(Action::Ask(prompt.to_owned()));
@@ -1053,10 +1059,13 @@ mod tests {
             .ships
             .insert(7, nexus_model::fleet::Ship::new(7, "krait_light"));
         let mut draft = String::new();
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut service = crate::assistant::AssistantService::default();
         let ship = std::cell::Cell::new(egui::Id::NULL);
         let mut draw = |ui: &mut Ui| {
             ship.set(ui.id().with("Active ship"));
-            let _ = show(
+            let _ = render(
                 ui,
                 DashboardData {
                     gs: &gs,
@@ -1067,7 +1076,6 @@ mod tests {
                     planned: None,
                 },
                 &mut draft,
-                false,
                 Context {
                     access: Access::Unavailable,
                     guidance: None,
@@ -1078,6 +1086,7 @@ mod tests {
                         retained: None,
                     },
                 },
+                &mut board, &mut prefs, &mut service, None, Connections::default(),
             );
         };
         screen.settle(&mut draw);
