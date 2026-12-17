@@ -3,6 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
+use crate::theme::bold;
 use records::{instruments, environment, objective as goal, route, system};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -220,7 +221,7 @@ fn layout(
     let mut tiles = Vec::new();
     // R11 columns in reading order. The measured system and goal share surplus
     // with the main instrument; compact layouts retain the same detail openers.
-    let tight = bounds.height() <= 770.;
+    let tight = body.height() < 460. || (body.height() < 605. && matches!(mode, Survey | Docked | Mining));
     let environment = environment && body.height() >= 340. && body.width() >= 725.;
     let mut column = |r: Rect, order: &[Section]| {
         let mut rest = r;
@@ -235,7 +236,7 @@ fn layout(
                     Route => if mode == Travel { 305. } else { 156. },
                     Environment => 181.,
                     Ship => if remaining == 3 { 245. } else { 330. },
-                    ActivityView => (rest.height() - if order[i+1] == Objective { goal } else { 186. }).max(170.),
+                    ActivityView => (rest.height() - if order[i+1] == Objective { goal + 9. } else { 194. }).max(170.),
                     _ => unreachable!(),
                 };
                 let (lo,hi) = match (section, remaining) {
@@ -243,7 +244,8 @@ fn layout(
                     (_, 4) => (0.21,0.27),
                     (_, 3) => (0.26,0.40),
                     (Environment, _) => (0.27,0.43),
-                    (ActivityView, _) => (0.46,0.69),
+                    (ActivityView, _) => (0.46,0.76),
+                    (Objective, _) if goal <= 162. => (0.20,0.42),
                     (Route, _) if mode == Travel => (0.44,0.62),
                     (Location, _) if mode != Travel => (0.39,0.62),
                     _ => (0.32,0.58),
@@ -304,7 +306,7 @@ fn layout(
                     if !environment {column(left,&[Location,Route]);}
                     else if mode == Docked {column(left,&[Location,Environment,Route]);}
                     else {column(left,&[Location,Route,Environment]);}
-                    if mode == Redemption {column(center,&[ActivityView,Objective]);}
+                    if matches!(mode, Redemption | Degraded) {column(center,&[ActivityView,Objective]);}
                     else {column(center,&[Objective,ActivityView]);}
                     column(right,&[Ship]);
                 }
@@ -497,7 +499,8 @@ pub(crate) fn render(
     if let Some(tab) = ui.data(|d| d.get_temp::<usize>(egui::Id::new("objective-preview"))) {
         b.goal.tab = tab;
     }
-    let activity_options = panel.activity_options();
+    let offers = panel.options();
+    let activity_options = goal::activity_options(&offers);
     let options = activity_options.as_slice();
     let source = &context.source;
     let id = egui::Id::new("dashboard-details");
@@ -546,7 +549,7 @@ pub(crate) fn render(
         246. + galley.size().y.min(62.)
     });
     let show_context = bounds.height() >= 500.;
-    let plan = layout(
+    let mut plan = layout(
         bounds,
         draft_height(ui, input, bounds.width()) + if show_context { 17. } else { 0. },
         b.thread,
@@ -660,10 +663,15 @@ pub(crate) fn render(
             }
             if roomy {
                 let slot = ui.available_rect_before_wrap();
-                let mut row = child(ui,slot);
+                let row = child(ui,slot);
                 let title = objective.map_or_else(|| panel.state().to_owned(),
                     |o| format!("{}   /   {}", o.draft.title, panel.state()));
-                line(&mut row, format!("{}   ·   {title}", mode.label().to_uppercase()), 12., colors.text);
+                let label = mode.label().to_uppercase();
+                let w = widgets::line_width(&row, &label, bold(11.)) + 16.;
+                let badge = Rect::from_min_size(slot.min, egui::vec2(w.min(slot.width()), 21.));
+                row.painter().rect(badge, 4, colors.selected, Stroke::new(1.,colors.rule), egui::StrokeKind::Inside);
+                system::line_at(&row, badge.left_center()+egui::vec2(8.,0.), badge.width()-12., &label, bold(11.), colors.accent);
+                system::line_at(&row, badge.right_center()+egui::vec2(8.,0.), slot.width()-w-8., &title, display(12.), colors.text);
                 return;
             }
             let width = ui.available_width().max(1.);
@@ -738,21 +746,38 @@ pub(crate) fn render(
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
         matches!(mode, Survey | Sampling), connections.route);
     b.route.bind(&route);
+    // Show the existing Alternatives view's evaluations separately from ranked offers.
+    // No new evidence enters the pinned snapshot or the activity inspector.
+    let evaluations = if shown == Docked && shown == mode && offers.is_empty() {
+        proposal.and_then(|p| p.mission.as_ref()).map(|m| m.candidate_records()).unwrap_or_default()
+    } else { Vec::new() };
+    let mut activity_id = ui.id().with(shown.title());
     let lower_edge = plan.ask.top() - 9.;
-    for (section, mut rect) in plan.tiles {
-        // Only trim the final surface in a column. Never shift an open record
-        // or change which observations belong to the instrument.
-        if rect.bottom() >= lower_edge - 1. && p.locked.is_none() {
-            if section == Section::ActivityView {
-                let rows = activity.len().min(20) as f32;
-                let journal = gs.feed.len().min(12) as f32;
-                let extras = if p.hints { 50. } else { 0. };
-                let desired = 163. + 39. * rows + 21. * journal + extras;
-                rect.set_height(rect.height().min(desired));
-            } else if section == Section::Route {
-                rect.set_height(rect.height().min(route.summary_limit()));
+    if p.locked.is_none() {
+        let desired = if evaluations.is_empty() {
+            instruments::height(shown, activity.len().min(20) as f32)
+        } else { 155. + 97. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
+        for i in 0..plan.tiles.len() {
+            let (section, rect) = plan.tiles[i];
+            let last = rect.bottom() >= lower_edge - 1.;
+            let limit = match section {
+                Section::ActivityView => desired,
+                Section::Route if last => route.summary_limit(),
+                Section::Ship if last && matches!(source, Source::Offline | Source::Unavailable(_)) => 416.,
+                Section::Objective if last && advice.is_none() && objective.is_none() => 162.,
+                _ => continue,
+            };
+            if rect.height() <= limit { continue; }
+            if !last {
+                // Pass surplus to the adjacent record without moving Watch or Ask.
+                let Some((_, next)) = plan.tiles.get_mut(i+1) else { continue };
+                if next.left() != rect.left() { continue; }
+                next.min.y -= rect.height() - limit;
             }
+            plan.tiles[i].1.set_height(limit);
         }
+    }
+    for (section, rect) in plan.tiles {
         if section == Section::Location {
             if sys.card(ui,rect,level(rect),colors,&mut destination) {
                 selected=Some(Section::Location);
@@ -788,11 +813,12 @@ pub(crate) fn render(
                 &[("Fleet", Page::Fleet)],
             ),
             _ => (
-                shown.title(),
+                instruments::title(shown, rect.width()),
                 shown.page().icon(),
-                &[("Open", shown.page())],
+                &[(shown.page().label(), shown.page())],
             ),
         };
+        if section == Section::ActivityView { activity_id = ui.id().with(title); }
         let variant = level(rect);
         let direct = if variant != Level::Minimal
             && rect.width() > 235.
@@ -826,24 +852,22 @@ pub(crate) fn render(
                 let scope = if p.pin.is_some() {
                     format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
                 } else { panel.activity_scope() };
-                if let Some(index) = instruments::activity(ui, colors, shown, &activity,
-                    (shown == mode).then_some(gs), &scope) {
+                if !evaluations.is_empty() && ui.available_height() >= 90. {
+                    if let Some(index) = instruments::evaluations(ui, colors, &scope, &evaluations) {
+                        b.goal.inspect_candidate(index);
+                        selected = Some(Section::Objective);
+                    }
+                } else if let Some(index) = instruments::activity(ui, colors, shown, &activity,
+                    (shown == mode).then_some(gs), &scope, &offers) {
                     b.activity_row = index;
                     selected = Some(section);
                 }
                 hint(ui, p.hints, shown);
-                if ui.available_height() > 86. && !gs.feed.is_empty() {
-                    ui.separator();
-                    caption(ui, "Recent journal");
-                    for e in gs.feed.iter().rev().take(12) {
-                        if ui.available_height() < 21. {
-                            break;
-                        }
-                        caption(
-                            ui,
-                            format!("{}   {}", e.ts.to_local_string("%H:%M"), e.text),
-                        );
-                    }
+                if ui.available_height() >= 32. && ui.available_width() >= 260. {
+                    ui.horizontal(|ui| {
+                        if ui.button("Inspect records ↗").clicked() { selected = Some(section); }
+                        if ui.button("Explain terms").clicked() { selected = Some(Section::Help); }
+                    });
                 }
             }
         }
@@ -940,7 +964,7 @@ pub(crate) fn render(
         if was_closed {
             let focused = match section {
                 Section::Ship => Some(ui.id().with("Active ship")),
-                Section::ActivityView => Some(ui.id().with(shown.title())),
+                Section::ActivityView => Some(activity_id),
                 Section::Location => Some(ui.id().with("Current system")),
                 Section::Environment => Some(ui.id().with("Environment")),
                 Section::Objective => Some(ui.id().with("Active objective")),

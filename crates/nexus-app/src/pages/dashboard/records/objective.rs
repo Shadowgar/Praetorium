@@ -8,6 +8,22 @@ use crate::objectives::{
 use std::sync::{Arc, Weak};
 use system::{grid, line_at, note};
 
+pub(in crate::pages::dashboard) fn activity_options(options: &[&Opportunity]) -> Vec<String> {
+    options
+        .iter()
+        .map(|item| {
+            format!(
+                "{} · {} · {} {} {}",
+                item.short_action(),
+                item.destination,
+                item.outcome,
+                item.requires,
+                item.evidence
+            )
+        })
+        .collect()
+}
+
 const TABS: &[&str] = &[
     "Decision",
     "Plan & milestones",
@@ -23,6 +39,11 @@ pub(in crate::pages::dashboard) struct Selection {
     candidate: usize,
 }
 impl Selection {
+    pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, index: usize) {
+        self.tab = 2;
+        self.candidate = index;
+    }
+
     pub(in crate::pages::dashboard) fn bind(&mut self, v: &View<'_>) {
         let same = match (&self.proposal.upgrade(), v.proposal) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -93,27 +114,13 @@ impl<'a> View<'a> {
             identity,
         }
     }
-    fn options(&self) -> Vec<&Opportunity> {
+    pub(in crate::pages::dashboard) fn options(&self) -> Vec<&Opportunity> {
         self.proposal
             .and_then(|p| p.mission.as_ref())
             .map(|p| p.ranked_opportunities())
             .unwrap_or_default()
     }
-    pub(in crate::pages::dashboard) fn activity_options(&self) -> Vec<String> {
-        self.options()
-            .into_iter()
-            .map(|item| {
-                format!(
-                    "{} · {} · {} {} {}",
-                    item.short_action(),
-                    item.destination,
-                    item.outcome,
-                    item.requires,
-                    item.evidence
-                )
-            })
-            .collect()
-    }
+
     fn empty(&self) -> (&'static str, &'static str, &'static str) {
         match self.access {
             Access::Loading => (

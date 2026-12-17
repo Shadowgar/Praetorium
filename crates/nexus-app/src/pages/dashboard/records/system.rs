@@ -440,7 +440,7 @@ impl Symbol {
 
 // Paint only whole lines that fit this tile. The accessible parent retains the
 // complete identity even when an unusually long journal name needs an ellipsis.
-pub(super) fn line_at(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, color: Color32) {
+pub(in crate::pages::dashboard) fn line_at(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, color: Color32) {
     if w <= 0. {
         return;
     }
