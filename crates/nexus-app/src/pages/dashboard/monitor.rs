@@ -1062,6 +1062,13 @@ pub(super) fn tank(gs: &GameState, source: &Source, current: bool) -> Tank {
 pub(super) fn compact(ui: &mut Ui, gs: &GameState, source: &Source) {
     let snapshot = state(source);
     let (values, _) = condition(gs, &snapshot);
+    if ui.available_height() < 80. {
+        let (name, (text, _)) = &values[1];
+        line(ui, format!("{name} · {text}"), 12., pal::text());
+        if ui.available_height() >= 18. { caption(ui, snapshot_label(&snapshot)); }
+        if ui.available_height() >= 18. { caption(ui, format!("Fuel · {}", values[0].1.0)); }
+        return;
+    }
     caption(ui, snapshot_label(&snapshot));
     for (name, (value, _)) in values {
         if ui.available_height() < 18. { break; }

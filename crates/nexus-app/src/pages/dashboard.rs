@@ -1098,6 +1098,7 @@ mod tests {
         screen.whole("Close");
         screen.whole("Fleet & inventory");
         assert!(screen.find("Shields show activation only").is_none());
+        screen.click("Flight systems", &mut draw);
         screen.key(egui::Key::PageDown, &mut draw);
         screen.settle(&mut draw);
         screen.settle(&mut draw);

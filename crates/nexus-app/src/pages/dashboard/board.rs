@@ -215,92 +215,102 @@ fn layout(
         egui::pos2(bounds.left(), watch.bottom() + 7.),
         egui::pos2(bounds.right(), ask.top() - 9.),
     );
-    let (r, thread) = if thread {
-        let width = (body.width() * 0.30)
-            .clamp(228., 455.)
-            .min(body.width() * 0.41);
-        let (r, t) = split(body, 1. - width / body.width(), true);
-        (r, Some(t))
-    } else {
-        (body, None)
-    };
-    let mut tiles = Vec::new();
     use Section::*;
-    let short = r.height() < 340.;
-    let environment = environment && !short && r.width() >= 725.;
-    let goal = (goal / r.height()).clamp(0.26, 0.57);
-    if r.width() < 705. {
-        let (left, right) = split(r, 0.45, true);
-        let (sys, ship) = split(left, 0.29, false);
-        let (route, rest) = split(right, if mode == Travel { 0.35 } else { 0.23 }, false);
-        let (obj, act) = split(rest, goal, false);
-        tiles.extend([
-            (Location, sys),
-            (Route, route),
-            (Objective, obj),
-            (ActivityView, act),
-            (Ship, ship),
-        ]);
-    } else {
-        let (left, rest) = split(
-            r,
-            match mode {
-                Travel => 0.35,
-                Survey | Sampling => 0.30,
-                Combat | Degraded => 0.26,
-                _ => 0.28,
-            },
-            true,
-        );
-        let (middle, right) = split(
-            rest,
-            match mode {
-                Combat => 0.57,
-                Trade | Redemption => 0.58,
-                Mining => 0.51,
-                _ => 0.54,
-            },
-            true,
-        );
-        let (focus, ship) = if mode == Combat {
-            (right, middle)
-        } else {
-            (middle, right)
-        };
-        let (sys, secondary) = split(
-            left,
-            (system / r.height()).clamp(0.29, if environment { 0.43 } else { 0.58 }),
-            false,
-        );
-        tiles.push((Location, sys));
-        if environment {
-            let (a, b) = split(
-                secondary,
-                match mode {
-                    Travel => 0.61,
-                    Sampling => 0.37,
-                    Mining => 0.63,
-                    Trade | Redemption => 0.56,
-                    _ => 0.50,
-                },
-                false,
-            );
-            if matches!(mode, Travel | Survey | Sampling) {
-                tiles.extend([(Route, a), (Environment, b)]);
+    let mut tiles = Vec::new();
+    // R11 columns in reading order. The measured system and goal share surplus
+    // with the main instrument; compact layouts retain the same detail openers.
+    let tight = bounds.height() <= 770.;
+    let environment = environment && body.height() >= 340. && body.width() >= 725.;
+    let mut column = |r: Rect, order: &[Section]| {
+        let mut rest = r;
+        for (i, &section) in order.iter().enumerate() {
+            let remaining = order.len() - i;
+            let tile = if remaining == 1 {
+                rest
             } else {
-                tiles.extend([(Environment, a), (Route, b)]);
+                let desired = match section {
+                    Location => system.min(if remaining == 3 { 206. } else { 275. }),
+                    Objective => goal,
+                    Route => if mode == Travel { 305. } else { 156. },
+                    Environment => 181.,
+                    Ship => if remaining == 3 { 245. } else { 330. },
+                    ActivityView => (rest.height() - if order[i+1] == Objective { goal } else { 186. }).max(170.),
+                    _ => unreachable!(),
+                };
+                let (lo,hi) = match (section, remaining) {
+                    (Ship, 3) => (0.38,0.54),
+                    (_, 4) => (0.21,0.27),
+                    (_, 3) => (0.26,0.40),
+                    (Environment, _) => (0.27,0.43),
+                    (ActivityView, _) => (0.46,0.69),
+                    (Route, _) if mode == Travel => (0.44,0.62),
+                    (Location, _) if mode != Travel => (0.39,0.62),
+                    _ => (0.32,0.58),
+                };
+                let (head,tail) = split(rest,(desired/rest.height()).clamp(lo,hi),false);
+                rest = tail;
+                head
+            };
+            tiles.push((section, tile));
+        }
+    };
+    let thread = if body.width() < 795. {
+        let (work, chat) = if thread {
+            let (work, chat) = split(body, 0.63, true);
+            (work, Some(chat))
+        } else { (body, None) };
+        let (left,right) = split(work,0.46,true);
+        column(left,&[Location,Ship]);
+        if environment { column(right,&[Route,Environment,Objective,ActivityView]); }
+        else { column(right,&[Route,Objective,ActivityView]); }
+        chat
+    } else {
+        let (left, rest) = split(body,0.28,true);
+        let (center,right) = split(rest,if mode == Combat && !thread {0.546} else {0.596},true);
+        if thread {
+            column(left,&[Location,Objective,Route]);
+            if environment {column(right,&[Ship,Environment,ActivityView]);}
+            else {column(right,&[Ship,ActivityView]);}
+            Some(center)
+        } else {
+            match mode {
+                Travel => {
+                    column(left,&[Location,Objective]);
+                    column(center,&[Route,ActivityView]);
+                    if environment {column(right,&[Ship,Environment]);} else {column(right,&[Ship]);}
+                }
+                Combat => {
+                    if environment {column(left,&[Location,Route,Environment]);} else {column(left,&[Location,Route]);}
+                    column(center,&[Ship]);
+                    column(right,&[Objective,ActivityView]);
+                }
+                Docked | Redemption | Mining | Degraded if tight => {
+                    if environment {column(left,&[Location,Route,Environment]);} else {column(left,&[Location,Route]);}
+                    column(center,&[ActivityView]);
+                    column(right,&[Objective,Ship]);
+                }
+                Survey if tight => {
+                    column(left,&[Location,Route]);
+                    if environment {column(center,&[ActivityView,Environment]);} else {column(center,&[ActivityView]);}
+                    column(right,&[Objective,Ship]);
+                }
+                Survey | Sampling | Trade | Mining => {
+                    column(left,&[Location,Route]);
+                    column(center,&[ActivityView,Objective]);
+                    if environment {column(right,&[Environment,Ship]);} else {column(right,&[Ship]);}
+                }
+                Docked | Redemption | Degraded => {
+                    if !environment {column(left,&[Location,Route]);}
+                    else if mode == Docked {column(left,&[Location,Environment,Route]);}
+                    else {column(left,&[Location,Route,Environment]);}
+                    if mode == Redemption {column(center,&[ActivityView,Objective]);}
+                    else {column(center,&[Objective,ActivityView]);}
+                    column(right,&[Ship]);
+                }
             }
-        } else {
-            tiles.push((Route, secondary));
+            None
         }
-        let (a, b) = split(focus, if mode == Docked { goal } else { 1. - goal }, false);
-        if mode == Docked {
-            tiles.extend([(Objective, a), (ActivityView, b)]);
-        } else {
-            tiles.extend([(ActivityView, a), (Objective, b)]);
-        }
-        tiles.push((Ship, ship));
-    }
+    };
     LayoutPlan {
         watch,
         ask,
@@ -719,7 +729,7 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Ship if ui.available_height() < 126. || ui.available_width() < 207. => {
+            Section::Ship if ui.available_height() < 158. || ui.available_width() < 207. => {
                 monitor::compact(ui, gs, source);
             }
             Section::Ship => monitor::summary(ui, gs, source, media),
@@ -1185,6 +1195,13 @@ mod tests {
                 let bounds = Rect::from_min_size(egui::pos2(20., 50.), egui::vec2(w, h));
                 for (thread, draft) in [(false, 56.), (true, 130.)] {
                     let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220.);
+                    if thread && w >= 795. {
+                        let chat = p.thread.unwrap();
+                        assert!(chat.contains(egui::pos2(bounds.center().x, chat.center().y)));
+                    }
+                    for section in [Section::ActivityView, Section::Location, Section::Ship, Section::Route] {
+                        assert_eq!(p.tiles.iter().filter(|(s,_)| *s == section).count(), 1);
+                    }
                     assert_eq!(p.tiles.iter().filter(|(s,_)| *s == Section::Objective).count(), 1, "{mode:?}");
                     let mut all = vec![p.watch, p.ask];
                     assert_eq!(p.watch.top(), bounds.top());
@@ -1222,11 +1239,9 @@ mod tests {
                 pin: Some(mode),
                 ..Default::default()
             };
-            let mut board = Board {
-                thread: mode == Combat,
-                ..Default::default()
-            };
-            for (width, height) in [(1200., 705.), (955., 610.), (910., 508.)] {
+            let mut board = Board::default();
+            for (width, height, thread) in [(1200., 705., false), (955., 610., true), (910., 508., mode == Combat)] {
+                board.thread = thread;
                 screen.size = egui::vec2(width, height);
                 screen.settle(|ui| {
                     let mut st = nexus_journal::companion::Status {
@@ -1271,7 +1286,7 @@ mod tests {
                 assert_eq!(screen.labels().iter().filter(|s| **s == "ACTIVE OBJECTIVE").count(), 1);
                 if mode == Combat {
                     screen.whole("Danger");
-                    screen.whole("Full Ask");
+                    if thread { screen.whole("Full Ask"); }
                     screen.whole("Hull");
                 }
                 assert_eq!(board.layout, Some(mode));
