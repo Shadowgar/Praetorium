@@ -277,6 +277,10 @@ pub(crate) use objective_review::ObjectiveReview;
 /// Isolated screenshot data only. Never applied to GameState, journal storage or the assistant.
 #[cfg(debug_assertions)]
 pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
+    // Allow the isolated screenshot driver to keep the scenario tab and inspect its activity.
+    if std::env::var_os("PRAETORIUM_ACTIVITY_DETAIL").is_some() {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("activity-preview"), true));
+    }
     match tab {
         Some("dashboard-r12-environment") => {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Environment));

@@ -502,10 +502,24 @@ pub(crate) fn render(
     let offers = panel.options();
     let activity_options = goal::activity_options(&offers);
     let options = activity_options.as_slice();
+    // Interactive isolated review shares the screenshot driver's synthetic readings.
+    // Keep real cockpit observations and the application model untouched.
+    #[cfg(debug_assertions)]
+    let context = if crate::launch::isolated() && gs.cmdr.name == "Mara Voss (Fixture)" && gs.cmdr.fid == "F2002A" {
+        match std::env::var("PRAETORIUM_ACTIVITY_FIXTURE").as_deref() {
+            Ok(tab @ ("dashboard-r4-warning" | "dashboard-r4-foot" | "dashboard-r4-stale")) =>
+                preview(context, Some(tab), &mut String::new()),
+            _ => context,
+        }
+    } else { context };
     let source = &context.source;
     let id = egui::Id::new("dashboard-details");
     let opener = id.with("opener");
     let mut selected = ui.data_mut(|d| d.get_temp::<Section>(id));
+    #[cfg(debug_assertions)]
+    if !gs.last_event.is_zero() && ui.data(|d| d.get_temp::<bool>(egui::Id::new("activity-preview")).unwrap_or(false)) {
+        selected = Some(Section::ActivityView);
+    }
     let was_closed = selected.is_none();
     let mut destination = None;
     if was_closed && ui.memory(|m| m.allows_interaction(ui.layer_id())) {
@@ -725,6 +739,11 @@ pub(crate) fn render(
         res.on_hover_text(info);
     }
     let mut activity = facts::intelligence(gs, shown, options, source, &connections);
+    if shown == Degraded {
+        activity.push(format!("Frontier · {}", connections.frontier));
+        activity.push(format!("NavRoute · {}", connections.route.map_or_else(|| "Not checked".into(), |r| format!("{r:?}"))));
+        activity.push(format!("Feed · {}", connections.feed.as_deref().unwrap_or("No feed report")));
+    }
     if p.pin.is_none() {
         b.retained = None;
     } else if shown == mode {
@@ -756,7 +775,7 @@ pub(crate) fn render(
     if p.locked.is_none() {
         let desired = if evaluations.is_empty() {
             instruments::height(shown, activity.len().min(20) as f32)
-        } else { 155. + 147. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
+        } else { 148. + 84. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
         for i in 0..plan.tiles.len() {
             let (section, rect) = plan.tiles[i];
             let last = rect.bottom() >= lower_edge - 1.;
@@ -827,15 +846,28 @@ pub(crate) fn render(
         } else {
             &[]
         };
+        let controls = section == Section::ActivityView && rect.width() >= 370. && rect.height() >= 120.;
         let (mut inner, clicked) = card(
             ui,
             rect,
             (glyph, title),
             colors,
             "Inspect records and related workspaces",
-            direct,
+            if controls { &[] } else { direct },
             &mut destination,
         );
+        if controls {
+            let strip = Rect::from_min_size(rect.right_top()+egui::vec2(-149.,3.),egui::vec2(144.,24.));
+            let mut bar = child(ui, strip);
+            bar.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                ui.spacing_mut().button_padding.x = 5.;
+                if ui.small_button(RichText::new(if p.pin.is_some() {"Unpin"} else {"Pin"}).size(12.)).clicked() {
+                    p.pin = if p.pin.is_some() { None } else { Some(mode) };
+                }
+                if ui.small_button(RichText::new("Full view ↗").size(12.)).clicked() { selected=Some(section); }
+            });
+        }
         if clicked {
             selected = Some(section);
         }
@@ -853,19 +885,22 @@ pub(crate) fn render(
                     format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
                 } else { panel.activity_scope() };
                 if !evaluations.is_empty() && ui.available_height() >= 90. {
-                    if let Some(index) = instruments::evaluations(ui, colors, &scope, &evaluations) {
+                    if let Some(index) = instruments::evaluations(ui, colors, &scope, &evaluations, None) {
                         b.goal.inspect_candidate(index);
                         selected = Some(Section::Objective);
                     }
                 } else if let Some(index) = instruments::activity(ui, colors, shown, &activity,
-                    (shown == mode).then_some(gs), &scope, &offers) {
+                    (shown == mode).then_some(gs), &scope, &offers, None) {
                     b.activity_row = index;
                     selected = Some(section);
                 }
                 hint(ui, p.hints, shown);
                 if ui.available_height() >= 32. && ui.available_width() >= 260. {
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Inspect records ↗").size(12.).color(colors.accent)).clicked() { selected = Some(section); }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(RichText::new(format!("{} ↗",instruments::action(shown))).size(12.).color(colors.accent)).clicked() { selected = Some(section); }
+                        if controls && ui.button(RichText::new(format!("{} ↗",shown.page().label())).size(12.)).clicked() {
+                            destination=Some(Action::Open(shown.page()));
+                        }
                         if ui.button(RichText::new("Explain terms").size(12.)).clicked() { selected = Some(Section::Help); }
                     });
                 }
@@ -1096,13 +1131,24 @@ pub(crate) fn render(
                         }
                         Section::ActivityView | Section::Current => {
                             if let Some((a, rows)) = &b.inspection {
-                                ui.strong(format!("{} · recorded at opening", a.title()));
+                                if shown != mode || p.pin.is_some() {
+                                    ui.strong(format!("{} · recorded at opening", a.title()));
+                                } else {
+                                    ui.heading(instruments::title(*a, ui.available_width()));
+                                }
                                 ui.label(panel.activity_scope());
                                 if shown != mode && section == Section::ActivityView {
                                     ui.label(format!("Pinned view · live context follows {}", mode.label()));
                                 }
                                 shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
-                                instruments::inspect(ui, colors, *a, rows, &mut b.activity_row);
+                                if *a == Redemption { shortcuts(ui, &[Page::Exobiology, Page::Exploration], &mut destination); }
+                                let matching = *a == mode && shown == mode && *rows == activity;
+                                let candidates = if matching { evaluations.as_slice() } else { &[] };
+                                if let Some(index) = instruments::inspect(ui, colors, *a, rows, &mut b.activity_row,
+                                    matching.then_some(gs), candidates) {
+                                    b.goal.inspect_candidate(index);
+                                    next = Section::Objective;
+                                }
                                 if *a == Survey {
                                     survey(ui, gs, true);
                                 }
