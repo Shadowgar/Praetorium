@@ -569,6 +569,7 @@ fn card(
     ui: &mut Ui,
     rect: egui::Rect,
     (glyph, title): (&str, &str),
+    colors: crate::app::shell::foundation::Colors,
     help: &str,
     buttons: &[(&str, super::Page)],
     destination: &mut Option<Action>,
@@ -579,65 +580,29 @@ fn card(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let name = format!("{title} details");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone()));
-    let border = if response.hovered() || response.has_focus() {
-        pal::accent()
-    } else {
-        pal::separator()
-    };
-    ui.painter().rect(
-        rect,
-        9,
-        pal::card(),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    let margin = if rect.height() < 136.0 {
-        9.0
-    } else if rect.height() < 245.0 {
-        11.0
-    } else {
-        14.0
-    };
-    let mut inner = child(
-        ui,
-        rect.shrink2(Vec2::new(margin, if rect.height() < 120.0 { 6.0 } else { 10.0 })),
-    );
-    let mut bar = inner.allocate_space(Vec2::new(inner.available_width(), 25.0)).1;
-    let mut control = |label: &str| {
-        let text = format!("{label} {}", icon::ARROW_UP_RIGHT);
-        let width = widgets::line_width(&inner, &text, display(12.0)).ceil() + 22.0;
-        let mut button = bar;
-        button.min.x = button.right() - width;
-        bar.max.x = button.left() - 4.0;
-        inner
-            .put(
-                button,
-                egui::Button::new(RichText::new(text).font(display(12.0)).color(pal::text()))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .corner_radius(8)
-                    .min_size(button.size()),
-            )
-            .on_hover_text(format!("Open {label} workspace"))
-            .clicked()
-    };
-
+    let c = colors;
+    let border = if response.has_focus() { c.focus } else if response.hovered() { c.accent } else { c.border };
+    ui.painter().rect(rect, 6, c.panel, Stroke::new(1., border), egui::StrokeKind::Inside);
+    let head = if rect.height() < 120. { 22. } else { 29. };
+    let mut inner = child(ui, rect.shrink2(egui::vec2(9., 1.)));
+    inner.spacing_mut().item_spacing.y = 4.;
+    let mut strip = inner.allocate_space(Vec2::new(inner.available_width(), head)).1;
     for &(label, page) in buttons.iter().rev() {
-        if control(label) {
+        let text = format!("{label} {}", icon::ARROW_UP_RIGHT);
+        let width = widgets::line_width(&inner, &text, display(11.)) + 10.;
+        if strip.width() < width + 95. { break; }
+        let mut button = strip;
+        button.min.x = button.right() - width;
+        strip.max.x = button.left() - 4.;
+        if inner.put(button, egui::Button::new(RichText::new(text).size(11.).color(c.muted)).frame(false))
+            .on_hover_text(format!("Open {} workspace", page.label())).clicked() {
             *destination = Some(Action::Open(page));
         }
     }
-    let mut heading = child(&mut inner, bar.translate(Vec2::new(0.0, 4.0)));
-    let text = format!("{glyph}  {title}");
-    let label = if widgets::line_width(&heading, &text, display(13.0)) <= bar.width() {
-        text
-    } else {
-        title.to_owned()
-    };
-    line(&mut heading, label, 13.0, pal::accent_soft());
-    if rect.height() > 115. {
-        inner.painter().hline(rect.x_range().shrink(1.),bar.bottom() + 4.,Stroke::new(1.,pal::separator()));
-        inner.add_space(5.);
-    }
+    let mut heading = child(&mut inner, strip.translate(egui::vec2(0., (head - 15.) / 2.)));
+    line(&mut heading, format!("{glyph}  {title}"), 12., c.text);
+    inner.painter().hline(rect.x_range().shrink(1.), strip.bottom(), Stroke::new(1., c.rule));
+    inner.add_space(3.);
     let clicked = response.clicked();
     response.on_hover_text(help);
     (inner, clicked)

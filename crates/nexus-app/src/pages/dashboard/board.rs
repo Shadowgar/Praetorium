@@ -3,7 +3,7 @@ use super::*;
 use Activity::*;
 use egui::{Key, Modifiers, Rect};
 use facts::Activity;
-use records::{environment, objective as goal, route, system};
+use records::{instruments, environment, objective as goal, route, system};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -24,6 +24,7 @@ pub(crate) struct Board {
     layout: Option<Activity>,
     query: String,
     acknowledged: Vec<&'static str>,
+    activity_row: usize,
     inspection: Option<(Activity, Vec<String>)>,
     previous: Option<Section>,
     expanded: bool,
@@ -306,38 +307,7 @@ fn layout(
     }
 }
 
-fn lines(ui: &mut Ui, rows: &[String], hints: bool, mode: Activity) {
-    for (i, row) in rows.iter().enumerate() {
-        let room = ui.available_height();
-        let size = if i == 0 && room >= 25. { 16. } else { 13. };
-        let height = ui
-            .painter()
-            .layout_no_wrap("Mg".into(), display(size), pal::text())
-            .size()
-            .y;
-        if room < height {
-            break;
-        }
-        let n = ((room + 0.5) / height)
-            .floor()
-            .min(if i == 0 { 2. } else { 3. }) as usize;
-        wrapped(
-            ui,
-            row,
-            size,
-            n,
-            if i == 0 {
-                pal::text()
-            } else if i == 1 {
-                pal::accent_soft()
-            } else {
-                pal::dim()
-            },
-        );
-        if room > 160. {
-            ui.add_space(3.);
-        }
-    }
+fn hint(ui: &mut Ui, hints: bool, mode: Activity) {
     if hints && ui.available_height() > 45. {
         let hint = match mode {
             Travel => "A scoopable star can supply fuel if your ship has a fuel scoop.",
@@ -727,6 +697,7 @@ pub(crate) fn render(
             ui,
             rect,
             (glyph, title),
+            colors,
             "Inspect records and related workspaces",
             direct,
             &mut destination,
@@ -744,25 +715,13 @@ pub(crate) fn render(
             }
             Section::Ship => monitor::summary(ui, gs, source, media),
             _ => {
-                if shown == mode
-                    && shown == Sampling
-                    && let Some(sample) = &gs.exobio.current
-                    && ui.available_height() > 65.
-                {
-                    ui.columns(3, |cols| {
-                        for (i, u) in cols.iter_mut().enumerate() {
-                            bar(
-                                u,
-                                if i < sample.stage as usize { 1. } else { 0. },
-                                pal::accent(),
-                                6.,
-                                None,
-                            );
-                        }
-                    });
+                let scope = panel.activity_scope();
+                if let Some(index) = instruments::activity(ui, colors, shown, &activity,
+                    (shown == mode).then_some(gs), &scope) {
+                    b.activity_row = index;
+                    selected = Some(section);
                 }
-                caption(ui, panel.activity_scope());
-                lines(ui, &activity, p.hints, shown);
+                hint(ui, p.hints, shown);
                 if ui.available_height() > 86. && !gs.feed.is_empty() {
                     ui.separator();
                     caption(ui, "Recent journal");
@@ -962,9 +921,7 @@ pub(crate) fn render(
                                 ui.strong(format!("{} · recorded at opening", a.title()));
                                 ui.label(panel.activity_scope());
                                 shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
-                                for row in rows {
-                                    ui.label(row);
-                                }
+                                instruments::inspect(ui, colors, *a, rows, &mut b.activity_row);
                                 if *a == Survey {
                                     survey(ui, gs, true);
                                 }
@@ -1024,6 +981,7 @@ pub(crate) fn render(
             b.expanded = false;
             selected = None;
             b.inspection = None;
+            b.activity_row = 0;
             b.system = Default::default();
             b.route = Default::default();
             b.goal = Default::default();

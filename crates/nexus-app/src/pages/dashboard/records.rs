@@ -9,6 +9,7 @@ pub(super) mod system;
 pub(super) mod route;
 pub(super) mod environment;
 pub(super) mod objective;
+pub(super) mod instruments;
 
 fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
         ui.spacing_mut().item_spacing = vec2(5., 5.);
