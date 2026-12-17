@@ -517,9 +517,10 @@ pub(crate) fn render(
         );
         246. + galley.size().y.min(62.)
     });
+    let show_context = bounds.height() >= 500.;
     let plan = layout(
         bounds,
-        draft_height(ui, input, bounds.width()),
+        draft_height(ui, input, bounds.width()) + if show_context { 17. } else { 0. },
         b.thread,
         arrangement,
         env.visible(),
@@ -747,9 +748,14 @@ pub(crate) fn render(
         }
     }
     if let Some(rect) = plan.thread {
-        let mut thread = child(ui, rect.shrink(8.));
-        thread.painter().rect_filled(rect, 10, pal::card());
+        ui.painter().rect(rect, 6, colors.panel, Stroke::new(1., colors.border), egui::StrokeKind::Inside);
+        let mut thread = child(ui, rect.shrink(9.));
+        thread.spacing_mut().button_padding = egui::vec2(6., 4.);
+        thread.visuals_mut().override_text_color = Some(colors.text);
         thread.horizontal_wrapped(|ui| {
+            if rect.width() > 236. {
+                ui.label(RichText::new("CONVERSATION").size(11.).strong().color(colors.muted));
+            }
             if ui.button("Full Ask").clicked() {
                 destination = Some(Action::Open(Page::Ask));
             }
@@ -763,13 +769,28 @@ pub(crate) fn render(
                 ui.selectable_value(&mut b.general, false, "Active objective");
             });
         }
+        thread.separator();
         let mut action = super::super::ask::AskAction::None;
         let area = egui::ScrollArea::vertical()
             .id_salt("dashboard-thread")
             .stick_to_bottom(true)
             .min_scrolled_height(0.);
         area.show(&mut thread, |ui| {
-            if svc.exchanges.is_empty(){ui.label("Ask about your session, ship or next action. Responses appear here and in Ask.");}
+            if svc.exchanges.is_empty() {
+                ui.add_space(6.);
+                ui.strong("Ask about your next action");
+                ui.label("This conversation is shared with Ask. Use + for quick questions or open Full Ask for provider settings and usage.");
+                ui.add_space(10.);
+                Frame::new().fill(colors.secondary).corner_radius(5).inner_margin(9).show(ui, |ui| {
+                    ui.label(RichText::new("DASHBOARD CONTEXT").size(10.).color(colors.muted));
+                    ui.label(format!("{} · {}", gs.location.system, mode.label()));
+                    ui.label(panel.activity_scope());
+                    if let Some(o) = objective {
+                        ui.label(format!("Objective · {}", o.draft.title));
+                    }
+                    ui.small(format!("Journal · {}", facts::stamp(gs.last_event)));
+                });
+            }
             super::super::ask::render_exchanges(ui,svc,media,true,&mut action);
         });
         if let super::super::ask::AskAction::Presentation(
@@ -779,8 +800,23 @@ pub(crate) fn render(
             destination = Some(Action::Review(id));
         }
     }
+    let mut input_rect = plan.ask;
+    if show_context {
+        input_rect.max.y -= 17.;
+        let scope = objective.filter(|_| !b.general)
+            .map_or_else(|| "General Ask".to_owned(), |o| format!("Active objective · {}", o.draft.title));
+        let y = input_rect.bottom() + 9.;
+        let keys = "Enter to send   ·   Shift+Enter for a new line";
+        let font = egui::FontId::proportional(10.5);
+        let w = widgets::line_width(ui, keys, font.clone()) + 8.;
+        ui.painter().text(egui::pos2(input_rect.right()-18., y), egui::Align2::RIGHT_CENTER, keys, font.clone(), colors.muted);
+        let mut meta = child(ui,Rect::from_min_size(egui::pos2(input_rect.left()+20., y-8.),
+            egui::vec2((input_rect.width()-w-50.).max(1.),16.)));
+        meta.add(egui::Label::new(RichText::new(format!("{scope} · {}",gs.location.system))
+            .font(font).color(colors.muted)).truncate()).on_hover_text(scope);
+    }
     if let Some(action) = composer(
-        &mut child(ui, plan.ask),
+        &mut child(ui, input_rect),
         objective.map(|o| o.draft.title.as_str()),
         input,
         svc.busy() || svc.draining(),

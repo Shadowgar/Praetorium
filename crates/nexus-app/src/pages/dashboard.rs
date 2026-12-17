@@ -643,7 +643,7 @@ fn composer(
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect(
         rect,
-        28,
+        20,
         pal::field(),
         Stroke::new(1.0, pal::separator()),
         egui::StrokeKind::Inside,
@@ -665,6 +665,11 @@ fn composer(
         plus.request_focus();
     }
     menu.show(|ui| {
+        ui.strong("Conversation & context");
+        if let Some(title) = objective {
+            ui.add(egui::Label::new(RichText::new(title).size(12.)).truncate()).on_hover_text(title);
+        }
+        ui.separator();
         if ui.button("Show or hide conversation").clicked() { action = Some(Action::ToggleThread); }
         if ui.button("Full Ask · provider and usage").clicked() { action = Some(Action::Open(super::Page::Ask)); }
         if objective.is_some() {
@@ -687,6 +692,8 @@ fn composer(
                 "Explain session earnings",
             ]
         };
+        ui.separator();
+        ui.strong("Quick questions");
         for prompt in prompts {
             if ui.add_enabled(!busy, egui::Button::new(prompt)).clicked() {
                 action = Some(Action::Ask(prompt.to_owned()));
@@ -745,6 +752,7 @@ fn composer(
         ui.data_mut(|d| d.insert_temp(id, composing));
 
         egui::ScrollArea::vertical()
+            .id_salt("dashboard-draft-scroll")
             .min_scrolled_height(16.0)
             .max_height(ui.available_height())
             .auto_shrink([false, true])
@@ -775,7 +783,7 @@ fn composer(
         if focused {
             ui.painter().with_clip_rect(rect).rect_stroke(
                 rect,
-                28,
+                20,
                 Stroke::new(1.5, pal::accent()),
                 egui::StrokeKind::Inside,
             );
