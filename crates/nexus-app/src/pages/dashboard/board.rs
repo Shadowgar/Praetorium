@@ -28,13 +28,13 @@ pub(crate) struct Board {
     activity_row: usize,
     ship_tab: usize,
     watch_tab: usize,
-    inspection: Option<(Activity, Vec<String>)>,
+    inspection: Option<instruments::Instrument>,
     previous: Option<Section>,
     expanded: bool,
     system: system::Selection,
     route: route::Selection,
     pub(super) goal: goal::Selection,
-    retained: Option<(Activity, String, Vec<String>)>,
+    retained: Option<instruments::Instrument>,
 }
 #[derive(Default)]
 pub(crate) struct Connections {
@@ -744,38 +744,34 @@ pub(crate) fn render(
         activity.push(format!("NavRoute · {}", connections.route.map_or_else(|| "Not checked".into(), |r| format!("{r:?}"))));
         activity.push(format!("Feed · {}", connections.feed.as_deref().unwrap_or("No feed report")));
     }
-    if p.pin.is_none() {
-        b.retained = None;
-    } else if shown == mode {
-        let identity = format!(
-            "{} · journal {}",
-            gs.location.system,
-            facts::stamp(gs.last_event)
-        );
-        b.retained = Some((shown, identity, activity.clone()));
-    } else if let Some((_, identity, rows)) = b.retained.as_ref().filter(|(a, _, _)| *a == shown) {
-        activity.clone_from(rows);
-        activity.insert(0, format!("Pinned · retained · {identity}"));
-    } else {
-        activity.insert(
-            0,
-            format!("Pinned · records only · {}", facts::stamp(gs.last_event)),
-        );
-    }
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
         matches!(mode, Survey | Sampling), connections.route);
     b.route.bind(&route);
-    // Show the existing Alternatives view's evaluations separately from ranked offers.
-    // No new evidence enters the pinned snapshot or the activity inspector.
-    let evaluations = if shown == Docked && shown == mode && offers.is_empty() {
+    let evaluations = if mode == Docked && offers.is_empty() {
         proposal.and_then(|p| p.mission.as_ref()).map(|m| m.candidate_records()).unwrap_or_default()
     } else { Vec::new() };
+    let scope = if p.pin.is_some() {
+        format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
+    } else { panel.activity_scope() };
+    // Pin the presentation only. Watch, ship, route and active mode still follow the live frame.
+    if p.pin.is_none() { b.retained = None; }
+    let instrument = if shown == mode {
+        let view = instruments::Instrument::new(shown, panel.identity, scope, &activity,
+            Some(gs), &offers, &evaluations, &warnings);
+        if p.pin.is_some() {
+            b.retained = Some(view.retained(gs));
+        }
+        view
+    } else if let Some(view) = b.retained.as_ref().filter(|view| view.mode == shown) {
+        view.clone()
+    } else {
+        activity.insert(0, format!("Pinned · records only · {}", facts::stamp(gs.last_event)));
+        instruments::Instrument::new(shown, panel.identity, scope, &activity, None, &[], &[], &[])
+    };
     let mut activity_id = ui.id().with(shown.title());
     let lower_edge = plan.ask.top() - 9.;
     if p.locked.is_none() {
-        let desired = if evaluations.is_empty() {
-            instruments::height(shown, activity.len().min(20) as f32)
-        } else { 148. + 84. * evaluations.len() as f32 } + if p.hints { 50. } else { 0. };
+        let desired = instrument.height() + if p.hints { 50. } else { 0. };
         for i in 0..plan.tiles.len() {
             let (section, rect) = plan.tiles[i];
             let last = rect.bottom() >= lower_edge - 1.;
@@ -833,7 +829,7 @@ pub(crate) fn render(
             ),
             _ => (
                 instruments::title(shown, rect.width()),
-                shown.page().icon(),
+                instruments::glyph(shown),
                 &[(shown.page().label(), shown.page())],
             ),
         };
@@ -847,27 +843,13 @@ pub(crate) fn render(
             &[]
         };
         let controls = section == Section::ActivityView && rect.width() >= 370. && rect.height() >= 120.;
-        let (mut inner, clicked) = card(
-            ui,
-            rect,
-            (glyph, title),
-            colors,
-            "Inspect records and related workspaces",
-            if controls { &[] } else { direct },
-            &mut destination,
-        );
-        if controls {
-            let strip = Rect::from_min_size(rect.right_top()+egui::vec2(-149.,3.),egui::vec2(144.,24.));
-            let mut bar = child(ui, strip);
-            bar.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                ui.spacing_mut().button_padding.x = 5.;
-                if ui.small_button(RichText::new(if p.pin.is_some() {"Unpin"} else {"Pin"}).size(12.)).clicked() {
-                    p.pin = if p.pin.is_some() { None } else { Some(mode) };
-                }
-                if ui.small_button(RichText::new("Full view ↗").size(12.)).clicked() { selected=Some(section); }
-            });
-        }
+        let (mut inner, clicked) = if controls {
+            let (body, open, toggle) = instruments::card_frame(ui, rect, colors, shown, title, p.pin.is_some());
+            if toggle { p.pin = if p.pin.is_some() { None } else { Some(mode) }; }
+            (body, open)
+        } else {
+            card(ui, rect, (glyph, title), colors, "Inspect records and related workspaces", direct, &mut destination)
+        };
         if clicked {
             selected = Some(section);
         }
@@ -881,27 +863,30 @@ pub(crate) fn render(
             }
             Section::Ship => monitor::summary(ui, gs, source, media),
             _ => {
-                let scope = if p.pin.is_some() {
-                    format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
-                } else { panel.activity_scope() };
-                if !evaluations.is_empty() && ui.available_height() >= 90. {
-                    if let Some(index) = instruments::evaluations(ui, colors, &scope, &evaluations, None) {
-                        b.goal.inspect_candidate(index);
-                        selected = Some(Section::Objective);
-                    }
-                } else if let Some(index) = instruments::activity(ui, colors, shown, &activity,
-                    (shown == mode).then_some(gs), &scope, &offers, None) {
+                if let Some(index) = instrument.draw(ui, colors, None) {
                     b.activity_row = index;
                     selected = Some(section);
                 }
                 hint(ui, p.hints, shown);
-                if ui.available_height() >= 32. && ui.available_width() >= 260. {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(RichText::new(format!("{} ↗",instruments::action(shown))).size(12.).color(colors.accent)).clicked() { selected = Some(section); }
-                        if controls && ui.button(RichText::new(format!("{} ↗",shown.page().label())).size(12.)).clicked() {
-                            destination=Some(Action::Open(shown.page()));
+                if ui.available_height() >= 18. && ui.available_width() >= 230. {
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(format!("{} ↗",instruments::action(shown))).font(bold(11.)).color(colors.accent)).frame(false)).clicked() {
+                            selected = Some(section);
                         }
-                        if ui.button(RichText::new("Explain terms").size(12.)).clicked() { selected = Some(Section::Help); }
+                        if p.pin.is_some() {
+                            caption(ui, format!("Pinned {} · current {}", shown.label(), mode.label()));
+                        }
+                    });
+                }
+                if ui.available_height() >= 23. && ui.available_width() >= 260. && shown != Travel {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(6.,3.);
+                        ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+                        let workspace = if shown == Redemption { Page::Exobiology } else { shown.page() };
+                        if controls && ui.button(RichText::new(format!("{} workspace ↗",workspace.label())).size(11.)).clicked() {
+                            destination=Some(Action::Open(workspace));
+                        }
+                        if ui.button(RichText::new("Explain terms").size(11.)).clicked() { selected = Some(Section::Help); }
                     });
                 }
             }
@@ -1008,17 +993,10 @@ pub(crate) fn render(
             ui.data_mut(|d| d.insert_temp(opener, focused));
         }
         if matches!(section, Section::Current | Section::ActivityView) && b.inspection.is_none() {
-            let a = if section == Section::Current {
-                mode
-            } else {
-                shown
-            };
-            let rows = if section == Section::Current {
-                facts::intelligence(gs, a, options, source, &connections)
-            } else {
-                activity.clone()
-            };
-            b.inspection = Some((a, rows));
+            b.inspection = Some(if section == Section::Current {
+                let rows = facts::intelligence(gs, mode, options, source, &connections);
+                instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
+            } else { instrument.clone() });
         }
         let mut close = false;
         let mut next = section;
@@ -1058,6 +1036,7 @@ pub(crate) fn render(
                     available.x
                 } else {
                     match section {
+                        Section::ActivityView | Section::Current => 1170.,
                         Section::Voice => 560.,
                         Section::Help | Section::Display | Section::Watch => {
                             760.
@@ -1070,17 +1049,37 @@ pub(crate) fn render(
                 ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
                 ui.visuals_mut().override_text_color = Some(colors.text);
                 ui.spacing_mut().button_padding = egui::vec2(8., 5.);
+                let inspecting = matches!(section, Section::ActivityView | Section::Current);
+                if inspecting && let Some(view) = &b.inspection {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width()-156.).max(90.));
+                            ui.label(RichText::new(instruments::title(view.mode, ui.available_width())).font(bold(18.)));
+                            ui.label(RichText::new(format!("{} · recorded at opening", view.mode.title())).size(12.).color(colors.muted));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let dismiss=ui.button("Close");
+                            if was_closed { dismiss.request_focus(); }
+                            close=dismiss.clicked();
+                            if ui.button(if b.expanded { "Restore" } else { "Expand" }).clicked() { b.expanded=!b.expanded; }
+                        });
+                    });
+                    ui.separator();
+                }
                 ui.horizontal_wrapped(|ui| {
-                    let dismiss = ui.button("Close");
-                    if was_closed {
-                        dismiss.request_focus();
-                    }
-                    close = dismiss.clicked();
-                    if ui
-                        .button(if b.expanded { "Restore" } else { "Expand" })
-                        .clicked()
-                    {
-                        b.expanded = !b.expanded;
+                    if inspecting && ui.small_button("Explain relevant terminology").clicked() { next = Section::Help; }
+                    if !inspecting {
+                        let dismiss = ui.button("Close");
+                        if was_closed {
+                            dismiss.request_focus();
+                        }
+                        close = dismiss.clicked();
+                        if ui
+                            .button(if b.expanded { "Restore" } else { "Expand" })
+                            .clicked()
+                        {
+                            b.expanded = !b.expanded;
+                        }
                     }
                     if section == Section::Watch
                         && let Some(old) = b.previous
@@ -1088,6 +1087,7 @@ pub(crate) fn render(
                     {
                         next = old;
                     }
+                    if inspecting { ui.spacing_mut().button_padding = egui::vec2(6.,2.); }
                     if section != Section::Watch
                         && ui
                             .button(RichText::new(format!("Watch · {label}")).color(tint))
@@ -1102,7 +1102,7 @@ pub(crate) fn render(
                 });
                 let area = egui::ScrollArea::vertical()
                     .id_salt((section as u8, b.ship_tab, b.watch_tab))
-                    .max_height((ui.available_height() - 8.).max(1.));
+                    .max_height((ui.available_height() - if inspecting { 45. } else { 8. }).max(1.));
                 let content = |ui: &mut Ui| {
                     let direction = ui.input_mut(|i| {
                         if i.consume_key(Modifiers::NONE, Key::PageDown) {
@@ -1130,26 +1130,20 @@ pub(crate) fn render(
                             monitor::inspect(ui, gs, source, media, b.ship_tab);
                         }
                         Section::ActivityView | Section::Current => {
-                            if let Some((a, rows)) = &b.inspection {
-                                if shown != mode || p.pin.is_some() {
-                                    ui.strong(format!("{} · recorded at opening", a.title()));
-                                } else {
-                                    ui.heading(instruments::title(*a, ui.available_width()));
-                                }
-                                ui.label(panel.activity_scope());
+                            if let Some(view) = &b.inspection {
                                 if shown != mode && section == Section::ActivityView {
                                     ui.label(format!("Pinned view · live context follows {}", mode.label()));
                                 }
-                                shortcuts(ui, &[a.page(), Page::Logbook], &mut destination);
-                                if *a == Redemption { shortcuts(ui, &[Page::Exobiology, Page::Exploration], &mut destination); }
-                                let matching = *a == mode && shown == mode && *rows == activity;
-                                let candidates = if matching { evaluations.as_slice() } else { &[] };
-                                if let Some(index) = instruments::inspect(ui, colors, *a, rows, &mut b.activity_row,
-                                    matching.then_some(gs), candidates) {
-                                    b.goal.inspect_candidate(index);
+                                let keys = offers.iter().map(|o| o.id.as_str())
+                                    .chain(evaluations.iter().map(|r| r.0.as_str())).collect::<Vec<_>>();
+                                let available = |key: &str| view.identity == panel.identity && !key.is_empty() &&
+                                    keys.iter().filter(|k| **k == key).count() == 1;
+                                if let Some(key) = view.inspect(ui, colors, &mut b.activity_row, available) {
+                                    b.goal.inspect_candidate(key);
                                     next = Section::Objective;
                                 }
-                                if *a == Survey {
+                                if view.mode == Survey {
+                                    ui.label("Current survey evidence");
                                     survey(ui, gs, true);
                                 }
                             }
@@ -1243,6 +1237,16 @@ pub(crate) fn render(
                     }
                 };
                 area.show(ui, content);
+                if inspecting && let Some(view) = &b.inspection {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if link(ui, &format!("Open {} workspace ↗", view.mode.page().label())).clicked() {
+                            destination = Some(Action::Open(view.mode.page()));
+                        }
+                        if view.mode == Redemption { shortcuts(ui, &[Page::Exobiology, Page::Exploration], &mut destination); }
+                        shortcuts(ui, &[Page::Logbook], &mut destination);
+                    });
+                }
             };
             dialog.show(ui.ctx(), draw_details).should_close()
         };
@@ -1500,6 +1504,69 @@ mod tests {
         screen.whole("Local conditions unverified");
         screen.key(Key::Escape, &mut draw);
         assert!(screen.find("FLIGHT ENVIRONMENT").is_none());
+    }
+
+    #[test]
+    fn activity_review_interactions() {
+        use crate::objectives::plan::{fixture_input, mapping_fixture};
+        use std::{cell::Cell, sync::Arc};
+        let (mut model, memory) = mapping_fixture();
+        let mut proposal = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+        let mission = proposal.mission.as_mut().unwrap();
+        mission.decision_context = None;
+        let plan = Arc::new(proposal);
+        model.active_mut().unwrap().location.docked = true;
+        let gs = model.active().unwrap();
+        let mut screen = Screen::new(1440., 760.);
+        let media = Catalogue::load(&screen.ctx);
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut svc = crate::assistant::AssistantService::default();
+        let mut draft = String::new();
+        let opened = Cell::new(false);
+        let live = Cell::new(true);
+        let mut draw = |ui: &mut Ui| {
+            let result = render(ui, DashboardData {
+                gs, hidden_depots: &[], memory: Some(&memory), live: live.get(),
+                media: &media, planned: None,
+            }, &mut draft, Context {
+                access: Access::Editable, guidance: None, source: Source::Offline,
+            }, &mut board, &mut prefs, &mut svc, Some(&plan), Connections::default());
+            if matches!(result, Some(Action::Open(Page::Objectives))) { opened.set(true); }
+        };
+        screen.settle(&mut draw);
+        let hit = |s: &Screen, label: &str, x: f32| {
+            s.text.iter().rev().find(|(t,r,c,_)|t == label && r.left() >= x && c.contains_rect(*r))
+                .unwrap_or_else(|| panic!("missing {label} {:?}",s.labels())).1.center()
+        };
+        screen.click_at(hit(&screen,"Pin",550.),&mut draw);
+        live.set(false);
+        screen.settle(&mut draw);
+        screen.rect("Retained");
+        screen.whole("Sol B");
+        live.set(true);
+        screen.settle(&mut draw);
+        screen.click_at(hit(&screen,"Unpin",550.),&mut draw);
+        screen.click_at(hit(&screen,"Sol B",300.),&mut draw);
+        screen.whole("SELECTED EVIDENCE");
+        hit(&screen,"Sol B",740.);
+        let first = screen.text.iter().find(|(t,r,_,_)| t=="Sol A" && r.left()<400. && r.top()>150.).unwrap().1.center();
+        screen.click_at(first,&mut draw);
+        hit(&screen,"Sol A",740.);
+        screen.key(Key::Tab,&mut draw);
+        assert!(screen.ctx.memory(|m| m.focused().is_some()));
+        screen.key(Key::Escape,&mut draw);
+        assert!(screen.find("SELECTED EVIDENCE").is_none());
+        screen.click("Full view",&mut draw);
+        screen.whole("SELECTED EVIDENCE");
+        screen.click("Close",&mut draw);
+        screen.click("Inspect comparison",&mut draw);
+        screen.click("Open in Alternatives",&mut draw);
+        screen.whole("SELECTED CANDIDATE");
+        screen.key(Key::Escape,&mut draw);
+        screen.click("Full view",&mut draw);
+        screen.click("Open Objectives workspace",&mut draw);
+        assert!(opened.get());
     }
 
     #[test]

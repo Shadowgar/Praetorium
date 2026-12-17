@@ -37,11 +37,12 @@ pub(in crate::pages::dashboard) struct Selection {
     proposal: Weak<PlanProposal>,
     pub(in crate::pages::dashboard) tab: usize,
     candidate: usize,
+    activity_key: Option<String>,
 }
 impl Selection {
-    pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, index: usize) {
+    pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, key: String) {
         self.tab = 2;
-        self.candidate = index;
+        self.activity_key = Some(key);
     }
 
     pub(in crate::pages::dashboard) fn bind(&mut self, v: &View<'_>) {
@@ -51,7 +52,10 @@ impl Selection {
             _ => false,
         };
         if self.identity != Some(v.identity) || !same {
+            let carry = self.identity == Some(v.identity) && self.tab == 2 && self.activity_key.is_some();
             *self = Self {
+                activity_key: if carry { self.activity_key.take() } else { None },
+                tab: if carry { 2 } else { 0 },
                 identity: Some(v.identity),
                 proposal: v.proposal.map(Arc::downgrade).unwrap_or_default(),
                 ..Default::default()
@@ -70,7 +74,7 @@ pub(in crate::pages::dashboard) struct View<'a> {
     progress: Option<Progress>,
     access: Access,
     live: bool,
-    pub(super) identity: Id,
+    pub(in crate::pages::dashboard) identity: Id,
 }
 fn money(n: u64) -> String {
     format!("{} Cr", nexus_data::names::group_unsigned(n))
@@ -1014,6 +1018,17 @@ impl View<'_> {
                     .map(|entry| (entry.1.clone(), Some(entry))),
             )
             .collect();
+        // Activity handoff is keyed. Never substitute another candidate after a refresh.
+        if let Some(key) = &state.activity_key {
+            let mut matching = choices.iter().enumerate().filter_map(|(i, (_, record))| {
+                let id = options.get(i).map(|o| &o.id).or_else(|| record.map(|r| &r.0));
+                (id == Some(key)).then_some(i)
+            });
+            state.candidate = match (matching.next(), matching.next()) {
+                (Some(i), None) => i,
+                _ => usize::MAX,
+            };
+        }
         let available = !choices.is_empty();
         grid(ui, 2, |ui, i| {
             if i == 0 {
@@ -1040,6 +1055,7 @@ impl View<'_> {
                             .stroke(Stroke::new(1., if selected { c.accent } else { c.divider }))
                             .min_size(vec2(ui.available_width(), 43.));
                             if ui.add(btn).clicked() {
+                                state.activity_key = None;
                                 state.candidate = j
                             }
                             ui.add_space(5.);
@@ -1048,7 +1064,9 @@ impl View<'_> {
                 );
             } else {
                 l.group(ui,if available{"Selected candidate"}else{"Reassessment"},|ui|{
-                if let Some(item)=options.get(state.candidate){
+                if state.candidate == usize::MAX {
+                    note(ui,c,"The inspected candidate is no longer uniquely available. Choose a current record.");
+                }else if let Some(item)=options.get(state.candidate){
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
                     ui.add_space(9.);
@@ -1356,6 +1374,46 @@ mod tests {
             assert!(!history.activity_scope().contains(&m.destination));
         }
     }
+    #[test]
+    fn activity_review_key_survives_reorder_and_removal() {
+        let (model, memory) = mapping_fixture();
+        let mut screen = Screen::new(1250., 850.);
+        let mut state = Selection::default();
+        for revision in 1..=3 {
+            let mut proposal = fixture_input(&memory, revision, &model, true).generate(1).unwrap();
+            let mission = proposal.mission.as_mut().unwrap();
+            let offers = &mut mission.decision_context.as_mut().unwrap().offers;
+            if revision == 2 {
+                let mut extra = offers[0].clone();
+                extra.id = "some-other-record".into();
+                extra.destination = "Sol D".into();
+                offers.insert(0, extra);
+            }
+            if revision == 3 {
+                mission.append_rejected_mapping_fixture();
+            }
+            let plan = Arc::new(proposal);
+            let v = View::new(model.active().unwrap(), Some(&memory), None, None, Some(&plan), true, Access::Editable);
+            state.bind(&v);
+            if revision == 1 {
+                state.inspect_candidate(v.options()[0].id.clone());
+            }
+            if revision == 3 {
+                state.inspect_candidate("some-other-record".into());
+            }
+            screen.settle(|ui| {
+                let l = LayoutSpec(Colors::new(ui.ctx().theme(), Default::default(), false));
+                v.alternatives(ui, l, &mut state, &mut Section::Objective);
+            });
+            if revision < 3 {
+                assert_eq!(state.tab, 2);
+                assert_eq!(v.options()[state.candidate].destination, "Sol A");
+            } else {
+                screen.rect("no longer uniquely available");
+            }
+        }
+    }
+
     #[test]
     fn mixed_candidate_identity_matches_selected_detail() {
         let (model, memory) = mapping_fixture();

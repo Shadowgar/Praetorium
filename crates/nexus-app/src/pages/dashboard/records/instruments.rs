@@ -1,4 +1,4 @@
-//! Presentation only. Rows retain their original order and evidence text.
+//! Presentation only. Snapshot the visible evidence so live refreshes cannot retarget inspection.
 use super::*;
 use crate::objectives::opportunities::Opportunity;
 use facts::Activity::{self, *};
@@ -15,6 +15,91 @@ pub(in crate::pages::dashboard) fn action(mode: Activity) -> &'static str {
         Redemption => "Inspect settlement",
         Degraded => "Inspect connections",
     }
+}
+
+pub(in crate::pages::dashboard) fn glyph(mode: Activity) -> &'static str {
+    match mode {
+        Docked => icon::CHART_LINE_UP,
+        Travel => icon::PATH,
+        Survey => icon::GLOBE,
+        Sampling => icon::LEAF,
+        Trade => icon::CUBE,
+        Mining => icon::HAMMER,
+        Combat => icon::SHIELD,
+        Redemption => icon::WALLET,
+        Degraded => icon::BROADCAST,
+    }
+}
+
+pub(in crate::pages::dashboard) fn card_frame(
+    ui: &mut Ui,
+    rect: Rect,
+    c: Colors,
+    mode: Activity,
+    title: &str,
+    pinned: bool,
+) -> (Ui, bool, bool) {
+    let response = ui
+        .interact(rect, ui.id().with(title), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{title} details"))
+    });
+    let edge = if response.has_focus() {
+        c.focus
+    } else if response.hovered() {
+        c.accent
+    } else {
+        c.border
+    };
+    let mut open = response.clicked();
+    let mut pin = false;
+    ui.painter().rect(
+        rect,
+        6,
+        c.panel,
+        Stroke::new(1., edge),
+        egui::StrokeKind::Inside,
+    );
+    let mut body = child(ui, rect.shrink2(vec2(11., 1.)));
+    let (_, strip) = body.allocate_space(vec2(body.available_width(), 29.));
+    body.painter().hline(
+        rect.x_range().shrink(1.),
+        strip.bottom(),
+        Stroke::new(1., c.rule),
+    );
+    body.painter().text(
+        strip.left_center(),
+        egui::Align2::LEFT_CENTER,
+        glyph(mode),
+        display(16.),
+        c.accent,
+    );
+    system::line_at(
+        &body,
+        strip.left_center() + vec2(22., 0.),
+        strip.width() - 151.,
+        title,
+        bold(12.),
+        c.text,
+    );
+    let mut bar = child(ui, strip.shrink2(vec2(0., 4.)));
+    bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().interact_size.y = 20.;
+        ui.spacing_mut().button_padding = vec2(6., 2.);
+        ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+        open |= ui
+            .add(
+                egui::Button::new(RichText::new("Full view ↗").size(11.).color(c.muted))
+                    .frame(false),
+            )
+            .clicked();
+        pin = ui
+            .button(RichText::new(if pinned { "Unpin" } else { "Pin" }).size(11.))
+            .clicked();
+    });
+    body.add_space(6.);
+    (body, open, pin)
 }
 
 fn heading(mode: Activity) -> &'static str {
@@ -64,20 +149,8 @@ pub(in crate::pages::dashboard) fn title(mode: Activity, width: f32) -> &'static
     }
 }
 
-pub(in crate::pages::dashboard) fn height(mode: Activity, rows: f32) -> f32 {
-    match mode {
-        Docked => 145. + rows * 76.,
-        Sampling => 142. + rows * 35.,
-        Trade => 158. + rows * 42.,
-        Survey | Mining | Redemption => 176. + rows * 45.,
-        Travel => 122. + rows * 28.,
-        Degraded => 136. + rows * 34.,
-        _ => 144. + rows * 34.,
-    }
-}
-
-fn track(ui: &mut Ui, c: Colors, parts: &[(f32, Color32)], marker: Option<f32>) {
-    let (_, r) = ui.allocate_space(vec2(ui.available_width(), 9.));
+fn track(ui: &mut Ui, c: Colors, parts: &[(f32, Color32)], height: f32) {
+    let (_, r) = ui.allocate_space(vec2(ui.available_width(), height));
     ui.painter().rect_filled(r, 3, c.divider);
     let mut x = r.left();
     for &(fraction, tone) in parts {
@@ -90,13 +163,6 @@ fn track(ui: &mut Ui, c: Colors, parts: &[(f32, Color32)], marker: Option<f32>) 
             );
         }
         x = end;
-    }
-    if let Some(m) = marker {
-        ui.painter().vline(
-            r.left() + m * r.width(),
-            r.y_range().expand(2.),
-            Stroke::new(2., c.text),
-        );
     }
 }
 
@@ -139,372 +205,6 @@ fn samples(ui: &Ui, c: Colors, r: Rect, stage: usize) {
     }
 }
 
-// The index always refers to the unabridged record in the detail window.
-fn row(ui: &mut Ui, c: Colors, text: &str, height: f32) -> (Rect, bool) {
-    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
-    res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
-    if res.hovered() {
-        ui.painter().rect_filled(r, 4, c.hover);
-    }
-    if res.has_focus() {
-        ui.painter()
-            .rect_stroke(r, 4, Stroke::new(1., c.focus), egui::StrokeKind::Inside);
-    }
-    ui.painter()
-        .hline(r.x_range(), r.bottom(), Stroke::new(1., c.rule));
-    let clicked = res.clicked();
-    res.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(text);
-    (r.shrink2(vec2(5., 0.)), clicked)
-}
-
-// Only plot a complete, explicitly denominated display value. Never infer an hourly rate.
-fn mapping_gain(text: &str) -> Option<u64> {
-    text.lines()
-        .nth(1)?
-        .strip_prefix("Estimated added mapping value ")?
-        .split_once(" Cr")?
-        .0
-        .replace(',', "")
-        .parse()
-        .ok()
-}
-
-pub(in crate::pages::dashboard) fn evaluations(
-    ui: &mut Ui,
-    c: Colors,
-    scope: &str,
-    records: &[(String, String, String)],
-    selected: Option<usize>,
-) -> Option<usize> {
-    let mut open = None;
-    line(ui, "Candidate comparison · Unranked", 14., c.text);
-    if !scope.starts_with("Recorded activity · No accepted") {
-        caption(ui, scope);
-    }
-    if ui.available_height() > 144. {
-        caption(
-            ui,
-            "Net credits per hour unverified · Select a candidate to inspect",
-        );
-    }
-    let maximum = records
-        .iter()
-        .filter_map(|r| mapping_gain(&r.2))
-        .max()
-        .unwrap_or(0);
-    if maximum > 0 && ui.available_height() > 140. {
-        caption(
-            ui,
-            format!(
-                "Exploration   ·   Estimated mapping gain   ·   0 – {} Cr",
-                nexus_data::names::group_unsigned(maximum)
-            ),
-        );
-    }
-    let h = ((ui.available_height() - 34.) / records.len() as f32 - 4.).clamp(41., 79.);
-    for (i, (_, title, text)) in records.iter().enumerate() {
-        if ui.available_height() < h {
-            break;
-        }
-        let (r, clicked) = row(ui, c, text, h);
-        if selected == Some(i) {
-            ui.painter().rect(
-                r,
-                4,
-                c.selected,
-                Stroke::new(1., c.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if clicked {
-            open = Some(i)
-        }
-        let (name, state) = title.rsplit_once(" · ").unwrap_or((title, ""));
-        let w = r.width() - 12.;
-        let x = r.left() + 12.;
-        let mut r = r;
-        if maximum > 0
-            && h > 56.
-            && let Some(gain) = mapping_gain(text)
-        {
-            let mut bar = r.shrink2(vec2(6., 0.));
-            bar.min.y = bar.bottom() - 10.;
-            bar.max.y -= 5.;
-            ui.painter().rect_filled(bar, 3, c.divider);
-            bar.max.x = bar.left() + bar.width() * gain as f32 / maximum as f32;
-            ui.painter().rect_filled(bar, 3, c.blue);
-            r.max.y -= 12.;
-        }
-        let tag = (widgets::line_width(ui, state, bold(12.)) + 8.).min(w * 0.6);
-        system::line_at(ui, pos2(x, r.top() + 12.), w - tag, name, bold(14.), c.text);
-        system::line_at(
-            ui,
-            pos2(x + w - tag, r.top() + 12.),
-            tag,
-            state,
-            bold(12.),
-            c.accent,
-        );
-        // Preserve the supplied units and measurements. Let long evidence wrap
-        // independently so two candidates with equal estimates remain distinguishable.
-        let mut y = r.top() + 22.;
-        for (j, part) in text.lines().skip(1).take(2).enumerate() {
-            let lines = ((r.bottom() - y - 2.) / 16.).floor() as usize;
-            if lines == 0 {
-                break;
-            }
-            let part = if j == 0 {
-                part.replace("Estimated added mapping value ", "Mapping gain est. ")
-                    .replace("Distance from system arrival ", "From arrival ")
-            } else {
-                part.split(" · Ship loadout")
-                    .next()
-                    .unwrap_or(part)
-                    .to_owned()
-            };
-            let mut job = egui::text::LayoutJob::simple(
-                part,
-                FontId::proportional(12.),
-                if j == 0 { c.text } else { c.muted },
-                w.max(1.),
-            );
-            job.wrap.max_rows = lines.min(2);
-            let galley = ui.painter().layout_job(job);
-            if y + galley.size().y > r.bottom() {
-                break;
-            }
-            let height = galley.size().y;
-            ui.painter().galley(pos2(x, y), galley, c.text);
-            y += height + 3.;
-        }
-    }
-    open
-}
-
-fn comparison(ui: &mut Ui, c: Colors, rows: &[String], offers: &[&Opportunity]) -> Option<usize> {
-    let mut open = None;
-    if ui.available_height() > 75. {
-        caption(ui, "Proposed actions · Net credits per hour unverified");
-    }
-    let h = (ui.available_height() / offers.len() as f32 - 4.).clamp(40., 84.);
-    for (i, (offer, text)) in offers.iter().zip(rows).enumerate() {
-        if ui.available_height() + 0.5 < h {
-            break;
-        }
-        let (r, clicked) = row(ui, c, text, h);
-        if clicked {
-            open = Some(i)
-        }
-        let tone = if i == 0 { c.accent } else { c.blue };
-        ui.painter()
-            .vline(r.left(), r.y_range().shrink(5.), Stroke::new(3., tone));
-        let x = r.left() + 10.;
-        let w = r.width() - 10.;
-        let label = offer.short_action();
-        let split = (widgets::line_width(ui, label, bold(13.)) + 14.).min(w * 0.46);
-        system::line_at(ui, pos2(x, r.top() + 11.), split, label, bold(13.), tone);
-        system::line_at(
-            ui,
-            pos2(x + split, r.top() + 11.),
-            w - split,
-            &offer.destination,
-            bold(13.),
-            c.text,
-        );
-        let outcome = if offer.outcome.is_empty() {
-            &offer.action
-        } else {
-            &offer.outcome
-        };
-        system::line_at(ui, pos2(x, r.top() + 29.), w, outcome, display(12.), c.text);
-        if h >= 58. {
-            system::line_at(
-                ui,
-                pos2(x, r.top() + 47.),
-                w,
-                &offer.requires,
-                display(12.),
-                c.muted,
-            );
-        }
-        if h >= 76. {
-            system::line_at(
-                ui,
-                pos2(x, r.top() + 65.),
-                w,
-                &offer.evidence,
-                display(12.),
-                c.muted,
-            );
-        }
-    }
-    open
-}
-
-fn cargo(ui: &mut Ui, c: Colors, mode: Activity, gs: &GameState) {
-    let cargo = &gs.inventory.cargo;
-    if mode == Mining {
-        if let Some(cap) = gs.fleet.measurements.cargo_capacity.filter(|n| *n > 0)
-            && !cargo.updated.is_zero()
-        {
-            line(
-                ui,
-                format!(
-                    "Recorded hold   {} / {cap} t    ·    {} t free",
-                    cargo.total(),
-                    (i64::from(cap) - cargo.total()).max(0)
-                ),
-                14.,
-                c.text,
-            );
-            let parts: Vec<_> = cargo
-                .items
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (v.count as f32 / cap as f32, palette(c, i)))
-                .collect();
-            track(ui, c, &parts, None);
-            if ui.available_height() > 115. && !cargo.items.is_empty() {
-                let (_, legend) = ui.allocate_space(vec2(ui.available_width(), 18.));
-                let mut x = legend.left();
-                for (i, item) in cargo.items.iter().enumerate() {
-                    let label = format!("{} {} t", item.name, item.count);
-                    if legend.right() - x < 52. {
-                        break;
-                    }
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(pos2(x + 5., legend.center().y), vec2(8., 8.)),
-                        2,
-                        palette(c, i),
-                    );
-                    system::line_at(
-                        ui,
-                        pos2(x + 14., legend.center().y),
-                        legend.right() - x - 14.,
-                        &label,
-                        display(12.),
-                        c.muted,
-                    );
-                    x += widgets::line_width(ui, &label, display(12.)) + 28.;
-                }
-            }
-        } else {
-            caption(ui, "Hold capacity or inventory unavailable");
-        }
-        caption(ui, "Refinery bins unverified · Refined totals are separate");
-        return;
-    }
-    if let Some(m) = facts::local_market(gs) {
-        let mut labelled = false;
-        for item in &cargo.items {
-            if ui.available_height() < 110. {
-                break;
-            }
-            if let Some(n) = m
-                .items
-                .iter()
-                .find(|i| i.name.eq_ignore_ascii_case(&item.symbol))
-                .and_then(|i| i.demand)
-                && item.count > 0
-            {
-                if !labelled && ui.available_height() >= 145. {
-                    caption(
-                        ui,
-                        format!(
-                            "{}   ·   Local demand   |   Vertical marker = cargo",
-                            m.station_name
-                        ),
-                    );
-                    labelled = true;
-                }
-                let scale = (n as f32).max(item.count as f32);
-                let tone = if (n as f32) < item.count as f32 {
-                    c.warn
-                } else {
-                    c.green
-                };
-                line(
-                    ui,
-                    format!(
-                        "{}   ·   {n} t demand   /   {} t cargo",
-                        item.name, item.count
-                    ),
-                    13.,
-                    c.text,
-                );
-                let (_, axis) = ui.allocate_space(vec2(ui.available_width(), 15.));
-                for (x, label, align) in [
-                    (axis.left(), "0 t".to_string(), egui::Align2::LEFT_CENTER),
-                    (
-                        axis.center().x,
-                        format!("{} t", scale / 2.),
-                        egui::Align2::CENTER_CENTER,
-                    ),
-                    (
-                        axis.right(),
-                        format!("{scale} t"),
-                        egui::Align2::RIGHT_CENTER,
-                    ),
-                ] {
-                    ui.painter().text(
-                        pos2(x, axis.center().y),
-                        align,
-                        label,
-                        display(11.),
-                        c.muted,
-                    );
-                }
-                track(
-                    ui,
-                    c,
-                    &[(n as f32 / scale, tone)],
-                    Some(item.count as f32 / scale),
-                );
-            }
-        }
-    }
-}
-
-fn measures(ui: &mut Ui, c: Colors, mode: Activity, gs: &GameState) {
-    match mode {
-        Survey => {
-            if let Some(sys) = gs.exploration.current_system()
-                && let Some(n) = sys.fss_body_count.filter(|n| *n > 0)
-            {
-                track(
-                    ui,
-                    c,
-                    &[(sys.scanned_bodies() as f32 / n as f32, c.green)],
-                    None,
-                );
-            }
-        }
-        Trade | Mining => cargo(ui, c, mode, gs),
-        Redemption => {
-            if let Some(bio) = gs.objective_sample_estimate() {
-                let maps = gs.exploration.unsold_value() as f32;
-                let total = bio as f32 + maps;
-                if total > 0. && maps >= 0. {
-                    track(
-                        ui,
-                        c,
-                        &[(bio as f32 / total, c.accent), (maps / total, c.blue)],
-                        None,
-                    );
-                    caption(ui, "Biology   /   Cartography   ·   Held estimates only");
-                } else {
-                    caption(ui, "No outstanding estimated value");
-                }
-            } else {
-                caption(ui, "Combined estimate unavailable");
-            }
-        }
-        Combat => caption(ui, "Contract credit and outstanding vouchers unverified"),
-        _ => {}
-    }
-}
-
 fn planet(ui: &Ui, c: Colors, r: Rect) {
     let center = r.left_center() + vec2(13., 0.);
     ui.painter().circle_filled(center, 12., c.rule);
@@ -520,508 +220,1167 @@ fn planet(ui: &Ui, c: Colors, r: Rect) {
         .circle_stroke(center, 12., Stroke::new(1., c.muted));
 }
 
-fn summary(mode: Activity, rows: &[String]) -> String {
-    match mode {
-        Travel => rows.first().cloned().unwrap_or_default(),
-        Survey => format!(
-            "Candidate bodies   ·   {}",
-            rows.first().map_or("Unknown coverage", String::as_str)
-        ),
-        Sampling => rows
-            .get(1)
-            .and_then(|r| r.split_once(" · "))
-            .filter(|_| rows.first().is_some_and(|r| r.contains("/3 samples")))
-            .map_or_else(
-                || "Biological records".into(),
-                |(body, _)| format!("Body {body}"),
-            ),
-        Docked => "Recorded opportunities".into(),
-        Mining => "Inventory and collection constraints".into(),
-        Trade => "Carried cargo and local quotes".into(),
-        Redemption => "Holdings and recorded sales".into(),
-        Combat => "Evidence and current limitations".into(),
-        Degraded => "Unverified coverage · Check sources".into(),
+#[derive(Clone, Default)]
+enum Graphic {
+    #[default]
+    Plain,
+    Planet,
+    Step(usize),
+    Samples(usize),
+    UnknownSamples,
+    Bar(f32, Option<f32>),
+    Swatch(usize),
+}
+#[derive(Clone, Default)]
+struct Item {
+    name: String,
+    sub: String,
+    value: String,
+    state: String,
+    evidence: String,
+    graphic: Graphic,
+    key: Option<String>,
+    caution: bool,
+}
+impl Item {
+    fn new(
+        name: impl Into<String>,
+        sub: impl Into<String>,
+        value: impl Into<String>,
+        state: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            sub: sub.into(),
+            value: value.into(),
+            state: state.into(),
+            ..Default::default()
+        }
+    }
+    fn graphic(mut self, g: Graphic) -> Self {
+        self.graphic = g;
+        self
+    }
+    fn evidence(mut self, e: impl Into<String>) -> Self {
+        self.evidence = e.into();
+        self
+    }
+    fn caution(mut self) -> Self {
+        self.caution = true;
+        self
     }
 }
+#[derive(Clone)]
+pub(in crate::pages::dashboard) struct Instrument {
+    pub(in crate::pages::dashboard) mode: Activity,
+    pub(in crate::pages::dashboard) identity: Id,
+    summary: String,
+    source: String,
+    context: String,
+    aside: String,
+    scope: String,
+    items: Vec<Item>,
+    records: Vec<String>,
+    segments: Vec<(f32, usize, String)>,
+    axis: Option<(String, String)>,
+    receipt: bool,
+    note: String,
+}
+type Evaluation = (String, String, String);
+impl Instrument {
+    pub(in crate::pages::dashboard) fn retained(&self, gs: &GameState) -> Self {
+        let mut snapshot = self.clone();
+        let stamp = stamp(gs.last_event);
+        snapshot.source = format!("Retained · {stamp}");
+        snapshot.scope = format!(
+            "Retained · {} · journal {stamp} · {}",
+            gs.location.system, self.scope
+        );
+        snapshot
+    }
 
-pub(in crate::pages::dashboard) fn activity(
-    ui: &mut Ui,
-    c: Colors,
-    mode: Activity,
-    rows: &[String],
-    gs: Option<&GameState>,
-    scope: &str,
-    offers: &[&Opportunity],
-    selected: Option<usize>,
-) -> Option<usize> {
-    let mut open = None;
-    ui.spacing_mut().item_spacing.y = 3.;
-    if selected.is_none() && ui.available_height() >= 90. && gs.is_some() {
-        line(ui, summary(mode, rows), 14., c.text);
-    }
-    if ui.available_height() >= 55.
-        && selected.is_none()
-        && (mode != Travel || scope.starts_with("Pinned") || selected.is_some())
-        && (!scope.starts_with("Recorded activity · No accepted") || gs.is_none())
-    {
-        caption(ui, scope);
-    }
-    if ui.available_height() >= 32. {
-        line(ui, heading(mode), 13., c.text);
-    }
-    if let Some(gs) = gs
-        && ui.available_height() >= 70.
-    {
-        if mode == Docked && !offers.is_empty() {
-            return comparison(ui, c, rows, offers);
-        }
-        measures(ui, c, mode, gs);
-    }
-    let width = ui.available_width();
-    let roomy = width >= 275.;
-    let compact = selected.is_none() && gs.is_some();
-    let average = if selected.is_some() {
-        39.
-    } else {
-        (ui.available_height() - 36.) / rows.len().max(1) as f32
-    };
-    for (i, text) in rows.iter().enumerate() {
-        if compact
-            && ((mode == Trade
-                && text.contains(" · demand ")
-                && gs.is_some_and(|g| facts::local_market(g).is_some())
-                && !text.ends_with("unreported")
-                && rows.len() <= 5
-                && width >= 300.
-                && ui.available_height() > 70.)
-                || (mode == Sampling && i == 1 && gs.is_some_and(|g| g.exobio.current.is_some()))
-                || (mode == Travel && text.starts_with("Session · "))
-                || (mode == Degraded && matches!(i, 0 | 3 | 5)))
-        {
-            continue;
-        }
-        if compact
-            && ((mode == Travel && i == 0 && rows.len() > 1)
-                || (mode == Survey && i == 0 && rows.len() > 1))
-        {
-            continue;
-        }
-        if ui.available_height() < 23. && selected.is_none() {
-            break;
-        }
-        let (mut name, mut value) = text.split_once(" · ").unwrap_or((text, ""));
-        let mut detail = String::new();
-        let mut tone = c.blue;
-        let mut mark = None;
-        let mut stage = None;
-        let mut body = false;
-        let mut step = None;
-        // Warning rows belong to the captured observation, even when its time has advanced.
-        if mode == Combat
-            && i > 0
-            && value.is_empty()
-            && !rows.first().is_some_and(|r| r.starts_with("Pinned · "))
-        {
-            tone = c.warn;
-            value = "Reported";
-            mark = Some(c.warn);
-        }
+    pub(in crate::pages::dashboard) fn new(
+        mode: Activity,
+        identity: Id,
+        scope: String,
+        rows: &[String],
+        gs: Option<&GameState>,
+        offers: &[&Opportunity],
+        evaluated: &[Evaluation],
+        warnings: &[&str],
+    ) -> Self {
+        let mut v = Self {
+            mode,
+            identity,
+            scope,
+            summary: mode.title().into(),
+            source: "Recorded evidence".into(),
+            context: heading(mode).into(),
+            aside: String::new(),
+            items: Vec::new(),
+            records: rows.to_vec(),
+            segments: Vec::new(),
+            axis: None,
+            receipt: false,
+            note: limit(mode).into(),
+        };
         if let Some(gs) = gs {
-            match mode {
-                Travel if (1..=3).contains(&i) && !text.starts_with("Session · ") => {
-                    step = Some(i);
-                    tone = if i == 3 { c.warn } else { c.blue };
+            v.populate(gs, offers, evaluated, warnings);
+        }
+        if v.items.is_empty() {
+            v.items = v
+                .records
+                .iter()
+                .map(|r| {
+                    Item::new(
+                        r,
+                        "",
+                        "",
+                        if gs.is_some() { "Recorded" } else { "Snapshot" },
+                    )
+                })
+                .collect();
+        }
+        if gs.is_none() {
+            v.source = "Retained records".into();
+            v.summary = v.records.first().cloned().unwrap_or_default();
+        }
+        v
+    }
+    fn populate(
+        &mut self,
+        gs: &GameState,
+        offers: &[&Opportunity],
+        evaluated: &[Evaluation],
+        warnings: &[&str],
+    ) {
+        let rows = &self.records;
+        let at = |i: usize| rows.get(i).cloned().unwrap_or_default();
+        let cargo = &gs.inventory.cargo;
+        match self.mode {
+            Docked => {
+                self.summary = "Candidate comparison".into();
+                self.source = "Net rate unverified".into();
+                self.note="Current gains exclude travel, preparation and sale time. Verify readiness in Alternatives.".into();
+                self.aside = "No hourly range available".into();
+                for o in offers {
+                    let mut item =
+                        Item::new(o.short_action(), &o.destination, &o.outcome, &o.requires)
+                            .evidence(format!("{}\n{}", o.action, o.evidence));
+                    item.key = Some(o.id.clone());
+                    self.items.push(item);
                 }
-                Survey if i >= 3 => {
-                    if let Some(sys) = gs.exploration.current_system()
-                        && let Some(b) = sys
+                // The existing mission key identifies the mapped body. Use its structured scan only
+                // when the proposal still names that system and body. Never parse a credit label.
+                let system = gs.exploration.current_system();
+                let gains: Vec<_> = evaluated
+                    .iter()
+                    .map(|(key, _, _)| {
+                        let sys = system?;
+                        let b = sys
+                            .bodies
+                            .values()
+                            .find(|b| format!("map/{}/{}", sys.address, b.id) == *key)?;
+                        (b.has_scan && !b.mapped && b.value.mapped > b.value.current)
+                            .then(|| b.value.mapped - b.value.current)
+                    })
+                    .collect();
+                let max = gains.iter().flatten().copied().max().unwrap_or(0);
+                if max > 0 {
+                    self.context = "Current mapping gain · estimate".into();
+                    self.aside = "Scan evidence · not ranking".into();
+                    self.axis = Some((short_credits(max / 2), short_credits(max)));
+                }
+                for ((key, title, text), gain) in evaluated.iter().zip(gains) {
+                    let (name, state) = title.rsplit_once(" · ").unwrap_or((title, "Unverified"));
+                    let mut item = Item::new(
+                        name,
+                        if gain.is_some() {
+                            "Exploration · Mapping"
+                        } else {
+                            "Evaluated candidate"
+                        },
+                        gain.map_or_else(|| "Rate unknown".into(), credits),
+                        state,
+                    )
+                    .evidence(text);
+                    item.key = Some(key.clone());
+                    if let Some(n) = gain {
+                        item.graphic = Graphic::Bar(n as f32 / max as f32, None);
+                    }
+                    self.items.push(item);
+                }
+            }
+            Travel => {
+                self.summary = at(0);
+                self.source = "Route context".into();
+                self.note =
+                    "Confirm arrival in the journal. Navigation owns the route sequence.".into();
+                self.aside = "Arrival unverified".into();
+                if let Some(next) = gs.route_remaining().first() {
+                    for (i, (name, value)) in [
+                        ("Check destination star", "On approach"),
+                        ("Verify fuel options", "On arrival"),
+                        ("Confirm station services", "Before docking"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        self.items.push(
+                            Item::new(name, at(i + 1), value, "Unverified")
+                                .graphic(Graphic::Step(i + 1))
+                                .evidence(format!("Plotted destination · {}", next.star_system)),
+                        );
+                    }
+                }
+            }
+            Survey => {
+                self.summary = format!("Candidate bodies · {}", at(0));
+                self.source = "Signal evidence".into();
+                self.aside = at(0);
+                if let Some(sys) = gs.exploration.current_system() {
+                    if let Some(total) = sys.fss_body_count.filter(|n| *n > 0) {
+                        self.segments.push((
+                            sys.scanned_bodies() as f32 / total as f32,
+                            2,
+                            String::new(),
+                        ));
+                    }
+                    // Follow the priority order already supplied by facts::intelligence.
+                    for r in rows.iter().skip(3) {
+                        let (name, gain) = r.split_once(" · ").unwrap_or((r, ""));
+                        if let Some(b) = sys
                             .bodies
                             .values()
                             .find(|b| b.short_name(&sys.name) == name)
+                        {
+                            let mut traits = vec![
+                                b.planet_class
+                                    .as_deref()
+                                    .or(b.star_type.as_deref())
+                                    .unwrap_or("Class unknown"),
+                            ];
+                            if b.landable {
+                                traits.push("Landable");
+                            }
+                            if let Some(a) = b.atmosphere.as_deref().filter(|a| !a.is_empty()) {
+                                traits.push(a);
+                            }
+                            let signals = if b.bio_signals > 0 {
+                                format!("{} bio", b.bio_signals)
+                            } else {
+                                "Signals unverified".into()
+                            };
+                            self.items.push(
+                                Item::new(name, traits.join(" · "), signals, "Map")
+                                    .graphic(Graphic::Planet)
+                                    .evidence(format!(
+                                        "Mapping gain {gain} · {}\n{}",
+                                        at(1),
+                                        at(2)
+                                    )),
+                            );
+                        }
+                    }
+                    self.note = format!("{} · {}. Mapping gains are estimates.", at(1), at(2));
+                }
+            }
+            Sampling => {
+                self.source = "Journal evidence".into();
+                self.note="Partial samples are not credited as completed species. Bonuses remain unconfirmed.".into();
+                self.summary = "Biological records".into();
+                self.aside = format!("{} complete · held", gs.exobio.unsold.len());
+                if let Some(s) = &gs.exobio.current {
+                    self.summary = format!("Body {}", s.body_name);
+                    self.items.push(
+                        Item::new(&s.species, &s.genus, format!("{} / 3", s.stage), "Sampling")
+                            .graphic(Graphic::Samples(s.stage as usize))
+                            .evidence(format!(
+                                "{} · {}\n{}",
+                                s.body_name,
+                                stamp(s.observed_at),
+                                s.colony_range_m.map_or_else(
+                                    || "Separation unknown".into(),
+                                    |m| format!("Required separation · {m} m")
+                                )
+                            )),
+                    );
+                }
+                for b in gs.exobio.unsold.iter().rev() {
+                    self.items.push(
+                        Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
+                            .graphic(Graphic::Samples(3))
+                            .evidence(format!("{} · Base {}", b.body_name, credits(b.value))),
+                    );
+                }
+                if let Some(s) = &gs.exobio.current
+                    && s.system_address == gs.location.system_address
+                    && let Some(body) = gs
+                        .exploration
+                        .current_system()
+                        .and_then(|sys| sys.bodies.get(&s.body_id))
+                {
+                    for genus in &body.genuses {
+                        if *genus != s.genus
+                            && !gs.exobio.unsold.iter().any(|r| {
+                                r.system_address == s.system_address
+                                    && r.body_id == s.body_id
+                                    && r.genus == *genus
+                            })
+                        {
+                            self.items.push(
+                                Item::new(
+                                    genus,
+                                    "Genus detected",
+                                    "Unknown",
+                                    "Sampling unverified",
+                                )
+                                .graphic(Graphic::UnknownSamples)
+                                .caution()
+                                .evidence(
+                                    "DSS genus only · No matched collection record on this body.",
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            Trade => {
+                self.summary = format!("{} t carried · Local quote coverage", cargo.total());
+                self.source = "Quote age matters".into();
+                self.context = format!("Demand vs {} t carried", cargo.total());
+                self.aside = "Vertical marker = cargo".into();
+                let market = facts::local_market(gs);
+                let quote = |symbol: &str| {
+                    market
+                        .and_then(|m| m.items.iter().find(|q| q.name.eq_ignore_ascii_case(symbol)))
+                };
+                let max = cargo
+                    .items
+                    .iter()
+                    .map(|i| {
+                        (i.count as f32)
+                            .max(quote(&i.symbol).and_then(|q| q.demand).unwrap_or(0) as f32)
+                    })
+                    .fold(0f32, f32::max);
+                if max > 0. {
+                    self.axis = Some((format!("{} t", max / 2.), format!("{max} t")));
+                }
+                for i in &cargo.items {
+                    let q = quote(&i.symbol);
+                    let price = q.filter(|q| q.sell_price > 0).map_or_else(
+                        || "Price unknown".into(),
+                        |q| format!("{} / t", credits(q.sell_price)),
+                    );
+                    let mut item = Item::new(
+                        market.map_or("Buyer unverified", |m| m.station_name.as_str()),
+                        format!("{} · {} t · {price}", i.name, i.count),
+                        "Unknown",
+                        "Demand unverified",
+                    )
+                    .evidence(format!("{}\n{}", at(0), at(1)));
+                    if let Some(n) = q.and_then(|q| q.demand)
+                        && max > 0.
                     {
-                        body = true;
-                        detail = b
-                            .planet_class
-                            .as_deref()
-                            .or(b.star_type.as_deref())
-                            .unwrap_or("Class unknown")
-                            .to_owned();
-                        if b.landable {
-                            detail.push_str(" · Landable")
+                        item.value = format!("{n} t");
+                        item.caution = (n as f32) < i.count as f32;
+                        item.state = if item.caution {
+                            "Partial quantity"
+                        } else {
+                            "Covers quantity"
                         }
-                        if let Some(a) = b.atmosphere.as_ref().filter(|a| !a.is_empty()) {
-                            detail.push_str(" · ");
-                            detail.push_str(a);
-                        }
-                        if b.bio_signals > 0 {
-                            detail.push_str(&format!(" · {} bio", b.bio_signals));
-                        }
-                        tone = c.accent;
+                        .into();
+                        item.graphic = Graphic::Bar(n as f32 / max, Some(i.count as f32 / max));
+                    } else {
+                        item.caution = true;
                     }
+                    self.items.push(item);
                 }
-                Sampling if i == 0 => {
-                    if let Some(s) = &gs.exobio.current {
-                        stage = Some(s.stage as usize);
-                        detail = format!("{} · {value}", s.genus);
-                        value = "";
+                self.note="Only matched local quotes are shown. Verify demand, access and price before selling.".into();
+            }
+            Mining => {
+                self.summary = "Inventory and collection constraints".into();
+                self.source = "Local inventory".into();
+                let cap = gs
+                    .fleet
+                    .measurements
+                    .cargo_capacity
+                    .filter(|n| *n > 0 && !cargo.updated.is_zero());
+                if let Some(n) = cap {
+                    self.context = format!("Cargo composition · {} / {n} t", cargo.total());
+                    self.aside = if cargo.total() <= i64::from(n) {
+                        format!("{} t free", i64::from(n) - cargo.total())
+                    } else {
+                        "Capacity conflict".into()
+                    };
+                } else {
+                    self.aside = "Capacity unverified".into();
+                }
+                for (j, i) in cargo.items.iter().enumerate() {
+                    if let Some(n) = cap {
+                        self.segments.push((
+                            i.count as f32 / n as f32,
+                            j,
+                            format!("{} {} t", i.name, i.count),
+                        ));
                     }
+                    self.items.push(
+                        Item::new(&i.name, "Recorded cargo", format!("{} t", i.count), "Held")
+                            .graphic(Graphic::Swatch(j))
+                            .evidence(format!(
+                                "Cargo · {}\n{} · {}",
+                                stamp(cargo.updated),
+                                at(0),
+                                at(1)
+                            )),
+                    );
                 }
-                Sampling if i >= rows.len().saturating_sub(gs.exobio.unsold.len()) => {
-                    let genus = &gs.exobio.unsold[rows.len() - 1 - i].genus;
-                    detail = format!("{genus} · Complete · {value}");
-                    stage = Some(3);
+                self.items.push(
+                    Item::new(
+                        "Refinery bins",
+                        "Bin levels unavailable",
+                        "Unknown",
+                        "Verify",
+                    )
+                    .caution()
+                    .evidence(at(1)),
+                );
+            }
+            Combat => {
+                self.summary = "Evidence and current limitations".into();
+                self.source = "Cockpit evidence".into();
+                self.aside = "Contract progress unverified".into();
+                for &warning in warnings {
+                    self.items.push(
+                        Item::new(warning, "Cockpit warning", "Reported", "Status")
+                            .caution()
+                            .evidence(at(0)),
+                    );
+                }
+                self.items.push(
+                    Item::new(
+                        "Vouchers / contracts",
+                        "Attribution unverified",
+                        "Unknown",
+                        "Verify",
+                    )
+                    .caution()
+                    .evidence("Check Combat for recorded encounters and claims."),
+                );
+                self.note = "Hull and shields remain in Active ship. No target identity or payout inferred.".into();
+            }
+            Redemption => {
+                self.summary = "Holdings and sale receipts".into();
+                self.source = "Base estimates".into();
+                self.aside = "Not realized".into();
+                let bio = gs.objective_sample_estimate();
+                let maps = gs.exploration.unsold_value();
+                if let Some(b) = bio
+                    && let Some(total) = maps.checked_add(b)
+                    && total > 0
+                    && maps >= 0
+                    && b >= 0
+                {
+                    self.context = format!("{} held estimate", short_credits(total));
+                    self.segments = vec![
+                        (
+                            b as f32 / total as f32,
+                            0,
+                            format!("Biology {}", short_credits(b)),
+                        ),
+                        (
+                            maps as f32 / total as f32,
+                            1,
+                            format!("Cartography {}", short_credits(maps)),
+                        ),
+                    ];
+                }
+                self.receipt = !gs.exobio.sales.is_empty() || !gs.exploration.sales.is_empty();
+                self.items.push(
+                    Item::new(
+                        "Biological data",
+                        "Completed sample sets",
+                        bio.map_or_else(|| "Unknown".into(), credits),
+                        "Held estimate",
+                    )
+                    .evidence(at(1)),
+                );
+                self.items.push(
+                    Item::new(
+                        "Cartographic data",
+                        "Recorded systems",
+                        credits(maps),
+                        "Held estimate",
+                    )
+                    .evidence(at(0)),
+                );
+                self.items.push(
+                    Item::new(
+                        "Conditional bonus",
+                        "Eligibility unconfirmed",
+                        "Unknown",
+                        "Excluded",
+                    )
+                    .caution(),
+                );
+                for row in rows.iter().skip(2).take(rows.len().saturating_sub(3)) {
+                    self.items
+                        .push(Item::new("Sale receipt", row, "Confirmed", "Journal").evidence(row));
+                }
+            }
+            Degraded => {
+                self.summary = "Unavailable evidence · Verify coverage".into();
+                self.source = "Degraded operation".into();
+                self.aside = "Live coverage unverified".into();
+                self.items.push(
+                    Item::new("Journal", at(1), "Unverified", "Check Settings")
+                        .evidence(at(3))
+                        .caution(),
+                );
+                self.items.push(
+                    Item::new("Cockpit status", at(2), "Unverified", "Check session")
+                        .evidence(at(0))
+                        .caution(),
+                );
+                self.items.push(
+                    Item::new("Route research", at(4), "Verify", "Check access")
+                        .evidence(at(5))
+                        .caution(),
+                );
+                for r in rows.iter().skip(6) {
+                    self.items.push(
+                        Item::new(r, "Source snapshot", "Verify", "Accounts & sync")
+                            .evidence(at(5))
+                            .caution(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::pages::dashboard) fn height(&self) -> f32 {
+        let chart = if self.axis.is_some() {
+            17.
+        } else if self.segments.is_empty() {
+            0.
+        } else if self.mode == Survey {
+            9.
+        } else {
+            31.
+        };
+        (match self.mode {
+            Combat => 174.,
+            Travel => 160.,
+            Docked | Trade => 160.,
+            Sampling => 164.,
+            Degraded => 158.,
+            _ => 174.,
+        }) + chart
+            + self
+                .items
+                .iter()
+                .map(|r| {
+                    if matches!(r.graphic, Graphic::Bar(..)) {
+                        46.
+                    } else {
+                        38.
+                    }
+                })
+                .sum::<f32>()
+            + if self.mode == Redemption { 28. } else { 0. }
+    }
+    fn columns(&self) -> [&'static str; 3] {
+        match self.mode {
+            Docked => ["Candidate", "Estimate / outcome", "Readiness"],
+            Travel => ["Arrival task", "Priority", "Evidence"],
+            Survey => ["Body / evidence", "Bio signals", "Next"],
+            Sampling => ["Species / genus", "Samples", "State"],
+            Trade => ["Buyer / quote", "Demand", "Coverage"],
+            Mining => ["Resource", "Quantity", "State"],
+            Combat => ["Observation", "Value", "Source"],
+            Redemption => ["Data type", "Value", "Status"],
+            Degraded => ["Source", "Coverage", "Next"],
+        }
+    }
+    fn guidance(&self) -> [(&'static str, &'static str); 2] {
+        match self.mode {
+            Docked => [
+                (
+                    "Comparison basis",
+                    "Compare the same units. Mapping gains exclude travel, preparation and sale time.",
+                ),
+                (
+                    "Recommendation limits",
+                    "Check equipment and readiness in Alternatives before making a decision.",
+                ),
+            ],
+            Travel => [
+                (
+                    "Route scope",
+                    "Navigation holds the plotted sequence and remaining legs.",
+                ),
+                (
+                    "Arrival requirement",
+                    "Verify the destination in the journal before relying on local services.",
+                ),
+            ],
+            Survey => [
+                (
+                    "Body eligibility",
+                    "Landability and signal count alone do not establish safe access or species.",
+                ),
+                (
+                    "Coverage",
+                    "The scan bar compares reported scans with the recorded body count.",
+                ),
+            ],
+            Sampling => [
+                (
+                    "Sample evidence",
+                    "A partial chain does not count as a completed sample set.",
+                ),
+                (
+                    "Attribution",
+                    "Separate recorded collection, held biological data and sale receipts.",
+                ),
+            ],
+            Trade => [
+                (
+                    "Quote limitations",
+                    "Recorded demand and price can change before arrival.",
+                ),
+                (
+                    "Required checks",
+                    "Confirm docking access, quantity coverage and costs before selling.",
+                ),
+            ],
+            Mining => [
+                (
+                    "Readiness",
+                    "Verify capacity, consumables and equipment before extraction.",
+                ),
+                (
+                    "Economics",
+                    "Refining records do not establish an extraction rate or sale income.",
+                ),
+            ],
+            Combat => [
+                (
+                    "Observed danger",
+                    "A cockpit warning does not identify a target or establish a kill.",
+                ),
+                (
+                    "Completion evidence",
+                    "Contract, voucher and payout events require separate attribution.",
+                ),
+            ],
+            Redemption => [
+                (
+                    "Settlement requirement",
+                    "Only confirmed sale events establish proceeds. Keep held estimates separate.",
+                ),
+                (
+                    "After settlement",
+                    "Check actual receipts before attributing a sale to an objective.",
+                ),
+            ],
+            Degraded => [
+                (
+                    "Safe fallback",
+                    "Check the journal folder and game session in Settings.",
+                ),
+                (
+                    "Scope",
+                    "Verify permitted services in Accounts & sync. Missing evidence cannot establish an empty result.",
+                ),
+            ],
+        }
+    }
+    fn pair(ui: &mut Ui, c: Colors, left: &str, right: &str, size: f32) {
+        let (_, r) = ui.allocate_space(vec2(ui.available_width(), size + 4.));
+        let w = (widgets::line_width(ui, right, display(size - 1.)) + 4.).min(r.width() * 0.46);
+        system::line_at(
+            ui,
+            r.left_center(),
+            r.width() - w - 4.,
+            left,
+            bold(size),
+            c.text,
+        );
+        ui.painter()
+            .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
+                r.right_top() - vec2(w, 0.),
+                r.right_bottom(),
+            )))
+            .text(
+                r.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                right,
+                display(size - 1.),
+                c.muted,
+            );
+    }
+    pub(in crate::pages::dashboard) fn draw(
+        &self,
+        ui: &mut Ui,
+        c: Colors,
+        selected: Option<usize>,
+    ) -> Option<usize> {
+        let full = selected.is_some();
+        if !full {
+            ui.spacing_mut().interact_size.y = 22.;
+        }
+        if !full && ui.available_height() < 51. {
+            if ui.available_height() >= 16. {
+                line(ui, &self.summary, 11.5, c.text);
+            }
+            return None;
+        }
+        ui.spacing_mut().item_spacing.y = if full { 6. } else { 2. };
+        if !full && ui.available_height() > 72. {
+            Self::pair(ui, c, &self.summary, &self.source, 12.5);
+        }
+        if full || ui.available_height() > 50. {
+            Self::pair(
+                ui,
+                c,
+                &self.context,
+                &self.aside,
+                if full { 13. } else { 11.5 },
+            );
+        }
+        if full || ui.available_height() > 70. {
+            if !self.segments.is_empty() {
+                track(
+                    ui,
+                    c,
+                    &self
+                        .segments
+                        .iter()
+                        .map(|(v, j, _)| (*v, palette(c, *j)))
+                        .collect::<Vec<_>>(),
+                    if self.mode == Survey && !full { 4. } else { 9. },
+                );
+                if self.mode != Survey {
+                    ui.horizontal_wrapped(|ui| {
+                        for (_, i, label) in &self.segments {
+                            ui.label(RichText::new("■").color(palette(c, *i)).size(10.));
+                            ui.label(RichText::new(label).color(c.muted).size(10.5));
+                        }
+                    });
+                }
+            }
+            if let Some((middle, end)) = &self.axis {
+                let (_, r) = ui.allocate_space(vec2(ui.available_width(), 14.));
+                for (p, a, t) in [
+                    (
+                        r.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        if self.mode == Trade { "0 t" } else { "0 Cr" },
+                    ),
+                    (r.center(), egui::Align2::CENTER_CENTER, middle.as_str()),
+                    (r.right_center(), egui::Align2::RIGHT_CENTER, end.as_str()),
+                ] {
+                    ui.painter().text(p, a, t, display(10.), c.muted);
+                }
+            }
+        }
+        let mut choice = None;
+        for (i, item) in self.items.iter().enumerate() {
+            // Route request and file status are separate in full view.
+            if !full && self.mode == Degraded && i == 2 && self.items.len() > 5 {
+                continue;
+            }
+            let bar = matches!(item.graphic, Graphic::Bar(..));
+            let h = if full {
+                if bar {
+                    94.
+                } else if self.mode == Combat {
+                    57.
+                } else if self.items.len() > 4 {
+                    62.
+                } else {
+                    76.
+                }
+            } else if bar {
+                44.
+            } else {
+                36.
+            };
+            if !full && ui.available_height() < h + if i == 0 { 0. } else { 26. } {
+                break;
+            }
+            let (r, res) =
+                ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
+            res.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &item.name)
+            });
+            if res.clicked() {
+                choice = Some(i);
+            }
+            let active = selected == Some(i);
+            let p = ui.painter();
+            if full || res.hovered() || res.has_focus() {
+                p.rect(
+                    r,
+                    4,
+                    if active {
+                        c.selected
+                    } else if res.hovered() {
+                        c.hover
+                    } else {
+                        c.secondary
+                    },
+                    Stroke::new(
+                        1.,
+                        if res.has_focus() {
+                            c.focus
+                        } else if active {
+                            c.accent
+                        } else {
+                            c.rule
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                p.hline(r.x_range(), r.bottom(), Stroke::new(1., c.rule));
+            }
+            res.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "{} · {}\n{} {}\n{}",
+                    item.name, item.sub, item.value, item.state, item.evidence
+                ));
+            let mut inner = r.shrink2(vec2(if full { 10. } else { 6. }, 0.));
+            let y = r.top() + if full { 19. } else { 10. };
+            let mut value = item.value.as_str();
+            match item.graphic {
+                Graphic::Step(n) => {
+                    let center = pos2(inner.left() + 10., y + 6.);
+                    p.circle_stroke(center, 10., Stroke::new(1., c.divider));
+                    p.text(center, egui::Align2::CENTER_CENTER, n, display(11.), c.blue);
+                    inner.min.x += 30.;
+                }
+                Graphic::Planet => {
+                    planet(ui, c, inner.translate(vec2(0., y + 6. - inner.center().y)));
+                    inner.min.x += 35.;
+                }
+                Graphic::Samples(n) if inner.width() > 230. => {
+                    samples(
+                        ui,
+                        c,
+                        inner.translate(vec2(0., y + 6. - inner.center().y)),
+                        n,
+                    );
+                    inner.max.x -= 88.;
                     value = "";
                 }
-                Mining if name == "Hold" => {
-                    let items = &gs.inventory.cargo.items;
-                    if let Some(n) = i.checked_sub(rows.len().saturating_sub(items.len()))
-                        && let Some(item) = items.get(n)
-                    {
-                        name = &item.name;
-                        value = value.rsplit_once(" · ").map_or(value, |(_, v)| v);
-                        detail = "Recorded cargo".into();
-                        mark = Some(palette(c, n));
+                Graphic::Swatch(j) => {
+                    p.rect_filled(
+                        Rect::from_center_size(pos2(inner.left() + 4., y), vec2(8., 8.)),
+                        2,
+                        palette(c, j),
+                    );
+                    inner.min.x += 14.;
+                }
+                Graphic::UnknownSamples if inner.width() > 230. => {
+                    for i in 0..3 {
+                        let at = pos2(inner.right() - 14. - i as f32 * 29., y + 6.);
+                        p.circle_stroke(at, 10., Stroke::new(1., c.divider));
+                        p.text(at, egui::Align2::CENTER_CENTER, "?", display(11.), c.muted);
                     }
+                    inner.max.x -= 88.;
+                    value = "";
                 }
-                Redemption if i < 2 => {
-                    tone = if i == 0 { c.blue } else { c.accent };
-                    mark = Some(tone);
-                }
-                Redemption if !value.is_empty() => {
-                    tone = c.green;
-                    detail = "Recorded receipt".into();
-                }
-                Degraded => {
-                    tone = c.warn;
-                    match i {
-                        2 => {
-                            detail = name.to_string();
-                            name = "Cockpit status";
-                            if value.is_empty() {
-                                value = "Unverified";
-                            }
-                        }
-                        4 => {
-                            detail = text.to_owned();
-                            name = "Route research";
-                            value = "Verify";
-                        }
-                        _ => {}
+                Graphic::Bar(fraction, marker) => {
+                    let by = r.top() + if full { 49. } else { 36. };
+                    let mut rail = Rect::from_min_size(
+                        pos2(inner.left(), by),
+                        vec2(inner.width(), if full { 10. } else { 4. }),
+                    );
+                    p.rect_filled(rail, 3, c.divider);
+                    rail.max.x = rail.left() + rail.width() * fraction;
+                    p.rect_filled(
+                        rail,
+                        3,
+                        if marker.is_some() {
+                            if item.caution { c.warn } else { c.green }
+                        } else {
+                            c.blue
+                        },
+                    );
+                    if let Some(x) = marker {
+                        p.vline(
+                            inner.left() + x * inner.width(),
+                            rail.y_range().expand(1.),
+                            Stroke::new(2., c.text),
+                        );
                     }
                 }
                 _ => {}
             }
-        }
-        let tall =
-            roomy && (selected.is_some() || ui.available_height() >= 44.) && !detail.is_empty();
-        let wrap = !tall
-            && !value.is_empty()
-            && widgets::line_width(ui, text, bold(13.)) + 25. > width
-            && ui.available_height() >= 44.;
-        let h = if selected.is_some() && !tall && !wrap {
-            36.
-        } else if tall || wrap {
-            44.
-        } else {
-            (average - 3.).clamp(23., 36.).min(ui.available_height())
-        };
-        let info = if detail.is_empty() {
-            text.clone()
-        } else {
-            format!("{text} · {detail}")
-        };
-        let (r, clicked) = row(ui, c, &info, h);
-        if clicked {
-            open = Some(i);
-        }
-        if selected == Some(i) {
-            ui.painter().rect(
-                r,
-                4,
-                c.selected,
-                Stroke::new(1., c.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let mut x = r.left() + 2.;
-        if let Some(number) = step {
-            let center = r.left_center() + vec2(12., 0.);
-            ui.painter()
-                .circle_stroke(center, 10., Stroke::new(1., c.divider));
-            ui.painter().text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                number,
-                display(12.),
-                c.blue,
-            );
-            x += 28.;
-        }
-        let mut right = r.right();
-        if body && tall {
-            planet(ui, c, r);
-            x += 34.;
-        }
-        if let Some(color) = mark {
-            ui.painter().rect_filled(
-                Rect::from_center_size(r.left_center() + vec2(5., 0.), vec2(9., 9.)),
-                2,
-                color,
-            );
-            x += 17.;
-        }
-        if let Some(n) = stage {
-            if tall {
-                samples(ui, c, r, n);
-                right -= 90.;
+            let size = if full { 14. } else { 11.8 };
+            let v =
+                (widgets::line_width(ui, value, bold(size - 0.5)) + 3.).min(inner.width() * 0.48);
+            let tone = if item.caution {
+                c.warn
+            } else if self.mode == Travel {
+                c.blue
             } else {
-                value = &detail;
-            }
-        }
-        let w = (right - x).max(1.);
-        let top = if tall || wrap {
-            r.top() + 12.
-        } else {
-            r.center().y
-        };
-        let v = if wrap || value.is_empty() {
-            0.
-        } else {
-            (widgets::line_width(ui, value, bold(12.)) + 5.).min(w * 0.61)
-        };
-        system::line_at(ui, pos2(x, top), w - v, name, bold(13.), c.text);
-        if !value.is_empty() {
+                c.text
+            };
             system::line_at(
                 ui,
-                if wrap {
-                    pos2(x, r.top() + 30.)
-                } else {
-                    pos2(right - v, top)
-                },
-                if wrap { w } else { v },
+                pos2(inner.left(), y),
+                inner.width() - v - 4.,
+                &item.name,
+                bold(size),
+                c.text,
+            );
+            system::line_at(
+                ui,
+                pos2(inner.right() - v, y),
+                v,
                 value,
-                bold(12.),
+                bold(size - 0.5),
                 tone,
             );
-        }
-        if tall {
+            let sub = if full || item.state.is_empty() || self.mode == Travel {
+                item.sub.clone()
+            } else if item.sub.is_empty() {
+                item.state.clone()
+            } else {
+                format!("{} · {}", item.sub, item.state)
+            };
             system::line_at(
                 ui,
-                pos2(x, r.top() + 30.),
-                w,
-                &detail,
-                display(12.),
+                pos2(inner.left(), y + if full { 17. } else { 13. }),
+                inner.width(),
+                &sub,
+                display(if full { 12. } else { 10.5 }),
                 c.muted,
             );
-        }
-    }
-    if mode == Sampling
-        && let Some(gs) = gs
-        && let Some(sample) = &gs.exobio.current
-        && sample.system_address == gs.location.system_address
-        && let Some(body) = gs
-            .exploration
-            .current_system()
-            .and_then(|sys| sys.bodies.get(&sample.body_id))
-        && !body.genuses.is_empty()
-        && ui.available_height() > 56.
-    {
-        caption(ui, format!("DSS genera · {}", body.genuses.join(", ")));
-    }
-    if mode == Redemption
-        && let Some(gs) = gs
-        && ui.available_height() > 45.
-        && roomy
-    {
-        let receipts = if gs.exploration.sales.is_empty() && gs.exobio.sales.is_empty() {
-            ("No data receipts", c.muted)
-        } else {
-            ("Sale receipts", c.green)
-        };
-        ui.columns(3, |cols| {
-            for (col, (label, tone)) in cols.iter_mut().zip([
-                ("Held estimates", c.accent),
-                receipts,
-                ("Attribution unknown", c.muted),
-            ]) {
-                let (_, r) = col.allocate_space(vec2(col.available_width(), 27.));
-                col.painter()
-                    .hline(r.x_range(), r.top() + 2., Stroke::new(3., tone));
+            if full && self.mode != Combat {
                 system::line_at(
-                    col,
-                    r.left_center() + vec2(0., 4.),
-                    r.width(),
-                    label,
-                    display(11.),
-                    tone,
+                    ui,
+                    pos2(inner.left(), r.bottom() - 15.),
+                    inner.width(),
+                    &item.state,
+                    display(12.),
+                    c.muted,
                 );
             }
-        });
-    }
-    if ui.available_height() > 65. && mode != Trade && selected.is_none() {
-        wrapped(ui, limit(mode), 12., 2, c.muted);
-    }
-    open
-}
-
-pub(in crate::pages::dashboard) fn inspect(
-    ui: &mut Ui,
-    c: Colors,
-    mode: Activity,
-    rows: &[String],
-    index: &mut usize,
-    gs: Option<&GameState>,
-    evaluated: &[(String, String, String)],
-) -> Option<usize> {
-    let l = LayoutSpec(c);
-    let mut candidate = None;
-    *index = (*index).min(
-        if evaluated.is_empty() {
-            rows.len()
-        } else {
-            evaluated.len()
         }
-        .saturating_sub(1),
-    );
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(mode.page().icon()).size(23.).color(c.accent));
-        ui.vertical(|ui| {
-            caption(
-                ui,
-                format!("{}  ·  ACTIVITY INTELLIGENCE", mode.label().to_uppercase()),
+        if self.mode == Redemption && (full || ui.available_height() > 45.) {
+            ui.columns(3, |cols| {
+                for (col, (label, tone)) in cols.iter_mut().zip([
+                    ("Held", c.accent),
+                    ("Receipt", if self.receipt { c.green } else { c.muted }),
+                    ("Reconciliation unknown", c.muted),
+                ]) {
+                    let (_, r) = col.allocate_space(vec2(col.available_width(), 23.));
+                    col.painter()
+                        .hline(r.x_range(), r.top() + 2., Stroke::new(2., tone));
+                    system::line_at(
+                        col,
+                        r.left_center() + vec2(0., 3.),
+                        r.width(),
+                        label,
+                        display(10.),
+                        tone,
+                    );
+                }
+            });
+        }
+        if !full && ui.available_height() > (if self.mode == Travel { 36. } else { 65. }) {
+            wrapped(ui, &self.note, 10.5, 2, c.muted);
+        }
+        choice
+    }
+    fn panel(ui: &mut Ui, c: Colors, title: &str, draw: impl FnOnce(&mut Ui)) {
+        Frame::new().inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.label(
+                RichText::new(title.to_uppercase())
+                    .font(bold(11.))
+                    .color(c.text),
             );
-            ui.strong(summary(mode, rows));
+            ui.add_space(5.);
+            draw(ui);
         });
-    });
-    ui.separator();
-    l.grid(ui, 2, |ui, i| {
-        if i == 0 {
-            l.group(ui, "Activity instrument", |ui| {
-                if !evaluated.is_empty() {
-                    if let Some(n) = evaluations(
-                        ui,
-                        c,
-                        "Select a candidate to inspect",
-                        evaluated,
-                        Some(*index),
-                    ) {
+    }
+
+    pub(in crate::pages::dashboard) fn inspect(
+        &self,
+        ui: &mut Ui,
+        c: Colors,
+        index: &mut usize,
+        can_open: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let l = LayoutSpec(c);
+        let mut open = None;
+        *index = (*index).min(self.items.len().saturating_sub(1));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            let (_, r) = ui.allocate_space(vec2(48., 48.));
+            ui.painter().rect(
+                r,
+                6,
+                c.selected,
+                Stroke::new(1., c.rule),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                glyph(self.mode),
+                display(24.),
+                c.accent,
+            );
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 4.).max(1.));
+                caption(
+                    ui,
+                    format!(
+                        "{}  ·  ACTIVITY INTELLIGENCE",
+                        self.mode.label().to_uppercase()
+                    ),
+                );
+                ui.label(RichText::new(&self.summary).font(bold(18.)).color(c.text));
+                caption(ui, &self.scope);
+            });
+        });
+        ui.add_space(4.);
+        ui.separator();
+        ui.add_space(5.);
+        let keys = self.columns();
+        let mut column = |ui: &mut Ui, left: bool| {
+            if left {
+                Self::panel(ui, c, "Activity instrument", |ui| {
+                    if let Some(n) = self.draw(ui, c, Some(*index)) {
                         *index = n;
                     }
-                } else if let Some(n) = activity(
-                    ui,
-                    c,
-                    mode,
-                    rows,
-                    gs,
-                    "Recorded at opening",
-                    &[],
-                    Some(*index),
-                ) {
-                    *index = n;
-                }
-            });
-        } else {
-            l.group(ui, "Selected evidence", |ui| {
-                if let Some((_, _, text)) = evaluated.get(*index) {
-                    for (i, line) in text.lines().enumerate() {
-                        if i == 0 {
-                            ui.strong(line);
-                        } else {
-                            ui.label(line);
+                });
+            } else {
+                Self::panel(ui, c, "Selected evidence", |ui| {
+                    if let Some(item) = self.items.get(*index) {
+                        ui.label(RichText::new(&item.name).font(bold(18.)).color(c.text));
+                        if !item.sub.is_empty() {
+                            system::note(ui, c, &item.sub);
+                        }
+                        ui.add_space(5.);
+                        for pairs in [
+                            [
+                                (keys[1], item.value.as_str()),
+                                (keys[2], item.state.as_str()),
+                            ],
+                            [
+                                ("Evidence", self.source.as_str()),
+                                ("Live verification", "Unverified"),
+                            ],
+                        ] {
+                            ui.columns(2, |cols| {
+                                for (col, (label, value)) in cols.iter_mut().zip(pairs) {
+                                    col.spacing_mut().item_spacing.y = 2.;
+                                    col.label(
+                                        RichText::new(label.to_uppercase())
+                                            .size(10.)
+                                            .color(c.muted),
+                                    );
+                                    col.label(RichText::new(value).font(bold(13.)).color(c.text));
+                                }
+                            });
+                            ui.add_space(4.);
+                        }
+                        if !item.evidence.is_empty() {
+                            ui.add_space(6.);
+                            system::note(ui, c, &item.evidence);
+                        }
+                        if let Some(key) = &item.key {
+                            if can_open(key) {
+                                if ui.button("Open in Alternatives ↗").clicked() {
+                                    open = Some(key.clone());
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "Candidate no longer available · Reopen to refresh",
+                                    )
+                                    .color(c.warn),
+                                );
+                            }
                         }
                     }
-                    if ui.button("Open in Alternatives").clicked() {
-                        candidate = Some(*index);
+                    for (title, body) in self.guidance() {
+                        ui.add_space(2.);
+                        ui.separator();
+                        ui.label(RichText::new(title).font(bold(13.)));
+                        system::note(ui, c, body);
                     }
-                } else if let Some(row) = rows.get(*index) {
-                    let (title, value) = row.split_once(" · ").unwrap_or((row, ""));
-                    ui.strong(title);
-                    if !value.is_empty() {
-                        ui.label(value);
-                    }
-                }
-                ui.add_space(6.);
-                let pair = |i: usize| rows.get(i).cloned().unwrap_or_else(|| "Unavailable".into());
-                let facts = match mode {
-                    Docked => [
-                        ("Net credits / hour", "Unverified".into()),
-                        ("Comparison", "Recorded candidates only".into()),
-                    ],
-                    Travel => [("Destination", pair(0)), ("Arrival", "Unverified".into())],
-                    Survey => [("Coverage", pair(0)), ("System potential", pair(1))],
-                    Sampling => [
-                        ("Collection", pair(0)),
-                        (
-                            "Held",
-                            rows.iter()
-                                .find(|row| row.contains(" held records · "))
-                                .cloned()
-                                .unwrap_or_else(|| "Unverified".into()),
-                        ),
-                    ],
-                    Trade => [("Buyer", pair(0)), ("Inventory", pair(1))],
-                    Mining => [
-                        ("Extraction", pair(0)),
-                        ("Refinery bins", "Unverified".into()),
-                    ],
-                    Combat => [
-                        ("Observation", pair(0)),
-                        ("Contract / voucher", "Unverified".into()),
-                    ],
-                    Redemption => [("Cartography", pair(0)), ("Biology", pair(1))],
-                    Degraded => [("Journal", pair(1)), ("Cockpit", pair(2))],
-                };
-                if !rows.first().is_some_and(|r| r.starts_with("Pinned · ")) {
-                    l.facts(ui, &facts);
-                }
-                l.facts(
-                    ui,
-                    &[
-                        (
-                            "Evidence",
-                            if gs.is_some() {
-                                "Recorded context"
-                            } else {
-                                "Snapshot only"
-                            }
-                            .into(),
-                        ),
-                        ("Live verification", "Unverified".into()),
-                    ],
-                );
-                ui.separator();
-                system::note(ui, c, limit(mode));
-            });
-        }
-    });
-    l.group(ui, "Complete underlying records", |ui| {
-        if !evaluated.is_empty() {
-            for (n, (_, _, text)) in evaluated.iter().enumerate() {
-                if ui.selectable_label(n == *index, text).clicked() {
-                    *index = n;
-                }
+                });
             }
-            for row in rows {
+        };
+        if ui.available_width() > 680. {
+            let width = ui.available_width();
+            let panels = ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.;
+                let split = (width - 12.) * 0.55;
+                for (left, w) in [(true, split), (false, width - 12. - split)] {
+                    ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(w);
+                        column(ui, left);
+                    });
+                }
+            });
+            let r = panels.response.rect;
+            let split = r.left() + (width - 12.) * 0.55;
+            for rect in [
+                Rect::from_min_max(r.min, pos2(split, r.bottom())),
+                Rect::from_min_max(pos2(split + 12., r.top()), r.max),
+            ] {
+                ui.painter().rect_stroke(
+                    rect,
+                    5,
+                    Stroke::new(1., c.divider),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        } else {
+            column(ui, true);
+            column(ui, false);
+        }
+        ui.add_space(9.);
+        l.group(ui, "Complete underlying records", |ui| {
+            ui.columns(3, |cols| {
+                for (col, key) in cols.iter_mut().zip(keys) {
+                    caption(col, key.to_uppercase());
+                }
+            });
+            for (n, item) in self.items.iter().enumerate() {
+                ui.separator();
+                ui.columns(3, |cols| {
+                    if cols[0].selectable_label(n == *index, &item.name).clicked() {
+                        *index = n;
+                    }
+                    if !item.sub.is_empty() {
+                        caption(&mut cols[0], &item.sub);
+                    }
+                    cols[1].label(&item.value);
+                    cols[2].label(&item.state);
+                });
+            }
+        });
+        ui.add_space(10.);
+        l.group(ui, "Decision context", |ui| {
+            ui.label(&self.scope);
+            system::note(ui, c, &self.note);
+        });
+        ui.collapsing("Supporting evidence", |ui| {
+            for row in &self.records {
                 ui.label(row);
             }
-            return;
-        }
-        ui.columns(2, |cols| {
-            caption(&mut cols[0], "RECORD");
-            caption(&mut cols[1], "EVIDENCE");
         });
-        for (n, row) in rows.iter().enumerate() {
-            ui.separator();
-            let (label, value) = row.split_once(" · ").unwrap_or((row, ""));
-            ui.columns(2, |cols| {
-                if cols[0].selectable_label(n == *index, label).clicked() {
-                    *index = n;
-                }
-                if !value.is_empty() {
-                    cols[1].label(value);
-                }
-            });
-        }
-    });
-    candidate
+        open
+    }
 }
