@@ -26,6 +26,7 @@ pub(crate) struct Board {
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
+    watch_tab: usize,
     inspection: Option<(Activity, Vec<String>)>,
     previous: Option<Section>,
     expanded: bool,
@@ -530,7 +531,7 @@ pub(crate) fn render(
         .iter()
         .find(|a| a.severity == "Immediate" || !b.acknowledged.contains(&a.text))
         .or(alerts.first());
-    let label = primary.map_or("No current alert".to_owned(), |a| {
+    let label = primary.map_or("No reported conditions".to_owned(), |a| {
         format!("{} · {}", a.severity, a.text)
     });
     let tint = match primary.map(|a| a.severity) {
@@ -539,14 +540,21 @@ pub(crate) fn render(
         _ => pal::accent_soft(),
     };
     let mut strip = child(ui, plan.watch);
-    strip.painter().rect_filled(plan.watch, 8, pal::card());
+    let urgent = primary.is_some_and(|a| a.severity == "Immediate");
+    strip.painter().rect(plan.watch, 6, colors.panel,
+        Stroke::new(1., if urgent { colors.red } else { colors.border }), egui::StrokeKind::Inside);
+    strip.painter().rect_filled(Rect::from_min_size(plan.watch.min + egui::vec2(1., 4.),
+        egui::vec2(3.,plan.watch.height()-8.)), 2, tint);
     let wide = plan.watch.width() >= 915.;
     strip.allocate_ui_with_layout(
         plan.watch.size(),
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 5.;
-            ui.add_space(4.);
+            ui.spacing_mut().button_padding = egui::vec2(6.,4.);
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.));
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = colors.secondary;
+            ui.add_space(6.);
             if ui
                 .button(if b.thread {
                     "Hide chat"
@@ -603,21 +611,20 @@ pub(crate) fn render(
             } else if wide {
                 ui.strong(mode.label());
             }
-            let text = if ui.available_width() < 270. {
-                primary.map_or("No alert", |a| a.text)
-            } else {
-                &label
+            let width = ui.available_width().max(1.);
+            let symbol = match primary.map(|a| a.severity) {
+                Some("Immediate" | "Before action") => icon::WARNING,
+                Some("Opportunity") => icon::TARGET,
+                _ => icon::INFO,
             };
-            let watch = ui.add_sized(
-                [ui.available_width(), 29.],
-                egui::Button::new(
-                    RichText::new(format!("Watch {}   {text}", alerts.len()))
-                        .color(tint)
-                        .strong(),
-                )
-                .truncate()
-                .frame(false),
-            );
+            let brief = primary.map_or("No reported conditions", |a| a.text);
+            let full = format!("Watch · {}   {symbol}   {label}", alerts.len());
+            let compact = format!("Watch   {symbol}   {brief}");
+            let text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width { full } else { compact };
+            let watch = ui.add_sized([width,29.], egui::Button::new(
+                RichText::new(text).font(display(12.)).color(tint))
+                .truncate().frame(false));
+            watch.ctx.accesskit_node_builder(watch.id, |node| node.set_label(format!("Watch · {label}")));
             if watch.on_hover_text(&label).clicked() {
                 selected = Some(Section::Watch);
             }
@@ -860,6 +867,10 @@ pub(crate) fn render(
                     }
                 };
                 ui.set_width(available.x.min(width));
+                ui.set_max_height(available.y);
+                ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+                ui.visuals_mut().override_text_color = Some(colors.text);
+                ui.spacing_mut().button_padding = egui::vec2(8., 5.);
                 ui.horizontal_wrapped(|ui| {
                     let dismiss = ui.button("Close");
                     if was_closed {
@@ -892,7 +903,7 @@ pub(crate) fn render(
                 });
                 let area = egui::ScrollArea::vertical()
                     .id_salt(section as u8)
-                    .max_height(available.y - 52.);
+                    .max_height((ui.available_height() - 8.).max(1.));
                 let content = |ui: &mut Ui| {
                     let direction = ui.input_mut(|i| {
                         if i.consume_key(Modifiers::NONE, Key::PageDown) {
@@ -942,23 +953,66 @@ pub(crate) fn render(
                             ui.heading("Operational Watch");
                             ui.label(&status);
                             ui.label(format!("Journal · {}", facts::stamp(gs.last_event)));
+                            records::tabs(ui, colors, &["Attention queue", "Evidence & lifecycle", "Priority policy"], &mut b.watch_tab);
+                            ui.add_space(7.);
+                            if b.watch_tab == 2 {
+                                for (priority, explanation) in [
+                                    ("Immediate", "Act on the current warning. Acknowledgement leaves it visible while unresolved."),
+                                    ("Before action", "Verify missing coverage or a failed operation before proceeding."),
+                                    ("Opportunity", "Check local eligibility before acting on a recorded opportunity."),
+                                    ("Information", "Review notices and supporting evidence when convenient."),
+                                ] {
+                                    ui.strong(priority);
+                                    ui.label(explanation);
+                                    ui.separator();
+                                }
+                                ui.label("A quiet queue cannot establish safety. Only conditions reported to Watch are shown.");
+                            }
                             if alerts.is_empty() {
                                 ui.label("No reported conditions. Coverage is limited to available observations.");
                             }
                             for notice in &alerts {
-                                ui.separator();
-                                ui.strong(format!("{} · {}", notice.severity, notice.text));
-                                ui.label(notice.response);
-                                ui.horizontal_wrapped(|ui| {
-                                    if b.acknowledged.contains(&notice.text) {
-                                        ui.label("Acknowledged · unresolved");
-                                    } else if ui.button("Acknowledge").clicked() {
-                                        b.acknowledged.push(notice.text);
-                                    }
-                                    if link(ui, notice.page.label()).clicked() {
-                                        destination = Some(Action::Open(notice.page));
-                                    }
+                                ui.push_id(notice.text, |ui| {
+                                    let tone = match notice.severity {
+                                        "Immediate" => colors.red,
+                                        "Before action" => colors.warn,
+                                        "Opportunity" => colors.green,
+                                        _ => colors.blue,
+                                    };
+                                    Frame::new().fill(colors.secondary).inner_margin(10).corner_radius(5)
+                                        .stroke(Stroke::new(1., colors.divider)).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.colored_label(tone, notice.severity);
+                                            ui.strong(notice.text);
+                                        });
+                                        if b.watch_tab == 1 {
+                                            ui.label(match notice.text {
+                                                "Journal not live" => "Journal coverage · live session unavailable",
+                                                "Ship telemetry unverified" => "Cockpit coverage · live reading unavailable",
+                                                "Settings not saved" => "Settings · save failure",
+                                                "Mission blocked" => "Accepted mission · blocked state",
+                                                "Route request failed" => "Navigation · request result",
+                                                "Application notices" => "Application · notice list",
+                                                "Cartography held" => "Recorded station service and unsold exploration data",
+                                                _ => "Cockpit · reported status flag",
+                                            });
+                                            ui.small("Resolves when the source condition clears. Acknowledgement does not change the source.");
+                                        }
+                                        ui.label(notice.response);
+                                        ui.horizontal_wrapped(|ui| {
+                                            if b.acknowledged.contains(&notice.text) {
+                                                ui.label("Acknowledged · unresolved");
+                                            } else if ui.button("Acknowledge").clicked() {
+                                                b.acknowledged.push(notice.text);
+                                            }
+                                            if link(ui, notice.page.label()).clicked() {
+                                                destination = Some(Action::Open(notice.page));
+                                            }
+                                        });
+                                    });
                                 });
+                                ui.add_space(5.);
                             }
                         }
                         Section::Display => preferences(ui, p, b),
@@ -986,6 +1040,7 @@ pub(crate) fn render(
             b.inspection = None;
             b.activity_row = 0;
             b.ship_tab = 0;
+            b.watch_tab = 0;
             b.system = Default::default();
             b.route = Default::default();
             b.goal = Default::default();
