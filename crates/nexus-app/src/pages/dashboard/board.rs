@@ -1157,8 +1157,8 @@ pub(crate) fn render(
                         Section::Display => preferences(ui, p, b),
                         Section::Help => glossary(ui, b, &mut destination),
                         Section::Context => {
-                            ui.label(RichText::new("Context for your next message").font(bold(19.)));
-                            ui.label("Inspect current records below. Individual records cannot be attached. Ask uses the available evidence at send time.");
+                            context_heading(ui);
+                            ui.label("Ask uses the available evidence at send time.");
                             ui.small(format!("Journal · {} · {}", facts::stamp(gs.last_event), panel.activity_scope()));
                             ui.horizontal_wrapped(|ui| {
                                 if objective.is_some() {
@@ -1167,11 +1167,12 @@ pub(crate) fn render(
                                     if ui.button("Open objective conversation").clicked() { destination = Some(Action::OpenConversation); }
                                 } else { ui.label("General Ask · No active objective"); }
                             });
+                            let [system, goal, route, ship] = context_records(gs, objective.map(|o| o.draft.title.as_str()));
                             let records = [
-                                ("Current system", gs.location.system.as_str(), Section::Location),
-                                ("Active objective", objective.map_or("None active", |o| o.draft.title.as_str()), Section::Objective),
-                                ("Navigation", gs.route_remaining().last().map_or("No plotted route", |r| r.star_system.as_str()), Section::Route),
-                                ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name }), Section::Ship),
+                                (system.0, system.1, Section::Location),
+                                (goal.0, goal.1, Section::Objective),
+                                (route.0, route.1, Section::Route),
+                                (ship.0, ship.1, Section::Ship),
                                 ("Activity intelligence", mode.label(), Section::ActivityView),
                                 ("Operational Watch", label.as_str(), Section::Watch),
                             ];
@@ -1649,7 +1650,7 @@ mod tests {
         let full = std::cell::Cell::new(false);
         let mut draw = |ui: &mut Ui| {
             if full.get() {
-                if matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media), AskAction::Dashboard) {
+                if matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media, &gs, None), AskAction::Dashboard) {
                     full.set(false);
                 }
             } else {
@@ -1674,6 +1675,13 @@ mod tests {
         assert!(full.get());
         screen.whole("Which survey evidence");
         screen.whole("Keep my draft");
+        assert!(screen.rect("Return to Dashboard").center().x > 900.);
+        screen.click(icon::PLUS, &mut draw);
+        screen.whole("Context for your next message");
+        screen.whole("General Ask · Read-only overview");
+        assert!(screen.find("Open objective conversation").is_none());
+        screen.click("Return to composer", &mut draw);
+        screen.whole("Keep my draft");
         screen.click("Return to Dashboard", &mut draw);
         screen.click("Stop", &mut draw);
         screen.whole("Response stopped");
@@ -1681,6 +1689,12 @@ mod tests {
         assert!(screen.find("Which survey evidence").is_none());
         screen.click("Conversation", &mut draw);
         screen.whole("Response stopped");
+        screen.click("Open workspace", &mut draw);
+        screen.click("Edit last question and retry", &mut draw);
+        screen.whole("Replace your unsent draft");
+        screen.click("Keep draft", &mut draw);
+        screen.click("Return to Dashboard", &mut draw);
+        screen.whole("Keep my draft");
         assert_eq!(st.input, "Keep my draft");
         assert!(service.exchanges[0].stopped);
     }

@@ -637,6 +637,20 @@ fn name_control(response: &egui::Response, name: &'static str) {
     }
 }
 
+pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>) -> [(&'static str, &'a str); 4] {
+    [
+        ("Current system", if gs.location.system.is_empty() { "Unavailable" } else { &gs.location.system }),
+        ("Active objective", objective.unwrap_or("None active")),
+        ("Navigation", gs.route_remaining().last().map_or("No plotted route", |r| r.star_system.as_str())),
+        ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name })),
+    ]
+}
+
+pub(super) fn context_heading(ui: &mut Ui) {
+    ui.label(RichText::new("Context for your next message").font(crate::theme::bold(19.)));
+    ui.label("Inspect current records below. Individual records cannot be attached.");
+}
+
 pub(super) fn composer(
     ui: &mut Ui,
     scope: &str,
@@ -665,7 +679,7 @@ pub(super) fn composer(
         }
         response
     };
-    let plus = round(ui, left, icon::PLUS, 18.).on_hover_text("Inspect context and choose scope");
+    let plus = round(ui, left, icon::PLUS, 18.).on_hover_text("Inspect context");
     name_control(&plus, "Inspect context");
     if plus.clicked() { action = Some(Action::Context); }
     let line_height = 19.;
@@ -1528,14 +1542,20 @@ mod tests {
 #[cfg(debug_assertions)]
 pub(crate) fn ask_review(ui: &Ui, n: u8, board: &mut Board, draft: &mut String, svc: &mut crate::assistant::AssistantService) {
     if n >= 7 { board.preview_thread(); }
-    if matches!(n, 2..=6 | 10) { *draft = "What should I do next?".into(); }
-    if n == 3 { draft.push_str("\nCompare alternatives.\nExplain the evidence.\nList the risks.\nKeep it brief.\nInclude travel time."); }
+    if draft.is_empty() && matches!(n, 2..=6 | 10 | 14 | 15) {
+        *draft = "What should I do next?".into();
+        if n == 3 {
+            draft.push_str("\nCompare alternatives.\nExplain the evidence.\nList the risks.\nKeep it brief.\nInclude travel time.");
+        }
+    }
     if n == 4 || n == 6 {
         ui.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), if n == 4 { Section::Context } else { Section::Voice }));
     }
-    if n == 11 {
+    if n == 15 {
+        *svc = crate::assistant::AssistantService::screenshot_pending(true);
+    } else if n == 11 {
         *svc = crate::assistant::AssistantService::screenshot_pending(false);
-    } else if matches!(n, 8..=10 | 12 | 13) {
+    } else if matches!(n, 8..=10 | 12 | 13 | 14) {
         let mut answer = String::from("Review the current route before departure. Compare the next jump with your remaining range.");
         if n == 13 {
             answer = "Inspect the immediate Watch warning before continuing. Check ship condition in the cockpit.".into();

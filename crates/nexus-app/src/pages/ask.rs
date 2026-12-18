@@ -19,6 +19,7 @@ pub struct AskUi {
     key_error: Option<String>,
     show_setup: bool,
     voice_info: bool,
+    context_open: bool,
     show_other: bool,
     show_budgets: bool,
     /// What Ask can see and do, open.
@@ -31,6 +32,11 @@ pub struct AskUi {
 }
 
 impl AskUi {
+    #[cfg(debug_assertions)]
+    pub(crate) fn preview_context(&mut self) {
+        self.context_open = true;
+    }
+
     /// `show_tools`: open what Ask can
     /// see and do (screenshot runs, `--tab tools`).
     pub fn new(show_tools: bool) -> Self {
@@ -59,12 +65,59 @@ const SUGGESTIONS: &[&str] = &[
 /// Readable column width for the conversation.
 const COLUMN: f32 = 804.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, media: &crate::game_media::Catalogue) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings,
+    media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<&str>,
+) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai, svc);
     }
     let cfg = ai.provider();
-    chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media)
+    let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media);
+    if st.context_open {
+        let colors = crate::app::shell::foundation::Colors::new(ui.ctx().theme(), Default::default(), false);
+        let dialog = egui::Modal::new(egui::Id::new("ask-general-context"))
+            .frame(egui::Frame::new().fill(colors.dialog).stroke(egui::Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15))
+            .backdrop_color(egui::Color32::from_black_alpha(175))
+            .show(ui.ctx(), |ui| {
+                let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
+                ui.set_width(size.x.min(1050.));
+                ScrollArea::vertical().max_height(size.y).show(ui, |ui| {
+                    super::dashboard::context_heading(ui);
+                    ui.strong("General Ask · Read-only overview");
+                    ui.label("Full Ask sends general questions. To ask in an objective conversation or inspect Activity and Watch, return to Dashboard.");
+                    if cfg.is_ready() && !cfg.tools_enabled() {
+                        ui.label("Text-only model requests exclude gameplay context and tools.");
+                    }
+                    for row in super::dashboard::context_records(gs, objective).chunks(2) {
+                        ui.columns(2, |cols| {
+                            for (col, &(name, value)) in cols.iter_mut().zip(row) {
+                                egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
+                                    .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(name).font(crate::theme::bold(13.)));
+                                        ui.label(RichText::new(value).size(12.).color(colors.muted));
+                                    });
+                            }
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Return to composer").clicked() {
+                            st.context_open = false;
+                            st.focus_composer = true;
+                        }
+                        if ui.button("What Ask can see and do").clicked() {
+                            st.context_open = false;
+                            st.show_tools = true;
+                        }
+                    });
+                });
+            });
+        if dialog.should_close() {
+            st.context_open = false;
+            st.focus_composer = true;
+        }
+    }
+    action
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -357,30 +410,47 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, media: &crate::game_media::Catalogue) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
+    let colors = crate::app::shell::foundation::Colors::new(ui.ctx().theme(), Default::default(), false);
+    let top = ui.available_rect_before_wrap();
+    let panel = ui.painter().add(egui::Shape::Noop);
     let mut back = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.small("Shared conversation");
-        back = ui.button("Return to Dashboard").clicked();
+    let compact = ui.available_width() < 670.;
+    let status = provider_context(provider, ready, text_only);
+    let subtitle = match svc.model.as_ref().filter(|_| ready) {
+        Some(model) => format!("Shared conversation · {status} · Last model {model}"),
+        None => format!("Shared conversation · {status}"),
+    };
+    let mut toolbar = |ui: &mut Ui| {
+        if ui.add(egui::Button::new(RichText::new("Return to Dashboard").size(12.))
+            .fill(colors.secondary).stroke(egui::Stroke::new(1., colors.control))).clicked() {
+            back = true;
+        }
+        if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
+            st.show_setup = true;
+        }
+        if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
+            st.show_tools = !st.show_tools;
+        }
+        if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
+            svc.clear();
+        }
+    };
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - if compact { 0. } else { 300. }).max(1.);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 1.;
+                ui.label(RichText::new("Ask Praetorium").font(crate::theme::bold(17.)).color(colors.text));
+                ui.add(Label::new(RichText::new(&subtitle).size(11.).color(colors.muted)).truncate()).on_hover_text(subtitle);
+            });
+            if !compact { ui.with_layout(Layout::right_to_left(Align::Center), &mut toolbar); }
+        });
+        if compact { ui.horizontal_wrapped(&mut toolbar); }
     });
     if back { return AskAction::Dashboard; }
-    // Toolbar: the model in use, a new conversation, settings.
-    ui.horizontal(|ui| {
-        widgets::footnote(ui, &provider_context(provider, ready, text_only));
-        if let Some(m) = svc.model.as_ref().filter(|_| ready) {
-            widgets::badge(ui, m, pal::dim()).on_hover_text("Last model to answer successfully with these settings.");
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
-                st.show_setup = true;
-            }
-            if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
-                st.show_tools = !st.show_tools;
-            }
-            if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
-                svc.clear();
-            }
-        });
-    });
+    ui.painter().hline(top.x_range(), ui.cursor().top() - 4., egui::Stroke::new(1., colors.border));
     if st.voice_info {
         let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
             ui.strong("Voice options");
@@ -402,7 +472,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
         ui.add_space(6.0);
     }
-    conversation(ui, svc, st, ready, text_only, None, media)
+    conversation(ui, svc, st, ready, text_only, None, media, Some((top, panel, colors)))
 }
 
 fn provider_context(provider: ProviderKind, ready: bool, text_only: bool) -> String {
@@ -419,11 +489,12 @@ pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut Ask
 ) -> AskAction {
     let cfg = ai.provider();
     widgets::footnote(ui, &provider_context(ai.provider, cfg.is_ready(), !cfg.tools_enabled()));
-    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media)
+    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media, None)
 }
 
 fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool,
     context: Option<&str>, media: &crate::game_media::Catalogue,
+    panel: Option<(egui::Rect, egui::layers::ShapeIdx, crate::app::shell::foundation::Colors)>,
 ) -> AskAction {
     let embedded = context.is_some();
     let pane = usize::from(embedded);
@@ -451,9 +522,15 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     let draft_height = (ui.available_height() - controls - 24.0).clamp(line, line * 5.0 + 8.0);
     let pill = super::dashboard::draft_height(ui, &st.input, ui.available_width());
     let input_h = if embedded { controls + draft_height } else { pill + expanded + 2. * gap };
+    let transcript_height = (ui.available_height() - input_h).max(1.);
+    if let Some((mut rect, shape, colors)) = panel {
+        rect.max.y = ui.cursor().top() + transcript_height;
+        ui.painter().set(shape, egui::Shape::rect_filled(rect, 7, colors.panel));
+        ui.painter().rect_stroke(rect, 7, egui::Stroke::new(1., colors.border), egui::StrokeKind::Inside);
+    }
     let scroll = ScrollArea::vertical()
         .id_salt(("ask-chat", embedded))
-        .max_height((ui.available_height() - input_h).max(1.0))
+        .max_height(transcript_height)
         .min_scrolled_height(1.0)
         .auto_shrink([false, false])
         .stick_to_bottom(true)
@@ -483,10 +560,28 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
                     && (ex.stopped || matches!(ex.answer, Some(Err(_))))
-                    && widgets::button(ui, "Edit last question and retry").clicked()
                 {
-                    st.input.clone_from(&ex.question);
-                    st.focus_composer = true;
+                    let retry = widgets::button(ui, "Edit last question and retry");
+                    let replace = if st.input.is_empty() || st.input == ex.question {
+                        retry.clicked()
+                    } else {
+                        let mut confirmed = false;
+                        egui::Popup::menu(&retry).show(|ui| {
+                            ui.label("Replace your unsent draft with the last question?");
+                            ui.horizontal(|ui| {
+                                if ui.button("Keep draft").clicked() { ui.close(); }
+                                if ui.button("Replace draft").clicked() {
+                                    confirmed = true;
+                                    ui.close();
+                                }
+                            });
+                        });
+                        confirmed
+                    };
+                    if replace {
+                        st.input.clone_from(&ex.question);
+                        st.focus_composer = true;
+                    }
                 }
                 if !svc.busy() && !svc.draining()
                     && let Some(ex) = svc.exchanges.last().filter(|ex| matches!(ex.answer, Some(Ok(_))))
@@ -519,7 +614,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         match dashboard::composer(&mut editor, "●  Current commander · General Ask", &mut st.input, !idle) {
             Some(dashboard::Action::Ask(question)) => action = AskAction::Ask { question, allow_expanded: false },
-            Some(dashboard::Action::Context) => st.show_tools = !st.show_tools,
+            Some(dashboard::Action::Context) => st.context_open = true,
             Some(dashboard::Action::Voice) => st.voice_info = true,
             _ => {}
         }
@@ -987,5 +1082,36 @@ pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &
             usage_details(ui, ex);
         }
         });
+    }
+}
+
+#[test]
+fn ask10r_retry_and_general_scope() {
+    use crate::interaction::Screen;
+    for draft in ["", "Unsent message", "   "] {
+        let mut screen = Screen::new(950., 620.);
+        let media = crate::game_media::Catalogue::load(&screen.ctx);
+        let mut svc = AssistantService::screenshot_pending(true);
+        let question = svc.exchanges[0].question.clone();
+        let mut st = AskUi { input: draft.into(), ..Default::default() };
+        let mut ai = AiSettings::default();
+        let gs = nexus_model::GameState::default();
+        let mut draw = |ui: &mut Ui| {
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some("Read-only goal")), AskAction::None));
+        };
+        screen.settle(&mut draw);
+        screen.click(icon::PLUS, &mut draw);
+        screen.whole("Read-only goal");
+        screen.whole("General Ask · Read-only overview");
+        screen.click("What Ask can see and do", &mut draw);
+        screen.whole("What I can see and do");
+        screen.click(icon::LIST_CHECKS, &mut draw);
+        screen.click("Edit last question and retry", &mut draw);
+        if !draft.is_empty() {
+            screen.click("Replace draft", &mut draw);
+        }
+        assert_eq!(st.input, question);
+        assert_eq!(svc.exchanges.len(), 1);
+        assert!(svc.exchanges[0].stopped);
     }
 }

@@ -654,9 +654,14 @@ impl NexusApp {
         let mut action = None;
         ui.add_space(12.0);
         let page_label = self.page.label();
+        let ask = self.page == Page::Ask;
         let breadcrumb = |ui: &mut Ui| {
-            ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
-            ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
+            if ask {
+                ui.label(RichText::new(Page::Ask.icon()).size(16.).color(pal::accent()));
+            } else {
+                ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
+                ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
+            }
             ui.label(RichText::new(page_label).font(display(14.0)));
         };
         let tight = ui.available_width() < 1040.0;
@@ -665,6 +670,7 @@ impl NexusApp {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
             if !tight { breadcrumb(ui); }
             ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
+                if ask { ui.spacing_mut().item_spacing.x = 5.; }
                 (action, settings) = self.toolbar_tools(ui, &items);
             });
         });
@@ -676,8 +682,8 @@ impl NexusApp {
             edge.y, Stroke::new(1.0, pal::separator()),
         );
         ui.add_space(5.0);
-        if self.page != Page::Dashboard {
-            let title_size = if self.page == Page::Objectives { 20.0 } else if self.page == Page::Ask { 40.0 } else { size::LARGE_TITLE };
+        if !matches!(self.page, Page::Dashboard | Page::Ask) {
+            let title_size = if self.page == Page::Objectives { 20.0 } else { size::LARGE_TITLE };
             ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
             if !subtitle.is_empty() {
                 ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
@@ -989,6 +995,7 @@ impl NexusApp {
             let id = egui::Id::new("ask-review-initialized");
             if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) {
                 ui.data_mut(|d| d.insert_temp(id, true));
+                if n == 14 { self.ask_ui.preview_context(); }
                 pages::dashboard::ask_review(ui, n, &mut self.board, &mut self.ask_ui.input, &mut self.assistant);
             }
         }
@@ -1249,7 +1256,11 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, &self.game_media) {
+                let objective = self.objectives.memory(&model)
+                    .and_then(|m| m.active.and_then(|id| m.objective(id)))
+                    .map(|o| o.draft.title.as_str());
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
+                    &self.game_media, gs, objective) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }
@@ -2159,7 +2170,7 @@ impl NexusApp {
             self.dashboard_toolbar(ui, colors);
         }
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(if self.page == Page::Ask { colors.bg } else { pal::window() }).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 if narrow {
                     let button = widgets::button(ui, "Navigation");
