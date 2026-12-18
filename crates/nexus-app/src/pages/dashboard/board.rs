@@ -27,6 +27,7 @@ pub(crate) struct Board {
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
+    ship_row: usize,
     watch_tab: usize,
     inspection: Option<instruments::Instrument>,
     previous: Option<Section>,
@@ -507,7 +508,8 @@ pub(crate) fn render(
     #[cfg(debug_assertions)]
     let context = if crate::launch::isolated() && gs.cmdr.name == "Mara Voss (Fixture)" && gs.cmdr.fid == "F2002A" {
         match std::env::var("PRAETORIUM_ACTIVITY_FIXTURE").as_deref() {
-            Ok(tab @ ("dashboard-r4-warning" | "dashboard-r4-foot" | "dashboard-r4-stale")) =>
+            Ok(tab @ ("dashboard-r4-ship" | "dashboard-r4-cruise" | "dashboard-r4-landed" | "dashboard-r4-srv" |
+                      "dashboard-r4-warning" | "dashboard-r4-foot" | "dashboard-r4-stale")) =>
                 preview(context, Some(tab), &mut String::new()),
             _ => context,
         }
@@ -519,6 +521,13 @@ pub(crate) fn render(
     #[cfg(debug_assertions)]
     if !gs.last_event.is_zero() && ui.data(|d| d.get_temp::<bool>(egui::Id::new("activity-preview")).unwrap_or(false)) {
         selected = Some(Section::ActivityView);
+    }
+    #[cfg(debug_assertions)]
+    if crate::launch::isolated() && gs.cmdr.fid == "F2002A"
+        && let Some(tab) = std::env::var("PRAETORIUM_SHIP_DETAIL").ok().and_then(|t| t.parse::<usize>().ok()).filter(|t| *t < 4)
+    {
+        selected = Some(Section::Ship);
+        b.ship_tab = tab;
     }
     let was_closed = selected.is_none();
     let mut destination = None;
@@ -858,10 +867,12 @@ pub(crate) fn render(
         }
         let ui = &mut inner;
         match section {
-            Section::Ship if ui.available_height() < 158. || ui.available_width() < 207. => {
-                monitor::compact(ui, gs, source);
+            Section::Ship => {
+                if monitor::summary(ui, gs, source, media) {
+                    b.ship_tab = 3;
+                    selected = Some(Section::Ship);
+                }
             }
-            Section::Ship => monitor::summary(ui, gs, source, media),
             _ => {
                 if let Some(index) = instrument.draw(ui, colors, None) {
                     b.activity_row = index;
@@ -1036,6 +1047,7 @@ pub(crate) fn render(
                     available.x
                 } else {
                     match section {
+                        Section::Ship => 1010.,
                         Section::ActivityView | Section::Current => 1170.,
                         Section::Voice => 560.,
                         Section::Help | Section::Display | Section::Watch => {
@@ -1067,6 +1079,9 @@ pub(crate) fn render(
                     ui.separator();
                 }
                 ui.horizontal_wrapped(|ui| {
+                    if section == Section::Ship {
+                        ui.label(RichText::new("Active ship details").font(bold(19.)));
+                    }
                     if inspecting && ui.small_button("Explain relevant terminology").clicked() { next = Section::Help; }
                     if !inspecting {
                         let dismiss = ui.button("Close");
@@ -1100,6 +1115,11 @@ pub(crate) fn render(
                         ui.label(format!("Current activity · {}", mode.label()));
                     }
                 });
+                if section == Section::Ship {
+                    ui.separator();
+                    records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence & limits"], &mut b.ship_tab);
+                    ui.add_space(6.);
+                }
                 let area = egui::ScrollArea::vertical()
                     .id_salt((section as u8, b.ship_tab, b.watch_tab))
                     .max_height((ui.available_height() - if inspecting { 45. } else { 8. }).max(1.));
@@ -1119,15 +1139,7 @@ pub(crate) fn render(
                     match section {
                         Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment | Section::Objective => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
-                            ui.horizontal_wrapped(|ui| {
-                                if link(ui, "Fleet & inventory").clicked() {
-                                    destination = Some(Action::Open(Page::Fleet));
-                                }
-                                shortcuts(ui, &[Page::Engineering], &mut destination);
-                            });
-                            records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence"], &mut b.ship_tab);
-                            ui.add_space(8.);
-                            monitor::inspect(ui, gs, source, media, b.ship_tab);
+                            monitor::inspect(ui, gs, source, media, &mut b.ship_tab, &mut b.ship_row, &mut destination);
                         }
                         Section::ActivityView | Section::Current => {
                             if let Some(view) = &b.inspection {
@@ -1257,6 +1269,7 @@ pub(crate) fn render(
             b.inspection = None;
             b.activity_row = 0;
             b.ship_tab = 0;
+            b.ship_row = 0;
             b.watch_tab = 0;
             b.system = Default::default();
             b.route = Default::default();
@@ -1505,6 +1518,71 @@ mod tests {
         screen.key(Key::Escape, &mut draw);
         assert!(screen.find("FLIGHT ENVIRONMENT").is_none());
     }
+
+    #[test]
+    fn ship_review_interactions() {
+        use std::cell::Cell;
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        let mut ship = nexus_model::fleet::Ship::new(7, "krait_light");
+        ship.name = "Test vessel".into();
+        ship.ident = "MV-07".into();
+        gs.fleet.ships.insert(7, ship);
+        gs.location.in_srv = true;
+        let mut screen = Screen::new(1440., 760.);
+        let media = Catalogue::load(&screen.ctx);
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut svc = crate::assistant::AssistantService::default();
+        let mut draft = String::new();
+        let opened = Cell::new(None);
+        let mut draw = |ui: &mut Ui| {
+            let action = render(ui, DashboardData {
+                gs: &gs, hidden_depots: &[], memory: None, live: false,
+                media: &media, planned: None,
+            }, &mut draft, Context {
+                access: Access::Editable, guidance: None, source: Source::Offline,
+            }, &mut board, &mut prefs, &mut svc, None, Connections::default());
+            if let Some(Action::Open(page)) = action { opened.set(Some(page)); }
+        };
+        screen.settle(&mut draw);
+        screen.rect("Commander in SRV");
+        screen.click("Active ship", &mut draw);
+        screen.whole("CONDITION MONITOR");
+        screen.rect("Retained ship");
+        screen.click("Expand", &mut draw);
+        screen.whole("Restore");
+        screen.click("Flight systems", &mut draw);
+        screen.whole("POWER & PROTECTION");
+        screen.rect("No ship scope");
+        screen.click("Loadout & readiness", &mut draw);
+        screen.whole("SHIP MANAGEMENT");
+        screen.click("Evidence & limits", &mut draw);
+        screen.whole("OBSERVATION REGISTER");
+        let fuel = screen.text.iter().rev().find(|(t,_,_,_)| t == "Fuel").unwrap().1.center();
+        screen.click_at(fuel, &mut draw);
+        screen.rect("Selected · Fuel");
+        screen.click("Condition", &mut draw);
+        screen.whole("CONDITION MONITOR");
+        screen.key(Key::Tab, &mut draw);
+        assert!(screen.ctx.memory(|m| m.focused().is_some()));
+        screen.key(Key::Escape, &mut draw);
+        assert!(screen.find("Active ship details").is_none());
+        screen.click("Active ship", &mut draw);
+        screen.click("Close", &mut draw);
+        assert!(screen.find("Active ship details").is_none());
+        for (label, page) in [("Open Fleet", Page::Fleet), ("Engineering", Page::Engineering)] {
+            screen.click("Active ship", &mut draw);
+            screen.click("Loadout & readiness", &mut draw);
+            let button = screen.text.iter().rev()
+                .find(|(t, r, clip, _)| t == label && clip.contains_rect(*r))
+                .unwrap().1.center();
+            screen.click_at(button, &mut draw);
+            assert_eq!(opened.take(), Some(page));
+        }
+    }
+
+
 
     #[test]
     fn activity_review_interactions() {

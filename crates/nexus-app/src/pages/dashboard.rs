@@ -331,7 +331,7 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
     }
     if !matches!(
         mode,
-        "ship" | "warning" | "foot" | "stale" | "srv" | "missing"
+        "cruise" | "landed" | "ship" | "warning" | "foot" | "stale" | "srv" | "missing"
     ) {
         return context;
     }
@@ -358,6 +358,15 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
         ..Default::default()
     };
     match mode {
+        "cruise" | "landed" => {
+            st.flags &= !f::DOCKED;
+            if mode == "cruise" {
+                st.flags &= !f::LANDING_GEAR_DOWN;
+                st.flags |= f::SUPERCRUISE;
+            } else {
+                st.flags |= f::LANDED | f::FSD_MASS_LOCKED;
+            }
+        }
         "warning" => {
             st.flags &= !(f::DOCKED | f::LANDING_GEAR_DOWN);
             st.flags |= f::LOW_FUEL | f::OVER_HEATING | f::IS_IN_DANGER | f::BEING_INTERDICTED | f::FSD_MASS_LOCKED;
@@ -439,14 +448,6 @@ fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.set_min_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
         add(ui);
-    });
-}
-
-fn header(ui: &mut Ui, glyph: &str, title: &str, actions: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(glyph).size(16.0).color(pal::dim()));
-        ui.label(RichText::new(title).font(display(14.0)).color(pal::dim()));
-        ui.with_layout(Layout::right_to_left(Align::Center), actions);
     });
 }
 
@@ -832,59 +833,8 @@ fn composer(
 }
 
 /// Headline figure of a card.
-fn hero(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(display(30.0)).color(pal::text())).wrap());
-}
-
 fn sub(ui: &mut Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text.into()).size(size::CALLOUT).color(color)).wrap());
-}
-
-fn ship(ui: &mut Ui, gs: &GameState, media: &Catalogue, readiness: [Reading; 3]) {
-    panel(ui, |ui| {
-        header(ui, icon::ROCKET_LAUNCH, "Active ship", |_| {});
-        let Some(s) = gs.fleet.current() else {
-            sub(ui, "No ship information yet", pal::dim());
-            return;
-        };
-        let name = if s.name.trim().is_empty() { &s.type_name } else { &s.name };
-        let identity = |ui: &mut Ui| {
-            hero(ui, name);
-            sub(ui, format!("{} · {}", s.type_name, s.ident), pal::dim());
-            figures(ui, &[
-                ("Max jump range", if s.max_jump_range > 0. { format!("{:.1} ly", s.max_jump_range) } else { "Unknown".into() }, pal::text()),
-                ("Rebuy", short_credits(s.rebuy), pal::text()),
-            ]);
-        };
-        if let Some(texture) = media.image(Subject::Ship, &s.ship_type) {
-            let required = widgets::line_width(ui, name, display(30.0));
-            let image = (ui.available_width() - required - GAP).clamp(118.0, 208.0);
-            widgets::split_min(ui, 1.0, 240.0, image, identity, |ui| {
-                media_tile(ui, texture, 104.0, &s.type_name);
-            });
-        } else {
-            identity(ui);
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Flight readiness");
-            meta(ui, format!("{} engineered modules · {} ship value", s.engineered_modules(), short_credits(s.total_value())));
-        });
-        let widths = readiness.each_ref().map(|(label, (text, _))| {
-            widgets::line_width(ui, label, egui::FontId::proportional(12.0))
-                + ui.spacing().item_spacing.x + widgets::line_width(ui, text, display(13.0))
-        });
-        widgets::measured_rows(ui, &widths, |ui, i| {
-            let (label, (text, meter)) = &readiness[i];
-            ui.horizontal_wrapped(|ui| {
-                meta(ui, *label);
-                ui.label(RichText::new(text).font(display(13.0)));
-            });
-            if let Some((fraction, color)) = *meter {
-                bar(ui, fraction, color, 6.0, None);
-            }
-        });
-    });
 }
 
 fn media_tile(ui: &mut Ui, texture: &egui::TextureHandle, height: f32, subject: &str) {

@@ -2,7 +2,7 @@
 
 [Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Starting head `6cb7f4682511d317f9a9d72f4a2414842b67f760` · Implementation `8ce89c5d97c07ad8401b659330e3e664b1e8df81`
 
-Independent review and owner visual acceptance pending. The [07R inventory](PHASE-07R.md) still applies outside these corrections. [R1–R9](RECOVERY.md) remain open.
+Independent review passed. The owner explicitly approved Phase 07R2 visually at `9ddac3df323a198c970601b2141acf30d2d81edd`. This closes the Phase 07 visual gate only. The [07R inventory](PHASE-07R.md) still applies outside these corrections. [R1–R9](RECOVERY.md) remain open.
 
 ## Isolated Windows checks
 
