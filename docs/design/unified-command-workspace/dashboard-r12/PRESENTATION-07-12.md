@@ -2,6 +2,8 @@
 
 Draft PR #69 · Native Rust/egui · Development only · Owner visual disposition pending
 
+**Current scope** · [10R approved](PHASE-10.md) · [11 composition for independent review](PHASE-11.md). Earlier consolidated evidence follows. Phase 06 gameplay remains open.
+
 ## Visual evidence
 
 The comparisons use the approved HTML captures from 05 on the left and the native application on the right. Both use isolated examples. Compare composition, controls and reading order. Fixture values differ. The review-only HTML selector is cropped out. Each board is shown at half scale.

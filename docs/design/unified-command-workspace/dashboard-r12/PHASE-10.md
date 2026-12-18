@@ -1,10 +1,10 @@
 # Phase 10 · Ask Praetorium
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Independent review pending. [09R approval and confirmed R4 investigation](PHASE-09.md) retained. The combined presentation checkpoint does not grant Phase 10 acceptance.
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Owner approved Phase 10R. [09R approval and confirmed R4 investigation](PHASE-09.md) retained. The combined presentation checkpoint does not grant Phase 10 acceptance.
 
 ## Phase 10R · Independent review corrections
 
-Owner acceptance remains pending. Baseline cc5b4337c992fc9d8337f68c78cc134dc501f149. The earlier Phase 10 evidence below is preserved.
+The owner explicitly approved Phase 10R at `851d80885f7f33229b7a0c2f8f3c64e9406b2fb2`. [Phase 11](PHASE-11.md) follows for composition only. Baseline cc5b4337c992fc9d8337f68c78cc134dc501f149. The earlier Phase 10 evidence below is preserved.
 
 - **Full Ask** — [Comparison 10](phase-10r/10.jpg). Removed the oversized 40-point title on Ask only. The R12 panel combines a 17-point title, shared conversation and provider status, existing controls and right-aligned Dashboard return. The independent transcript retains the 804-point centered text column with the common bottom composer. The previous heading and separate control rows displaced the transcript.
 - **Draft protection** — [Stopped turn with a different unsent draft](phase-10r/15.jpg). Edit last question and retry offers Keep draft and Replace draft when the text differs, including whitespace. Empty or identical input needs no confirmation. Replacement only loads text. Dashboard starters require an empty draft. Suggestions and follow-ups dispatch their own questions without assigning to the shared input. Existing submit and scope reset semantics remain unchanged.
@@ -12,7 +12,7 @@ Owner acceptance remains pending. Baseline cc5b4337c992fc9d8337f68c78cc134dc501f
 
 **Remaining visual differences** — Full Ask keeps the shared workspace toolbar, which owns service, usage, appearance and overlay actions. The HTML Dashboard layout and Watch strip are not available from that toolbar. Native model controls, copy and usage disclosure, text metrics and read-only record cards differ from the prototype. The native retry fixture has no HTML counterpart.
 
-**Evidence** — Reused the approved 04 and 10 reference captures, rendered 14 from the same HTML, and inspected the affected Windows captures at 1440 × 760 logical, dark, 125%. Two focused egui tests passed with 656 filtered out. ask10_shared_interactions checks a pasted Dashboard draft, context dismissal, pending navigation, Stop, retry cancellation and return. ask10r_retry_and_general_scope checks capability access, a read-only objective, empty, nonempty and whitespace drafts, explicit replacement and no submission. The final Ask breadcrumb spacing and isolated sample initialization were checked in the incremental Windows build. Dashboard 04 was captured before the Ask-only toolbar adjustment. The prior Dashboard context rendering was unaffected. No live AI requests, new dependencies, routing or provider changes. Phase 06 gameplay and R1–R9 including R4 remain open. Stop at Phase 10R independent review.
+**Evidence** — Reused the approved 04 and 10 reference captures, rendered 14 from the same HTML, and inspected the affected Windows captures at 1440 × 760 logical, dark, 125%. Two focused egui tests passed with 656 filtered out. ask10_shared_interactions checks a pasted Dashboard draft, context dismissal, pending navigation, Stop, retry cancellation and return. ask10r_retry_and_general_scope checks capability access, a read-only objective, empty, nonempty and whitespace drafts, explicit replacement and no submission. The final Ask breadcrumb spacing and isolated sample initialization were checked in the incremental Windows build. Dashboard 04 was captured before the Ask-only toolbar adjustment. The prior Dashboard context rendering was unaffected. No live AI requests, new dependencies, routing or provider changes. Phase 06 gameplay and R1–R9 including R4 remain open. That review checkpoint is superseded by the approval above.
 
 ~~~
 Implementation 5bbf27b2e84b3c487ae7820cbb13a4872fcb51ef
