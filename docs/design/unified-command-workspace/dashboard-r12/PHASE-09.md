@@ -1,6 +1,6 @@
 # Phase 09 · Operational Watch
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Phase 09R independent review pending. No visual acceptance claimed. [Phase 08](PHASE-08.md) passed independent technical review and received explicit owner visual approval at `32e76c5e0eba29195d5271482d2dd85aab48ffb7`. Compact ship indicator density remains with Phase 11.
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Phase 09R passed independent technical review and received explicit owner visual approval at e4cef89c7e90a4a6f2ecd07732e5e27c1756d93e. R4 and all functional stabilization holds remain open. [Phase 08](PHASE-08.md) passed independent technical review and received explicit owner visual approval at `32e76c5e0eba29195d5271482d2dd85aab48ffb7`. Compact ship indicator density remains with Phase 11.
 
 ## Phase 09R · Watch reopening
 

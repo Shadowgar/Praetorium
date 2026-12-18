@@ -82,7 +82,6 @@ pub struct NexusApp {
     drawer_trigger: Option<egui::Id>,
     restore_navigation_focus: bool,
     focus_directory: bool,
-    dashboard_question: String,
     board: pages::dashboard::Board,
     #[cfg(debug_assertions)]
     objective_review: Option<pages::dashboard::ObjectiveReview>,
@@ -289,7 +288,6 @@ impl NexusApp {
             drawer_trigger: None,
             restore_navigation_focus: false,
             focus_directory: false,
-            dashboard_question: String::new(),
             board: Default::default(),
             #[cfg(debug_assertions)]
             objective_review: None,
@@ -983,6 +981,17 @@ impl NexusApp {
         let cmdr_key = model.active.clone();
         let mut clear_exobio = None;
         let scroll = !matches!(self.page, Page::Dashboard | Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
+        #[cfg(debug_assertions)]
+        if crate::launch::isolated() && gs.cmdr.fid == "F2002A"
+            && gs.cmdr.name == "Mara Voss (Fixture)"
+            && let Some(n) = std::env::var("PRAETORIUM_ASK_FIXTURE").ok().and_then(|v| v.parse::<u8>().ok())
+        {
+            let id = egui::Id::new("ask-review-initialized");
+            if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) {
+                ui.data_mut(|d| d.insert_temp(id, true));
+                pages::dashboard::ask_review(ui, n, &mut self.board, &mut self.ask_ui.input, &mut self.assistant);
+            }
+        }
         let page = self.page;
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
@@ -1025,11 +1034,11 @@ impl NexusApp {
                     pages::dashboard::preview_panel(ui.ctx(), self.overrides.tab.as_deref());
                     if self.overrides.tab.as_deref() == Some("dashboard-r12-combat") {
                         self.board.preview_thread();
-                        if self.dashboard_question.is_empty() {
-                            self.dashboard_question = "Which warnings are current?\nWhat did the cockpit report?\nKeep retained data separate.".into();
+                        if self.ask_ui.input.is_empty() {
+                            self.ask_ui.input = "Which warnings are current?\nWhat did the cockpit report?\nKeep retained data separate.".into();
                         }
                     }
-                    pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.dashboard_question)
+                    pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.ask_ui.input)
                 } else { context };
                 #[cfg(debug_assertions)]
                 let (memory, proposal, context) = if let Some(review) = &self.objective_review {
@@ -1056,7 +1065,7 @@ impl NexusApp {
                         gs, hidden_depots: &self.settings.colonisation.hidden, memory, live,
                         media: &self.game_media, planned: self.nav.planned.as_ref(),
                     },
-                    &mut self.dashboard_question, context, &mut self.board, &mut self.settings.dashboard,
+                    &mut self.ask_ui.input, context, &mut self.board, &mut self.settings.dashboard,
                     &mut self.assistant, proposal, connections,
                 );
                 if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
@@ -1074,7 +1083,7 @@ impl NexusApp {
                             let target = active.filter(|_| !self.board.general).map_or(Target::Ask, |objective| Target::Objectives(Some(objective.id)));
                             ask_submission = Some((question, false, target));
                         }
-                        pages::dashboard::Action::ToggleThread | pages::dashboard::Action::Voice | pages::dashboard::Action::General(_) => {}
+                        pages::dashboard::Action::Voice | pages::dashboard::Action::Context => {}
                         pages::dashboard::Action::Review(id) => {
                             if memory.is_some_and(|m| m.objective(id).is_some()) {
                                 self.objective_ui.select_for_review(id);
@@ -1255,11 +1264,11 @@ impl NexusApp {
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
                             self.ask_ui.input.clear();
-                            self.dashboard_question.clear();
                             self.board = Default::default();
                         }
                         settings_changed = true;
                     }
+                    pages::ask::AskAction::Dashboard => self.page = Page::Dashboard,
                     pages::ask::AskAction::SetupDone => self.save_settings(),
                     pages::ask::AskAction::None => {}
                 }
@@ -1551,7 +1560,7 @@ impl NexusApp {
         if ai_changed {
             if self.assistant.sync_scope(&self.settings.ai, &self.core.model.read()) {
                 self.ask_ui.input.clear();
-                self.dashboard_question.clear(); self.board = Default::default();
+                self.board = Default::default();
             }
             // Keep the same local save path as changes made from Ask.
             self.settings_dirty = Some(Instant::now());
@@ -1590,7 +1599,6 @@ impl NexusApp {
             self.assistant.replace_source();
             self.frontier.retire_source();
             self.ask_ui.input.clear();
-            self.dashboard_question.clear();
             self.board = Default::default();
             #[cfg(debug_assertions)]
             { self.objective_review = None; }
@@ -1984,7 +1992,6 @@ impl eframe::App for NexusApp {
             }
             if self.assistant.sync_scope(&self.settings.ai, &model) {
                 self.ask_ui.input.clear();
-                self.dashboard_question.clear();
                 self.board = Default::default();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);

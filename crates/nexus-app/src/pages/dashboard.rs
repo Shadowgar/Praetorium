@@ -400,14 +400,13 @@ pub enum Action {
     Ask(String),
     OpenConversation,
     Review(crate::objectives::Id),
-    ToggleThread,
-    General(bool),
+    Context,
     Voice,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
-    Route, Environment, ActivityView, Current, Connections, Display, Help, Watch, Voice,
+    Route, Environment, ActivityView, Current, Connections, Display, Help, Watch, Voice, Context,
     Commander,
     Location,
     System,
@@ -616,15 +615,12 @@ fn card(
     (inner, clicked)
 }
 
-const CONTROL: f32 = 40.0;
-const GUTTER: f32 = 8.0;
+const CONTROL: f32 = 29.0;
+const GUTTER: f32 = 9.0;
 
-fn draft_height(ui: &Ui, input: &str, width: f32) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let available = (width - 3.0 * CONTROL - 5.0 * GUTTER).max(1.0);
-    let measured = ui.painter().layout(input.into(), font, pal::text(), available);
-    let rows = measured.rows.len().clamp(1, 5);
-    56.0 + (rows - 1) as f32 * ui.text_style_height(&egui::TextStyle::Body)
+pub(super) fn draft_height(ui: &Ui, input: &str, width: f32) -> f32 {
+    let measured = ui.painter().layout(input.into(), egui::FontId::proportional(13.), pal::text(), (width - 140.).max(1.));
+    62. + ((measured.rows.len().saturating_sub(1)) as f32 * 19.).min(55.)
 }
 
 fn name_control(response: &egui::Response, name: &'static str) {
@@ -641,89 +637,48 @@ fn name_control(response: &egui::Response, name: &'static str) {
     }
 }
 
-fn composer(
+pub(super) fn composer(
     ui: &mut Ui,
-    objective: Option<&str>,
+    scope: &str,
     input: &mut String,
     busy: bool,
 ) -> Option<Action> {
     let mut action = None;
     let rect = ui.available_rect_before_wrap();
-    ui.painter().rect(
-        rect,
-        20,
-        pal::field(),
-        Stroke::new(1.0, pal::separator()),
-        egui::StrokeKind::Inside,
-    );
-    let center = rect.bottom() - 28.0;
+    let id = egui::Id::new("dashboard-composer");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let colors = crate::app::shell::foundation::Colors::new(ui.ctx().theme(), Default::default(), false);
+    ui.painter().rect(rect, 11, colors.panel,
+        Stroke::new(1., if focused { pal::accent() } else { colors.control }), egui::StrokeKind::Inside);
+    let center = rect.bottom() - 39.;
     let button = |x| egui::Rect::from_center_size(egui::pos2(x, center), Vec2::splat(CONTROL));
-    let left = button(rect.left() + 28.0);
-    let right = button(rect.right() - 28.0);
-    let mic = right.translate(egui::vec2(-CONTROL - GUTTER, 0.0));
-    let plus = ui
-        .put(
-            left,
-            egui::Button::new(RichText::new(icon::PLUS).size(23.0)).frame(false),
-        )
-        .on_hover_text("Quick questions and conversation");
-    name_control(&plus, "Quick questions and conversation");
-    let menu = egui::Popup::menu(&plus);
-    if menu.is_open() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        plus.request_focus();
-    }
-    menu.show(|ui| {
-        if ui.ctx().content_rect().height() >= 430. {
-            ui.strong("Conversation & context");
-            if let Some(title) = objective {
-                ui.add(egui::Label::new(RichText::new(title).size(12.)).truncate()).on_hover_text(title);
-            }
-            ui.separator();
-        } else {
-            ui.spacing_mut().item_spacing.y = 2.;
+    let left = button(rect.left() + 25.);
+    let right = button(rect.right() - 25.);
+    let mic = right.translate(egui::vec2(-CONTROL - GUTTER, 0.));
+    ui.spacing_mut().button_padding = Vec2::ZERO;
+    ui.spacing_mut().interact_size = Vec2::splat(20.);
+    let round = |ui: &mut Ui, r, symbol, size| {
+        let response = ui.put(r, egui::Button::new(RichText::new(symbol).size(size))
+            .corner_radius(15).fill(colors.secondary).stroke(Stroke::new(1., colors.control)));
+        if response.hovered() {
+            ui.painter().circle_stroke(r.center(), 14., Stroke::new(1., pal::accent()));
         }
-        if ui.button("Show or hide conversation").clicked() { action = Some(Action::ToggleThread); }
-        if ui.button("Full Ask · provider and usage").clicked() { action = Some(Action::Open(super::Page::Ask)); }
-        if objective.is_some() {
-            if ui.button("Use general Ask context").clicked() { action = Some(Action::General(true)); }
-            if ui.button("Use active objective context").clicked() { action = Some(Action::General(false)); }
-        }
-        if objective.is_some() && ui.button("Open objective conversation").clicked() {
-            action = Some(Action::OpenConversation);
-        }
-        let prompts = if objective.is_some() {
-            [
-                "How far along is my objective?",
-                "What should I do next?",
-                "Explain session earnings",
-            ]
-        } else {
-            [
-                "What ship am I flying?",
-                "Where am I?",
-                "Explain session earnings",
-            ]
-        };
-        if ui.ctx().content_rect().height() >= 430. { ui.separator(); ui.strong("Quick questions"); }
-        for prompt in prompts {
-            if ui.add_enabled(!busy, egui::Button::new(prompt)).clicked() {
-                action = Some(Action::Ask(prompt.to_owned()));
-            }
-        }
-    });
-    let line_height = ui.text_style_height(&egui::TextStyle::Body);
-    let pad = ((56.0 - line_height) * 0.5 - 5.0).floor().max(0.0);
+        response
+    };
+    let plus = round(ui, left, icon::PLUS, 18.).on_hover_text("Inspect context and choose scope");
+    name_control(&plus, "Inspect context");
+    if plus.clicked() { action = Some(Action::Context); }
+    let line_height = 19.;
     let field = egui::Rect::from_min_max(
-        egui::pos2(left.right() + GUTTER, rect.top() + pad),
-        egui::pos2(mic.left() - GUTTER, rect.bottom() - pad),
+        egui::pos2(left.right() + GUTTER, rect.top() + 12.),
+        egui::pos2(mic.left() - GUTTER, center + 11.),
     );
-    let enter_pressed = {
+    let (enter_pressed, ime_active) = {
         let mut editor = child(ui, field);
         let ui = &mut editor;
-        let id = egui::Id::new("dashboard-composer");
         let band = egui::Rect::from_min_max(
             egui::pos2(field.left(), rect.top()),
-            egui::pos2(field.right(), rect.bottom()),
+            egui::pos2(field.right(), field.bottom()),
         );
         if ui
             .interact(band, id.with("padding"), egui::Sense::CLICK)
@@ -749,7 +704,7 @@ fn composer(
             let mut send = false;
             input.events.retain(|event| {
                 let submit = matches!(event, egui::Event::Key {
-                    key: egui::Key::Enter, pressed: true, modifiers, ..
+                    key: egui::Key::Enter, pressed: true, repeat: false, modifiers, ..
                 } if *modifiers == egui::Modifiers::NONE);
                 send |= submit;
                 !submit
@@ -768,13 +723,27 @@ fn composer(
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                let mut layout = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = width;
+                    job.keep_trailing_whitespace = true;
+                    job.append(text.as_str(), 0., egui::TextFormat {
+                        font_id: egui::FontId::proportional(13.),
+                        line_height: Some(19.),
+                        color: colors.text,
+                        ..Default::default()
+                    });
+                    ui.fonts_mut(|fonts| fonts.layout_job(job))
+                };
                 let edit = ui.add(
                     egui::TextEdit::multiline(input)
+                        .layouter(&mut layout)
                         .id(id)
+                        .font(egui::FontId::proportional(13.))
                         .desired_width(ui.available_width())
                         .desired_rows(1)
                         .margin(0)
-                        .min_size(Vec2::new(0.0, line_height + 10.0))
+                        .min_size(Vec2::new(0.0, line_height))
                         .vertical_align(Align::Center)
                         .return_key(egui::KeyboardShortcut::new(
                             egui::Modifiers::SHIFT,
@@ -784,28 +753,20 @@ fn composer(
                         .hint_text(if busy {
                             "Ask in progress · draft a follow-up"
                         } else {
-                            "Ask Praetorium"
+                            "Ask Praetorium anything about your session…"
                         })
                         .frame(Frame::new()),
                 );
                 edit.ctx
                     .accesskit_node_builder(edit.id, |node| node.set_label("Ask Praetorium"));
             });
-        if focused {
-            ui.painter().with_clip_rect(rect).rect_stroke(
-                rect,
-                20,
-                Stroke::new(1.5, pal::accent()),
-                egui::StrokeKind::Inside,
-            );
-        }
-        enter
+        (enter, composing)
     };
-    let voice = ui.put(mic, egui::Button::new(RichText::new(icon::MICROPHONE_SLASH).size(20.0)).frame(false))
+    let voice = round(ui, mic, icon::MICROPHONE, 17.)
         .on_hover_text("Voice options · dictation unavailable");
     name_control(&voice, "Voice options");
     if voice.clicked() { action = Some(Action::Voice); }
-    let enabled = !busy && !input.trim().is_empty();
+    let enabled = !busy && !ime_active && !input.trim().is_empty();
     let clicked = ui
         .add_enabled_ui(enabled, |ui| {
             let send = ui
@@ -813,10 +774,10 @@ fn composer(
                     right,
                     egui::Button::new(
                         RichText::new(icon::ARROW_UP)
-                            .size(20.0)
-                            .color(pal::on_accent()),
+                            .size(17.)
+                            .color(if enabled { pal::on_accent() } else { colors.text }),
                     )
-                    .fill(pal::accent())
+                    .fill(if enabled { pal::accent() } else { colors.outline })
                     .stroke(Stroke::NONE)
                     .corner_radius(20)
                     .min_size(Vec2::splat(CONTROL)),
@@ -826,7 +787,14 @@ fn composer(
             send.clicked()
         })
         .inner;
+    let meta = egui::Rect::from_min_size(egui::pos2(field.left(), rect.bottom()-22.),
+        Vec2::new((rect.width()-190.).max(1.), 17.));
+    if child(ui, meta).add(egui::Button::new(RichText::new(scope).size(10.).color(colors.muted))
+        .frame(false).truncate()).on_hover_text(scope).clicked() {
+        action = Some(Action::Context);
+    }
     if enabled && (clicked || enter_pressed) {
+        ui.memory_mut(|m| m.request_focus(id));
         action = Some(Action::Ask(std::mem::take(input)));
     }
     action
@@ -1088,9 +1056,9 @@ mod tests {
             if let Some(Action::Ask(text)) = composer(
                 &mut child(
                     ui,
-                    egui::Rect::from_min_size(egui::pos2(0., 240.), Vec2::new(705., 56.)),
+                    egui::Rect::from_min_size(egui::pos2(0., 238.), Vec2::new(705., 62.)),
                 ),
-                None,
+                "General Ask",
                 &mut draft,
                 false,
             ) {
@@ -1100,9 +1068,6 @@ mod tests {
         screen.settle(&mut draw);
         screen.key(egui::Key::Tab, &mut draw);
         screen.key(egui::Key::Enter, &mut draw);
-        screen.whole("Where am I?");
-        screen.key(egui::Key::Escape, &mut draw);
-        assert!(screen.find("Where am I?").is_none());
         screen.key(egui::Key::Tab, &mut draw);
         assert!(
             screen
@@ -1116,7 +1081,7 @@ mod tests {
         screen.key(egui::Key::Space, &mut draw);
         assert_eq!(sent, ["Local draft"]);
         for name in [
-            "Quick questions and conversation",
+            "Inspect context",
             "Ask Praetorium",
             "Voice options",
             "Send",
@@ -1228,11 +1193,11 @@ mod tests {
     #[test]
     fn fixed_dashboard_composer() {
         for busy in [true,false] {
-            let mut screen = Screen::new(800.,56.);
+            let mut screen = Screen::new(800.,62.);
             let mut input = "Check my ship".to_string();
             let mut submitted = Vec::new();
             let mut draw = |ui: &mut Ui| {
-                if let Some(Action::Ask(question)) = composer(ui, None, &mut input, busy) {
+                if let Some(Action::Ask(question)) = composer(ui, "General Ask", &mut input, busy) {
                     submitted.push(question);
                 }
             };
@@ -1245,6 +1210,42 @@ mod tests {
     }
 
     #[test]
+    fn ask10_paste_composition_and_duplicate_enter() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let mut screen = Screen::new(800., 320.);
+        let mut draft = String::new();
+        let mut sent = Vec::new();
+        let expanded = std::cell::Cell::new(false);
+        let count = std::cell::Cell::new(0);
+        let mut draw = |ui: &mut Ui| {
+            let h = draft_height(ui, &draft, 800.);
+            expanded.set(h == 117.);
+            let rect = egui::Rect::from_min_size(egui::pos2(0., 320.-h), Vec2::new(800., h));
+            if let Some(Action::Ask(q)) = composer(&mut child(ui, rect), "General Ask", &mut draft, false) {
+                sent.push(q);
+                count.set(sent.len());
+            }
+        };
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed,
+            repeat: false, modifiers: Modifiers::NONE };
+        screen.settle(&mut draw);
+        screen.click("Ask Praetorium anything", &mut draw);
+        let message = "Review the previous system.\n".repeat(18);
+        screen.frame(vec![Event::Paste(message.clone())], &mut draw);
+        screen.settle(&mut draw);
+        assert!(expanded.get());
+        screen.frame(vec![Event::Ime(ImeEvent::Preedit {
+            text: "a".into(), active_range_chars: None,
+        }), enter(true), enter(false)], &mut draw);
+        screen.frame(vec![Event::Ime(ImeEvent::Commit("a".into())), enter(true), enter(false)], &mut draw);
+        assert_eq!(count.get(), 0);
+        screen.settle(&mut draw);
+        screen.frame(vec![enter(true), enter(true), enter(false)], &mut draw);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(&message));
+    }
+
+    #[test]
     fn fixed_dashboard_pill() {
         let mut screen = Screen::new(800., 320.);
         let mut draft = String::new();
@@ -1253,21 +1254,20 @@ mod tests {
         let sent_count = std::cell::Cell::new(0);
         let mut draw = |ui: &mut Ui| {
             let height = draft_height(ui, &draft, 800.);
-            draft_rows.set(if height > 56.0 { 2 } else { 1 });
-            assert_eq!(draft_height(ui, "", 800.), 56.);
-            assert!(draft_height(ui, &"long ".repeat(250), 800.) > 56.);
+            draft_rows.set(if height > 62.0 { 2 } else { 1 });
+            assert_eq!(draft_height(ui, "", 800.), 62.);
+            assert!(draft_height(ui, &"long ".repeat(250), 800.) == 117.);
             let rect = egui::Rect::from_min_size(egui::pos2(0., 320.-height), Vec2::new(800.,height));
-            if let Some(Action::Ask(q)) = composer(&mut child(ui, rect), Some("internal"), &mut draft, false) {
+            if let Some(Action::Ask(q)) = composer(&mut child(ui, rect), "General Ask", &mut draft, false) {
                 sent.push(q);
                 sent_count.set(sent.len());
             }
         };
         screen.settle(&mut draw);
-        screen.whole("Ask Praetorium");
-        screen.click(icon::PLUS, &mut draw);
-        screen.whole("Open objective conversation");
-        screen.click("What should I do next?", &mut draw);
-        screen.click("Ask Praetorium", &mut draw);
+        screen.click("Ask Praetorium anything about your session…", &mut draw);
+        screen.frame(vec![egui::Event::Text("   ".into())], &mut draw);
+        screen.key(egui::Key::Enter, &mut draw);
+        assert_eq!(sent_count.get(), 0);
         screen.frame(vec![egui::Event::Text("First".into())], &mut draw);
         let enter = |modifiers| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
         screen.frame(vec![enter(egui::Modifiers::SHIFT), egui::Event::Text("Second".into())], &mut draw);
@@ -1275,11 +1275,11 @@ mod tests {
         assert_eq!(draft_rows.get(), 2);
         screen.frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }),
             enter(egui::Modifiers::NONE)], &mut draw);
-        assert_eq!(sent_count.get(), 1);
+        assert_eq!(sent_count.get(), 0);
         screen.click(icon::ARROW_UP, &mut draw);
-        screen.whole("Ask Praetorium");
+        screen.whole("Ask Praetorium anything about your session…");
         assert_eq!(draft_rows.get(), 1);
-        assert_eq!(sent, ["What should I do next?", "First\nSecond"]);
+        assert_eq!(sent, ["   First\nSecond"]);
         assert!(draft.is_empty());
     }
 
@@ -1522,5 +1522,34 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn ask_review(ui: &Ui, n: u8, board: &mut Board, draft: &mut String, svc: &mut crate::assistant::AssistantService) {
+    if n >= 7 { board.preview_thread(); }
+    if matches!(n, 2..=6 | 10) { *draft = "What should I do next?".into(); }
+    if n == 3 { draft.push_str("\nCompare alternatives.\nExplain the evidence.\nList the risks.\nKeep it brief.\nInclude travel time."); }
+    if n == 4 || n == 6 {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), if n == 4 { Section::Context } else { Section::Voice }));
+    }
+    if n == 11 {
+        *svc = crate::assistant::AssistantService::screenshot_pending(false);
+    } else if matches!(n, 8..=10 | 12 | 13) {
+        let mut answer = String::from("Review the current route before departure. Compare the next jump with your remaining range.");
+        if n == 13 {
+            answer = "Inspect the immediate Watch warning before continuing. Check ship condition in the cockpit.".into();
+        }
+        if n == 9 {
+            answer.push_str("\n\nCheck the evidence before making a decision.\n\n• Inspect the next system in Navigation.\n• Check fuel and hull in the ship panel.\n• Review Watch again before jumping.\n\nThe recorded destination is a plan. It cannot establish whether the approach is safe. If the cockpit and journal disagree, verify the current state in game.");
+        }
+        svc.exchanges.push(crate::assistant::Exchange {
+            question: "What should I do next?".into(),
+            mission: Some("Isolated review · scripted example".into()),
+            answer: Some(if n == 12 { Err("Model connections are unavailable in isolated mode.".into()) } else { Ok(answer) }),
+            tools: vec![], usage: (n != 12).then(Default::default), usage_open: n == 9,
+            native_evidence: vec!["Review fixture · Colonia · replay journal · no live cockpit evidence".into()],
+            presentation: Default::default(), stopped: false,
+        });
     }
 }

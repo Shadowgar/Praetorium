@@ -18,6 +18,7 @@ pub struct AskUi {
     key_input: String,
     key_error: Option<String>,
     show_setup: bool,
+    voice_info: bool,
     show_other: bool,
     show_budgets: bool,
     /// What Ask can see and do, open.
@@ -43,6 +44,7 @@ pub enum AskAction {
     Presentation(Action),
     SettingsChanged,
     SetupDone,
+    Dashboard,
 }
 
 const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?", "What ships do I own?", "What is my active objective?"];
@@ -55,7 +57,7 @@ const SUGGESTIONS: &[&str] = &[
 ];
 
 /// Readable column width for the conversation.
-const COLUMN: f32 = 780.0;
+const COLUMN: f32 = 804.0;
 
 pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, media: &crate::game_media::Catalogue) -> AskAction {
     if st.show_setup {
@@ -355,6 +357,12 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, media: &crate::game_media::Catalogue) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
+    let mut back = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.small("Shared conversation");
+        back = ui.button("Return to Dashboard").clicked();
+    });
+    if back { return AskAction::Dashboard; }
     // Toolbar: the model in use, a new conversation, settings.
     ui.horizontal(|ui| {
         widgets::footnote(ui, &provider_context(provider, ready, text_only));
@@ -373,6 +381,15 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             }
         });
     });
+    if st.voice_info {
+        let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
+            ui.strong("Voice options");
+            ui.label("Dictation is unavailable. The microphone is not listening.");
+            ui.label("Spoken alerts and VoiceAttack commands are separate from voice input.");
+            if ui.button("Close").clicked() { st.voice_info = false; }
+        });
+        if voice.should_close() { st.voice_info = false; }
+    }
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
     if st.show_tools {
         ui.add_space(6.0);
@@ -432,7 +449,8 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     // interval. Leave two physical rounding boundaries inside the pane.
     let controls = 24.0 + 3.0 * gap + 36.0 + expanded + if width < 320.0 { 32.0 + gap } else { 0.0 };
     let draft_height = (ui.available_height() - controls - 24.0).clamp(line, line * 5.0 + 8.0);
-    let input_h = controls + draft_height;
+    let pill = super::dashboard::draft_height(ui, &st.input, ui.available_width());
+    let input_h = if embedded { controls + draft_height } else { pill + expanded + 2. * gap };
     let scroll = ScrollArea::vertical()
         .id_salt(("ask-chat", embedded))
         .max_height((ui.available_height() - input_h).max(1.0))
@@ -490,6 +508,38 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     #[cfg(test)]
     { st.transcript_offset = scroll.state.offset.y; }
     let remaining = scroll.content_size.y - scroll.inner_rect.height() - scroll.state.offset.y;
+    if !embedded {
+        use super::dashboard;
+        let id = egui::Id::new("dashboard-composer");
+        if std::mem::take(&mut st.focus_composer) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let idle = !svc.busy() && !svc.draining();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), pill), egui::Sense::hover());
+        let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        match dashboard::composer(&mut editor, "●  Current commander · General Ask", &mut st.input, !idle) {
+            Some(dashboard::Action::Ask(question)) => action = AskAction::Ask { question, allow_expanded: false },
+            Some(dashboard::Action::Context) => st.show_tools = !st.show_tools,
+            Some(dashboard::Action::Voice) => st.voice_info = true,
+            _ => {}
+        }
+        let meta = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(138., 24.), egui::vec2(128., 22.));
+        let mut tools = ui.new_child(egui::UiBuilder::new().max_rect(meta).layout(Layout::right_to_left(Align::Center)));
+        if svc.busy() && tools.small_button("Stop").clicked() { svc.stop(); }
+        if remaining > 24. && tools.small_button("Latest").clicked() {
+            st.follow_latest[pane] = true;
+            ui.ctx().request_repaint();
+        }
+        if offer_expanded && idle && !st.input.trim().is_empty() && widgets::button(ui, expanded_label).clicked() {
+            action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
+            st.focus_composer = true;
+        }
+        if matches!(action, AskAction::Ask { .. }) {
+            st.follow_latest[pane] = true;
+            ui.ctx().request_repaint();
+        }
+        return action;
+    }
     centered(ui, COLUMN, |ui| {
         let hint = if embedded { "Ask about this objective" } else if svc.exchanges.is_empty() {
             "Ask a question"
@@ -593,6 +643,9 @@ fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
     let heading = if exchange.native_evidence.is_empty() { "Usage details" } else { "Evidence · Usage details" };
     if !widgets::disclosure(ui, &mut exchange.usage_open, heading) {
         return;
+    }
+    if exchange.native_evidence.is_empty() && exchange.mission.is_none() {
+        widgets::footnote(ui, "No historical context snapshot is available for this turn.");
     }
     let outcome = match &exchange.answer {
         Some(Ok(_)) => "Answered",
@@ -753,8 +806,8 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
 /// The commander's question, aligned to the right of the conversation.
 fn question_bubble(ui: &mut Ui, text: &str, width: f32) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        egui::Frame::new().fill(pal::card_hi()).corner_radius(12).inner_margin(12).show(ui, |ui| {
-            ui.set_max_width((width * 0.75 - 24.0).max(0.0));
+        egui::Frame::new().fill(if ui.visuals().dark_mode { egui::Color32::from_rgb(41,52,64) } else { pal::card_hi() }).corner_radius(egui::CornerRadius { se: 3, ..egui::CornerRadius::same(12) }).stroke(egui::Stroke::new(1., pal::separator())).inner_margin(egui::Margin::symmetric(12,9)).show(ui, |ui| {
+            ui.set_max_width((width * 0.88 - 24.0).max(0.0));
             ui.add(Label::new(RichText::new(text).size(size::BODY)).wrap());
         });
     });
@@ -874,13 +927,13 @@ pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &
     let width = ui.available_width();
     for (index, ex) in svc.exchanges.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-        ui.add_space(if index == 0 { 12.0 } else { 26.0 });
+        ui.add_space(if index == 0 { 10.0 } else { 17.0 });
         if let Some(mission) = &ex.mission {
             widgets::footnote(ui, mission);
         }
         question_bubble(ui, &ex.question, width);
-        ui.add_space(18.0);
-        ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("{} PRAETORIUM", icon::SPARKLE)).size(11.).strong().color(pal::accent()));
         ui.add_space(8.0);
         match &ex.answer {
             None if ex.stopped => {

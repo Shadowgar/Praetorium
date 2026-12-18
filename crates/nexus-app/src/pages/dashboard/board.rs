@@ -23,6 +23,7 @@ pub(crate) struct Board {
     pub general: bool,
     pub reset_rail: bool,
     thread: bool,
+    voice_tab: usize,
     layout: Option<Activity>,
     query: String,
     acknowledged: Vec<&'static str>,
@@ -568,7 +569,8 @@ pub(crate) fn render(
     let sys = system::View::new(gs, live, crate::launch::isolated(), matches!(mode, Survey | Sampling));
     let colors = connections.colors.unwrap_or_else(||crate::app::shell::foundation::Colors::new(ui.ctx().theme(),Default::default(),p.contrast));
     let env = environment::View::new(gs, &sys, mode, live, replay, source);
-    let bounds = ui.available_rect_before_wrap();
+    let mut bounds = ui.available_rect_before_wrap();
+    bounds.max.y -= 8.;
     let measured = advice.as_ref().map_or(162., |g| {
         let galley = ui.painter().layout(
             format!("{} {}", g.action, g.reason),
@@ -578,10 +580,9 @@ pub(crate) fn render(
         );
         246. + galley.size().y.min(62.)
     });
-    let show_context = bounds.height() >= 500.;
     let mut plan = layout(
         bounds,
-        draft_height(ui, input, bounds.width()) + if show_context { 17. } else { 0. },
+        draft_height(ui, input, bounds.width()),
         b.thread,
         arrangement,
         env.visible(),
@@ -622,18 +623,6 @@ pub(crate) fn render(
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.));
             ui.visuals_mut().widgets.inactive.weak_bg_fill = colors.secondary;
             ui.add_space(6.);
-            if ui
-                .button(if b.thread {
-                    "Hide chat"
-                } else if wide {
-                    "Conversation"
-                } else {
-                    "Chat"
-                })
-                .clicked()
-            {
-                b.thread = !b.thread;
-            }
             if ui
                 .button(if wide { "Preferences" } else { "Prefs" })
                 .on_hover_text("Display preferences, activity pin and favorites")
@@ -877,27 +866,23 @@ pub(crate) fn render(
         }
     }
     if let Some(rect) = plan.thread {
-        ui.painter().rect(rect, 6, colors.panel, Stroke::new(1., colors.border), egui::StrokeKind::Inside);
-        let mut thread = child(ui, rect.shrink(9.));
-        thread.spacing_mut().button_padding = egui::vec2(6., 4.);
+        ui.painter().rect(rect, 9, colors.dialog, Stroke::new(1., colors.outline), egui::StrokeKind::Inside);
+        let mut thread = child(ui, rect.shrink2(egui::vec2(12., 9.)));
+        thread.spacing_mut().button_padding = egui::vec2(5., 3.);
         thread.visuals_mut().override_text_color = Some(colors.text);
         thread.horizontal_wrapped(|ui| {
-            if rect.width() > 236. {
-                ui.label(RichText::new("CONVERSATION").size(11.).strong().color(colors.muted));
-            }
-            if ui.button("Full Ask").clicked() {
+            ui.label(RichText::new("Ask Praetorium").font(bold(13.)));
+            ui.add_space((ui.available_size_before_wrap().x - 155.).max(0.));
+            if ui.add(egui::Button::new(RichText::new("Open workspace ↗").size(11.).color(colors.blue)).frame(false)).clicked() {
                 destination = Some(Action::Open(Page::Ask));
             }
-            if svc.busy() && ui.button("Stop").clicked() {
-                svc.stop();
+            let close = ui.add(egui::Button::new(RichText::new("×").size(18.)).frame(false)).on_hover_text("Close conversation");
+            name_control(&close, "Close conversation");
+            if close.clicked() || (was_closed && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+                b.thread = false;
+                ui.memory_mut(|m| m.request_focus(egui::Id::new("dashboard-composer")));
             }
         });
-        if objective.is_some() {
-            thread.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut b.general, true, "General");
-                ui.selectable_value(&mut b.general, false, "Active objective");
-            });
-        }
         thread.separator();
         let mut action = super::super::ask::AskAction::None;
         let area = egui::ScrollArea::vertical()
@@ -906,21 +891,31 @@ pub(crate) fn render(
             .min_scrolled_height(0.);
         area.show(&mut thread, |ui| {
             if svc.exchanges.is_empty() {
+                ui.add_space(14.);
+                ui.label(RichText::new("COMMAND INTELLIGENCE").font(bold(11.)).color(colors.accent));
                 ui.add_space(6.);
-                ui.strong("Ask about your next action");
-                ui.label("This conversation is shared with Ask. Use + for quick questions or open Full Ask for provider settings and usage.");
-                ui.add_space(10.);
-                Frame::new().fill(colors.secondary).corner_radius(5).inner_margin(9).show(ui, |ui| {
-                    ui.label(RichText::new("DASHBOARD CONTEXT").size(10.).color(colors.muted));
-                    ui.label(format!("{} · {}", gs.location.system, mode.label()));
-                    ui.label(panel.activity_scope());
-                    if let Some(o) = objective {
-                        ui.label(format!("Objective · {}", o.draft.title));
+                ui.label(RichText::new("What would you like to accomplish?").font(bold(19.)));
+                ui.add_space(6.);
+                ui.label(RichText::new("Ask about your current activity, compare opportunities, or get help with your next decision. Your objective remains unchanged unless you explicitly accept a new one.").size(13.).color(colors.muted));
+                ui.add_space(12.);
+                for (prompt, note) in [
+                    ("Could I make more money doing something else?", "Explore a decision"),
+                    ("What should I do next?", "Inspect current evidence"),
+                ] {
+                    let starter = egui::Button::new(RichText::new(format!("{prompt}\n{note}")).size(12.))
+                        .wrap().fill(colors.secondary).stroke(Stroke::new(1., colors.control))
+                        .min_size(Vec2::new(ui.available_width(), 58.));
+                    if ui.add_enabled(input.is_empty(), starter).clicked() {
+                        *input = prompt.into();
+                        ui.memory_mut(|m| m.request_focus(egui::Id::new("dashboard-composer")));
                     }
-                    ui.small(format!("Journal · {}", facts::stamp(gs.last_event)));
-                });
+                    ui.add_space(5.);
+                }
             }
             super::super::ask::render_exchanges(ui,svc,media,true,&mut action);
+            if !svc.exchanges.is_empty() {
+                shortcuts(ui, &[Page::Navigation, Page::Objectives], &mut destination);
+            }
         });
         if let super::super::ask::AskAction::Presentation(
             crate::presentation::Action::OpenObjective(id),
@@ -929,24 +924,12 @@ pub(crate) fn render(
             destination = Some(Action::Review(id));
         }
     }
-    let mut input_rect = plan.ask;
-    if show_context {
-        input_rect.max.y -= 17.;
-        let scope = objective.filter(|_| !b.general)
-            .map_or_else(|| "General Ask".to_owned(), |o| format!("Active objective · {}", o.draft.title));
-        let y = input_rect.bottom() + 9.;
-        let keys = "Enter to send   ·   Shift+Enter for a new line";
-        let font = egui::FontId::proportional(10.5);
-        let w = widgets::line_width(ui, keys, font.clone()) + 8.;
-        ui.painter().text(egui::pos2(input_rect.right()-18., y), egui::Align2::RIGHT_CENTER, keys, font.clone(), colors.muted);
-        let mut meta = child(ui,Rect::from_min_size(egui::pos2(input_rect.left()+20., y-8.),
-            egui::vec2((input_rect.width()-w-50.).max(1.),16.)));
-        meta.add(egui::Label::new(RichText::new(format!("{scope} · {}",gs.location.system))
-            .font(font).color(colors.muted)).truncate()).on_hover_text(scope);
-    }
+    let scope = objective.filter(|_| !b.general)
+        .map_or_else(|| "General Ask".to_owned(), |o| format!("Active objective · {}", o.draft.title));
+    let scope = format!("●  Current commander · {scope} · {}", gs.location.system);
     if let Some(action) = composer(
-        &mut child(ui, input_rect),
-        objective.map(|o| o.draft.title.as_str()),
+        &mut child(ui, plan.ask),
+        &scope,
         input,
         svc.busy() || svc.draining(),
     ) {
@@ -954,19 +937,36 @@ pub(crate) fn render(
             b.thread = true;
         }
         match action {
-            Action::ToggleThread => b.thread = !b.thread,
+            Action::Context => selected = Some(Section::Context),
             Action::Voice => selected = Some(Section::Voice),
-            Action::General(value) => b.general = value,
             _ => destination = Some(action),
         }
     }
 
+    let meta = Rect::from_min_size(plan.ask.right_bottom() - egui::vec2(139., 23.), egui::vec2(129., 21.));
+    let mut controls = child(ui, meta);
+    controls.spacing_mut().button_padding = Vec2::ZERO;
+    controls.spacing_mut().interact_size = egui::vec2(18., 16.);
+    controls.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let toggle = if b.thread {
+            "Hide conversation".to_owned()
+        } else if svc.exchanges.is_empty() || svc.busy() {
+            "Conversation".to_owned()
+        } else {
+            format!("Conversation ({})", svc.exchanges.len())
+        };
+        if ui.add(egui::Button::new(RichText::new(toggle).size(11.).color(colors.blue)).frame(false)).clicked() {
+            b.thread = !b.thread;
+        }
+        if svc.busy() && ui.button(RichText::new("Stop").size(11.)).clicked() { svc.stop(); }
+    });
     if destination.is_some() {
         selected = None;
     }
     if let Some(section) = selected {
         if was_closed {
             let focused = match section {
+                Section::Voice | Section::Context => Some(egui::Id::new("dashboard-composer")),
                 Section::Ship => Some(ui.id().with("Active ship")),
                 Section::ActivityView => Some(activity_id),
                 Section::Location => Some(ui.id().with("Current system")),
@@ -1014,7 +1014,7 @@ pub(crate) fn render(
         } else {
             let dialog = egui::Modal::new(id).frame(Frame::new().fill(colors.dialog)
                 .stroke(Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15));
-            let dialog = if section == Section::Watch {
+            let dialog = if matches!(section, Section::Watch | Section::Voice | Section::Context) {
                 dialog.backdrop_color(Color32::from_black_alpha(175))
             } else { dialog };
             let draw_details = |ui: &mut Ui| {
@@ -1025,7 +1025,7 @@ pub(crate) fn render(
                     match section {
                         Section::Ship => 1010.,
                         Section::ActivityView | Section::Current => 1170.,
-                        Section::Voice => 560.,
+                        Section::Voice | Section::Context => 1050.,
                         Section::Watch => 1160.,
                         Section::Help | Section::Display => {
                             760.
@@ -1156,14 +1156,81 @@ pub(crate) fn render(
                         Section::Watch => unreachable!(),
                         Section::Display => preferences(ui, p, b),
                         Section::Help => glossary(ui, b, &mut destination),
-                        Section::Voice => {
-                            ui.strong("Voice options");
-                            ui.label("Microphone dictation is unavailable. Use the keyboard to ask a question.");
-                            ui.label(if connections.voice {
-                                "Spoken alerts enabled in settings"
-                            } else {
-                                "Spoken alerts disabled in settings"
+                        Section::Context => {
+                            ui.label(RichText::new("Context for your next message").font(bold(19.)));
+                            ui.label("Inspect current records below. Individual records cannot be attached. Ask uses the available evidence at send time.");
+                            ui.small(format!("Journal · {} · {}", facts::stamp(gs.last_event), panel.activity_scope()));
+                            ui.horizontal_wrapped(|ui| {
+                                if objective.is_some() {
+                                    ui.selectable_value(&mut b.general, true, "General Ask");
+                                    ui.selectable_value(&mut b.general, false, "Active objective");
+                                    if ui.button("Open objective conversation").clicked() { destination = Some(Action::OpenConversation); }
+                                } else { ui.label("General Ask · No active objective"); }
                             });
+                            let records = [
+                                ("Current system", gs.location.system.as_str(), Section::Location),
+                                ("Active objective", objective.map_or("None active", |o| o.draft.title.as_str()), Section::Objective),
+                                ("Navigation", gs.route_remaining().last().map_or("No plotted route", |r| r.star_system.as_str()), Section::Route),
+                                ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name }), Section::Ship),
+                                ("Activity intelligence", mode.label(), Section::ActivityView),
+                                ("Operational Watch", label.as_str(), Section::Watch),
+                            ];
+                            for row in records.chunks(2) {
+                                ui.columns(2, |cols| {
+                                    for (col, &(name, value, target)) in cols.iter_mut().zip(row) {
+                                        let mut card = egui::text::LayoutJob::default();
+                                        card.append(name, 0., egui::TextFormat { font_id: bold(13.), color: colors.text, ..Default::default() });
+                                        card.append("   Inspect ↗", 0., egui::TextFormat { font_id: bold(11.), color: colors.accent, ..Default::default() });
+                                        card.append(&format!("\n{value}"), 0., egui::TextFormat { font_id: display(12.), color: colors.muted, ..Default::default() });
+                                        let button = egui::Button::new(card).fill(colors.secondary)
+                                            .stroke(Stroke::new(1., colors.control)).wrap();
+                                        if col.add_sized([col.available_width(), 78.], button).on_hover_text(value).clicked() {
+                                            next = target;
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(8.);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Return to composer").clicked() { close = true; }
+                                if ui.button("Open workspace ↗").clicked() { destination = Some(Action::Open(Page::Ask)); }
+                                let prompts = if objective.is_some() {
+                                    ["How far along is my objective?", "What should I do next?", "Explain session earnings"]
+                                } else {
+                                    ["What ship am I flying?", "Where am I?", "Explain session earnings"]
+                                };
+                                for prompt in prompts {
+                                    if ui.add_enabled(!svc.busy() && !svc.draining(), egui::Button::new(prompt))
+                                        .on_hover_text("Send this question now").clicked() {
+                                        destination = Some(Action::Ask(prompt.into()));
+                                        b.thread = true;
+                                    }
+                                }
+                            });
+                        }
+                        Section::Voice => {
+                            ui.label(RichText::new("Voice & speech options").font(bold(19.)));
+                            ui.label("Microphone input, spoken alerts and VoiceAttack commands are separate capabilities.");
+                            records::tabs(ui, colors, &["Voice input", "Spoken alerts"], &mut b.voice_tab);
+                            ui.add_space(8.);
+                            Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if b.voice_tab == 0 {
+                                    ui.label(RichText::new(format!("{}  Microphone unavailable · Not listening", icon::MICROPHONE_SLASH)).font(bold(14.)).color(colors.warn));
+                                    ui.label("Dictation is unavailable. Type a question or paste text into the composer.");
+                                } else {
+                                    ui.strong(if connections.voice { "Spoken alerts enabled in settings" } else { "Spoken alerts disabled in settings" });
+                                    ui.label("This setting controls speech output. It does not enable microphone input or confirm audio playback.");
+                                }
+                            });
+                            ui.add_space(8.);
+                            ui.columns(2, |cols| {
+                                cols[0].strong("VoiceAttack");
+                                cols[0].label("VoiceAttack handles its own commands. This composer does not capture audio or send commands.");
+                                cols[1].strong("Speech output");
+                                cols[1].label("Manage spoken alerts in Settings. No speech is played from this panel.");
+                            });
+                            ui.add_space(10.);
                             shortcuts(ui, &[Page::Settings], &mut destination);
                         }
                     }
@@ -1391,7 +1458,7 @@ mod tests {
                 assert_eq!(screen.labels().iter().filter(|s| **s == "ACTIVE OBJECTIVE").count(), 1);
                 if mode == Combat {
                     screen.whole("Danger");
-                    if thread { screen.whole("Full Ask"); }
+                    if thread { screen.whole("Open workspace ↗"); }
                     screen.whole("Hull");
                 }
                 assert_eq!(board.layout, Some(mode));
@@ -1566,6 +1633,74 @@ mod tests {
         screen.click("Full view",&mut draw);
         screen.click("Open Objectives workspace",&mut draw);
         assert!(opened.get());
+    }
+
+    #[test]
+    fn ask10_shared_interactions() {
+        use crate::pages::ask::{self, AskAction, AskUi};
+        let mut screen = Screen::new(1220., 705.);
+        let media = Catalogue::load(&screen.ctx);
+        let gs = GameState::default();
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut service = crate::assistant::AssistantService::screenshot_pending(false);
+        let mut st = AskUi::default();
+        let mut ai = Default::default();
+        let full = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut Ui| {
+            if full.get() {
+                if matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media), AskAction::Dashboard) {
+                    full.set(false);
+                }
+            } else {
+                let action = render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
+                    live: true, media: &media, planned: None }, &mut st.input,
+                    Context { access: Access::Loading, guidance: None, source: Source::Offline },
+                    &mut board, &mut prefs, &mut service, None, Connections::default());
+                if matches!(action, Some(Action::Open(Page::Ask))) { full.set(true); }
+                assert!(!matches!(action, Some(Action::Ask(_))));
+            }
+        };
+        screen.settle(&mut draw);
+        screen.click("draft a follow-up", &mut draw);
+        screen.frame(vec![egui::Event::Paste("Keep my draft".into())], &mut draw);
+        screen.click(icon::PLUS, &mut draw);
+        screen.whole("Context for your next message");
+        screen.key(Key::Escape, &mut draw);
+        screen.whole("Keep my draft");
+        screen.click("Conversation", &mut draw);
+        screen.whole("Which survey evidence");
+        screen.click("Open workspace", &mut draw);
+        assert!(full.get());
+        screen.whole("Which survey evidence");
+        screen.whole("Keep my draft");
+        screen.click("Return to Dashboard", &mut draw);
+        screen.click("Stop", &mut draw);
+        screen.whole("Response stopped");
+        screen.click("Hide conversation", &mut draw);
+        assert!(screen.find("Which survey evidence").is_none());
+        screen.click("Conversation", &mut draw);
+        screen.whole("Response stopped");
+        assert_eq!(st.input, "Keep my draft");
+        assert!(service.exchanges[0].stopped);
+    }
+
+    #[test]
+    fn ask10_evidence() {
+        let mut screen = Screen::new(820., 600.);
+        let media = Catalogue::load(&screen.ctx);
+        let mut service = crate::assistant::AssistantService::screenshot_pending(true);
+        let turn = &mut service.exchanges[0];
+        turn.stopped = false;
+        turn.answer = Some(Ok("Earlier answer".into()));
+        turn.native_evidence.push("Original system".into());
+        let mut draw = |ui: &mut Ui| {
+            crate::pages::ask::render_exchanges(ui, &mut service, &media, true, &mut crate::pages::ask::AskAction::None);
+        };
+        screen.settle(&mut draw);
+        assert!(screen.find("Original system").is_none());
+        screen.click("Usage details", &mut draw);
+        screen.whole("Original system");
     }
 
     #[test]

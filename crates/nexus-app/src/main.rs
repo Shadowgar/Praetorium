@@ -139,6 +139,13 @@ fn desktop_entry_cli() -> Option<i32> {
 
 fn main() -> eframe::Result {
     let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The dedicated review binary must never fall through to the owner profile.
+    if option_env!("PRAETORIUM_REVIEW_ONLY").is_some()
+        && (!launch_args.iter().any(|a| a == "--isolated")
+            || std::env::var_os(launch::DATA_HOME).is_none())
+    {
+        return Ok(());
+    }
     if frontier::callback_launch(&launch_args) {
         return Ok(());
     }
