@@ -269,7 +269,12 @@ impl Records<'_> {
                 }
             }
             let footer = if width < 355. && finance { 78. } else { 43. };
-            let height = (max_height - head.height() - footer - 3.).max(1.);
+            let urgent = self.watch.filter(|(label, _)| label.starts_with("Immediate"));
+            if let Some((label, _)) = urgent && super::board::watch::banner(ui, c, label) {
+                *next = Section::Watch;
+            }
+            let height = (max_height - head.height() - footer - 3.
+                - if urgent.is_some() { 40. } else { 0. }).max(1.);
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(("records", section as u8))
                 .max_height(height)
@@ -351,7 +356,7 @@ impl Records<'_> {
                     .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
             );
             row.spacing_mut().item_spacing = vec2(7., 5.);
-            if let Some((label, tint)) = self.watch {
+            if let Some((label, tint)) = self.watch.filter(|_| urgent.is_none()) {
                 let text = if small && !label.starts_with("Immediate") {
                     "Watch".into()
                 } else {

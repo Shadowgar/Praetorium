@@ -1,3 +1,4 @@
+pub(super) mod watch;
 use super::super::Page;
 use super::*;
 use Activity::*;
@@ -29,6 +30,9 @@ pub(crate) struct Board {
     ship_tab: usize,
     ship_row: usize,
     watch_tab: usize,
+    watch_key: Option<&'static str>,
+    #[cfg(debug_assertions)]
+    watch_preview: bool,
     inspection: Option<instruments::Instrument>,
     previous: Option<Section>,
     expanded: bool,
@@ -510,7 +514,7 @@ pub(crate) fn render(
         match std::env::var("PRAETORIUM_ACTIVITY_FIXTURE").as_deref() {
             Ok(tab @ ("dashboard-r4-ship" | "dashboard-r4-cruise" | "dashboard-r4-landed" | "dashboard-r4-srv" |
                       "dashboard-r4-warning" | "dashboard-r4-foot" | "dashboard-r4-stale")) =>
-                preview(context, Some(tab), &mut String::new()),
+                watch::sample(preview(context, Some(tab), &mut String::new())),
             _ => context,
         }
     } else { context };
@@ -544,6 +548,9 @@ pub(crate) fn render(
         }
     }
     let alerts = queue(gs, source, live, &connections, current);
+    #[cfg(debug_assertions)]
+    let alerts = watch::preview(gs, alerts, b, &mut selected);
+    let alerts = watch::ordered(alerts);
     b.acknowledged
         .retain(|name| alerts.iter().any(|a| a.text == *name));
     let (warnings, status, observed) = monitor::watch(source);
@@ -582,25 +589,17 @@ pub(crate) fn render(
         sys.height(ui),
     );
     ui.advance_cursor_after_rect(bounds);
-    let primary = alerts
-        .iter()
-        .find(|a| a.severity == "Immediate" || !b.acknowledged.contains(&a.text))
-        .or(alerts.first());
-    // The queue still owns priority and acknowledgement. Keep every immediate
-    // reading in the presentation, including in a pinned or compact workspace.
+    let visible = watch::visible(&alerts, &b.acknowledged);
+    let primary = visible.first().copied();
     let urgent_names = alerts.iter().filter(|a| a.severity == "Immediate")
         .map(|a| a.text).collect::<Vec<_>>().join(" · ");
     let headline = match primary {
         Some(a) if a.severity == "Immediate" => urgent_names.as_str(),
         Some(a) => a.text,
-        None => "No reported conditions",
+        None => "Review observations · No verified all-clear",
     };
     let label = primary.map_or_else(|| headline.to_owned(), |a| format!("{} · {headline}", a.severity));
-    let tint = match primary.map(|a| a.severity) {
-        Some("Immediate") => pal::bad(),
-        Some("Before action") => pal::warn(),
-        _ => pal::accent_soft(),
-    };
+    let tint = primary.map_or(colors.muted, |a| watch::tone(a, colors));
     let mut band = plan.watch;
     let roomy = band.height() > 60.;
     let mut controls = band;
@@ -610,10 +609,9 @@ pub(crate) fn render(
     }
     let mut strip = child(ui, controls);
     let urgent = primary.is_some_and(|a| a.severity == "Immediate");
-    ui.painter().rect(band, 6, colors.panel,
-        Stroke::new(1., if urgent { colors.red } else { colors.border }), egui::StrokeKind::Inside);
-    ui.painter().rect_filled(Rect::from_min_size(band.min + egui::vec2(1., 4.),
-        egui::vec2(3.,band.height()-8.)), 2, tint);
+    if !roomy {
+        ui.painter().rect(band, 6, colors.panel, Stroke::new(1., tint), egui::StrokeKind::Inside);
+    }
     let wide = plan.watch.width() >= 915.;
     strip.allocate_ui_with_layout(
         controls.size(),
@@ -704,7 +702,7 @@ pub(crate) fn render(
                 _ => icon::INFO,
             };
             let brief = headline;
-            let full = format!("Watch {}   {symbol}   {label}", alerts.len());
+            let full = format!("Watch · {}   {symbol}   {label}", watch::count(&visible, alerts.len()));
             let compact = format!("Watch   {symbol}   {brief}");
             let text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width { full } else { compact };
             let wrap = urgent && widgets::line_width(ui, &text, display(12.)) + 20. > width;
@@ -718,34 +716,9 @@ pub(crate) fn render(
             }
         },
     );
-    if roomy {
-        let res = ui.interact(band,ui.id().with("watch-queue"),egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let message = primary.map_or("Only reported observations are shown.", |a| a.response);
-        let brief = headline;
-        let info = format!("Watch {} · {label} · {message}", alerts.len());
-        res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,true,&info));
-        if res.clicked() { selected = Some(Section::Watch); }
-        if res.has_focus() || res.hovered() {
-            ui.painter().rect_stroke(band,6,Stroke::new(1.,colors.focus),egui::StrokeKind::Inside);
-        }
-        let x = band.left()+12.;
-        let y = band.center().y;
-        let paint = |at: egui::Pos2, text: &str, size, color| {
-            ui.painter().text(at,egui::Align2::LEFT_CENTER,text,display(size),color);
-        };
-        paint(egui::pos2(x,y-9.),"Watch",12.,colors.text);
-        paint(egui::pos2(x,y+9.),&format!("{} total ↗", alerts.len()),11.,colors.muted);
-        ui.painter().vline(x+84.,band.y_range().shrink(1.),Stroke::new(1.,colors.rule));
-        paint(egui::pos2(x+95.,y),if primary.is_some(){icon::WARNING}else{icon::INFO},16.,tint);
-        paint(egui::pos2(x+122.,y-9.),brief,12.,colors.text);
-        let detail = egui::Rect::from_min_size(egui::pos2(x+122.,y+1.),egui::vec2(band.width()-160.,19.));
-        caption(&mut child(ui,detail),message);
-        if let Some(a) = primary {
-            ui.painter().text(egui::pos2(band.right()-10.,y-9.),egui::Align2::RIGHT_CENTER,
-                a.severity.to_uppercase(),display(10.),tint);
-        }
-        res.on_hover_text(info);
+    if roomy && let Some(key) = watch::strip(ui, band, colors, &visible, &alerts, &b.acknowledged) {
+        b.watch_key = key;
+        selected = Some(Section::Watch);
     }
     let mut activity = facts::intelligence(gs, shown, options, source, &connections);
     if shown == Degraded {
@@ -1036,11 +1009,14 @@ pub(crate) fn render(
             });
             let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination, system, navigation, environment,
                 (section == Section::Objective).then_some((&panel, &mut b.goal)));
-            if next == Section::Watch { b.previous = Some(section); }
+            if next == Section::Watch { b.previous = Some(section); b.watch_key = None; }
             dismissed
         } else {
             let dialog = egui::Modal::new(id).frame(Frame::new().fill(colors.dialog)
                 .stroke(Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15));
+            let dialog = if section == Section::Watch {
+                dialog.backdrop_color(Color32::from_black_alpha(175))
+            } else { dialog };
             let draw_details = |ui: &mut Ui| {
                 let available = ui.ctx().content_rect().size() - Vec2::splat(56.);
                 let width = if b.expanded {
@@ -1050,7 +1026,8 @@ pub(crate) fn render(
                         Section::Ship => 1010.,
                         Section::ActivityView | Section::Current => 1170.,
                         Section::Voice => 560.,
-                        Section::Help | Section::Display | Section::Watch => {
+                        Section::Watch => 1160.,
+                        Section::Help | Section::Display => {
                             760.
                         }
                         _ => 1050.,
@@ -1062,6 +1039,10 @@ pub(crate) fn render(
                 ui.visuals_mut().override_text_color = Some(colors.text);
                 ui.spacing_mut().button_padding = egui::vec2(8., 5.);
                 let inspecting = matches!(section, Section::ActivityView | Section::Current);
+                if section == Section::Watch {
+                    watch::detail(ui, colors, b, &alerts, &status, &mut destination, &mut next, &mut close, was_closed);
+                    return;
+                }
                 if inspecting && let Some(view) = &b.inspection {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -1096,18 +1077,13 @@ pub(crate) fn render(
                             b.expanded = !b.expanded;
                         }
                     }
-                    if section == Section::Watch
-                        && let Some(old) = b.previous
-                        && ui.button("Back to details").clicked()
-                    {
-                        next = old;
-                    }
                     if inspecting { ui.spacing_mut().button_padding = egui::vec2(6.,2.); }
-                    if section != Section::Watch
+                    if !urgent
                         && ui
                             .button(RichText::new(format!("Watch · {label}")).color(tint))
                             .clicked()
                     {
+                        b.watch_key = None;
                         b.previous = Some(section);
                         next = Section::Watch;
                     }
@@ -1115,6 +1091,11 @@ pub(crate) fn render(
                         ui.label(format!("Current activity · {}", mode.label()));
                     }
                 });
+                if urgent && watch::banner(ui, colors, &label) {
+                    b.watch_key = None;
+                    b.previous = Some(section);
+                    next = Section::Watch;
+                }
                 if section == Section::Ship {
                     ui.separator();
                     records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence & limits"], &mut b.ship_tab);
@@ -1168,72 +1149,7 @@ pub(crate) fn render(
                                 ui.label(format!("{}   {}   {}", facts::stamp(e.ts), e.event, e.text));
                             }
                         }
-                        Section::Watch => {
-                            ui.heading("Operational Watch");
-                            ui.label(&status);
-                            ui.label(format!("Journal · {}", facts::stamp(gs.last_event)));
-                            records::tabs(ui, colors, &["Attention queue", "Evidence & lifecycle", "Priority policy"], &mut b.watch_tab);
-                            ui.add_space(7.);
-                            if b.watch_tab == 2 {
-                                for (priority, explanation) in [
-                                    ("Immediate", "Act on the current warning. Acknowledgement leaves it visible while unresolved."),
-                                    ("Before action", "Verify missing coverage or a failed operation before proceeding."),
-                                    ("Opportunity", "Check local eligibility before acting on a recorded opportunity."),
-                                    ("Information", "Review notices and supporting evidence when convenient."),
-                                ] {
-                                    ui.strong(priority);
-                                    ui.label(explanation);
-                                    ui.separator();
-                                }
-                                ui.label("A quiet queue cannot establish safety. Only conditions reported to Watch are shown.");
-                            }
-                            if alerts.is_empty() {
-                                ui.label("No reported conditions. Coverage is limited to available observations.");
-                            }
-                            for notice in &alerts {
-                                ui.push_id(notice.text, |ui| {
-                                    let tone = match notice.severity {
-                                        "Immediate" => colors.red,
-                                        "Before action" => colors.warn,
-                                        "Opportunity" => colors.green,
-                                        _ => colors.blue,
-                                    };
-                                    Frame::new().fill(colors.secondary).inner_margin(10).corner_radius(5)
-                                        .stroke(Stroke::new(1., colors.divider)).show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.colored_label(tone, notice.severity);
-                                            ui.strong(notice.text);
-                                        });
-                                        if b.watch_tab == 1 {
-                                            ui.label(match notice.text {
-                                                "Journal not live" => "Journal coverage · live session unavailable",
-                                                "Ship telemetry unverified" => "Cockpit coverage · live reading unavailable",
-                                                "Settings not saved" => "Settings · save failure",
-                                                "Mission blocked" => "Accepted mission · blocked state",
-                                                "Route request failed" => "Navigation · request result",
-                                                "Application notices" => "Application · notice list",
-                                                "Cartography held" => "Recorded station service and unsold exploration data",
-                                                _ => "Cockpit · reported status flag",
-                                            });
-                                            ui.small("Resolves when the source condition clears. Acknowledgement does not change the source.");
-                                        }
-                                        ui.label(notice.response);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if b.acknowledged.contains(&notice.text) {
-                                                ui.label("Acknowledged · unresolved");
-                                            } else if ui.button("Acknowledge").clicked() {
-                                                b.acknowledged.push(notice.text);
-                                            }
-                                            if link(ui, notice.page.label()).clicked() {
-                                                destination = Some(Action::Open(notice.page));
-                                            }
-                                        });
-                                    });
-                                });
-                                ui.add_space(5.);
-                            }
-                        }
+                        Section::Watch => unreachable!(),
                         Section::Display => preferences(ui, p, b),
                         Section::Help => glossary(ui, b, &mut destination),
                         Section::Voice => {
@@ -1271,6 +1187,7 @@ pub(crate) fn render(
             b.ship_tab = 0;
             b.ship_row = 0;
             b.watch_tab = 0;
+            b.watch_key = None;
             b.system = Default::default();
             b.route = Default::default();
             b.goal = Default::default();
@@ -1464,7 +1381,7 @@ mod tests {
                         Connections::default(),
                     );
                 });
-                screen.whole("Watch");
+                screen.whole(if height >= 617. { "WATCH" } else { "Watch" });
                 screen.whole("Active ship");
                 screen.rect("Third");
                 assert_eq!(screen.labels().iter().filter(|s| **s == "ACTIVE OBJECTIVE").count(), 1);
@@ -1645,6 +1562,97 @@ mod tests {
         screen.click("Full view",&mut draw);
         screen.click("Open Objectives workspace",&mut draw);
         assert!(opened.get());
+    }
+
+    #[test]
+    fn watch_queue_interactions() {
+        let mut screen = Screen::new(1220., 705.);
+        let gs = GameState::default();
+        let media = Catalogue::load(&screen.ctx);
+        let mut board = Board {
+            thread: true,
+            ..Default::default()
+        };
+        let mut prefs = Preferences {
+            pin: Some(Trade),
+            locked: Some(Survey),
+            ..Default::default()
+        };
+        let mut draft = String::from("First\nSecond\nThird");
+        let mut service = crate::assistant::AssistantService::default();
+        use nexus_journal::companion::flags::{LOW_FUEL, OVER_HEATING};
+        let flags = std::cell::Cell::new(LOW_FUEL | OVER_HEATING);
+        let navigated = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut Ui| {
+            let mut st = nexus_journal::companion::Status {
+                timestamp: Timestamp::now(),
+                ..Default::default()
+            };
+            st.flags = flags.get();
+            let source = Source::Reading {
+                data: std::sync::Arc::new(st),
+                received: Timestamp::now(),
+                process: Some(true),
+                retained: None,
+            };
+            let action = render(
+                ui,
+                DashboardData {
+                    gs: &gs,
+                    hidden_depots: &[],
+                    memory: None,
+                    live: true,
+                    media: &media,
+                    planned: None,
+                },
+                &mut draft,
+                Context {
+                    access: Access::Loading,
+                    guidance: None,
+                    source,
+                },
+                &mut board,
+                &mut prefs,
+                &mut service,
+                None,
+                Connections::default(),
+            );
+            if matches!(action, Some(Action::Open(Page::Navigation))) {
+                navigated.set(true);
+            }
+        };
+        screen.settle(&mut draw);
+        screen.whole("2 immediate");
+        screen.click("Low fuel", &mut draw);
+        screen.whole("Status · low fuel");
+        screen.click("Evidence & lifecycle", &mut draw);
+        screen.whole("EVIDENCE REGISTER");
+        screen.click("Priority policy", &mut draw);
+        screen.whole("Information");
+        screen.click("Attention queue", &mut draw);
+        screen.whole("Status · low fuel");
+        flags.set(LOW_FUEL);
+        screen.settle(&mut draw);
+        screen.whole("Status · low fuel");
+        flags.set(OVER_HEATING);
+        screen.settle(&mut draw);
+        screen.rect("Observation no longer reported");
+        let pick = screen.text.iter().rev().find(|t| t.0 == "Overheating").unwrap().1;
+        screen.click_at(pick.center(), &mut draw);
+        screen.whole("Status · overheating");
+        screen.click("Acknowledge", &mut draw);
+        screen.whole("Acknowledged · unresolved");
+        screen.key(Key::Escape, &mut draw);
+        screen.whole("1 immediate");
+        screen.click("WATCH", &mut draw);
+        screen.whole("Acknowledged · unresolved");
+        screen.key(Key::Escape, &mut draw);
+        assert!(screen.ctx.memory(|m| m.focused().is_some()));
+        flags.set(LOW_FUEL);
+        screen.settle(&mut draw);
+        screen.key(Key::Enter, &mut draw);
+        screen.click("Inspect Navigation", &mut draw);
+        assert!(navigated.get());
     }
 
     #[test]

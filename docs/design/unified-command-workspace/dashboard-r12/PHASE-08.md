@@ -1,6 +1,6 @@
 # Phase 08 · Active ship
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Independent review pending. No Phase 08 acceptance implied.
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Independent technical review passed. The owner explicitly approved Phase 08 visually at `32e76c5e0eba29195d5271482d2dd85aab48ffb7`. Carry compact ship operational-indicator density forward to Phase 11 adaptive composition.
 
 The owner approved [Phase 07R2](PHASE-07R2.md) after independent review at `9ddac3df323a198c970601b2141acf30d2d81edd`. [R1–R9](RECOVERY.md), Phase 06 gameplay acceptance and all other outstanding holds remain open.
 
