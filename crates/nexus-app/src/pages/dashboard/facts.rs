@@ -287,9 +287,11 @@ pub(super) fn intelligence(
             ));
             for r in gs.exobio.unsold.iter().rev() {
                 rows.push(format!(
-                    "{} · {} · base {}",
+                    "{} · {} · system {} / body {} · base {}",
                     r.species,
                     r.body_name,
+                    r.system_address,
+                    r.body_id,
                     credits(r.value)
                 ));
             }

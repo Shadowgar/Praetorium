@@ -487,9 +487,10 @@ impl Instrument {
             }
             Sampling => {
                 self.source = "Journal evidence".into();
-                self.note="Partial samples are not credited as completed species. Bonuses remain unconfirmed.".into();
                 self.summary = "Biological records".into();
-                self.aside = format!("{} complete · held", gs.exobio.unsold.len());
+                let held = &gs.exobio.unsold;
+                let active = gs.exobio.current.as_ref().filter(|s| s.system_address != 0);
+                self.note = "Full view lists all unsold records by body. Genus detections alone cannot confirm samples.".into();
                 if let Some(s) = &gs.exobio.current {
                     self.summary = format!("Body {}", s.body_name);
                     self.items.push(
@@ -506,18 +507,41 @@ impl Instrument {
                             )),
                     );
                 }
-                for b in gs.exobio.unsold.iter().rev() {
+                let mut completed = 0;
+                for b in held.iter().rev().filter(|b| {
+                    active.is_some_and(|s| {
+                        s.system_address == b.system_address && s.body_id == b.body_id
+                    })
+                }) {
+                    completed += 1;
                     self.items.push(
                         Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
                             .graphic(Graphic::Samples(3))
                             .evidence(format!("{} · Base {}", b.body_name, credits(b.value))),
                     );
                 }
-                if let Some(s) = &gs.exobio.current
+                if completed > 0 {
+                    self.aside = format!("{completed} complete here · {} held overall", held.len());
+                } else {
+                    self.aside = format!("Body total unknown · {} held overall", held.len());
+                }
+                if gs.exobio.current.is_none() {
+                    self.items.push(
+                        Item::new(
+                            "Active collection",
+                            "Body unverified",
+                            "Unknown",
+                            "Check holdings",
+                        )
+                        .caution(),
+                    );
+                }
+                if let Some(s) = active
                     && s.system_address == gs.location.system_address
                     && let Some(body) = gs
                         .exploration
                         .current_system()
+                        .filter(|sys| sys.address == s.system_address)
                         .and_then(|sys| sys.bodies.get(&s.body_id))
                 {
                     for genus in &body.genuses {
@@ -548,8 +572,8 @@ impl Instrument {
             Trade => {
                 self.summary = format!("{} t carried · Local quote coverage", cargo.total());
                 self.source = "Quote age matters".into();
-                self.context = format!("Demand vs {} t carried", cargo.total());
-                self.aside = "Vertical marker = cargo".into();
+                self.context = "Demand by commodity".into();
+                self.aside = "Marker = tonnes held per item".into();
                 let market = facts::local_market(gs);
                 let quote = |symbol: &str| {
                     market
@@ -574,7 +598,7 @@ impl Instrument {
                     );
                     let mut item = Item::new(
                         market.map_or("Buyer unverified", |m| m.station_name.as_str()),
-                        format!("{} · {} t · {price}", i.name, i.count),
+                        format!("{} · {} t carried · {price}", i.name, i.count),
                         "Unknown",
                         "Demand unverified",
                     )
@@ -729,31 +753,68 @@ impl Instrument {
                 }
             }
             Degraded => {
-                self.summary = "Unavailable evidence · Verify coverage".into();
+                self.summary = "Local evidence · Verify coverage".into();
                 self.source = "Degraded operation".into();
                 self.aside = "Live coverage unverified".into();
-                self.items.push(
-                    Item::new("Journal", at(1), "Unverified", "Check Settings")
-                        .evidence(at(3))
-                        .caution(),
+                self.note =
+                    "Local records only. Verify service permissions in Accounts & sync.".into();
+                let system = gs
+                    .exploration
+                    .current_system()
+                    .filter(|sys| sys.address != 0 && sys.address == gs.location.system_address);
+                let mut profession = |name: &str,
+                                      missing: &str,
+                                      observation: Option<String>,
+                                      next: &str| {
+                    let status = if observation.is_some() {
+                        "Recorded"
+                    } else {
+                        "Unknown"
+                    };
+                    self.items.push(Item::new(name, observation.unwrap_or_else(|| missing.into()), status, next)
+                        .evidence("Local observations cannot establish live research coverage. See Source diagnostics below.")
+                        .caution());
+                };
+                profession(
+                    "Exobiology",
+                    "Discovery coverage unavailable",
+                    system
+                        .map(|sys| sys.bodies.values().filter(|b| b.bio_signals > 0).count())
+                        .filter(|n| *n > 0)
+                        .map(|n| format!("Bodies with biological signals · {n}")),
+                    "Check signals",
                 );
-                self.items.push(
-                    Item::new("Cockpit status", at(2), "Unverified", "Check session")
-                        .evidence(at(0))
-                        .caution(),
+                profession(
+                    "Exploration",
+                    "Current survey unverified",
+                    system
+                        .map(|sys| sys.scanned_bodies())
+                        .filter(|n| *n > 0)
+                        .map(|n| format!("Scanned bodies · {n}")),
+                    "Verify survey",
                 );
-                self.items.push(
-                    Item::new("Route research", at(4), "Verify", "Check access")
-                        .evidence(at(5))
-                        .caution(),
+                profession(
+                    "Trading",
+                    "Quote freshness unverified",
+                    facts::local_market(gs)
+                        .filter(|m| !m.items.is_empty())
+                        .map(|m| format!("Local market · {}", stamp(m.timestamp))),
+                    "Verify prices",
                 );
-                for r in rows.iter().skip(6) {
-                    self.items.push(
-                        Item::new(r, "Source snapshot", "Verify", "Accounts & sync")
-                            .evidence(at(5))
-                            .caution(),
-                    );
-                }
+                profession(
+                    "Mining",
+                    "Readiness unavailable",
+                    system
+                        .map(|sys| {
+                            sys.bodies
+                                .values()
+                                .filter(|b| b.mining_locations > 0)
+                                .count()
+                        })
+                        .filter(|n| *n > 0)
+                        .map(|n| format!("Bodies with mining locations · {n}")),
+                    "Check sites",
+                );
             }
         }
     }
@@ -799,7 +860,7 @@ impl Instrument {
             Mining => ["Resource", "Quantity", "State"],
             Combat => ["Observation", "Value", "Source"],
             Redemption => ["Data type", "Value", "Status"],
-            Degraded => ["Source", "Coverage", "Next"],
+            Degraded => ["Profession", "Coverage", "Next"],
         }
     }
     fn guidance(&self) -> [(&'static str, &'static str); 2] {
@@ -987,10 +1048,6 @@ impl Instrument {
         }
         let mut choice = None;
         for (i, item) in self.items.iter().enumerate() {
-            // Route request and file status are separate in full view.
-            if !full && self.mode == Degraded && i == 2 && self.items.len() > 5 {
-                continue;
-            }
             let bar = matches!(item.graphic, Graphic::Bar(..));
             let h = if full {
                 if bar {
@@ -1376,11 +1433,123 @@ impl Instrument {
             ui.label(&self.scope);
             system::note(ui, c, &self.note);
         });
-        ui.collapsing("Supporting evidence", |ui| {
+        let evidence = |ui: &mut Ui| {
             for row in &self.records {
                 ui.label(row);
             }
-        });
+        };
+        match self.mode {
+            Sampling => l.group(ui, "All unsold holdings and sampling evidence", evidence),
+            Degraded => l.group(ui, "Source diagnostics", evidence),
+            _ => {
+                ui.collapsing("Supporting evidence", evidence);
+            }
+        }
         open
+    }
+}
+
+#[cfg(test)]
+mod targeted_review {
+    use super::*;
+
+    fn view(gs: &GameState, mode: Activity) -> Instrument {
+        let rows = facts::intelligence(gs, mode, &[], &Source::Offline, &Connections::default());
+        Instrument::new(
+            mode,
+            Id::new("07R2"),
+            String::new(),
+            &rows,
+            Some(gs),
+            &[],
+            &[],
+            &[],
+        )
+    }
+
+    #[test]
+    fn sampling_keeps_other_bodies_in_holdings_only() {
+        let mut gs = GameState::default();
+        for (system_address, body, species, scan_type) in [
+            (11, 1, "First", "Analyse"),
+            (22, 2, "Other", "Analyse"),
+            (11, 2, "Second", "Analyse"),
+            (11, 2, "Active", "Sample"),
+        ] {
+            let scan = nexus_journal::events::ScanOrganic {
+                system_address,
+                body,
+                species: species.into(),
+                species_localised: Some(species.into()),
+                scan_type: scan_type.into(),
+                ..Default::default()
+            };
+            gs.exobio
+                .on_scan_organic(&scan, Default::default(), None, "Same", "Same name", false);
+        }
+        let v = view(&gs, Sampling);
+        assert_eq!(v.items.len(), 2);
+        assert_eq!(v.items[0].value, "2 / 3");
+        assert_eq!(v.items[1].name, "Second");
+        assert_eq!(v.aside, "1 complete here · 3 held overall");
+        for key in ["11 / body 1", "22 / body 2", "11 / body 2"] {
+            assert!(v.records.iter().any(|r| r.contains(key)));
+        }
+        gs.exobio.current.as_mut().unwrap().system_address = 0;
+        assert_eq!(view(&gs, Sampling).items.len(), 1);
+        gs.exobio.current = None;
+        assert_eq!(view(&gs, Sampling).items[0].value, "Unknown");
+    }
+
+    #[test]
+    fn mixed_cargo_uses_each_commodity_on_one_scale() {
+        use nexus_journal::companion::{MarketFile, MarketItem};
+        let mut gs = GameState::default();
+        gs.location.docked = true;
+        gs.location.system = "Colonia".into();
+        gs.location.station.get_or_insert_default().market_id = 123;
+        let mut market = MarketFile {
+            market_id: 123,
+            star_system: "Colonia".into(),
+            ..Default::default()
+        };
+        for (symbol, count, demand) in [("gold", 6, 8), ("silver", 3, 2)] {
+            gs.inventory
+                .cargo
+                .items
+                .push(nexus_model::inventory::CargoEntry {
+                    symbol: symbol.into(),
+                    name: symbol.into(),
+                    count,
+                    ..Default::default()
+                });
+            market.items.push(MarketItem {
+                name: symbol.into(),
+                demand: Some(demand),
+                ..Default::default()
+            });
+        }
+        gs.market = Some(market.into());
+        let v = view(&gs, Trade);
+        assert!(v.summary.starts_with("9 t"));
+        assert!(matches!(v.items[0].graphic, Graphic::Bar(1.0, Some(0.75))));
+        assert!(matches!(
+            v.items[1].graphic,
+            Graphic::Bar(0.25, Some(0.375))
+        ));
+        assert!(v.items[1].caution);
+        assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
+    }
+
+    #[test]
+    fn degraded_retains_diagnostics_without_asserting_live_coverage() {
+        let gs = GameState::default();
+        let v = view(&gs, Degraded);
+        assert_eq!(
+            v.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            ["Exobiology", "Exploration", "Trading", "Mining"]
+        );
+        assert!(v.items.iter().all(|i| i.value == "Unknown"));
+        assert!(v.records.iter().any(|r| r.contains("Last event")));
     }
 }
