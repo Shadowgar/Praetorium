@@ -186,6 +186,12 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     journal.write("F100", 3, scan());
     journal.write("F100", 2, scan());
     journal.write("F100", 2, map());
+    journal.write("F100", 2, json!({"event":"Touchdown", "SystemAddress":2,
+        "Body":"Target 3 a","BodyID":7,"PlayerControlled":true,"Latitude":1.0,"Longitude":2.0}));
+    let landed = update(&mut storage, &journal.index(1), 1, None);
+    assert!(landed.memory.has_current_mission(objective));
+    assert!(landed.memory.missions[0].steps[2].completed_at.is_some());
+    assert!(landed.memory.missions[0].steps[3].evidence.is_empty());
     journal.write("F100", 2, sample("Log", 7));
     let partial = update(&mut storage, &journal.index(1), 1, None);
     assert_eq!(
@@ -247,6 +253,9 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     assert_eq!(wrong_sample.memory.missions[0].steps[3].completed_at, None);
     journal.write("F100", 2, sample("Log", 7));
     journal.write("F100", 2, sample("Sample", 7));
+    let sampled = update(&mut storage, &journal.index(2), 2, None);
+    assert!(sampled.memory.has_current_mission(objective));
+    assert_eq!(sampled.memory.missions[0].steps[3].completed_at, None);
     journal.write("F100", 2, sample("Analyse", 7));
     let completed = update(&mut storage, &journal.index(2), 2, None);
     assert_eq!(completed.memory.missions[0].state, Lifecycle::Completed);
@@ -258,7 +267,28 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
             .iter()
             .any(|line| line.contains("held"))
     );
-    assert_eq!(update(&mut storage, &journal.index(2), 2, None), completed);
+    drop(storage);
+    let mut storage = ProfileStore::open(&db).unwrap();
+    let reopened = update(&mut storage, &journal.index(2), 2, None);
+    assert_eq!(reopened, completed);
+    assert!(!reopened.memory.has_current_mission(objective));
+    let history = reopened.memory.mission_view(objective).unwrap();
+    assert!(history.historical && history.completed && history.status.contains("Target 3 a"));
+
+    // A separate mapping-only acceptance legitimately finishes without organic evidence.
+    let mut mapping = choice();
+    mapping.activity = Activity::Mapping;
+    mapping.provenance = Provenance::Local { observed_at: Timestamp(42) };
+    mapping.target.system_id = Some(2);
+    mapping.target.body_id = Some(7);
+    let accepted = update(&mut storage, &journal.index(2), 2,
+        Some((reopened.revision, Command::AcceptMission(objective, mapping))));
+    assert!(accepted.memory.has_current_mission(objective));
+    journal.write("F100", 2, map());
+    let mapped = update(&mut storage, &journal.index(2), 2, None);
+    assert_eq!(mapped.memory.missions[1].state, Lifecycle::Completed);
+    assert_eq!(mapped.memory.missions[1].analyses().count(), 0);
+    assert_eq!(mapped.memory.missions[0].analyses().count(), 1);
 }
 
 #[test]
@@ -457,6 +487,9 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
                 let view = settled.memory.mission_view(id).unwrap();
+                assert_eq!(view.settlement.net_rate.as_deref(), Some("300"));
+                assert_eq!(view.settlement.recorded_expenses, Some("0 Cr recorded through Vista sale"));
+                assert!(view.settlement.work_time.is_some());
                 assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "150 Cr"));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed Vista sale" && row.basis.starts_with("Vista Genomics journal")));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.value == "—"));
@@ -483,6 +516,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             "expense" | "cartographic batch" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
                 assert!(lines.contains("Net Cr/h unknown") && !lines.contains("999 Cr"), "{lines}");
+                assert!(settled.memory.mission_view(id).unwrap().settlement.net_rate.is_none());
             }
             "death" => {
                 assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");

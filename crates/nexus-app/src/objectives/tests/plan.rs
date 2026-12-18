@@ -7,8 +7,12 @@ const LOGIN: &str = r#"{"Commander":"Fixture","FID":"F1","Credits":1000}"#;
 const SOL: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
 
 pub(crate) fn mapping_fixture() -> (Model, Memory) {
+    mapping_with_login(LOGIN)
+}
+
+fn mapping_with_login(login: &str) -> (Model, Memory) {
     let mut model = Model::default();
-    event(&mut model, 1, "LoadGame", LOGIN);
+    event(&mut model, 1, "LoadGame", login);
     event(&mut model, 2, "Location", SOL);
     event(
         &mut model,
@@ -39,6 +43,37 @@ pub(crate) fn mapping_fixture() -> (Model, Memory) {
         ..Default::default()
     };
     (model, memory)
+}
+
+#[test]
+fn core_regression_01_income_request_reaches_ranked_approval() {
+    use crate::assistant::{AssistantService, mission::{Context, Target}};
+    let (model, _) = mapping_with_login(r#"{"Commander":"Fixture","FID":"F1","Credits":6500000000}"#);
+    let text = "Make an much money as possible in this area.  I want 7 billion";
+    let mut service = AssistantService::default();
+    service.sync_scope(&crate::settings::AiSettings::default(), &model);
+    let empty = Memory::default();
+    service.submit_conversation(text.into(), Target::Ask, Context {
+        model: &model, live: true, snapshot: Some((&empty, 0)), searches: None, plan: None,
+    }, |_, _, _| panic!("expected local interpretation"));
+    let (offer, local) = service.objective_offer(&model, std::time::Instant::now()).unwrap();
+    assert!(local && empty.active.is_none());
+    assert_eq!(offer.draft.criterion, Criterion::CreditBalance(7_000_000_000));
+    let fixture = Fixture::new("income-balance");
+    let owner = scope("F1", "primary");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    save(&mut store, &owner, 0, Command::CreateActive(offer.draft.clone()));
+    drop(store);
+    let saved = Store::open(&fixture.db()).unwrap()
+        .update(&owner, None, Timestamp(6), |_| Ok(false)).unwrap();
+    let planner = input(&owner, &saved, &model);
+    let proposal = planner.generate(saved.memory.active.unwrap()).unwrap();
+    assert_eq!(proposal.progress().unwrap().recorded.confirmed, 6_500_000_000);
+    let mission = proposal.mission.as_ref().unwrap();
+    assert!(mission.decision_context.as_ref().unwrap().income.is_some());
+    assert!(!mission.ranked_opportunities().is_empty());
+    assert!(!planner.mission_choices(&proposal).is_empty());
+    assert!(!saved.memory.has_current_mission(1));
 }
 
 #[test]

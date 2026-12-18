@@ -154,6 +154,10 @@ impl SettingsUi {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
     }
 
+    pub(crate) fn show_about(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "About & support");
+    }
+
     pub(crate) fn show_provider_fixture(&mut self, ctx: &egui::Context) {
         if self.section.is_none() {
             self.select(ctx, PROVIDERS);
@@ -283,7 +287,7 @@ fn design_02a_r5_section_navigation_uses_keyboard_focus_and_retains_selection() 
 pub(crate) fn assistant_settings(ui: &mut Ui, st: &mut super::ask::AskUi, ai: &mut crate::settings::AiSettings,
     assistant: &crate::assistant::AssistantService, proactive: bool) -> bool {
     settings_section(ui, PROVIDERS);
-    footnote(ui, if crate::launch::isolated() { "Provider requests are disabled in this isolated run." }
+    footnote(ui, if crate::launch::local_only() { "Provider requests are disabled in this isolated run." }
         else if ai.is_ready() { "Model configured. Ask reports the result of each request." }
         else { "Local answers are available. Set up and authorize a model to enable hosted requests." });
     let changed = matches!(super::ask::provider_settings(ui, st, ai, assistant, true), super::ask::AskAction::SettingsChanged);
@@ -449,7 +453,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 }
             });
             settings_section(ui, "Game");
-            if crate::launch::isolated() {
+            if crate::launch::local_only() {
                 footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in an isolated run.");
             } else {
                 game_folder(ui, cx);
@@ -477,7 +481,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::dim())).truncate()).on_hover_text(d);
                 });
                 #[cfg(target_os = "linux")]
-                if !crate::launch::isolated() { app_menu(g); }
+                if !crate::launch::local_only() { app_menu(g); }
             });
             footnote(ui, "Praetorium is free software under the GNU GPL, version 3 or later, and comes with no warranty. See LICENSE and NOTICE.md in the project repository. Elite Dangerous is a trademark of Frontier Developments plc. Praetorium is an unofficial community project.");
     });
@@ -727,6 +731,13 @@ fn program_name(engine: &str) -> &str {
 /// The journal folder setting with, on Linux and macOS, where Praetorium looks by itself. Also shown under a journal
 /// problem on every page, so the folder can be set before any commander is loaded.
 pub fn journal_setup(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
+    if crate::launch::tracing_cockpit() {
+        footnote(
+            ui,
+            "The journal source is fixed for this diagnostic session.",
+        );
+        return;
+    }
     if crate::launch::isolated() {
         if widgets::button(ui, "Reload fixture journals").clicked() {
             cx.restart_core = true;

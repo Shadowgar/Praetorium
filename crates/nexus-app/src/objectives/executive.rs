@@ -71,6 +71,13 @@ impl DecisionContext {
         assessment: &Assessment<'_>,
         evidence: super::assessment::AssessmentEvidence<'_>,
     ) -> Option<Self> {
+        if let super::Criterion::CreditBalance(target) = assessment.objective.draft.criterion
+            && assessment.progress.as_ref().is_some_and(|p| {
+                p.state == super::assessment::EvidenceState::CurrentJournal && p.recorded.confirmed >= target
+            })
+        {
+            return None;
+        }
         if assessment.objective.status != super::Status::Running || !evidence.verified_arrival() {
             return None;
         }

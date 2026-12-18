@@ -315,7 +315,7 @@ impl AssistantService {
                     .is_some_and(|expires| now < expires),
             })
         });
-        let model_authorized = !crate::launch::isolated()
+        let model_authorized = !crate::launch::local_only()
             && objectives
                 .ask_scope(model)
                 .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
@@ -355,7 +355,7 @@ impl AssistantService {
         let native_research = self.executive.schedule.current().is_some_and(|context| context.income.is_some());
         let cfg = ai.provider();
         self.executive.configuration_issue = if model_authorized {
-            if !cfg.is_ready() || !model_service_allowed(crate::launch::isolated(), &cfg) {
+            if !cfg.is_ready() || !model_service_allowed(crate::launch::local_only(), &cfg) {
                 Some(PlanningIssue::Blocked("Check the model connection and request permissions in Ask settings.".into()))
             } else if cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only {
                 Some(PlanningIssue::Blocked("Turn off text-only mode in Ask settings to allow AI planning.".into()))

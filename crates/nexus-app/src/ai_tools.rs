@@ -1415,7 +1415,7 @@ impl NexusTools {
     /// failures leave it unknown. Returns the number of bodies looked up.
     fn lookup_footfall(&self, system_id64: u64, shown: &[&Planet], preds: &[Vec<Prediction>], footfall: &mut [Footfall], attempted: &mut [bool]) -> usize {
         // Without the database there is no cache, and the service would be asked again every time.
-        if !ARCHIVE_LOOKUP_APPROVED || crate::launch::isolated() || self.db.is_none() {
+        if !ARCHIVE_LOOKUP_APPROVED || crate::launch::local_only() || self.db.is_none() {
             return 0;
         }
         let Some(http) = EDGD_HTTP.as_ref() else { return 0 };

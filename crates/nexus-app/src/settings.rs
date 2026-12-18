@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "read_display")]
+    pub dashboard: crate::pages::dashboard::Preferences,
     /// Override for the journal folder (None = auto-detect Saved Games).
     pub journal_dir: Option<PathBuf>,
     /// The game's folder (None = found automatically): HUD & cockpit and Bindings' built-in presets use it.
@@ -494,6 +496,7 @@ pub struct Accounts {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            dashboard: Default::default(),
             journal_dir: None,
             game_dir: None,
             support_reminder_dismissed: false,
@@ -763,7 +766,14 @@ pub fn data_dir() -> PathBuf {
 /// Select the profile before any settings, database or lock can be opened.
 pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
     let dir = if let Some(path) = std::env::var_os(crate::launch::DATA_HOME) {
-        checked_data_dir(PathBuf::from(path), false)?
+        let path = PathBuf::from(path);
+        let fresh = crate::launch::tracing_cockpit();
+        if fresh && !path.is_absolute() {
+            return Err(std::io::Error::other(
+                "Cockpit tracing requires an absolute new profile path",
+            ));
+        }
+        checked_data_dir(path, fresh)?
     } else if isolated {
         let parent = std::env::temp_dir();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -1387,4 +1397,16 @@ mod tests {
         assert!(!in_app_bundle(Path::new("/Users/cmdr/MacOS")));
         assert!(!in_app_bundle(Path::new("/Users/cmdr/Contents/MacOS")));
     }
+}
+
+// A malformed display preference must never put account settings into recovery.
+fn read_display<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::pages::dashboard::Preferences, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut display = serde_json::from_value::<crate::pages::dashboard::Preferences>(value).unwrap_or_default();
+    let mut unique = Vec::new();
+    for page in display.favorites {
+        if !unique.contains(&page) { unique.push(page); }
+    }
+    display.favorites = unique;
+    Ok(display)
 }

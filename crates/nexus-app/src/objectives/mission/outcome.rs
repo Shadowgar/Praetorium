@@ -355,7 +355,8 @@ pub(in crate::objectives) fn estimate_line(estimate: Option<&Estimate>, accepted
     }
 }
 
-pub(super) fn lines(plan: &Accepted) -> Vec<String> {
+// The Dashboard and the existing receipt narrative share the exact same coverage checks.
+pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
     let track = plan.outcome.as_ref();
     let map = acquired(&plan.steps, Kind::Mapping);
     let bio = acquired(&plan.steps, Kind::Analyse);
@@ -381,7 +382,7 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         lines.push(reward_line("Biology", bio, organic, current));
     }
     if plan.choice.collection().is_some() {
-        return lines;
+        return (lines, super::Settlement::default());
     }
     if let Some(Estimate::Species { name, base, .. }) = &plan.choice.estimate
         && let Some(ResultKind::Redeemed { base: actual, .. }) = analysed
@@ -432,21 +433,18 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         });
         (covered_costs && !ambiguous_mapping_in_interval).then_some((gross?, elapsed(track.accepted_at, record.at)?))
     });
+    let settlement = super::Settlement {
+        work_time: work_elapsed.map(|s| duration_text(Some(s))),
+        recorded_expenses: covered_costs.then_some("0 Cr recorded through Vista sale"),
+        net_rate: verified_net.filter(|(_, seconds)| *seconds > 0)
+            .map(|(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64)),
+    };
     lines.push(format!(
         "Confirmed Vista receipts {} · Expenses {} · Net {} · Net Cr/h {}",
         gross.map_or_else(|| "unknown".into(), credits),
-        if covered_costs {
-            "0 Cr recorded through Vista sale"
-        } else {
-            "unknown"
-        },
+        settlement.recorded_expenses.unwrap_or("unknown"),
         verified_net.map_or_else(|| "unknown".into(), |(amount, _)| credits(amount)),
-        verified_net
-            .filter(|(_, seconds)| *seconds > 0)
-            .map_or_else(
-                || "unknown".into(),
-                |(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64),
-            )
+        settlement.net_rate.as_deref().unwrap_or("unknown")
     ));
     if let Some((_, seconds)) = verified_net {
         lines.push(format!(
@@ -474,7 +472,7 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         "Compare missions using confirmed receipts and covered costs. Check return distance before committing to a destination."
     };
     lines.push(guidance.into());
-    lines
+    (lines, settlement)
 }
 
 struct CollectionSummary<'a> {

@@ -6,6 +6,7 @@ mod ai_tools;
 mod alert_history;
 mod app;
 mod assistant;
+mod cockpit_trace;
 mod core;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
@@ -138,6 +139,13 @@ fn desktop_entry_cli() -> Option<i32> {
 
 fn main() -> eframe::Result {
     let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The dedicated review binary must never fall through to the owner profile.
+    if option_env!("PRAETORIUM_REVIEW_ONLY").is_some()
+        && (!launch_args.iter().any(|a| a == "--isolated")
+            || std::env::var_os(launch::DATA_HOME).is_none())
+    {
+        return Ok(());
+    }
     if frontier::callback_launch(&launch_args) {
         return Ok(());
     }
@@ -148,7 +156,7 @@ fn main() -> eframe::Result {
     // An AI agent started this copy to talk MCP on stdin and stdout (Settings › AI agents): no window, no lock, no log,
     // nothing but MCP on stdout. The running app does the work.
     if launch_args.iter().any(|a| a == "--mcp") {
-        if isolated {
+        if launch::local_only() {
             eprintln!("MCP is unavailable in an isolated run.");
             std::process::exit(2);
         }
@@ -166,6 +174,12 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    if launch::tracing_cockpit()
+        && let Err(error) = cockpit_trace::start(&data_dir)
+    {
+        eprintln!("Could not start local cockpit diagnostics: {error}");
+        std::process::exit(2);
+    }
     let screenshot_run = std::env::args().any(|a| a == "--screenshot");
     // `--updated <version>`: an update's Restart now started this copy, from that version.
     let restarted_from = std::env::args().skip_while(|a| a != "--updated").nth(1);

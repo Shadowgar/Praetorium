@@ -35,13 +35,8 @@ fn has_status(s: &ServiceStatus) -> bool {
     s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
 }
 
-fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
-    if !status.commander_ready && !crate::launch::isolated() {
-        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
-        return;
-    }
-    let transport = service.transport(&status.uplink);
-    let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
+pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
+    match state {
         UploadState::Isolated => ("Isolated", pal::gray()),
         UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
         UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
@@ -56,14 +51,32 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
         UploadState::Active => ("Active", pal::good()),
         UploadState::Failed => ("Failed. Review the service message below.", pal::bad()),
-    };
+    }
+}
+
+fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    if !status.commander_ready && !crate::launch::local_only() {
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
+        return;
+    }
+    let transport = service.transport(&status.uplink);
+    let (label, color) = upload_label(service.state(
+        acc,
+        status.live_upload_source,
+        crate::launch::local_only(),
+        transport,
+    ));
     g.content(|ui| { badge(ui, label, color); });
     status_row(g, transport, service);
 }
 
 fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
     let consent = service.consent(acc);
-    if preferred && service.approval() == Approval::Approved && status.live_upload_source && !crate::launch::isolated() {
+    if preferred
+        && service.approval() == Approval::Approved
+        && status.live_upload_source
+        && !crate::launch::local_only()
+    {
         g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
     } else {
         std::mem::take(consent)
@@ -139,7 +152,7 @@ fn key_row(g: &mut Group, stored: &mut String, input: &mut String, error: &mut O
 
 fn link_row(g: &mut Group, text: &str, url: &str) {
     g.content(|ui| {
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             footnote(ui, &format!("{text} — external links are disabled in isolated mode."));
         } else {
             ui.hyperlink_to(format!("{text} {}", icon::ARROW_SQUARE_OUT), url);
@@ -163,7 +176,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     }, |ui| {
         widgets::card(ui, "Profile and sharing", |ui| {
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             badge(ui, "Isolated test profile", pal::dim());
             footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }
@@ -227,7 +240,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                 });
             });
             widgets::evidence_details(ui, "EDGalaxyData", |ui| {
-                footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
+                footnote(ui, crate::ai_tools::archive_status(crate::launch::local_only()));
             });
         });
         c.add(|ui| {

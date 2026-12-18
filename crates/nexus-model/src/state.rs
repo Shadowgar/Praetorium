@@ -99,6 +99,10 @@ pub struct GameState {
     pub session: Session,
     pub nav_route: Vec<RouteHop>,
     pub nav_route_revision: u64,
+    /// Immutable admitted record, before progression consumes the origin and reached stops.
+    pub route_record: Option<Arc<nexus_journal::companion::NavRouteFile>>,
+    pub route_clear_at: Option<Timestamp>,
+    pub route_missing_positions: Vec<usize>,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
     pub shipyard: Option<Arc<ShipyardFile>>,
@@ -657,6 +661,9 @@ impl GameState {
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
             Event::NavRouteClear(_) => {
+                self.route_record = None;
+                self.route_missing_positions.clear();
+                self.route_clear_at = Some(ts);
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
@@ -1330,7 +1337,7 @@ impl GameState {
         }
     }
 
-    fn in_own_main_ship(&self) -> bool {
+    pub fn in_own_main_ship(&self) -> bool {
         let loc = &self.location;
         self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
             && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_passenger_ship()
@@ -1637,7 +1644,19 @@ impl GameState {
             Companion::Market(m, _) => self.market = Some(m.clone()),
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
-            Companion::NavRoute(r, _) => {
+            Companion::NavRoute(r, raw) => {
+                self.route_record = Some(r.clone());
+                self.route_clear_at = (r.event == "NavRouteClear").then_some(r.timestamp);
+                self.route_missing_positions.clear();
+                // RouteHop defaults absent StarPos to zero. Preserve real zero coordinates.
+                if r.route.iter().any(|h| h.star_pos == [0.; 3]) {
+                    let file = serde_json::from_str::<serde_json::Value>(raw).ok();
+                    for (i, hop) in r.route.iter().enumerate() {
+                        if hop.star_pos == [0.; 3] && file.as_ref().and_then(|v| v["Route"][i].get("StarPos")).is_none() {
+                            self.route_missing_positions.push(i);
+                        }
+                    }
+                }
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
                 if r.route.is_empty() || r.event == "NavRouteClear" {
                     self.nav_route.clear();
@@ -1684,9 +1703,14 @@ impl GameState {
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
         // than the scope boundary, even when a journal event has already confirmed the cockpit.
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
-            let own_cockpit = st.has(flags::IN_MAIN_SHIP)
+            use nexus_journal::companion::ReportedVehicle;
+            // A confirmed host still pilots their own ship. passenger_context rejects guests.
+            let own_cockpit = matches!(
+                st.reported_vehicle(),
+                ReportedVehicle::MainShip | ReportedVehicle::Multicrew
+            ) && st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-                && !st.has2(flags2::ON_FOOT) && !passenger
+                && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
             self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
@@ -2131,7 +2155,7 @@ mod dashboard_fuel_tests {
     }
 
     fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {
-        let mut report: Status = serde_json::from_str(
+        let mut report = Status::parse(
             &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
         ).unwrap();
         report.timestamp = Timestamp(ts);
@@ -2141,6 +2165,24 @@ mod dashboard_fuel_tests {
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn dashboard_fuel_does_not_import_unverified_vehicle_status() {
+        let mut model = Model::default();
+        journal(
+            &mut model,
+            10,
+            "LoadGame",
+            r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1.5}"#,
+        );
+        let sample = Companion::parse(
+            nexus_journal::CompanionKind::Status,
+            r#"{"timestamp":"2026-09-05T00:13:31Z","event":"Status","Flags":16777216,"Fuel":{"FuelMain":99}}"#,
+        )
+        .unwrap();
+        model.apply_companion(&sample, false, &mut Alerts::default());
+        assert_eq!(reading(&model), (Some(1.5), false));
     }
 
     #[test]

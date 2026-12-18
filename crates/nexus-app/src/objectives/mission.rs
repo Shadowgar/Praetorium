@@ -231,13 +231,27 @@ pub(crate) struct RewardRow {
     pub basis: String,
 }
 
+#[derive(Default)]
+pub(crate) struct Settlement {
+    pub work_time: Option<String>,
+    pub recorded_expenses: Option<&'static str>,
+    pub net_rate: Option<String>,
+}
+
 pub(crate) struct MissionView {
+    pub settlement: Settlement,
+    pub destination: String,
+    pub blocked: bool,
+    pub suspended: bool,
+    pub historical: bool,
     pub status: String,
     pub completed: bool,
     pub action: Option<String>,
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
     pub reward_rows: Vec<RewardRow>,
+    pub acquisition_cost: Option<u64>,
+    pub gross_sale: Option<u64>,
     pub timeline: Vec<TimelineStep>,
     pub analyses: Vec<(String, Timestamp)>,
     pub finish_early: bool,
@@ -437,7 +451,20 @@ impl Memory {
         };
         let timeline = plan.timeline();
         let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
+        let (acquisition_cost, gross_sale) = route.map(|r| plan.commercial_amounts(r)).unwrap_or_default();
+        let (rewards, settlement) = match route {
+            Some(route) => (plan.commercial_receipts(route), Settlement::default()),
+            None => outcome::statement(plan),
+        };
         Some(MissionView {
+            rewards,
+            settlement,
+            acquisition_cost,
+            gross_sale,
+            destination: plan.choice.destination(),
+            blocked: plan.state == Lifecycle::Blocked,
+            suspended: plan.state == Lifecycle::Suspended,
+            historical: plan.state.terminal(),
             status: plan.headline(),
             completed: plan.state == Lifecycle::Completed,
             action,
@@ -449,10 +476,6 @@ impl Memory {
                 let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
                 Some((name.to_owned(), event.at))
             }).collect(),
-            rewards: match route {
-                Some(route) => plan.commercial_receipts(route),
-                None => outcome::lines(plan),
-            },
             finish_early: plan.state == Lifecycle::Running && plan.partial_collection(),
             collection: plan.choice.collection().map(|scope| {
                 let analysed = plan.analyses().count();
@@ -770,22 +793,28 @@ impl Accepted {
         if let Provenance::Search { summary, .. } = &self.choice.provenance {
             lines.push(summary.clone());
         }
-        lines.extend(outcome::lines(self));
+        lines.extend(outcome::statement(self).0);
         lines
+    }
+
+    fn commercial_amounts(&self, route: &commerce::Trade) -> (Option<u64>, Option<u64>) {
+        let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
+        let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
+        let cost = if route.mining { None } else { cash.next() };
+        (cost, cash.next())
     }
 
     fn commercial_receipts(&self, route: &commerce::Trade) -> Vec<String> {
         let mut lines = Vec::new();
-        let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
-        let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
+        let (cost, gross) = self.commercial_amounts(route);
         if route.mining {
-            if let Some(sold) = cash.next() {
+            if let Some(sold) = gross {
                 lines.push(format!("Journal mining sale · {} Cr gross. Operating costs are unverified.",
                     nexus_data::names::group_unsigned(sold)));
             }
-        } else if let Some(bought) = cash.next() {
+        } else if let Some(bought) = cost {
             lines.push(format!("Journal purchase · {} Cr", nexus_data::names::group_unsigned(bought)));
-            if let Some(sold) = cash.next() {
+            if let Some(sold) = gross {
                 let margin = i128::from(sold) - i128::from(bought);
                 lines.push(format!("Journal sale · {} Cr gross · {margin} Cr commodity margin before operating costs",
                     nexus_data::names::group_unsigned(sold)));
@@ -960,7 +989,7 @@ pub(crate) fn populate_recovery_fixture(memory: &mut Memory, model: &nexus_model
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn populate_mission_fixture(memory: &mut Memory, blocked: bool) {
     memory.missions.clear();
     let id = memory.active.unwrap();

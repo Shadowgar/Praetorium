@@ -97,7 +97,7 @@ impl AssistantService {
         }
         if verified && within_limit
             && let Ok(draft) = crate::objectives::goal::interpret(question)
-            && draft.criterion == crate::objectives::Criterion::OngoingIncome
+            && crate::objectives::goal::researches_income(&draft)
         {
             if snapshot.is_some_and(|(memory, _)| memory.active
                 .and_then(|id| memory.objective(id))
@@ -110,7 +110,7 @@ impl AssistantService {
                 self.record_native(question, answer, evidence, started);
                 self.native_memory = Some(anchor);
             } else {
-                self.record_native(question, "Review the ongoing income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
+                self.record_native(question, "Review the income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
                 self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
             }
             return true;

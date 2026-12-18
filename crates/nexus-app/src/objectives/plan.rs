@@ -247,6 +247,8 @@ pub(crate) struct PlanProposal {
 }
 
 impl PlanProposal {
+    pub(crate) fn objective_id(&self) -> Id { self.id.objective }
+
     pub(crate) fn goal(&self) -> &Draft {
         &self.revision.goal
     }
@@ -575,7 +577,7 @@ fn validate_references<T: PartialEq>(references: &[T], known: &[T]) -> Result<()
 #[path = "tests/plan.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn fixture_input<'a>(
     memory: &'a Memory,
     revision: i64,

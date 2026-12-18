@@ -197,7 +197,20 @@ pub struct StatusDestination {
     pub name_localised: Option<String>,
 }
 
-/// Status.json — rewritten by the game whenever the cockpit state changes.
+/// Vehicle claims in the two Status masks. The main ship bit alone does
+/// not establish whose ship this is. Verify journal ownership separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedVehicle {
+    Unknown,
+    MainShip,
+    OnFoot,
+    Taxi,
+    Multicrew,
+    Srv,
+    Fighter,
+}
+
+/// Status.json contains a replaceable snapshot with no ship identifier.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Status {
@@ -206,6 +219,9 @@ pub struct Status {
     pub flags: u32,
     #[serde(rename = "Flags2")]
     pub flags2: u32,
+    /// The Dashboard must distinguish an explicit zero mask from an omitted Flags2.
+    #[serde(skip)]
+    pub flags2_reported: bool,
     #[serde(rename = "Pips")]
     pub pips: Option<[u8; 3]>,
     #[serde(rename = "FireGroup")]
@@ -249,6 +265,51 @@ pub struct Status {
 }
 
 impl Status {
+    /// Decode a companion report, distinguishing an explicit zero from absent Flags2.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut status: Status = serde_json::from_str(text).ok()?;
+        // Retain legacy defaults for all existing consumers. Only zero is ambiguous.
+        #[derive(Deserialize)]
+        struct Presence {
+            #[serde(rename = "Flags2")]
+            flags: Option<u32>,
+        }
+        status.flags2_reported = status.flags2 != 0
+            || serde_json::from_str::<Presence>(text).is_ok_and(|fields| fields.flags.is_some());
+        Some(status)
+    }
+
+    pub fn reported_vehicle(&self) -> ReportedVehicle {
+        use ReportedVehicle::*;
+        if !self.flags2_reported {
+            Unknown
+        } else if self.on_foot()
+            || self.has2(
+                flags2::ON_FOOT_IN_STATION
+                    | flags2::ON_FOOT_ON_PLANET
+                    | flags2::ON_FOOT_IN_HANGAR
+                    | flags2::ON_FOOT_SOCIAL_SPACE
+                    | flags2::ON_FOOT_EXTERIOR,
+            )
+        {
+            OnFoot
+        } else if self.has2(flags2::IN_TAXI) {
+            Taxi
+        } else if self.has2(
+            flags2::IN_MULTICREW | flags2::TELEPRESENCE_MULTICREW | flags2::PHYSICAL_MULTICREW,
+        ) {
+            Multicrew
+        } else if self.has(flags::IN_SRV) {
+            Srv
+        } else if self.has(flags::IN_FIGHTER) {
+            Fighter
+        } else if self.has(flags::IN_MAIN_SHIP) {
+            MainShip
+        } else {
+            Unknown
+        }
+    }
+
     #[inline]
     pub fn has(&self, flag: u32) -> bool {
         self.flags & flag != 0
@@ -607,7 +668,9 @@ impl Companion {
         }
         let raw: Arc<str> = Arc::from(text);
         Some(match kind {
-            CompanionKind::Status => Companion::Status(Arc::new(serde_json::from_str(text).ok()?)),
+            CompanionKind::Status => {
+                Companion::Status(Arc::new(Status::parse(text)?))
+            }
             CompanionKind::Market => Companion::Market(Arc::new(serde_json::from_str(text).ok()?), raw),
             CompanionKind::Outfitting => Companion::Outfitting(Arc::new(serde_json::from_str(text).ok()?), raw),
             CompanionKind::Shipyard => Companion::Shipyard(Arc::new(serde_json::from_str(text).ok()?), raw),

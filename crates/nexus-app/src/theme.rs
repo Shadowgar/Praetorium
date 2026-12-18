@@ -54,15 +54,18 @@ pub mod pal {
         super::color(Color32::from_rgb(30, 30, 33), Color32::from_rgb(247, 247, 249))
     }
     pub fn separator() -> Color32 {
+        if super::current().contrast { return super::color(Color32::from_gray(152), Color32::from_gray(90)); }
         super::color(Color32::from_rgb(58, 58, 61), Color32::from_rgb(222, 222, 227))
     }
     pub fn text() -> Color32 {
         super::color(Color32::from_rgb(246, 245, 247), Color32::from_rgb(32, 32, 36))
     }
     pub fn dim() -> Color32 {
+        if super::current().contrast { return text(); }
         super::color(Color32::from_rgb(195, 192, 199), Color32::from_rgb(68, 66, 75))
     }
     pub fn faint() -> Color32 {
+        if super::current().contrast { return text(); }
         super::color(Color32::from_rgb(165, 162, 173), Color32::from_rgb(94, 91, 104))
     }
     pub fn on_accent() -> Color32 {
@@ -162,6 +165,7 @@ pub struct Appearance {
 
 #[derive(Clone, Copy)]
 struct Palette {
+    contrast: bool,
     theme: egui::Theme,
     accent: Accent,
 }
@@ -174,7 +178,7 @@ impl Palette {
 
 thread_local! {
     static PALETTE: std::cell::Cell<Palette> = const {
-        std::cell::Cell::new(Palette { theme: egui::Theme::Dark, accent: Accent::Orange })
+        std::cell::Cell::new(Palette { contrast: false, theme: egui::Theme::Dark, accent: Accent::Orange })
     };
 }
 
@@ -199,7 +203,7 @@ impl Drop for DrawPalette {
 
 /// Custom native painters share the active egui style for the duration of this draw.
 pub fn for_draw(theme: egui::Theme, accent: Accent) -> DrawPalette {
-    DrawPalette(PALETTE.replace(Palette { theme, accent }))
+    DrawPalette(PALETTE.replace(Palette { theme, accent, contrast: false }))
 }
 
 pub fn apply(ctx: &egui::Context, appearance: Appearance) {
@@ -441,4 +445,8 @@ mod tests {
         });
         output.textures_delta.clear();
     }
+}
+
+pub fn enhanced_contrast(enabled: bool) {
+    PALETTE.set(Palette { contrast: enabled, ..current() });
 }

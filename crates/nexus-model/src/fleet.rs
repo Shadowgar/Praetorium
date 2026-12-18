@@ -182,6 +182,7 @@ pub struct ShipMeasurements {
     pub fuel_current: bool,
     pub(crate) fuel_own_cockpit: bool,
     fuel_at: Timestamp,
+    pub fuel_observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -224,6 +225,7 @@ impl Fleet {
         evidence.fuel_current = false;
         if let Some(fuel) = fuel.filter(|fuel| fuel.is_finite() && *fuel >= 0.0) {
             evidence.fuel = Some(fuel);
+            evidence.fuel_observed_at = ts;
             evidence.fuel_current = true;
         }
     }

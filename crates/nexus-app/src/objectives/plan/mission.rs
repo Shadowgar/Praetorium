@@ -445,7 +445,7 @@ impl Mission {
                 Some(Domain::Exobiology)
             }
             (Criterion::CreditBalance(_), Some(domain), _) => Some(domain),
-            (Criterion::OngoingIncome, _, Some(intent)) => {
+            (Criterion::OngoingIncome | Criterion::CreditBalance(_), _, Some(intent)) => {
                 match (intent.allows(IncomeDomain::Exploration), intent.allows(IncomeDomain::Exobiology)) {
                     (true, true) => Some(Domain::Both),
                     (true, false) => Some(Domain::Exploration),
@@ -871,7 +871,7 @@ impl Mission {
                         else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
                 });
         }
-        if assessment.objective.draft.criterion == Criterion::OngoingIncome {
+        if super::super::goal::researches_income(&assessment.objective.draft) {
             self.rank_income_offers(&mut offers);
         }
         if !offers.is_empty() {
@@ -1316,13 +1316,28 @@ impl Mission {
             .map(|i| &context.offers[i]).collect()
     }
 
-    pub(crate) fn options(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn append_rejected_mapping_fixture(&mut self) {
+        self.candidates.push(Candidate {
+            id: CandidateId::Map { system: 10477373803, body: 3 },
+            name: "Sol C".into(),
+            observed_at: Timestamp(5),
+            equipment_at: None,
+            metrics: Metrics::Mapping { added_credits: Some(123), arrival_ls: Some(65_f64.to_bits()) },
+            requirements: vec![(Requirement::Equipment, PrerequisiteState::Unmet)],
+            held_samples: Vec::new(),
+        });
+    }
+
+    // Keep the stable candidate key alongside the existing presentation so that
+    // unranked and rejected evaluations can also be inspected by the Dashboard.
+    pub(crate) fn candidate_records(&self) -> Vec<(String, String, String)> {
         let order = self
             .frontier
             .iter()
             .copied()
             .chain((0..self.candidates.len()).filter(|index| !self.frontier.contains(index)));
-        let mut lines: Vec<_> = order
+        order
             .take(MAX_SHOWN)
             .map(|index| {
                 let candidate = &self.candidates[index];
@@ -1365,9 +1380,13 @@ impl Mission {
                         line.push_str(REFRESH_BALANCE);
                     }
                 }
-                line
+                (candidate.key(), format!("{} · {state}", candidate.name), line)
             })
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn options(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.candidate_records().into_iter().map(|(_, _, line)| line).collect();
         if self.candidates.len() > MAX_SHOWN {
             lines.push(format!(
                 "{} evaluated options omitted here.",

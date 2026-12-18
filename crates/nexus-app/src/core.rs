@@ -1,6 +1,7 @@
 //! The core service: loads journal history, then tails the journal live, folding everything into
 //! the shared [`Model`]. Runs on its own thread; the UI only ever takes short read locks.
 
+pub(crate) mod cockpit;
 use crossbeam_channel::{Receiver, Sender};
 use nexus_journal::index::IndexedObservation;
 use nexus_journal::watcher::CompanionUnavailable;
@@ -51,7 +52,16 @@ pub struct CoreStatus {
     pub live_events: u64,
     pub last_live: Option<Instant>,
     pub errors: Vec<String>,
+    pub(crate) cockpit: cockpit::Tracker,
     pub snapshots: HashMap<CompanionKind, SnapshotStatus>,
+}
+
+impl CoreStatus {
+    fn reset_snapshots(&mut self) {
+        crate::cockpit_trace::record(|| "invalidate source or commander change".into());
+        self.snapshots.clear();
+        self.cockpit = Default::default();
+    }
 }
 
 impl Default for CoreStatus {
@@ -66,6 +76,7 @@ impl Default for CoreStatus {
             live_events: 0,
             last_live: None,
             errors: Vec::new(),
+            cockpit: Default::default(),
             snapshots: HashMap::new(),
         }
     }
@@ -259,7 +270,7 @@ fn run(
         {
             let mut status = status.write();
             status.phase = Phase::Starting;
-            status.snapshots.clear();
+            status.reset_snapshots();
         }
         repaint();
     }
@@ -381,6 +392,7 @@ fn replay_and_follow(
         st.current_file = current.as_ref().map(|f| f.file_name.clone());
     }
     tracing::info!(files = total, ms = status.read().load_ms, "journal history loaded");
+    crate::cockpit_trace::record(|| format!("history files={total} ms={:.1} skipped={skipped}", status.read().load_ms));
     repaint();
 
     // ---- 2. live ------------------------------------------------------------------------
@@ -426,16 +438,29 @@ fn replay_and_follow(
                         }
                         let ctx = EventCtx { ts: le.raw.ts, name: &le.raw.name, line: &le.raw.line, live };
                         let commander_generation = m.active_generation();
+                        let previous_ship = crate::launch::tracing_cockpit()
+                            .then(|| m.active().and_then(|gs| gs.fleet.current_ship_id));
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply(&ctx, &le.event, target)) {
+                            status.write().cockpit = Default::default();
                             failed.push(format!("A {} event couldn't be handled and was skipped.", le.raw.name));
                             continue;
                         }
                         if m.active_generation() != commander_generation {
                             update_scope(&m);
-                            status.write().snapshots.clear();
+                            status.write().reset_snapshots();
                         }
                         snapshots.announce(&m, ctx.name, ctx.ts);
+                        let boundary = status.write().cockpit.journal(&m, ctx.name, ctx.ts);
+                        if let Some(previous) = previous_ship {
+                            crate::cockpit_trace::journal(
+                                ctx.ts,
+                                live,
+                                m.active_generation() != commander_generation,
+                                previous != m.active().and_then(|gs| gs.fleet.current_ship_id),
+                                boundary,
+                            );
+                        }
                         index_observation(&mut index.write(), &m, live_file_id, le.raw.source.offset, &ctx);
                         if live && m.verified_fid().is_some() {
                             let ectx = EventContext::capture(&m);
@@ -446,13 +471,26 @@ fn replay_and_follow(
                         let decision = snapshots.admit(&m, &c);
                         status.write().snapshots.insert(c.kind(), decision);
                         if !decision.accepted() {
+                            if let Companion::Status(st) = &c {
+                                status
+                                    .write()
+                                    .cockpit
+                                    .observe(&m, st, decision, Timestamp::now());
+                            }
                             continue;
                         }
                         let live = observed_live && c.timestamp() >= live_from;
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply_companion(&c, live, target)) {
+                            if c.kind() == CompanionKind::Status { status.write().cockpit = Default::default(); }
                             failed.push(format!("{} couldn't be handled and was skipped.", c.kind().file_name()));
                             continue;
+                        }
+                        if let Companion::Status(st) = &c {
+                            status
+                                .write()
+                                .cockpit
+                                .observe(&m, st, decision, Timestamp::now());
                         }
                         if let (Companion::Market(_, raw), Some(sink)) = (&c, history_sink.as_mut()) {
                             sink("Market", raw);
@@ -466,7 +504,14 @@ fn replay_and_follow(
                             CompanionUnavailable::Missing => SnapshotStatus::Missing,
                             CompanionUnavailable::Incomplete => SnapshotStatus::Incomplete,
                         };
-                        status.write().snapshots.insert(kind, observation);
+                        let mut state = status.write();
+                        state.snapshots.insert(kind, observation);
+                        if kind == CompanionKind::Status {
+                            state.cockpit.unavailable(observation);
+                            crate::cockpit_trace::record(|| {
+                                format!("status unavailable={observation:?}")
+                            });
+                        }
                     }
                     WatchMsg::FileOpened(f, identity) => {
                         duplicate_file = !identities.insert(identity);
@@ -475,7 +520,7 @@ fn replay_and_follow(
                             begin_file(&mut m, &mut current, &f);
                             if m.active_generation() != previous {
                                 update_scope(&m);
-                                status.write().snapshots.clear();
+                                status.write().reset_snapshots();
                             }
                             live_file_id = index.write().bind_file(f.path.clone(), identity);
                             status.write().current_file = Some(f.file_name);
@@ -589,7 +634,10 @@ impl SnapshotScope {
         }
         if kind == CompanionKind::Status {
             // Status has no announcement or FID. Only use it with current, dated session evidence.
-            if !self.local_profile || model.active().is_none_or(|gs| gs.game_stopped()) {
+            if ts > Timestamp::now()
+                || !self.local_profile
+                || model.active().is_none_or(|gs| gs.game_stopped())
+            {
                 return SnapshotStatus::Unknown;
             }
             if ts < model.last_event {

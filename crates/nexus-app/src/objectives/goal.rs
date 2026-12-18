@@ -1,5 +1,26 @@
 use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, validate_text};
 
+// A reviewed purpose, separate from the journal measurement. Never infer
+// research consent from the title of an existing manual or balance objective.
+const LOCAL_INCOME: &str = "Compare income opportunities near my current location (no fixed radius)";
+
+pub(crate) fn researches_income(draft: &Draft) -> bool {
+    draft.criterion == Criterion::OngoingIncome
+        || (matches!(draft.criterion, Criterion::CreditBalance(_)) && draft.description == LOCAL_INCOME)
+}
+
+fn income_balance(text: &str) -> Option<u64> {
+    let (intent, request) = text.trim_end_matches('.').split_once('.')?;
+    let intent = intent.trim().strip_suffix(" in this area")?;
+    if !matches!(intent, "make as much money as possible" | "make an much money as possible"
+        | "make as many credits as possible" | "maximize income" | "maximise income") {
+        return None;
+    }
+    let amount = request.trim().strip_prefix("i want ")?;
+    let number = amount.strip_suffix(" credits").or_else(|| amount.strip_suffix(" cr")).unwrap_or(amount);
+    credit_number(number)
+}
+
 /// Read one explicit target, with optional free-text fields for intent.
 pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
     const TARGET_HELP: &str =
@@ -25,6 +46,16 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         }
         *seen = true;
         *field = value.strip_prefix(' ').unwrap_or(value).into();
+    }
+    if let Some(balance) = income_balance(&lower) {
+        if seen_purpose {
+            return Err("Keep one income purpose and put restrictions under Conditions.".into());
+        }
+        draft.title = "Reach a credit balance through local income".into();
+        draft.description = LOCAL_INCOME.into();
+        draft.criterion = Criterion::CreditBalance(balance);
+        draft.validate()?;
+        return Ok(draft);
     }
     if nexus_ai::budget::TaskClass::is_income_objective(first) {
         draft.title = "Maximize ongoing income".into();
@@ -259,7 +290,7 @@ pub(crate) struct IncomeIntent {
 
 impl IncomeIntent {
     pub(crate) fn from_draft(draft: &Draft) -> Option<Self> {
-        if draft.criterion != Criterion::OngoingIncome {
+        if !researches_income(draft) {
             return None;
         }
         let mut intent = Self::default();

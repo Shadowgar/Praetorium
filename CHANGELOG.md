@@ -4,6 +4,19 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Draft Dashboard Objective details now separates proposals, accepted plans, candidate comparison, results and lifecycle records. Review opens the existing Objectives workspace.
+
+- Draft Dashboard Environment now follows actual activity, hides when coverage is lost and opens structured local records with system and workspace links.
+
+- The draft Dashboard now shows Navigation as a selectable route sequence with itinerary, refueling and source details. Recorded stops stay distinct from verified arrivals and companion plans stay separate from the plotted route.
+
+- Current System on the draft Dashboard opens six views of local journal evidence. Select a scanned body to inspect conditions, mapping estimates and recorded signals. The inspector distinguishes replay and retained locations from live arrivals.
+- The draft Dashboard toolbar opens Commander, Credits, session & holdings, and Connections & services. The three-dot menu keeps alerts, AI usage, sharing, appearance and overlay controls together.
+- The draft R12 sidebar opens workspaces directly from the expanded list or compact rail. Search by name or group with Ctrl+K and star shortcuts. Galaxy map and HUD & cockpit remain available. The brand and version bar open the commander menu.
+
+- The Dashboard adapts to journal activity. Pin a view, lock placement, save favorite workspaces, inspect Watch conditions, and read replies alongside the instruments. The toolbar opens commander, session, holdings and service details. The shared cockpit retains its observation and ownership checks. Native validation and owner gameplay review are pending.
+- Keyboard navigation restores focus after closing details and supports paging. A fresh, local Debug profile can opt into bounded cockpit diagnostics.
+
 ## [0.1.0-alpha.16] - 2026-12-13
 
 - This internal checkpoint brings all seven DESIGN-02B interface packages together for owner gameplay evaluation. The responsive sidebar, destination search and shared acknowledgments reader join the migrated workspaces. [Integrated acceptance remains open](docs/design/unified-command-workspace/design-02b-07/README.md#integrated-interface-acceptance-matrix).

@@ -6,6 +6,11 @@ The [Praetorium Dual-Parity Implementation Standard](DUAL_PARITY_STANDARD.md) is
 
 Stage 00 governance, then **Stage 01 only** (DASH-01 shell/sidebar/shared visual foundation) under a separate bounded execution prompt. Each subsequent stage requires independent review and explicit owner acceptance of the preceding stage. No automatic advance. Exact matched reference/native comparison and focused functional regression evidence are mandatory. The protected integrated alpha.16 and owner data remain unchanged; PR #69 stays draft/unmerged. No merge, release, version increment, provider/control expansion or production replacement authorized. Core/Objectives and P01–P12 remain held until integrated R12 acceptance. Preserve all 181 requirements, existing parity obligations, historic evidence and deferrals. This section supersedes older current-checkpoint, single-closure sequencing and conflicting visual dimensions below, not the original approved design or safety and functionality constraints.
 
+## Historical DASH-R12-NATIVE · draft review checkpoint · 14 December 2026
+
+The owner authorized this native Dashboard assignment on PR #69. [Inventory, map and validation](design/unified-command-workspace/dashboard-r12/NATIVE.md). This branch keeps alpha.16, the integrated playable installation, original roadmap and all acceptance gates. Independent oversight and owner gameplay review remain pending. Earlier holds below are historical for this assignment only.
+
+
 
 ## Dashboard R12 — approved design checkpoint (14 December 2026)
 

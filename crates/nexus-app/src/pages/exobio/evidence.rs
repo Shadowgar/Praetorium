@@ -326,7 +326,7 @@ impl ExobioUi {
         snapshot: (&crate::objectives::Memory, i64),
     ) {
         if snapshot.0.active.and_then(|id| snapshot.0.objective(id))
-            .is_some_and(|goal| goal.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+            .is_some_and(|goal| crate::objectives::goal::researches_income(&goal.draft))
         {
             return; // The executive owns the ongoing income cycle.
         }

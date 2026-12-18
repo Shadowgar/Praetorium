@@ -1,5 +1,21 @@
 # Praetorium improvement register
 
+[Stage 06 Active Objective](design/unified-command-workspace/dashboard-r12/OBJECTIVE.md) presents existing proposals, evaluated candidates, accepted mission evidence and outcome records on the draft Dashboard. Management and consent remain in Objectives.
+
+[Stage 05 Contextual Environment](design/unified-command-workspace/dashboard-r12/ENVIRONMENT.md) adds eight activity views and a shared record window using existing journal and cockpit evidence. No new provider or upstream changes.
+
+[Stage 04 Navigation](design/unified-command-workspace/dashboard-r12/NAVIGATION.md) uses existing navigation, class and cockpit evidence for a selectable route diagram and three record views. Local presentation retains the admitted plot across progression. No upstream, planner, provider or game control changes.
+
+[Stage 03 Current System](design/unified-command-workspace/dashboard-r12/SYSTEM.md) adds a native stellar summary, six journal-backed views and system-scoped body selection to the draft Dashboard. It reuses existing estimates, service evidence and workspaces without upstream or provider changes.
+
+[Stage 02 toolbar and records](design/unified-command-workspace/dashboard-r12/TOOLBAR.md) presents existing journal, objective, service and sharing evidence in three native windows on the draft Dashboard. Provider policies and the other workspaces retain their existing behavior.
+
+[Stage 01 shell recovery](design/unified-command-workspace/dashboard-r12/SHELL.md) replaces the draft sidebar presentation and adds a native workspace directory. The 22 page identities and existing profile, provider and data boundaries remain in place. This is a Praetorium interface change with no upstream service changes.
+
+[Dashboard R12](design/unified-command-workspace/dashboard-r12/NATIVE.md) adds native adaptive placement, Watch, shared Ask history, instrument details and display preferences on the draft branch. Praetorium-specific presentation, with no proposed upstream service changes. Verification and remaining limits are recorded with the implementation.
+
+Dashboard R4 readiness adds keyboard access to short-window details and named composer controls. Debug diagnostics require a fresh explicit profile and keep service traffic disabled while preserving the normal game source. Windows assistive technology and in-game evaluation remain open.
+
 [DESIGN-02B-06](design/unified-command-workspace/design-02b-06/README.md) applies shared native components to inherited bindings, graphics and overlay workflows. The page layouts and demo geometry depend on Praetorium’s shell. Preset resolution, hook permissions, provider access and gameplay selection stay unchanged.
 
 [DESIGN-02B-03](design/unified-command-workspace/design-02b-03/README.md) applies Praetorium’s measured comparisons and authenticated media to inherited Fleet, Engineering, Fleet Carrier and Colonisation workflows. The existing fitting, inventory, journal and procurement engines still supply the figures. This presentation change depends on Praetorium widgets and has no upstream service changes.
