@@ -765,7 +765,8 @@ pub(crate) fn render(
                 Section::Route if last => route.summary_limit().min(337.),
                 Section::Environment if last => 168.,
                 Section::Ship if last && arrangement == Combat => 549.,
-                Section::Ship if last && matches!(source, Source::Offline | Source::Unavailable(_)) => 425.,
+                Section::Ship if last && monitor::observed_status(source).is_none() => 425.,
+                Section::Ship if last => 563.,
                 Section::Objective if last => measured.max(162.),
                 _ => continue,
             };
@@ -1706,8 +1707,11 @@ mod tests {
         screen.whole("Context for your next message");
         screen.key(Key::Escape, &mut draw);
         screen.whole("Keep my draft");
+        let closed_ship = screen.rect("Active ship");
+        let watch = screen.rect("WATCH");
         screen.click("Conversation", &mut draw);
         screen.whole("Which survey evidence");
+        assert_eq!(watch, screen.rect("WATCH"));
         screen.click("Open workspace", &mut draw);
         assert!(full.get());
         screen.whole("Which survey evidence");
@@ -1724,6 +1728,7 @@ mod tests {
         screen.whole("Response stopped");
         screen.click("Hide conversation", &mut draw);
         assert!(screen.find("Which survey evidence").is_none());
+        assert_eq!(closed_ship, screen.rect("Active ship"));
         screen.click("Conversation", &mut draw);
         screen.whole("Response stopped");
         screen.click("Open workspace", &mut draw);

@@ -363,16 +363,18 @@ pub(in crate::pages::dashboard) fn summary(
         line(&mut b, "POWER ALLOCATION", 10., pal::dim());
         power(&mut b, st);
         if let Some(st) = st
-            && ui.available_height() >= 68.
+            && ui.available_height() >= 49.
         {
-            caption(
-                ui,
-                if st.has(f::DOCKED) {
-                    "DEPARTURE CONFIGURATION"
-                } else {
-                    "FLIGHT SYSTEMS"
-                },
-            );
+            if ui.available_height() >= 70. {
+                caption(
+                    ui,
+                    if st.has(f::DOCKED) {
+                        "DEPARTURE CONFIGURATION"
+                    } else {
+                        "FLIGHT SYSTEMS"
+                    },
+                );
+            }
             let rows = systems(st);
             // Static indicators need no button-sized hit targets. Budget a
             // complete Evidence row and retain drive / mass lock at every tier.
