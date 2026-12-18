@@ -1,10 +1,21 @@
 # Phase 09 · Operational Watch
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Independent review pending. No visual acceptance claimed. [Phase 08](PHASE-08.md) passed independent technical review and received explicit owner visual approval at `32e76c5e0eba29195d5271482d2dd85aab48ffb7`. Compact ship indicator density remains with Phase 11.
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Phase 09R independent review pending. No visual acceptance claimed. [Phase 08](PHASE-08.md) passed independent technical review and received explicit owner visual approval at `32e76c5e0eba29195d5271482d2dd85aab48ffb7`. Compact ship indicator density remains with Phase 11.
+
+## Phase 09R · Watch reopening
+
+- Corrected implementation `b4db6a35a5f4711817cf046b98149e2f3ae56928`
+- Windows development executable SHA-256 `EE0ED482E4A2B3260113DA2529ECF21EAA97B2DE1250F0C64433B863FA4FC791`
+- Review index `D:\PraetoriumTest\Parity09\Candidate\index.html`
+
+At `186bc5ed12747602f82db26a839d5eea1ce22744`, reopening the immediate warning after Back to details retained Priority policy from Active ship and Evidence & lifecycle from Navigation. Returning from Watch now resets only its tab, restoring the previous detail's scroll key before the next frame. Existing selection and acknowledgement handling remain intact.
+
+The extended native `watch_queue_interactions` test reproduced both failures before the fix and passed afterward. It reopens the acknowledged Overheating warning from Flight systems and Fuel & refueling, checks Attention queue and the selected warning, and verifies both detail tabs on return. It also checks specific strip selection and normal tab switching. The locked Windows build succeeded. The original nine scenarios, interactive HTML and twelve pairs remain unchanged. No rendering change or recapture. [R4](RECOVERY.md) and all other holds remain open.
+
+## Original Phase 09 comparison build
 
 - Implementation `d22bbcefe0a342c2dc127b7d18b5224599cdac8f`
 - Windows development executable SHA-256 `24E17FED193B9E1397C0529CE117813455D4B9DBC17563DA280619DE74B1E033`
-- Review index `D:\PraetoriumTest\Parity09\Candidate\index.html`
 
 ## Visual evidence
 
