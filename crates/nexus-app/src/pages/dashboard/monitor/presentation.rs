@@ -363,7 +363,7 @@ pub(in crate::pages::dashboard) fn summary(
         line(&mut b, "POWER ALLOCATION", 10., pal::dim());
         power(&mut b, st);
         if let Some(st) = st
-            && ui.available_height() >= 78.
+            && ui.available_height() >= 68.
         {
             caption(
                 ui,
@@ -374,18 +374,26 @@ pub(in crate::pages::dashboard) fn summary(
                 },
             );
             let rows = systems(st);
-            // Horizontal facts consume the native interaction height plus row spacing.
-            // Leave the evidence button a full row even on compact cards.
-            let row_height = ui.spacing().interact_size.y.max(20.) + ui.spacing().item_spacing.y;
-            let count = ((ui.available_height() - 34.) / row_height).clamp(1., 5.) as usize;
-            // Keep drive and mass lock visible, then prioritize the first reference pairs.
-            for index in (0..count - 1).chain(std::iter::once(4)) {
-                let pair = &rows[index * 2..index * 2 + 2];
-                ui.columns(2, |c| {
-                    for (col, (k, v)) in c.iter_mut().zip(pair) {
-                        fact(col, k, *v);
-                    }
-                });
+            // Static indicators need no button-sized hit targets. Budget a
+            // complete Evidence row and retain drive / mass lock at every tier.
+            let compact = ui.available_height() < 174.;
+            let pitch = if compact { 18. } else { 25. };
+            let count = ((ui.available_height() - 28.) / pitch).clamp(1., 5.) as usize;
+            let area = ui.allocate_space(vec2(w, count as f32 * pitch)).1;
+            for (i, index) in (0..count - 1).chain(std::iter::once(4)).enumerate() {
+                let y = area.top() + (i as f32 + 0.5) * pitch;
+                for (col, (key, value)) in rows[index * 2..index * 2 + 2].iter().enumerate() {
+                    let x = area.left() + col as f32 * (w + 10.) * 0.5;
+                    let right = x + (w - 10.) * 0.5;
+                    let size = if compact || w < 330. { 10. } else { 12. };
+                    let painter = ui.painter();
+                    let val = painter.text(pos2(right, y), egui::Align2::RIGHT_CENTER,
+                        value, egui::FontId::proportional(size), pal::text());
+                    let clip = Rect::from_min_max(pos2(x, y - pitch / 2.), pos2((val.left() - 3.).max(x), y + pitch / 2.));
+                    painter.with_clip_rect(clip).text(pos2(x, y), egui::Align2::LEFT_CENTER,
+                        key, egui::FontId::proportional(size), pal::dim());
+                    painter.hline(x..=right, y + pitch * 0.5, Stroke::new(1., pal::separator()));
+                }
             }
         }
         if ui.available_height() >= 51. {

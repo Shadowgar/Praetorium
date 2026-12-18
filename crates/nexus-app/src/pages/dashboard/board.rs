@@ -196,11 +196,10 @@ struct LayoutPlan {
     thread: Option<Rect>,
     tiles: Vec<(Section, Rect)>,
 }
-fn split(r: Rect, frac: f32, horizontal: bool) -> (Rect, Rect) {
+fn split(r: Rect, frac: f32, horizontal: bool, gap: f32) -> (Rect, Rect) {
     let mut a = r;
     let mut b = r;
     let axis = if horizontal { 0 } else { 1 };
-    let gap = if r.size()[axis] < 350. { 6. } else { 9. };
     a.max[axis] = r.min[axis] + ((r.size()[axis] - gap) * frac).round();
     b.min[axis] = a.max[axis] + gap;
     (a, b)
@@ -213,10 +212,11 @@ fn layout(
     environment: bool,
     goal: f32,
     system: f32,
+    tight: bool,
 ) -> LayoutPlan {
     let mut watch = bounds;
     let session = bounds.width() >= 900. && bounds.height() >= 617.;
-    watch.max.y = watch.top() + if session { 78. } else { 36. };
+    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 98. };
     let mut ask = bounds;
     ask.min.y = ask.bottom() - draft.min((bounds.height() * 0.30).max(56.));
     let body = Rect::from_min_max(
@@ -227,7 +227,8 @@ fn layout(
     let mut tiles = Vec::new();
     // R11 columns in reading order. The measured system and goal share surplus
     // with the main instrument; compact layouts retain the same detail openers.
-    let tight = body.height() < 460. || (body.height() < 605. && matches!(mode, Survey | Docked | Mining));
+    let gap = if tight { 6. } else { 8. };
+    let row_gap = if tight && thread { 5. } else { gap };
     let environment = environment && body.height() >= 340. && body.width() >= 725.;
     let mut column = |r: Rect, order: &[Section]| {
         let mut rest = r;
@@ -237,12 +238,12 @@ fn layout(
                 rest
             } else {
                 let desired = match section {
-                    Location => system.min(if remaining == 3 { 206. } else { 275. }),
+                    Location => system.min(if thread { 195. } else { 225. }),
                     Objective => goal,
-                    Route => if mode == Travel { 305. } else { 156. },
-                    Environment => 181.,
-                    Ship => if remaining == 3 { 245. } else { 330. },
-                    ActivityView => (rest.height() - if order[i+1] == Objective { goal + 9. } else { 194. }).max(170.),
+                    Route => if mode == Travel { 323. } else { 185. },
+                    Environment => 161.,
+                    Ship => if remaining == 3 { 255. } else { 373. },
+                    ActivityView => (rest.height() - if order[i+1] == Objective { goal.max(243.) + row_gap } else { 161. + row_gap }).max(170.),
                     _ => unreachable!(),
                 };
                 let (lo,hi) = match (section, remaining) {
@@ -256,7 +257,7 @@ fn layout(
                     (Location, _) if mode != Travel => (0.39,0.62),
                     _ => (0.32,0.58),
                 };
-                let (head,tail) = split(rest,(desired/rest.height()).clamp(lo,hi),false);
+                let (head,tail) = split(rest,(desired/(rest.height()-row_gap).max(1.)).clamp(lo,hi),false,row_gap);
                 rest = tail;
                 head
             };
@@ -265,17 +266,28 @@ fn layout(
     };
     let thread = if body.width() < 795. {
         let (work, chat) = if thread {
-            let (work, chat) = split(body, 0.63, true);
+            let (work, chat) = split(body, 0.63, true,gap);
             (work, Some(chat))
         } else { (body, None) };
-        let (left,right) = split(work,0.46,true);
+        let (left,right) = split(work,0.46,true,gap);
         column(left,&[Location,Ship]);
         if environment { column(right,&[Route,Environment,Objective,ActivityView]); }
         else { column(right,&[Route,Objective,ActivityView]); }
         chat
     } else {
-        let (left, rest) = split(body,0.28,true);
-        let (center,right) = split(rest,if mode == Combat && !thread {0.546} else {0.596},true);
+        // CSS fr tracks divide the space left after both gutters.
+        let (middle, end) = if thread && tight {
+            (1.48, 1.)
+        } else if mode == Combat && !thread {
+            (1.42, 1.18)
+        } else if tight {
+            (1.43, 1.03)
+        } else {
+            (1.55, 1.05)
+        };
+        let unit = (body.width() - 2. * gap) / (1. + middle + end);
+        let (left, rest) = split(body, unit / (body.width() - gap), true, gap);
+        let (center,right) = split(rest, middle / (middle + end), true, gap);
         if thread {
             column(left,&[Location,Objective,Route]);
             if environment {column(right,&[Ship,Environment,ActivityView]);}
@@ -312,7 +324,7 @@ fn layout(
                     if !environment {column(left,&[Location,Route]);}
                     else if mode == Docked {column(left,&[Location,Environment,Route]);}
                     else {column(left,&[Location,Route,Environment]);}
-                    if matches!(mode, Redemption | Degraded) {column(center,&[ActivityView,Objective]);}
+                    if mode == Redemption {column(center,&[ActivityView,Objective]);}
                     else {column(center,&[Objective,ActivityView]);}
                     column(right,&[Ship]);
                 }
@@ -588,6 +600,8 @@ pub(crate) fn render(
         env.visible(),
         measured,
         sys.height(ui),
+        // The HTML includes a 40-point scenario strip outside the app.
+        ui.ctx().content_rect().height() <= 810.,
     );
     ui.advance_cursor_after_rect(bounds);
     let visible = watch::visible(&alerts, &b.acknowledged);
@@ -605,8 +619,8 @@ pub(crate) fn render(
     let roomy = band.height() > 60.;
     let mut controls = band;
     if roomy {
-        controls.max.y = controls.top() + 26.;
-        band.min.y += 29.;
+        band.min.y += if band.height() >= 98. { 40. } else { 34. };
+        controls.max.y = band.top() - 4.;
     }
     let mut strip = child(ui, controls);
     let urgent = primary.is_some_and(|a| a.severity == "Immediate");
@@ -748,9 +762,11 @@ pub(crate) fn render(
             let last = rect.bottom() >= lower_edge - 1.;
             let limit = match section {
                 Section::ActivityView => desired,
-                Section::Route if last => route.summary_limit(),
-                Section::Ship if last && matches!(source, Source::Offline | Source::Unavailable(_)) => 416.,
-                Section::Objective if last && advice.is_none() && objective.is_none() => 162.,
+                Section::Route if last => route.summary_limit().min(337.),
+                Section::Environment if last => 168.,
+                Section::Ship if last && arrangement == Combat => 549.,
+                Section::Ship if last && matches!(source, Source::Offline | Source::Unavailable(_)) => 425.,
+                Section::Objective if last => measured.max(162.),
                 _ => continue,
             };
             if rect.height() <= limit { continue; }
@@ -1282,7 +1298,7 @@ pub(crate) fn render(
 
 #[cfg(test)]
 pub(super) fn geometry(bounds: Rect, draft: f32) -> Vec<Rect> {
-    let plan = layout(bounds, draft, false, Docked, true, 180., 180.);
+    let plan = layout(bounds, draft, false, Docked, true, 180., 180., bounds.height() <= 750.);
     let mut rects = vec![plan.watch];
     rects.extend(plan.tiles.into_iter().map(|(_, r)| r));
     rects.push(plan.ask);
@@ -1339,6 +1355,27 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_composition_tracks_viewport_and_restores_columns() {
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1220., 786.));
+        let make = |draft, chat, tight| layout(bounds, draft, chat, Survey, true, 245., 225., tight);
+        let idle = make(62., false, false);
+        let multiline = make(117., false, false);
+        assert_eq!(idle.tiles.len(), multiline.tiles.len());
+        for ((section, rect), (other, resized)) in idle.tiles.iter().zip(&multiline.tiles) {
+            assert!(section == other);
+            assert_eq!(rect.x_range(), resized.x_range());
+        }
+        assert_eq!(idle.tiles[0].1.width(), 334.);
+        assert!((idle.tiles[2].1.width() - 518.4).abs() < 1.);
+        assert!(idle.tiles[3].0 == Section::Objective);
+        assert!(make(62., false, true).tiles[3].0 == Section::Environment);
+        let chat = make(117., true, false).thread.unwrap();
+        assert_eq!(chat.x_range(), idle.tiles[2].1.x_range());
+        assert_eq!(chat.bottom(), multiline.ask.top() - 9.);
+        assert!(make(62., false, false).tiles == idle.tiles);
+    }
+
+    #[test]
     fn dashboard_workspaces_and_all_layouts() {
         let pages: Vec<_> = Page::GROUPS
             .iter()
@@ -1367,7 +1404,7 @@ mod tests {
             ] {
                 let bounds = Rect::from_min_size(egui::pos2(20., 50.), egui::vec2(w, h));
                 for (thread, draft) in [(false, 56.), (true, 130.)] {
-                    let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220.);
+                    let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220., h <= 750.);
                     if thread && w >= 795. {
                         let chat = p.thread.unwrap();
                         assert!(chat.contains(egui::pos2(bounds.center().x, chat.center().y)));
