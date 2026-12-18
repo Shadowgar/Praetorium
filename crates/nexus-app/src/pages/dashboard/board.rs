@@ -1041,6 +1041,10 @@ pub(crate) fn render(
                 let inspecting = matches!(section, Section::ActivityView | Section::Current);
                 if section == Section::Watch {
                     watch::detail(ui, colors, b, &alerts, &status, &mut destination, &mut next, &mut close, was_closed);
+                    // Back restores the detail's scroll ID and starts the next Watch visit on the queue.
+                    if next != section {
+                        b.watch_tab = 0;
+                    }
                     return;
                 }
                 if inspecting && let Some(view) = &b.inspection {
@@ -1567,7 +1571,9 @@ mod tests {
     #[test]
     fn watch_queue_interactions() {
         let mut screen = Screen::new(1220., 705.);
-        let gs = GameState::default();
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        gs.fleet.ships.insert(7, nexus_model::fleet::Ship::new(7, "krait_light"));
         let media = Catalogue::load(&screen.ctx);
         let mut board = Board {
             thread: true,
@@ -1644,6 +1650,26 @@ mod tests {
         screen.whole("Acknowledged · unresolved");
         screen.key(Key::Escape, &mut draw);
         screen.whole("1 immediate");
+        for (detail, tab, marker, watch_tab, watch_marker) in [
+            ("Active ship", "Flight systems", "POWER & PROTECTION", "Priority policy", "Information"),
+            ("NAVIGATION", "Fuel & refueling", "FUEL & RANGE", "Evidence & lifecycle", "EVIDENCE REGISTER"),
+        ] {
+            screen.click(detail, &mut draw);
+            screen.click(tab, &mut draw);
+            screen.whole(marker);
+            screen.click("Watch · Immediate · Overheating", &mut draw);
+            screen.click(watch_tab, &mut draw);
+            screen.whole(watch_marker);
+            screen.click("Back to details", &mut draw);
+            screen.whole(marker);
+            screen.click("Watch · Immediate · Overheating", &mut draw);
+            screen.whole("SELECTED OBSERVATION");
+            screen.whole("Status · overheating");
+            screen.whole("Acknowledged · unresolved");
+            screen.click("Back to details", &mut draw);
+            screen.whole(marker);
+            screen.key(Key::Escape, &mut draw);
+        }
         screen.click("WATCH", &mut draw);
         screen.whole("Acknowledged · unresolved");
         screen.key(Key::Escape, &mut draw);
