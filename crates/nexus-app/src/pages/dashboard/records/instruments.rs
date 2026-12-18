@@ -968,18 +968,15 @@ impl Instrument {
             bold(size),
             c.text,
         );
-        ui.painter()
-            .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
-                r.right_top() - vec2(w, 0.),
-                r.right_bottom(),
-            )))
-            .text(
-                r.right_center(),
-                egui::Align2::RIGHT_CENTER,
-                right,
-                display(size - 1.),
-                c.muted,
-            );
+        let mut job = egui::text::LayoutJob::simple(right.to_owned(), display(size - 1.), c.muted, w);
+        job.wrap.max_rows = 1;
+        let text = ui.painter().layout_job(job);
+        let origin = r.right_center() - vec2(text.size().x, text.size().y * 0.5);
+        if text.elided {
+            ui.interact(Rect::from_min_size(origin, text.size()), ui.auto_id_with("aside"), egui::Sense::hover())
+                .on_hover_text(right);
+        }
+        ui.painter().galley(origin, text, c.muted);
     }
     pub(in crate::pages::dashboard) fn draw(
         &self,
