@@ -1515,12 +1515,12 @@ mod tests {
             });
             for label in [
                 "Create objective",
-                "Watch",
+                if w >= 900. && h >= 625. { "WATCH" } else { "Watch" },
                 "Active ship",
                 "NAVIGATION",
                 "Ask Praetorium",
                 "CURRENT SYSTEM",
-                "Shields",
+                if screen.find("SHIELD ACTIVATION").is_some() { "SHIELD ACTIVATION" } else { "Shields" },
                 "Hull",
                 "Cargo",
             ] {

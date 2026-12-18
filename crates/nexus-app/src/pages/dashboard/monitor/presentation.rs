@@ -185,6 +185,22 @@ pub(in crate::pages::dashboard) fn summary(
     } else {
         &s.name
     };
+    // At minimum height a vertical list could fit only fuel. Use two rows
+    // and keep the source on the identity line. The entire card opens details.
+    if h < 116. && h >= 54. && w >= 226. {
+        line(ui, format!("{title} · {}", snapshot_label(&snapshot)), 12.,
+            if retained { pal::warn() } else { pal::text() });
+        for (a, b) in [
+            (format!("Hull {}", values[1].1.0), format!("Fuel {}", values[0].1.0)),
+            (format!("Shields {}", st.map_or("Unknown", shield)), format!("Cargo {}", values[2].1.0)),
+        ] {
+            ui.columns(2, |cols| {
+                line(&mut cols[0], a, 11., pal::text());
+                line(&mut cols[1], b, 11., pal::text());
+            });
+        }
+        return false;
+    }
     let head = ui
         .allocate_space(vec2(w, if h >= 222. { 39. } else { 19. }))
         .1;
