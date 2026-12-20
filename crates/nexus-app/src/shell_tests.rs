@@ -77,6 +77,26 @@ fn design07_navigation() {
     screen.click("Objectives", |ui| app.draw(ui));
     assert_eq!(app.page, Page::Objectives);
     let search = egui::Id::new("workspace-search");
+    // Empty journals otherwise exercise only the setup fallback on most routes.
+    let start = std::time::Instant::now();
+    while !matches!(app.core.status.read().phase, Phase::Live) {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let empty = std::mem::take(&mut *app.core.model.write());
+    for line in [
+        r#"{"timestamp":"2026-12-10T18:00:01Z","event":"Commander","FID":"F1","Name":"Fixture"}"#,
+        r#"{"timestamp":"2026-12-10T18:00:02Z","event":"LoadGame","FID":"F1","Commander":"Fixture","Ship":"anaconda","ShipID":1,"FuelLevel":16.0,"FuelCapacity":32.0,"GameMode":"Solo","Credits":950000,"Loan":0}"#,
+        r#"{"timestamp":"2026-12-10T18:00:03Z","event":"Location","StarSystem":"Alpha","SystemAddress":1001,"Docked":false}"#,
+    ] {
+        let (ts, name) = nexus_journal::raw::scan_line(line).unwrap();
+        let event = nexus_journal::Event::parse(name, line).unwrap();
+        app.core.model.write().apply(
+            &nexus_journal::EventCtx { ts, name, line, live: false },
+            &event, &mut nexus_model::Alerts::disabled(),
+        );
+    }
+    assert_eq!(app.core.model.read().active().unwrap().location.system, "Alpha");
     app.open_workspace(Page::Dashboard);
     let draft = "Review route\nKeep this unsent";
     app.ask_ui.input = draft.to_owned();
@@ -110,6 +130,10 @@ fn design07_navigation() {
     screen.size = vec2(1440., 760.);
     screen.settle(|ui| app.draw(ui));
     screen.click("Preferences", |ui| app.draw(ui));
+    screen.click("Manage favorites", |ui| app.draw(ui));
+    screen.click(&format!("{}  {}", Page::Ask.icon(), Page::Ask.label()), |ui| app.draw(ui));
+    assert_eq!(app.settings.dashboard.favorites, vec![Page::Ask]);
+    screen.click("Manage favorites", |ui| app.draw(ui));
     screen.click("Open terminology guide", |ui| app.draw(ui));
     screen.click("Back to preferences", |ui| app.draw(ui));
     screen.click("Collapsed sidebar", |ui| app.draw(ui));
@@ -119,8 +143,10 @@ fn design07_navigation() {
     assert_eq!(eframe::get_value::<crate::theme::Appearance>(&saved, "appearance").unwrap().collapsed, Some(true));
     screen.click("Reset display preferences", |ui| app.draw(ui));
     assert_eq!(app.appearance.collapsed, None);
+    assert!(app.settings.dashboard.favorites.is_empty());
     screen.key(Key::Escape, |ui| app.draw(ui));
     assert_eq!(app.ask_ui.input, draft);
+    *app.core.model.write() = empty;
     screen.size = vec2(1152., 520.);
     screen.settle(|ui| app.draw(ui));
     app.ask_ui.input.clear();
