@@ -1,6 +1,6 @@
 # Phase 11 · Adaptive Dashboard composition
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Independent review requested. No Phase 11 approval. [Phase 10R owner approval](PHASE-10.md) applies at 851d80885f7f33229b7a0c2f8f3c64e9406b2fb2.
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · Phase 11 received scoped independent technical acceptance and explicit owner approval at `efcb7c713a27b1621b693821324cc85c5cb03d2f`. [Phase 10R owner approval](PHASE-10.md) applies at 851d80885f7f33229b7a0c2f8f3c64e9406b2fb2.
 
 **Implementation** `27b2501f2eded95e4cfe8335102ab130a70e9427`
 
@@ -53,4 +53,4 @@ Rust 1.100.0, locked incremental Windows dev build of nexus-app, Praetorium bina
 
 The first rendered check exposed missing compact ship readings at 705 × 409. A two-row fallback now carries shield state, fuel, hull and cargo. The test recognizes the approved full and compact Watch and shield labels. A second run found a hard-clipped Combat annotation at 920 × 514. The pair renderer in records/instruments.rs now measures the right label, ellipsizes it when necessary and offers its full text on hover. The regression passed after both changes. The changes to dashboard.rs are confined to the test.
 
-I inspected all 13 matched pairs. The launchers were checked for fixture paths, isolation and sizing. Native screenshots used the corresponding command arguments plus the screenshot driver. No visible whole-board scrolling or overlapping controls in those captures. Windows window decorations can reduce the available area when launching interactively. Independent review remains pending.
+I inspected all 13 matched pairs. The launchers were checked for fixture paths, isolation and sizing. Native screenshots used the corresponding command arguments plus the screenshot driver. No visible whole-board scrolling or overlapping controls in those captures. Windows window decorations can reduce the available area when launching interactively. The subsequent scoped approval is recorded above. The placement correction belongs to Phase 12.

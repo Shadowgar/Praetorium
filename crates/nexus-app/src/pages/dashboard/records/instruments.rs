@@ -40,7 +40,7 @@ pub(in crate::pages::dashboard) fn card_frame(
     pinned: bool,
 ) -> (Ui, bool, bool) {
     let response = ui
-        .interact(rect, ui.id().with(title), egui::Sense::click())
+        .interact(rect, ui.id().with("dashboard-activity"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{title} details"))

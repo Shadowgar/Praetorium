@@ -7,7 +7,7 @@ This is the current sequence for R12. It overrides earlier per-stage stops and S
 ## Checkpoints and scope
 
 - Compare cumulative changes to `1f263de9a85aca74b8fe0d528a3c61366ef83de3` (implementation `9497aceac3d3dd50bc3c76fddcc22feff0d42060`). This reference has known defects. Keep the integrated alpha.16 executable and owner storage untouched. Alpha.12 `c16d98bcdd39c44418d3a45a0e4d9e7722ab9085` is a historical gameplay reference only.
-- Retain scoped 01–05 decisions including 05 instrument-only approval. Composition remains open at 11. Phase 06 is implemented with acceptance outstanding. Deferral grants no pass. Preserve CORE-REGRESSION-01/03 corrections and prior evidence.
+- Retain scoped 01–05 decisions including 05 instrument-only approval. Phase 11 received scoped independent technical acceptance and explicit owner approval at `efcb7c713a27b1621b693821324cc85c5cb03d2f`. Phase 06 is implemented with acceptance outstanding. Deferral grants no pass. Preserve CORE-REGRESSION-01/03 corrections and prior evidence.
 - The owner may issue 07–12 as one presentation assignment with logical commits and one combined review. No automatic move into stabilization. Preserve all 181 requirement IDs, STR-14, OBJ-UX, REC and DIFF obligations, approved deferrals and the separate comparative-intent milestone. Keep P01–P12 on hold.
 
 ## Functional freeze
@@ -38,6 +38,8 @@ Use the approved native contract sections 2–5 and existing evidence. HTML is a
 | 12 Refinements | Personalization, independent pin, space use, conversation sizing, beginner help, navigation, transitions and accessibility per section 4. | Preserve existing settings, critical updates, focus and draft. Defer unsupported behavior explicitly. |
 
 ## One defect register
+
+Phase 12 leaves **Phase 06 gameplay and R1–R9 open**, including R4 neutron warning admission. The placement issue identified in Phase 11 has a presentation correction awaiting review. Its tests do not establish alert admission or gameplay readiness. [Phase 12 evidence and remaining limitations](PHASE-12.md).
 
 Evidence combines owner observations with source inspection at the frozen reference. Reproduce uncertain causes during stabilization. Append only new findings or changed status here.
 

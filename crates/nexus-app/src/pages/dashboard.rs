@@ -571,6 +571,7 @@ fn caption(ui: &mut Ui, text: impl Into<String>) {
 
 fn card(
     ui: &mut Ui,
+    id: egui::Id,
     rect: egui::Rect,
     (glyph, title): (&str, &str),
     colors: crate::app::shell::foundation::Colors,
@@ -578,7 +579,6 @@ fn card(
     buttons: &[(&str, super::Page)],
     destination: &mut Option<Action>,
 ) -> (Ui, bool) {
-    let id = ui.id().with(title);
     let response = ui
         .interact(rect, id, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -749,6 +749,15 @@ pub(super) fn composer(
                     });
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
+                // egui collapses an unfocused selection to its active end. Keep
+                // both ends while the user operates the surrounding Dashboard.
+                let selection = if !focused {
+                    egui::TextEdit::load_state(ui.ctx(), id)
+                        .and_then(|state| state.cursor.char_range())
+                        .filter(|range| !range.is_empty())
+                } else {
+                    None
+                };
                 let edit = ui.add(
                     egui::TextEdit::multiline(input)
                         .layouter(&mut layout)
@@ -771,6 +780,14 @@ pub(super) fn composer(
                         })
                         .frame(Frame::new()),
                 );
+                if !edit.has_focus() && !edit.changed()
+                    && let Some(range) = selection
+                    && range.as_sorted_char_range().end.0 <= input.chars().count()
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+                {
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), id);
+                }
                 edit.ctx
                     .accesskit_node_builder(edit.id, |node| node.set_label("Ask Praetorium"));
             });
@@ -1041,17 +1058,18 @@ mod tests {
         assert!(screen.ctx.memory(|m| m.has_focus(ship.get())));
         screen.key(egui::Key::Enter, &mut draw);
         screen.whole("Close");
-        screen.whole("Fleet & inventory");
-        assert!(screen.find("Shields show activation only").is_none());
-        screen.click("Flight systems", &mut draw);
+        screen.whole("CONDITION MONITOR");
+        assert!(screen.find("Open Fleet").is_none());
         screen.key(egui::Key::PageDown, &mut draw);
         screen.settle(&mut draw);
         screen.settle(&mut draw);
-        screen.rect("Shields show activation only");
+        screen.whole("Open Fleet");
         screen.key(egui::Key::PageUp, &mut draw);
         screen.settle(&mut draw);
         screen.settle(&mut draw);
-        screen.whole("Fleet & inventory");
+        screen.whole("CONDITION MONITOR");
+        screen.click("Flight systems", &mut draw);
+        screen.whole("POWER & PROTECTION");
         screen.key(egui::Key::Escape, &mut draw);
         assert!(screen.find("Close").is_none());
         assert!(

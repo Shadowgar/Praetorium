@@ -15,6 +15,8 @@ pub(crate) struct Preferences {
     pub contrast: bool,
     hints: bool,
     locked: Option<Activity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement: Option<Placement>,
     pin: Option<Activity>,
 }
 
@@ -25,7 +27,12 @@ pub(crate) struct Board {
     thread: bool,
     voice_tab: usize,
     layout: Option<Activity>,
+    last_fit: Option<Placement>,
+    #[cfg(test)]
+    rendered: Vec<(Section, Rect)>,
     query: String,
+    focus_search: bool,
+    help_return: Option<Section>,
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
@@ -204,6 +211,13 @@ fn split(r: Rect, frac: f32, horizontal: bool, gap: f32) -> (Rect, Rect) {
     b.min[axis] = a.max[axis] + gap;
     (a, b)
 }
+fn watch_bounds(bounds: Rect, tight: bool) -> Rect {
+    let mut watch = bounds;
+    let session = bounds.width() >= 900. && bounds.height() >= 617.;
+    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 98. };
+    watch
+}
+
 fn layout(
     bounds: Rect,
     draft: f32,
@@ -213,10 +227,9 @@ fn layout(
     goal: f32,
     system: f32,
     tight: bool,
+    compact_order: bool,
 ) -> LayoutPlan {
-    let mut watch = bounds;
-    let session = bounds.width() >= 900. && bounds.height() >= 617.;
-    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 98. };
+    let watch = watch_bounds(bounds, tight);
     let mut ask = bounds;
     ask.min.y = ask.bottom() - draft.min((bounds.height() * 0.30).max(56.));
     let body = Rect::from_min_max(
@@ -305,12 +318,12 @@ fn layout(
                     column(center,&[Ship]);
                     column(right,&[Objective,ActivityView]);
                 }
-                Docked | Redemption | Mining | Degraded if tight => {
+                Docked | Redemption | Mining | Degraded if compact_order => {
                     if environment {column(left,&[Location,Route,Environment]);} else {column(left,&[Location,Route]);}
                     column(center,&[ActivityView]);
                     column(right,&[Objective,Ship]);
                 }
-                Survey if tight => {
+                Survey if compact_order => {
                     column(left,&[Location,Route]);
                     if environment {column(center,&[ActivityView,Environment]);} else {column(center,&[ActivityView]);}
                     column(right,&[Objective,Ship]);
@@ -340,6 +353,56 @@ fn layout(
     }
 }
 
+// The responsive solver takes logical measurements, never a persisted viewport
+// or a copy of commander data. Both adaptive and locked boards use the same fit.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Placement {
+    mode: Activity,
+    environment: bool,
+    compact_order: bool,
+    goal: f32,
+    system: f32,
+    activity: f32,
+    route: f32,
+    status: bool,
+}
+
+impl Placement {
+    fn valid_for(self, mode: Activity) -> bool {
+        self.mode == mode && [self.goal, self.system, self.activity, self.route]
+            .into_iter().all(|n| (1.0..=10000.0).contains(&n))
+    }
+
+    fn compose(self, bounds: Rect, draft: f32, thread: bool, tight: bool) -> LayoutPlan {
+        let mut plan = layout(bounds, draft, thread, self.mode, self.environment,
+            self.goal, self.system, tight, self.compact_order);
+        let lower_edge = plan.ask.top() - 9.;
+        for i in 0..plan.tiles.len() {
+            let (section, rect) = plan.tiles[i];
+            let last = rect.bottom() >= lower_edge - 1.;
+            let limit = match section {
+                Section::ActivityView => self.activity,
+                Section::Route if last => self.route,
+                Section::Environment if last => 168.,
+                Section::Ship if last && self.mode == Combat => 549.,
+                Section::Ship if last && !self.status => 425.,
+                Section::Ship if last => 563.,
+                Section::Objective if last => self.goal.max(162.),
+                _ => continue,
+            };
+            if rect.height() <= limit { continue; }
+            if !last {
+                // Pass surplus to the adjacent record without moving Watch or Ask.
+                let Some((_, next)) = plan.tiles.get_mut(i+1) else { continue };
+                if next.left() != rect.left() { continue; }
+                next.min.y -= rect.height() - limit;
+            }
+            plan.tiles[i].1.set_height(limit);
+        }
+        plan
+    }
+}
+
 fn hint(ui: &mut Ui, hints: bool, mode: Activity) {
     if hints && ui.available_height() > 45. {
         let hint = match mode {
@@ -365,6 +428,32 @@ fn shortcuts(ui: &mut Ui, choices: &[Page], destination: &mut Option<Action>) {
             }
         }
     });
+}
+
+impl Board {
+    fn open_guide(&mut self, topic: Option<Activity>, from: Option<Section>) {
+        self.query = match topic {
+            Some(Travel) => "FSD",
+            Some(Survey) => "DSS",
+            Some(Sampling) => "Samples",
+            Some(Mining) => "Refinery",
+            Some(Trade) => "Demand",
+            Some(Combat) => "Shields",
+            Some(Redemption) => "Redemption",
+            Some(Docked) => "Objective",
+            Some(Degraded) => "Retained",
+            None => "",
+        }.into();
+        self.focus_search = true;
+        self.help_return = from;
+    }
+
+    fn reset_display(&mut self, p: &mut Preferences) {
+        *p = Preferences::default();
+        self.last_fit = None;
+        self.retained = None;
+        self.reset_rail = true;
+    }
 }
 
 fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
@@ -406,8 +495,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
     });
     ui.separator();
     if ui.button("Reset Dashboard display preferences").clicked() {
-        *p = Preferences::default();
-        b.reset_rail = true;
+        b.reset_display(p);
     }
     meta(
         ui,
@@ -421,12 +509,28 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
     );
     ui.label("Enter sends a question. Shift+Enter adds a line. Page Up and Page Down move through details.");
     let search = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(ui.available_width()));
+    if std::mem::take(&mut b.focus_search) { search.request_focus(); }
     search.ctx.accesskit_node_builder(search.id, |node| node.set_label("Search Dashboard terminology"));
     let mut found = false;
     let query = b.query.trim().to_lowercase();
     for (term, text, page) in [
+        ("FSS / DSS", "The Full Spectrum System Scanner identifies bodies and signals. The Detailed Surface Scanner maps bodies with probes.", Page::Exploration),
+        ("Security / allegiance", "Security describes local law enforcement. Allegiance describes political ties. Unknown security does not imply anarchy.", Page::Exploration),
+        ("Neutron boost", "A stellar jet can extend FSD range temporarily. A route marker cannot confirm a successful boost.", Page::Navigation),
+        ("Biological signals / genetic diversity", "Signals suggest life. Samples must match the species and meet its separation requirement.", Page::Exobiology),
+        ("First footfall", "Landing on foot first differs from first biological discovery. A bonus estimate is unpaid until redemption.", Page::Exobiology),
+        ("Net proceeds", "Subtract acquisition and other costs from sales. Check demand before valuing a full load.", Page::Market),
+        ("Refinery / limpets", "A refinery processes fragments into commodities. Limpets are expendable drones. Check free cargo space.", Page::Mining),
+        ("Silent running / heat", "Silent running changes heat dissipation and signature. Missing heat readings do not mean zero heat.", Page::Fleet),
+        ("Objective / mission / next action", "An objective is the goal. A mission is an accepted plan. The next action is its immediate step. Comparing plans leaves the goal intact.", Page::Objectives),
+        ("Credits per hour", "Divide net proceeds by total time including preparation, travel and sale. Estimates differ from receipts.", Page::Objectives),
+        ("Layout lock", "Keeps panel positions as readings change. Unlock to follow the current activity again.", Page::Dashboard),
+        ("Activity pin", "Keeps one activity in view. Current opens the active one. Watch, route and ship readings still update.", Page::Dashboard),
+        ("Shields", "A shield switch reports whether shields are active. Remaining strength may be unknown.", Page::Fleet),
+        ("Refined cargo", "Refined tonnage counts production. Cargo shows what is still aboard.", Page::Mining),
+        ("Redemption", "A sale records proceeds. Transfers can also change your balance.", Page::Logbook),
         ("Mission history", "A completed mission belongs to its recorded destination. An ongoing objective can remain active between missions.", Page::Objectives),
-        ("Watch", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Logbook),
+        ("Watch · acknowledged / resolved", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Logbook),
         ("Demand", "The amount a buyer reported wanting at the time of a market observation. Check again before selling.", Page::Market),
         ("Power allocation", "SYS, ENG and WEP show how power is distributed. Capacitor charge is separate.", Page::Fleet),
         (
@@ -465,7 +569,7 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
             Page::Logbook,
         ),
     ] {
-        if format!("{term} {text}").to_lowercase().contains(&query) {
+        if format!("{term} {text} {}", page.label()).to_lowercase().contains(&query) {
             found = true;
             ui.separator();
             ui.strong(term);
@@ -553,6 +657,7 @@ pub(crate) fn render(
             ui.memory_mut(|m| m.request_focus(target));
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::H)) {
+            b.open_guide(None, None);
             selected = Some(Section::Help);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::D)) {
@@ -592,17 +697,9 @@ pub(crate) fn render(
         );
         246. + galley.size().y.min(62.)
     });
-    let mut plan = layout(
-        bounds,
-        draft_height(ui, input, bounds.width()),
-        b.thread,
-        arrangement,
-        env.visible(),
-        measured,
-        sys.height(ui),
-        // The HTML includes a 40-point scenario strip outside the app.
-        ui.ctx().content_rect().height() <= 810.,
-    );
+    let draft = draft_height(ui, input, bounds.width());
+    let tight = ui.ctx().content_rect().height() <= 810.;
+    let watch_rect = watch_bounds(bounds, tight);
     ui.advance_cursor_after_rect(bounds);
     let visible = watch::visible(&alerts, &b.acknowledged);
     let primary = visible.first().copied();
@@ -615,7 +712,7 @@ pub(crate) fn render(
     };
     let label = primary.map_or_else(|| headline.to_owned(), |a| format!("{} · {headline}", a.severity));
     let tint = primary.map_or(colors.muted, |a| watch::tone(a, colors));
-    let mut band = plan.watch;
+    let mut band = watch_rect;
     let roomy = band.height() > 60.;
     let mut controls = band;
     if roomy {
@@ -627,7 +724,7 @@ pub(crate) fn render(
     if !roomy {
         ui.painter().rect(band, 6, colors.panel, Stroke::new(1., tint), egui::StrokeKind::Inside);
     }
-    let wide = plan.watch.width() >= 915.;
+    let wide = watch_rect.width() >= 915.;
     strip.allocate_ui_with_layout(
         controls.size(),
         Layout::right_to_left(Align::Center),
@@ -649,6 +746,7 @@ pub(crate) fn render(
                 .on_hover_text("Terminology · Alt+H")
                 .clicked()
             {
+                b.open_guide(None, None);
                 selected = Some(Section::Help);
             }
             if ui
@@ -662,6 +760,7 @@ pub(crate) fn render(
                 .on_hover_text(format!("{} layout · placement only", arrangement.label()))
                 .clicked()
             {
+                p.placement = None;
                 p.locked = if p.locked.is_some() {
                     None
                 } else {
@@ -736,7 +835,7 @@ pub(crate) fn render(
         proposal.and_then(|p| p.mission.as_ref()).map(|m| m.candidate_records()).unwrap_or_default()
     } else { Vec::new() };
     let scope = if p.pin.is_some() {
-        format!("Pinned {} · current {} · {}", shown.label(), mode.label(), panel.activity_scope())
+        format!("Pinned {} · {}", shown.label(), panel.activity_scope())
     } else { panel.activity_scope() };
     // Pin the presentation only. Watch, ship, route and active mode still follow the live frame.
     if p.pin.is_none() { b.retained = None; }
@@ -753,33 +852,35 @@ pub(crate) fn render(
         activity.insert(0, format!("Pinned · records only · {}", facts::stamp(gs.last_event)));
         instruments::Instrument::new(shown, panel.identity, scope, &activity, None, &[], &[], &[])
     };
-    let mut activity_id = ui.id().with(shown.title());
-    let lower_edge = plan.ask.top() - 9.;
-    if p.locked.is_none() {
-        let desired = instrument.height() + if p.hints { 50. } else { 0. };
-        for i in 0..plan.tiles.len() {
-            let (section, rect) = plan.tiles[i];
-            let last = rect.bottom() >= lower_edge - 1.;
-            let limit = match section {
-                Section::ActivityView => desired,
-                Section::Route if last => route.summary_limit().min(337.),
-                Section::Environment if last => 168.,
-                Section::Ship if last && arrangement == Combat => 549.,
-                Section::Ship if last && monitor::observed_status(source).is_none() => 425.,
-                Section::Ship if last => 563.,
-                Section::Objective if last => measured.max(162.),
-                _ => continue,
-            };
-            if rect.height() <= limit { continue; }
-            if !last {
-                // Pass surplus to the adjacent record without moving Watch or Ask.
-                let Some((_, next)) = plan.tiles.get_mut(i+1) else { continue };
-                if next.left() != rect.left() { continue; }
-                next.min.y -= rect.height() - limit;
-            }
-            plan.tiles[i].1.set_height(limit);
-        }
-    }
+    let activity_id = ui.id().with("dashboard-activity");
+    // Reuse sizing inputs only. Every card still reads this frame's evidence.
+    let measured_fit = Placement {
+        mode: arrangement,
+        environment: env.visible(),
+        compact_order: tight,
+        goal: measured,
+        system: sys.height(ui),
+        activity: instrument.height() + if p.hints { 50. } else { 0. },
+        route: route.summary_limit().min(337.),
+        status: monitor::observed_status(source).is_some(),
+    };
+    let fit = if p.locked == Some(arrangement) {
+        // Older preferences only stored an activity. Seed them on first display.
+        let saved = p.placement.filter(|v| v.valid_for(arrangement))
+            .or_else(|| b.last_fit.filter(|v| v.mode == arrangement))
+            .unwrap_or(measured_fit);
+        p.placement = Some(saved);
+        saved
+    } else if interacting && arrangement != mode {
+        // Defer the entire noncritical reflow until the interaction ends.
+        b.last_fit.filter(|v| v.mode == arrangement).unwrap_or(measured_fit)
+    } else {
+        measured_fit
+    };
+    b.last_fit = Some(fit);
+    let plan = fit.compose(bounds, draft, b.thread, tight);
+    #[cfg(test)]
+    { b.rendered = plan.tiles.clone(); }
     for (section, rect) in plan.tiles {
         if section == Section::Location {
             if sys.card(ui,rect,level(rect),colors,&mut destination) {
@@ -821,7 +922,7 @@ pub(crate) fn render(
                 &[(shown.page().label(), shown.page())],
             ),
         };
-        if section == Section::ActivityView { activity_id = ui.id().with(title); }
+        let card_id = if section == Section::ActivityView { activity_id } else { ui.id().with(title) };
         let variant = level(rect);
         let direct = if variant != Level::Minimal
             && rect.width() > 235.
@@ -836,7 +937,7 @@ pub(crate) fn render(
             if toggle { p.pin = if p.pin.is_some() { None } else { Some(mode) }; }
             (body, open)
         } else {
-            card(ui, rect, (glyph, title), colors, "Inspect records and related workspaces", direct, &mut destination)
+            card(ui, card_id, rect, (glyph, title), colors, "Inspect records and related workspaces", direct, &mut destination)
         };
         if clicked {
             selected = Some(section);
@@ -853,6 +954,9 @@ pub(crate) fn render(
                 }
             }
             _ => {
+                if shown != mode && ui.available_height() <= 72. {
+                    caption(ui, format!("Retained · {}", shown.label()));
+                }
                 if let Some(index) = instrument.draw(ui, colors, None) {
                     b.activity_row = index;
                     selected = Some(section);
@@ -876,7 +980,7 @@ pub(crate) fn render(
                         if controls && ui.button(RichText::new(format!("{} workspace ↗",workspace.label())).size(11.)).clicked() {
                             destination=Some(Action::Open(workspace));
                         }
-                        if ui.button(RichText::new("Explain terms").size(11.)).clicked() { selected = Some(Section::Help); }
+                        if ui.button(RichText::new("Explain terms").size(11.)).clicked() { b.open_guide(Some(shown), None); selected = Some(Section::Help); }
                     });
                 }
             }
@@ -1084,7 +1188,15 @@ pub(crate) fn render(
                     if section == Section::Ship {
                         ui.label(RichText::new("Active ship details").font(bold(19.)));
                     }
-                    if inspecting && ui.small_button("Explain relevant terminology").clicked() { next = Section::Help; }
+                    if inspecting && ui.small_button("Explain relevant terminology").clicked() {
+                        b.open_guide(b.inspection.as_ref().map(|view| view.mode), Some(section));
+                        next = Section::Help;
+                    }
+                    if section == Section::Help && let Some(back) = b.help_return
+                        && ui.button("Back to activity").clicked() {
+                        next = back;
+                        b.help_return = None;
+                    }
                     if !inspecting {
                         let dismiss = ui.button("Close");
                         if was_closed {
@@ -1299,7 +1411,7 @@ pub(crate) fn render(
 
 #[cfg(test)]
 pub(super) fn geometry(bounds: Rect, draft: f32) -> Vec<Rect> {
-    let plan = layout(bounds, draft, false, Docked, true, 180., 180., bounds.height() <= 750.);
+    let plan = layout(bounds, draft, false, Docked, true, 180., 180., bounds.height() <= 750., bounds.height() <= 750.);
     let mut rects = vec![plan.watch];
     rects.extend(plan.tiles.into_iter().map(|(_, r)| r));
     rects.push(plan.ask);
@@ -1312,12 +1424,98 @@ mod tests {
     use crate::interaction::Screen;
     use crate::settings::Settings;
     #[test]
+    fn phase12_lock_live_transition_and_restore() {
+        use std::cell::{Cell, RefCell};
+        let mut screen = Screen::new(1440., 900.);
+        let media = Catalogue::load(&screen.ctx);
+        let mut gs = GameState::default();
+        gs.session.start = Timestamp(10);
+        gs.location.last_arrival = Timestamp(11);
+        gs.journal_arrival_in_session = true;
+        gs.location.system_address = 17;
+        gs.location.system = "Origin".into();
+        let (_, memory) = crate::objectives::plan::mapping_fixture();
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut svc = crate::assistant::AssistantService::default();
+        let mut draft = String::from("First\nSecond\nThird");
+        let live = Cell::new(true);
+        let tiles = RefCell::new(Vec::new());
+        let mut draw = |ui: &mut Ui| {
+            gs.location.system = if live.get() { "Origin" } else { "Destination" }.into();
+            let _ = render(ui, DashboardData {
+                gs: &gs, hidden_depots: &[], memory: live.get().then_some(&memory),
+                live: live.get(), media: &media, planned: None,
+            }, &mut draft, Context {
+                access: Access::Editable, guidance: None, source: Source::Offline,
+            }, &mut board, &mut prefs, &mut svc, None, Connections::default());
+            tiles.replace(board.rendered.clone());
+        };
+        screen.settle(&mut draw);
+        let original = tiles.take();
+        assert!(original.iter().any(|(s,_)| *s == Section::Environment));
+        screen.click("Lock layout", &mut draw);
+        assert!(*tiles.borrow() == original);
+        screen.click("Pin", &mut draw);
+        live.set(false);
+        screen.settle(&mut draw);
+        screen.rect("Destination");
+        screen.rect("Retained");
+        assert!(*tiles.borrow() == original);
+        screen.click_at(screen.text.iter().find(|(t,_,_,_)| t == "Current").unwrap().1.center(), &mut draw);
+        screen.rect("recorded at opening");
+        screen.key(Key::Escape, &mut draw);
+        screen.click("Unpin", &mut draw);
+        assert!(*tiles.borrow() == original);
+        let composer = egui::Id::new("dashboard-composer");
+        let mut state = egui::TextEdit::load_state(&screen.ctx, composer).unwrap();
+        let selection = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(2), egui::text::CCursor::new(9));
+        state.cursor.set_char_range(Some(selection));
+        state.store(&screen.ctx, composer);
+        screen.click("Conversation", &mut draw);
+        assert!(*tiles.borrow() != original);
+        screen.size = egui::vec2(945., 590.);
+        screen.settle(&mut draw);
+        assert!(tiles.borrow().iter().all(|(_,r)| r.right() <= 945. && r.bottom() <= 590.));
+        screen.size = egui::vec2(1440., 900.);
+        screen.settle(&mut draw);
+        screen.click("Hide conversation", &mut draw);
+        assert!(*tiles.borrow() == original);
+        let restored = egui::TextEdit::load_state(&screen.ctx, composer).unwrap();
+        let range = restored.cursor.char_range().unwrap();
+        assert_eq!((range.primary.index, range.secondary.index), (selection.primary.index, selection.secondary.index));
+        screen.click("Unlock", &mut draw);
+        assert!(*tiles.borrow() != original);
+        assert!(!tiles.borrow().iter().any(|(s,_)| *s == Section::Environment));
+        assert_eq!(draft, "First\nSecond\nThird");
+        assert_eq!(board.layout, Some(Degraded));
+    }
+
+    #[test]
+    fn phase12_help_search_and_destination() {
+        let mut screen = Screen::new(660., 540.);
+        screen.ctx.enable_accesskit();
+        let mut board = Board { query: "  sHiELDs ".into(), ..Default::default() };
+        let mut destination = None;
+        let mut draw = |ui: &mut Ui| glossary(ui, &mut board, &mut destination);
+        screen.settle(&mut draw);
+        screen.whole("Shields");
+        assert!(screen.find("Pips").is_none());
+        assert!(screen.names.iter().any(|n| n == "Search Dashboard terminology"));
+        screen.click(Page::Fleet.label(), &mut draw);
+        assert!(matches!(destination, Some(Action::Open(Page::Fleet))));
+    }
+
+    #[test]
     fn dashboard_preferences_reopen() {
         let original = Settings::default();
         let mut settings = original.clone();
         settings.dashboard = Preferences {
             pin: Some(Trade),
             locked: Some(Combat),
+            placement: Some(Placement { mode: Combat, environment: true, compact_order: false, goal: 162.,
+                system: 180., activity: 206., route: 169., status: true }),
             favorites: vec![Page::Ask, Page::Accounts],
             about_pinned: true,
             hints: true,
@@ -1351,6 +1549,12 @@ mod tests {
             serde_json::from_str(r#"{"dashboard":{"pin":"future"},"tts_enabled":false}"#).unwrap();
         assert_eq!(broken.dashboard, original.dashboard);
         assert!(!broken.tts_enabled);
+        settings.tts_enabled = false;
+        let mut board = Board::default();
+        board.reset_display(&mut settings.dashboard);
+        assert!(board.reset_rail);
+        assert_eq!(settings.dashboard, original.dashboard);
+        assert!(!settings.tts_enabled);
         std::fs::remove_file(dir.join("settings.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
@@ -1358,7 +1562,7 @@ mod tests {
     #[test]
     fn dashboard_composition_tracks_viewport_and_restores_columns() {
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1220., 786.));
-        let make = |draft, chat, tight| layout(bounds, draft, chat, Survey, true, 245., 225., tight);
+        let make = |draft, chat, tight| layout(bounds, draft, chat, Survey, true, 245., 225., tight, tight);
         let idle = make(62., false, false);
         let multiline = make(117., false, false);
         assert_eq!(idle.tiles.len(), multiline.tiles.len());
@@ -1405,7 +1609,7 @@ mod tests {
             ] {
                 let bounds = Rect::from_min_size(egui::pos2(20., 50.), egui::vec2(w, h));
                 for (thread, draft) in [(false, 56.), (true, 130.)] {
-                    let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220., h <= 750.);
+                    let p = layout(bounds, draft, thread, mode, mode != Degraded, 210., 220., h <= 750., h <= 750.);
                     if thread && w >= 795. {
                         let chat = p.thread.unwrap();
                         assert!(chat.contains(egui::pos2(bounds.center().x, chat.center().y)));
@@ -1653,6 +1857,12 @@ mod tests {
         screen.settle(&mut draw);
         screen.click_at(hit(&screen,"Unpin",550.),&mut draw);
         screen.click_at(hit(&screen,"Sol B",300.),&mut draw);
+        live.set(false);
+        screen.settle(&mut draw);
+        screen.rect("Current activity");
+        screen.whole("SELECTED EVIDENCE");
+        live.set(true);
+        screen.settle(&mut draw);
         screen.whole("SELECTED EVIDENCE");
         hit(&screen,"Sol B",740.);
         let first = screen.text.iter().find(|(t,r,_,_)| t=="Sol A" && r.left()<400. && r.top()>150.).unwrap().1.center();
@@ -1663,6 +1873,10 @@ mod tests {
         screen.key(Key::Escape,&mut draw);
         assert!(screen.find("SELECTED EVIDENCE").is_none());
         screen.click("Full view",&mut draw);
+        screen.whole("SELECTED EVIDENCE");
+        screen.click("Explain relevant terminology",&mut draw);
+        screen.rect("Objective / mission");
+        screen.click("Back to activity",&mut draw);
         screen.whole("SELECTED EVIDENCE");
         screen.click("Close",&mut draw);
         screen.click("Inspect comparison",&mut draw);

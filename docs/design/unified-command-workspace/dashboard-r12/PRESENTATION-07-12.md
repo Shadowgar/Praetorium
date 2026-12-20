@@ -2,7 +2,7 @@
 
 Draft PR #69 · Native Rust/egui · Development only · Owner visual disposition pending
 
-**Current scope** · [10R approved](PHASE-10.md) · [11 composition for independent review](PHASE-11.md). Earlier consolidated evidence follows. Phase 06 gameplay remains open.
+**Current scope** · [10R approved](PHASE-10.md) · [11 composition approved](PHASE-11.md) · [12 refinements awaiting independent review and explicit owner approval](PHASE-12.md). Earlier consolidated evidence follows. Phase 06 gameplay remains open.
 
 ## Visual evidence
 
