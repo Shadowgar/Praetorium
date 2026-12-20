@@ -98,6 +98,7 @@ pub struct ObjectiveService {
     more_journal: bool,
     recovery_observed: Option<(i64, Observation, bool, u64)>,
     recovery_inputs: Option<RecoveryInputs>,
+    recommendations: super::plan::Recommendations,
     recovery: Option<Recovery>,
 }
 
@@ -141,6 +142,7 @@ impl ObjectiveService {
             more_journal: false,
             recovery_observed: None,
             recovery_inputs: None,
+            recommendations: Default::default(),
             recovery: None,
         }
     }
@@ -149,6 +151,7 @@ impl ObjectiveService {
         self.scope_epoch = self.scope_epoch.wrapping_add(1);
         self.retired.store(true, Ordering::Release);
         self.retired = Arc::default();
+        self.recommendations = Default::default();
         self.binding = None;
         self.pending = None;
         self.snapshot = None;
@@ -244,6 +247,17 @@ impl ObjectiveService {
         None
     }
 
+    pub(crate) fn refresh_recommendations(&mut self, model: &Model, live: bool, searches: &SearchEvidence) {
+        let mut shared = std::mem::take(&mut self.recommendations);
+        if let Some((memory, _)) = self.local_snapshot(model)
+            && let Some(id) = memory.active.filter(|id| !memory.has_current_mission(*id))
+            && let Some(input) = self.plan_input(model, live)
+        {
+            shared.refresh(input.with_searches(searches), id);
+            self.recommendations = shared;
+        }
+    }
+
     pub(crate) fn refresh_recovery(&mut self, model: &Model, live: bool, searches: &SearchEvidence) {
         // Let the journal worker apply approved progress before proposing a replacement.
         if self.pending.is_some() || self.more_journal
@@ -308,7 +322,7 @@ impl ObjectiveService {
             self.local_snapshot(model)?,
             model,
             live,
-        ))
+        ).with_recommendations(&self.recommendations))
     }
 
     pub fn ask_memory(&self, model: &Model) -> AskMemory {

@@ -53,6 +53,15 @@ fn core_regression_01_income_request_reaches_ranked_approval() {
     let mut service = AssistantService::default();
     service.sync_scope(&crate::settings::AiSettings::default(), &model);
     let empty = Memory::default();
+    let comparison = "What is the most profitable way to earn credits near my current system?";
+    let mut fallback = false;
+    service.submit_conversation(comparison.into(), Target::Ask, Context {
+        model: &model, live: true, snapshot: Some((&empty, 0)), searches: None, plan: None,
+    }, |_, _, _| fallback = true);
+    assert!(fallback && service.objective_offer(&model, std::time::Instant::now()).is_none());
+    let tools = super::super::AskMemory::new(&empty, model.active()).read_only();
+    assert!(!tools.specs().any(|s| s.name == super::super::PROPOSE));
+    assert!(tools.call(super::super::PROPOSE, &serde_json::json!({})).is_err());
     service.submit_conversation(text.into(), Target::Ask, Context {
         model: &model, live: true, snapshot: Some((&empty, 0)), searches: None, plan: None,
     }, |_, _, _| panic!("expected local interpretation"));

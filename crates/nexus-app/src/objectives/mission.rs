@@ -272,7 +272,7 @@ impl Choice {
         }
     }
 
-    pub(super) fn opportunity_id(&self) -> String {
+    pub(crate) fn opportunity_id(&self) -> String {
         if let Provenance::Trade { route } = &self.provenance {
             return route.key();
         }
@@ -669,6 +669,11 @@ impl Accepted {
     }
 
     pub fn apply(&mut self, event: &journal::Observation) -> Outcome<()> {
+        // A replayed observation cannot advance another step or resurrect a retired plan.
+        if self.state != Lifecycle::Running || self.steps.iter().flat_map(|s| &s.evidence)
+            .any(|seen| seen.locator.order() >= event.cursor.order()) {
+            return Ok(());
+        }
         let Some((position, step)) = self
             .steps
             .iter()

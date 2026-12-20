@@ -52,6 +52,18 @@ fn classify(question: &str) -> Option<Fact> {
     })
 }
 
+/// Comparing opportunities is a read-only question, even when the goal editor
+/// can interpret the same prose as an ongoing income draft.
+pub(super) fn compares_income(question: &str) -> bool {
+    let q = question.trim().to_ascii_lowercase();
+    let asks = ["what ", "which ", "how ", "where ", "compare ", "is ", "should ", "would "]
+        .iter().any(|prefix| q.starts_with(prefix));
+    asks && ["profit", "credits", "income", "money", "earn", "payout", "cr/h"]
+        .iter().any(|term| q.contains(term))
+        && ["best", "most", "more", "better", "compare", "fastest", "highest", " versus ", " vs "]
+            .iter().any(|term| q.contains(term))
+}
+
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
     #[cfg(test)]
@@ -95,7 +107,7 @@ impl AssistantService {
             self.native_memory = Some(anchor);
             return true;
         }
-        if verified && within_limit
+        if verified && within_limit && !compares_income(question)
             && let Ok(draft) = crate::objectives::goal::interpret(question)
             && crate::objectives::goal::researches_income(&draft)
         {
@@ -202,7 +214,9 @@ impl AssistantService {
                 let location = &state.location;
                 let at = location.last_arrival;
                 let mut card = None;
-                let answer = if location.system.is_empty() || at.is_zero() {
+                let answer = if let Some(record) = self.sending.iter().find(|r| r.name == "Current system") {
+                    record.line()
+                } else if location.system.is_empty() || at.is_zero() {
                     native_evidence.push("The journal has no recorded arrival or location.".into());
                     "I don't know your current system yet.".into()
                 } else {

@@ -288,6 +288,48 @@ pub(in crate::pages::dashboard) struct Instrument {
 }
 type Evaluation = (String, String, String);
 impl Instrument {
+    pub(in crate::pages::dashboard) fn comparison(mut self, plan: Option<&crate::objectives::plan::PlanProposal>, buyers: &[crate::finder::Buyer]) -> Self {
+        if self.mode == Docked && let Some(mission) = plan.and_then(|p| p.mission.as_ref()) {
+            let rates: Vec<_> = self.items.iter().map(|item| mission.hourly(item.key.as_deref()?)).collect();
+            if let Some(&(basis, _)) = rates.iter().flatten().next() {
+                let comparable = rates.iter().flatten().all(|r| r.0 == basis) && self.axis.is_none();
+                let max = rates.iter().flatten().map(|r| r.1[1]).max().unwrap_or(0);
+                self.aside = "Estimates before operating costs".into();
+                self.note = "Gross receipts and commodity margins use different bases. Net earnings require actual costs.".into();
+                if comparable && max > 0 {
+                    self.context = format!("{basis} · Cr/h · marker at lower estimate");
+                    self.axis = Some(((max / 2).to_string(), max.to_string()));
+                }
+                for (item, rate) in self.items.iter_mut().zip(rates) {
+                    if let Some((kind, [lo, hi])) = rate {
+                        item.evidence.push_str(&format!("\n{} · {kind} estimate {lo}–{hi} Cr/h before operating costs",item.value));
+                        item.value = format!("{kind} · {lo}–{hi} Cr/h");
+                        if comparable && max > 0 {
+                            item.graphic = Graphic::Bar(hi as f32 / max as f32, Some(lo as f32 / max as f32));
+                        }
+                    }
+                }
+            }
+        }
+        if self.mode == Trade && !buyers.is_empty() {
+            let max = buyers.iter().map(|b| b.held.max(b.quote.quantity)).max().unwrap_or(1);
+            self.axis = Some((format!("{} t", max / 2), format!("{max} t")));
+            self.source = "Market database · reported quotes".into();
+            self.note = "Up to three buyers per good by unit price. Check access and demand. Travel time and net proceeds unknown.".into();
+            self.items = buyers.iter().map(|b| {
+                let q = &b.quote;
+                let distance = q.distance_ly.map_or_else(|| "Distance unknown".into(), |d| format!("{d:.1} ly"));
+                let mut item = Item::new(&q.station, format!("{} · {} Cr/t · {} min ago", b.good, q.price, b.age / 60),
+                    format!("{} t", q.quantity), if q.quantity < b.held { "Partial" } else { "Full quantity" })
+                    .evidence(format!("{} · {distance} · market {} · pad {} · {} · {} t held · estimated gross {} Cr · quoted at Unix {}",
+                        q.system, q.market_id, q.max_pad.unwrap_or('?'), if q.is_carrier { "Carrier reported open" } else { "Verify docking" }, b.held, b.gross, q.updated_unix));
+                item.graphic = Graphic::Bar(q.quantity as f32 / max as f32, Some(b.held as f32 / max as f32));
+                item
+            }).collect();
+        }
+        self
+    }
+
     pub(in crate::pages::dashboard) fn retained(&self, gs: &GameState) -> Self {
         let mut snapshot = self.clone();
         let stamp = stamp(gs.last_event);
@@ -417,7 +459,7 @@ impl Instrument {
                 self.note =
                     "Confirm arrival in the journal. Navigation owns the route sequence.".into();
                 self.aside = "Arrival unverified".into();
-                if let Some(next) = gs.route_remaining().first() {
+                if let Some((system, _, phase)) = gs.approaching() {
                     for (i, (name, value)) in [
                         ("Check destination star", "On approach"),
                         ("Verify fuel options", "On arrival"),
@@ -429,7 +471,7 @@ impl Instrument {
                         self.items.push(
                             Item::new(name, at(i + 1), value, "Unverified")
                                 .graphic(Graphic::Step(i + 1))
-                                .evidence(format!("Plotted destination · {}", next.star_system)),
+                                .evidence(format!("{phase} · {system}")),
                         );
                     }
                 }

@@ -377,6 +377,14 @@ fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse
 }
 
 impl Mission {
+    pub(crate) fn hourly(&self, id: &str) -> Option<(&'static str, [u64; 2])> {
+        let [low, high] = self.income_economics.iter().find(|(key, _)| key == id)?.1.rate?;
+        let basis = if self.trades.iter().any(|(route, _)| route.key() == id) {
+            "Margin"
+        } else { "Gross" };
+        (low <= high).then_some((basis, [low, high]))
+    }
+
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
         let mut choices: Vec<_> = self.trades.iter().map(|(route, _)| route.choice()).collect();
         let mut frontier = self.frontier.clone();
@@ -896,6 +904,12 @@ impl Mission {
     }
 
     fn rank_income_offers(&self, offers: &mut [Opportunity]) {
+        // Never compare sale receipts directly to margins after commodity purchases.
+        let mixed = offers.iter().filter_map(|o| self.hourly(&o.id).map(|r| r.0))
+            .try_fold(None, |basis, next| match basis {
+                Some(previous) if previous != next => Err(()),
+                _ => Ok(Some(next)),
+            }).is_err();
         offers.sort_by_cached_key(|offer| {
             let (group, economics) = match offer.activity {
                 OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
@@ -913,7 +927,7 @@ impl Mission {
                 OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), ..Default::default() }),
                 _ => (4, IncomeEconomics::default()),
             };
-            income_order(group, economics)
+            income_order(group, if mixed { IncomeEconomics { rate: None, ..economics } } else { economics })
         });
     }
 

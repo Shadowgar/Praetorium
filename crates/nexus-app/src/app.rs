@@ -129,6 +129,7 @@ pub struct NexusApp {
     shots: crate::screenshots::ScreenshotService,
     /// Local galaxy/market database + live EDDN feed.
     market: crate::market::MarketService,
+    buyers: crate::finder::BuyerBook,
     market_ui: pages::market::MarketUi,
     colo: pages::colonisation::ColonisationUi,
     /// The "Ask" assistant and its page state.
@@ -335,6 +336,7 @@ impl NexusApp {
             frontier,
             shots,
             market,
+            buyers: Default::default(),
             market_ui,
             colo: Default::default(),
             assistant: match shot_tab.as_deref() {
@@ -1020,13 +1022,12 @@ impl NexusApp {
                     else if self.objectives.busy() || memory.is_none() { Access::Loading }
                     else if self.objectives.read_only_notice().is_some() { Access::ReadOnly }
                     else { Access::Editable };
-                let mut proposal = None;
-                let guidance = active.and_then(|o| {
+                let shared = active.and_then(|o| {
                     if memory?.has_current_mission(o.id) { return None; }
-                    let plan = self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence);
-                    proposal = self.objective_ui.dashboard_proposal(o.id, plan);
-                    self.objective_ui.cached_guidance(o.id, plan)
+                    self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence).recommendation(o.id)
                 });
+                let proposal = shared.as_ref();
+                let guidance = shared.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
                 // Read under the same model guard as the rest of this frame.
                 let source = self.core.status.read().cockpit.view(
                     &model,
@@ -1092,6 +1093,26 @@ impl NexusApp {
                             ask_submission = Some((question, false, target));
                         }
                         pages::dashboard::Action::Voice | pages::dashboard::Action::Context => {}
+                        pages::dashboard::Action::Preview(id, choice) => {
+                            if self.objective_ui.has_draft() {
+                                self.notices.push(crate::notices::Notice {
+                                    title: "Objectives draft preserved", text: "Finish or discard the existing draft in Objectives before reviewing another candidate.".into(),
+                                    closable: true, action: None,
+                                });
+                            } else if let Some(input) = self.objectives.plan_input(&model, live).map(|p| p.with_searches(&self.exo.search_evidence))
+                                && let Some(current) = input.recommendation(id)
+                                && input.is_current(&current) && input.mission_choices(&current).contains(&choice)
+                                && memory.is_some_and(|m| m.active == Some(id) && m.mission_available() && !m.has_current_mission(id))
+                            {
+                                self.objective_ui.preview_candidate(id, choice);
+                                self.page = Page::Objectives;
+                            } else {
+                                self.notices.push(crate::notices::Notice {
+                                    title: "Mission preview unavailable", text: "The selected evidence changed. Review current alternatives again.".into(),
+                                    closable: true, action: None,
+                                });
+                            }
+                        }
                         pages::dashboard::Action::Review(id) => {
                             if memory.is_some_and(|m| m.objective(id).is_some()) {
                                 self.objective_ui.select_for_review(id);
@@ -1259,7 +1280,7 @@ impl NexusApp {
                 }
                 let objective = self.objectives.memory(&model)
                     .and_then(|m| m.active.and_then(|id| m.objective(id)))
-                    .map(|o| o.draft.title.as_str());
+                    .map(|o| (o.id, o.draft.title.as_str()));
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
                     &self.game_media, gs, objective) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
@@ -1976,6 +1997,8 @@ impl eframe::App for NexusApp {
                 ctx.request_repaint_after(delay);
             }
             self.sync_navigation_scope(&model);
+            self.buyers.update(ctx, (model.source_generation(), model.active_generation()), model.active(),
+                self.market.db.as_ref(), self.market_ui.prefs.sell_radius, self.market_ui.prefs.max_age_h);
             let live = self.live_run() && game_live(source.is_some(), last_live, model.active());
             self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
             let evidence = crate::objectives::assessment::AssessmentEvidence::capture(&model, live);
@@ -1992,6 +2015,7 @@ impl eframe::App for NexusApp {
                 self.exo.discover_opportunity(ctx, self.rt.handle(), &self.spansh, game, &model, snapshot);
             }
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
+            self.objectives.refresh_recommendations(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
                 let conversation_hidden = self.objective_ui.conversation_hidden;
                 self.objective_ui = Default::default();

@@ -174,8 +174,10 @@ impl<'a> Context<'a> {
             facts.extend(recommendations);
         }
         if let Some(view) = memory.mission_view(id) {
-            facts.push(view.status);
-            if active {
+            facts.push(if view.historical {
+                format!("Historical mission only · {}. This is not current objective progress.", view.status)
+            } else { view.status });
+            if active && !view.historical {
                 facts.extend(view.action);
             }
             facts.extend(view.rewards);
@@ -243,7 +245,9 @@ impl<'a> Context<'a> {
             && !matches!(intent, Intent::Rewards)
             && (!matches!(intent, Intent::Next) || running)
         {
-            lines.push(view.status.clone());
+            lines.push(if view.historical {
+                format!("Mission history · {}", view.status)
+            } else { view.status.clone() });
         }
         let generate = || {
             self.plan

@@ -749,6 +749,11 @@ mod tests {
         assert_eq!(plan.stops[0].total, 100 * 55_000 + 50 * 5_000);
         assert_eq!(plan.stops[1].total, 80 * 60_000, "limited by Alpha's demand");
         let now = nexus_journal::Timestamp::now().0;
+        let buyers = plan.current_buyers(now, 24.);
+        assert_eq!(buyers[0].gross, 80 * 60_000);
+        assert_eq!(buyers[1].gross, 100 * 55_000);
+        assert!(plan.current_buyers(now + 90_000, 24.).is_empty());
+        assert!(plan.current_buyers(0, 24.).is_empty());
         let gold = &plan.per_item[0];
         assert_eq!(gold.hits[0].station, "Alpha Port", "best gold price");
         assert_eq!(gold.excess_tonnes(), Some(20));
@@ -1058,5 +1063,67 @@ mod tests {
         let note = &route.waypoints[0].note;
         assert!(note.contains("Twin A: buy 20 t Cobalt") && note.contains("Twin B: buy Micro Controllers"), "{note}");
         assert_eq!(route.summary, "2 stops, about 5 ly");
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Buyer {
+    pub good: String,
+    pub held: i64,
+    pub quote: CommodityHit,
+    pub gross: i64,
+    pub age: i64,
+}
+
+impl SellPlan {
+    fn current_buyers(&self, now: i64, hours: f64) -> Vec<Buyer> {
+        let mut result = Vec::new();
+        for item in &self.per_item {
+            for q in &item.hits {
+                let age = now.saturating_sub(q.updated_unix);
+                if q.updated_unix <= 0 || age < 0 || !hours.is_finite() || hours <= 0.
+                    || age > (hours * 3600.) as i64 || q.price <= 0 || q.quantity <= 0 || item.tonnes <= 0
+                    || (q.is_carrier && q.carrier_access.as_deref() != Some("all")) { continue; }
+                if let Some(gross) = q.price.checked_mul(item.tonnes.min(q.quantity)) {
+                    result.push(Buyer { good: item.name.clone(), held: item.tonnes, quote: q.clone(), gross, age });
+                }
+            }
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BuyerBook {
+    key: Option<((u64, u64), i64, Vec<Line>, [f64; 3], Option<char>, f64, f64)>,
+    slot: crate::jobs::Slot<Result<SellPlan, String>>,
+    refreshed: Option<std::time::Instant>,
+}
+
+impl BuyerBook {
+    pub fn update(&mut self, ctx: &egui::Context, scope: (u64, u64), gs: Option<&nexus_model::GameState>,
+        db: Option<&GalaxyDb>, radius: f64, hours: f64) {
+        let Some((gs, db, origin)) = gs.filter(|g| !g.location.hyperspace)
+            .and_then(|g| Some((g, db?, g.location.star_pos?))) else { *self = Self::default(); return };
+        let hold = sellable_hold(gs);
+        if hold.is_empty() { *self = Self::default(); return; }
+        let pad = ship_pad(gs);
+        let key = (scope, gs.inventory.cargo.updated.0, hold, origin, pad, radius, hours);
+        if self.key.as_ref() != Some(&key) { *self = Self::default(); }
+        self.slot.tick_result();
+        if !self.slot.busy() && self.refreshed.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+            let db = db.clone();
+            let hold = key.2.clone();
+            self.key = Some(key);
+            self.refreshed = Some(std::time::Instant::now());
+            self.slot.run(ctx, move || sell_plan(&db, origin, &hold, pad, radius, hours));
+        }
+    }
+
+    pub fn quotes(&self) -> Vec<Buyer> {
+        match (&self.key, &self.slot.last) {
+            (Some(key), Some(Ok(plan))) => plan.current_buyers(nexus_journal::Timestamp::now().0, key.6),
+            _ => Vec::new(),
+        }
     }
 }

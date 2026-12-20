@@ -128,6 +128,7 @@ pub struct GameState {
     depot_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
+    jump_started: Timestamp,
     last_carrier_ride: Timestamp,
     passenger_death: bool,
 }
@@ -217,6 +218,19 @@ impl GameState {
         &self.nav_route[start..]
     }
 
+    /// The current leg is independent of plotted-route exhaustion and target selection.
+    pub fn approaching(&self) -> Option<(&str, &str, &'static str)> {
+        if self.location.hyperspace {
+            return self.jumping_to().map(|(name, class)| (name, class, "In transit"));
+        }
+        self.route_remaining().first().map(|hop| (hop.star_system.as_str(), hop.star_class.as_str(), "Arrival"))
+    }
+
+    pub fn neutron_warning(&self) -> Option<(&str, Timestamp)> {
+        let (system, class) = self.jumping_to()?;
+        (class == "N" && !self.game_closed).then_some((system, self.jump_started))
+    }
+
     /// In hyperspace: the system being jumped to and its star class (`StartJump`).
     pub fn jumping_to(&self) -> Option<(&str, &str)> {
         self.pending_star_class.as_ref().filter(|_| self.location.hyperspace).map(|(s, c)| (s.as_str(), c.as_str()))
@@ -246,6 +260,14 @@ impl GameState {
     /// Applies one journal event.
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         let ts = ctx.ts;
+        // A re-read final leg must not increment distance or overwrite a newer arrival.
+        if !ts.is_zero() && match event {
+            Event::FSDJump(a) => ts < self.location.last_arrival || ts < self.jump_started
+                || (ts == self.location.last_arrival && a.star_system == self.location.system),
+            Event::StartJump(s) if s.jump_type == "Hyperspace" =>
+                ts < self.location.last_arrival || ts < self.jump_started,
+            _ => false,
+        } { return; }
         let old_ship = self.fleet.current_ship_id;
         self.last_event = ts;
         self.events_applied += 1;
@@ -258,6 +280,9 @@ impl GameState {
             Event::Fileheader(h) => {
                 // A journal's first part: the game has just started, so any session before it is over.
                 if h.part <= 1 {
+                    self.location.hyperspace = false;
+                    self.jump_started = Timestamp::default();
+                    self.pending_star_class = None;
                     self.history.logout();
                 }
                 self.apply_header(h)
@@ -269,6 +294,9 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
+                self.jump_started = Timestamp::default();
                 self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
@@ -305,6 +333,8 @@ impl GameState {
                 self.feed(ts, "LoadGame", message);
             }
             Event::Shutdown(_) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
                 self.session.end = Some(ts);
                 self.game_closed = true;
                 self.history.logout();
@@ -406,6 +436,7 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
+                self.pending_star_class = None;
                 self.depot_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
@@ -462,6 +493,7 @@ impl GameState {
                 self.pending_star_class = None;
             }
             Event::CarrierJump(a) => {
+                self.pending_star_class = None;
                 self.carrier.on_carrier_jump(a, ts);
                 self.squadron_carrier.on_carrier_jump(a, ts);
                 if ts > self.last_carrier_ride && ts >= self.location.last_arrival && a.docked != Some(false) && !a.star_system.is_empty() {
@@ -486,10 +518,15 @@ impl GameState {
                 }
             }
             Event::StartJump(s) if s.jump_type == "Hyperspace" => {
+                let system = s.star_system.as_deref().unwrap_or_default().trim();
+                let class = s.star_class.as_deref().unwrap_or_default();
+                let duplicate = self.location.hyperspace && self.jump_started == ts
+                    && self.jumping_to() == Some((system, class));
                 self.location.hyperspace = true;
-                if let (Some(sys), Some(class)) = (&s.star_system, &s.star_class) {
-                    self.pending_star_class = Some((sys.clone(), class.clone()));
-                    self.star_class_alert(ts, sys, class, alerts);
+                self.jump_started = ts;
+                self.pending_star_class = (!system.is_empty()).then(|| (system.to_owned(), class.to_owned()));
+                if !duplicate && !system.is_empty() && !class.is_empty() {
+                    self.star_class_alert(ts, system, class, alerts);
                 }
             }
             Event::FSDTarget(t) => {
@@ -1397,7 +1434,7 @@ impl GameState {
             .unwrap_or(1.0);
         if matches!(class, "N" | "H") || class.starts_with('D') {
             alerts.push_with(|| {
-                Alert::new(ts, AlertKind::Navigation, Priority::Normal, format!("Next: {desc}"))
+                Alert::new(ts, AlertKind::Navigation, if class == "N" { Priority::High } else { Priority::Normal }, format!("Next: {desc}"))
                     .detail(system.to_string())
                     .speak(format!("Caution, {desc} ahead."))
             });

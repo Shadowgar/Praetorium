@@ -35,6 +35,7 @@ pub(crate) struct Board {
     query: String,
     focus_search: bool,
     help_return: Option<Section>,
+    jump_identity: Option<egui::Id>,
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
@@ -53,6 +54,7 @@ pub(crate) struct Board {
 }
 #[derive(Default)]
 pub(crate) struct Connections {
+    pub buyers: Vec<crate::finder::Buyer>,
     pub colors: Option<crate::app::shell::foundation::Colors>,
     pub balance: Option<crate::objectives::assessment::BalanceEvidence>,
     pub process: Option<bool>,
@@ -104,6 +106,10 @@ fn queue(
             page,
         })
     };
+    if gs.neutron_warning().is_some() {
+        add("Immediate", if live { "Neutron star ahead" } else { "Recorded neutron transit" },
+            "Check the jump destination and approach in Navigation.", Page::Navigation);
+    }
     for text in current {
         let (response, page) = match text {
             "Low fuel" => (
@@ -471,7 +477,8 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
             }
             ui.checkbox(&mut p.hints, "Show contextual beginner help");
             ui.checkbox(&mut p.contrast, "Enhanced contrast");
-            egui::ComboBox::from_label("Activity view")
+            ui.label("Activity view");
+            egui::ComboBox::from_id_salt("activity-view").width(ui.available_width())
                 .selected_text(p.pin.map_or("Follow current activity", Activity::label))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut p.pin, None, "Follow current activity");
@@ -719,6 +726,13 @@ pub(crate) fn render(
         }
     }
     let alerts = queue(gs, source, live, &connections, current);
+    let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
+        &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
+    )));
+    if b.jump_identity != jump {
+        b.acknowledged.retain(|s| !matches!(*s, "Neutron star ahead" | "Recorded neutron transit"));
+        b.jump_identity = jump;
+    }
     #[cfg(debug_assertions)]
     let alerts = watch::preview(gs, alerts, b, &mut selected);
     let alerts = watch::ordered(alerts);
@@ -894,7 +908,8 @@ pub(crate) fn render(
     if p.pin.is_none() { b.retained = None; }
     let instrument = if shown == mode {
         let view = instruments::Instrument::new(shown, panel.identity, scope, &activity,
-            Some(gs), &offers, &evaluations, &warnings);
+            Some(gs), &offers, &evaluations, &warnings)
+            .comparison(proposal.map(|p| p.as_ref()), &connections.buyers);
         if p.pin.is_some() {
             b.retained = Some(view.retained(gs));
         }
@@ -1100,7 +1115,7 @@ pub(crate) fn render(
     }
     let scope = objective.filter(|_| !b.general)
         .map_or_else(|| "General Ask".to_owned(), |o| format!("Active objective · {}", o.draft.title));
-    let scope = format!("●  Current commander · {scope} · {}", gs.location.system);
+    let scope = format!("●  Current commander · {scope}{} · {}", svc.selection_label(), gs.location.system);
     if let Some(action) = composer(
         &mut child(ui, plan.ask),
         &scope,
@@ -1108,6 +1123,7 @@ pub(crate) fn render(
         svc.busy() || svc.draining(),
     ) {
         if matches!(action, Action::Ask(_)) {
+            svc.sending_draft = true;
             b.thread = true;
         }
         match action {
@@ -1154,6 +1170,7 @@ pub(crate) fn render(
             b.inspection = Some(if section == Section::Current {
                 let rows = facts::intelligence(gs, mode, options, source, &connections);
                 instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
+                    .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
             } else { instrument.clone() });
         }
         let mut close = false;
@@ -1353,7 +1370,7 @@ pub(crate) fn render(
                         Section::Help => glossary(ui, b, &mut destination),
                         Section::Context => {
                             context_heading(ui);
-                            ui.label("Ask uses the available evidence at send time.");
+                            ui.label("Current mission progress is checked again when you send.");
                             ui.small(format!("Journal · {} · {}", facts::stamp(gs.last_event), panel.activity_scope()));
                             ui.horizontal_wrapped(|ui| {
                                 if objective.is_some() {
@@ -1383,6 +1400,7 @@ pub(crate) fn render(
                                         if col.add_sized([col.available_width(), 78.], button).on_hover_text(value).clicked() {
                                             next = target;
                                         }
+                                        attach(col, svc, name, value, gs, objective.map(|o| o.id));
                                     }
                                 });
                             }
@@ -2000,7 +2018,7 @@ mod tests {
         assert!(screen.rect("Return to Dashboard").center().x > 900.);
         screen.click(icon::PLUS, &mut draw);
         screen.whole("Context for your next message");
-        screen.whole("General Ask · Read-only overview");
+        screen.whole("General Ask · Select records");
         assert!(screen.find("Open objective conversation").is_none());
         screen.click("Return to composer", &mut draw);
         screen.whole("Keep my draft");
@@ -2038,6 +2056,40 @@ mod tests {
         assert!(screen.find("Original system").is_none());
         screen.click("Usage details", &mut draw);
         screen.whole("Original system");
+    }
+
+    #[test]
+    fn neutron_transit_survives_route_clear_and_expires_on_arrival() {
+        use nexus_journal::{Event, EventCtx, raw::scan_line};
+        let mut gs = GameState::default();
+        let mut delivered = nexus_model::Alerts::live();
+        let apply = |gs: &mut GameState, line: &str, delivered: &mut nexus_model::Alerts| {
+            let (ts, name) = scan_line(line).unwrap();
+            gs.apply(&EventCtx { ts, name, line, live: true }, &Event::parse(name, line).unwrap(), delivered);
+        };
+        let start = r#"{"timestamp":"2026-12-10T19:25:02Z","event":"StartJump","JumpType":"Hyperspace","StarSystem":"Final Survey System","SystemAddress":912345679,"StarClass":"N"}"#;
+        for _ in 0..2 { apply(&mut gs, start, &mut delivered); }
+        assert_eq!(delivered.items.len(), 1);
+        assert!(delivered.items[0].speech.as_ref().unwrap().contains("Neutron"));
+        assert_eq!(delivered.items[0].detail, "Final Survey System");
+        apply(&mut gs, r#"{"timestamp":"2026-12-10T19:25:03Z","event":"NavRouteClear"}"#, &mut delivered);
+        assert_eq!(gs.approaching(), Some(("Final Survey System", "N", "In transit")));
+        let items = watch::ordered(queue(&gs, &Source::Offline, true, &Connections::default(), None));
+        assert_eq!(watch::visible(&items, &["Neutron star ahead"])[0].text, "Neutron star ahead");
+        assert_eq!(gs.session.jumps, 0);
+        let mut interrupted = GameState::default();
+        let mut replay = nexus_model::Alerts::live();
+        apply(&mut interrupted, start, &mut replay);
+        apply(&mut interrupted, r#"{"timestamp":"2026-12-10T19:25:03Z","event":"Shutdown"}"#, &mut replay);
+        assert!(interrupted.neutron_warning().is_none());
+        assert_eq!(interrupted.session.jumps, 0);
+        apply(&mut gs, r#"{"timestamp":"2026-12-10T19:25:04Z","event":"FSDJump","StarSystem":"Final Survey System","SystemAddress":912345679,"StarPos":[1,2,3],"JumpDist":15.0,"FuelUsed":1.0,"FuelLevel":15.0}"#, &mut delivered);
+        apply(&mut gs, r#"{"timestamp":"2026-12-10T19:25:04Z","event":"FSDJump","StarSystem":"Final Survey System","SystemAddress":912345679,"StarPos":[1,2,3],"JumpDist":15.0,"FuelUsed":1.0,"FuelLevel":15.0}"#, &mut delivered);
+        apply(&mut gs, start, &mut delivered);
+        assert_eq!(gs.location.system, "Final Survey System");
+        assert_eq!(gs.session.jumps, 1);
+        assert!(gs.neutron_warning().is_none());
+        assert!(queue(&gs, &Source::Offline, true, &Connections::default(), None).iter().all(|i| i.text != "Neutron star ahead"));
     }
 
     #[test]

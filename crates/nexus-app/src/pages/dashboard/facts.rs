@@ -207,11 +207,11 @@ pub(super) fn intelligence(
             }
         }
         Travel => {
-            if let Some(next) = gs.route_remaining().first() {
-                rows.push(format!("Arrival · {}", next.star_system));
-                rows.push(star(&next.star_class));
+            if let Some((system, class, phase)) = gs.approaching() {
+                rows.push(format!("{phase} · {system}"));
+                rows.push(if class.is_empty() { "Star class unknown".into() } else { star(class) });
                 rows.push(
-                    match class_fuel_evidence(&next.star_class) {
+                    match class_fuel_evidence(class) {
                         Some(true) => "Check scoop equipment and fuel on arrival",
                         Some(false) => "No scooping here · check the next fuel stop",
                         None => "Verify refuelling before relying on this star",

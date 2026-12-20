@@ -40,6 +40,7 @@ struct Proposed {
 
 #[derive(Default)]
 pub struct AskMemory {
+    read_only: bool,
     retrieval: MemoryRetrieval,
     decisions: Vec<(String, bool)>,
     mission: Option<Value>,
@@ -47,6 +48,11 @@ pub struct AskMemory {
 }
 
 impl AskMemory {
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
     pub(crate) fn for_mission(active: bool, facts: Vec<String>) -> Self {
         let mut mission = json!({"objective_scope": if active { "active" } else { "selected_inactive" },
             "mission_evidence": [], "evidence_truncated": false});
@@ -99,7 +105,7 @@ impl AskMemory {
                 "proposal_title":{"type":"string","maxLength":100}
             }}),
         } };
-        std::iter::once(retrieve).chain((self.mission.is_none() && self.retrieval.unavailable_reason().is_none()).then(|| ToolSpec {
+        std::iter::once(retrieve).chain((!self.read_only && self.mission.is_none() && self.retrieval.unavailable_reason().is_none()).then(|| ToolSpec {
                 name: PROPOSE,
                 description: "Offer a new objective when the commander asks. Only the local confirmation button can save it.",
                 parameters: json!({"type":"object","additionalProperties":false,"required":["title","description","constraints","criterion"],"properties":{
@@ -124,6 +130,7 @@ impl AskMemory {
         }
         match name {
             RETRIEVE => self.retrieve(parse(args)?),
+            PROPOSE if self.read_only => Err("Comparisons cannot propose an objective.".into()),
             PROPOSE if self.retrieval.unavailable_reason().is_none() => self.propose(parse(args)?),
             PROPOSE => Err("Objective storage is not ready.".into()),
             _ => Err("Unknown objective tool.".into()),

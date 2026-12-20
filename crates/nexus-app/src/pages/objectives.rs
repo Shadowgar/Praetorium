@@ -25,7 +25,6 @@ pub struct ObjectiveUi {
     journal_rewards: Vec<crate::objectives::mission::RewardRow>,
     pub(crate) open_tracked: bool,
     plan: Option<PlanProposal>,
-    recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
     plan_error: Option<(Id, PlanError)>,
     mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
@@ -414,16 +413,6 @@ impl ObjectiveUi {
         }
     }
 
-    pub(crate) fn dashboard_proposal(&self, id: Id, input: PlanInput<'_>) -> Option<&std::sync::Arc<PlanProposal>> {
-        let (key, proposal) = self.recommendation.as_ref()?;
-        if key != &input.display_revision(id) { return None; }
-        proposal.as_ref()
-    }
-
-    pub(crate) fn cached_guidance(&self, id: Id, input: PlanInput<'_>) -> Option<super::dashboard::Guidance> {
-        Self::proposal_guidance(self.dashboard_proposal(id, input)?)
-    }
-
     pub(crate) fn proposal_guidance(proposal: &PlanProposal) -> Option<super::dashboard::Guidance> {
         use crate::objectives::executive::Decision;
         use super::dashboard::Guidance;
@@ -441,6 +430,15 @@ impl ObjectiveUi {
     pub(crate) fn show_active_conversation(&mut self) {
         self.selected = None;
         self.conversation_hidden = false;
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        self.editor.is_some() || !self.report.trim().is_empty() || self.saving_editor
+    }
+
+    pub(crate) fn preview_candidate(&mut self, id: Id, choice: crate::objectives::mission::Choice) {
+        self.select_for_review(id);
+        self.mission_preview = Some((id, choice));
     }
 
     pub(crate) fn select_for_review(&mut self, id: Id) {
@@ -780,17 +778,8 @@ fn show_objective(
     let mission_view = memory.mission_view(id);
     let has_current_mission = memory.has_current_mission(id);
     let current_mission = mission_view.as_ref().filter(|_| has_current_mission);
-    let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
-        let key = input.display_revision(id);
-        if state.recommendation.as_ref().is_none_or(|(previous, _)| previous != &key) {
-            let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
-            state.recommendation = Some((key, proposal));
-        }
-        state.recommendation.as_ref().and_then(|(_, proposal)| proposal.clone())
-    } else {
-        state.recommendation = None;
-        None
-    };
+    let generated = plan_input.filter(|_| active && !has_current_mission)
+        .and_then(|input| input.recommendation(id));
     let summary = |ui: &mut Ui| {
         use crate::theme::display;
         ui.label(egui::RichText::new(&objective.draft.title).font(display(30.0)));
@@ -1720,10 +1709,27 @@ mod tests {
         let mut state = ObjectiveUi::default();
         let mut screen = crate::interaction::Screen::new(1280., 2000.);
         let input = fixture_input(&memory, 1, &model, true);
-        assert!(state.cached_guidance(1, input).is_none());
-        screen.settle(|ui| { show_memory(ui,&mut state,&memory,Some(input),true); });
-        assert!(state.cached_guidance(1, input).is_some());
-        assert!(state.cached_guidance(1, fixture_input(&memory,2,&model,true)).is_none());
+        let mut service = crate::objectives::plan::Recommendations::default();
+        service.refresh(input, 1);
+        let first = input.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(ObjectiveUi::proposal_guidance(&first).is_some());
+        service.refresh(input, 1);
+        assert!(std::sync::Arc::ptr_eq(&first, &input.with_recommendations(&service).recommendation(1).unwrap()));
+        let newer = fixture_input(&memory, 2, &model, true);
+        assert!(newer.with_recommendations(&service).recommendation(1).is_none());
+        service.refresh(newer, 1);
+        let fresh = newer.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &fresh));
+        let choices = newer.mission_choices(&fresh);
+        for c in choices {
+            let key = c.opportunity_id();
+            let chosen = fresh.unique_choice(&model.active().unwrap().location.system, &key).unwrap();
+            assert_eq!(chosen, c);
+            state.preview_candidate(1, chosen);
+            assert_eq!(state.mission_preview.as_ref().unwrap().1, c);
+        }
+        assert!(fresh.unique_choice("Alpha", "stale").is_none());
+        screen.settle(|ui| { show_memory(ui,&mut state,&memory,Some(newer),true); });
         state.dashboard_entry(true);
         assert!(state.editor.as_ref().unwrap().goal_text.is_some());
         state.dashboard_entry(false);

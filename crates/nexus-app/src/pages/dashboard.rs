@@ -403,6 +403,7 @@ pub enum Action {
     Ask(String),
     OpenConversation,
     Review(crate::objectives::Id),
+    Preview(crate::objectives::Id, crate::objectives::mission::Choice),
     Context,
     Voice,
 }
@@ -644,14 +645,29 @@ pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>)
     [
         ("Current system", if gs.location.system.is_empty() { "Unavailable" } else { &gs.location.system }),
         ("Active objective", objective.unwrap_or("None active")),
-        ("Navigation", gs.route_remaining().last().map_or("No plotted route", |r| r.star_system.as_str())),
+        ("Navigation", gs.jumping_to().map(|(system, _)| system).or_else(|| gs.route_remaining().last().map(|r| r.star_system.as_str())).unwrap_or("No plotted route")),
         ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name })),
     ]
 }
 
+pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, name: &'static str, value: &str, gs: &GameState, active: Option<crate::objectives::Id>) {
+    ui.push_id(name, |ui| {
+        if let Some(i) = svc.selections.iter().position(|r| r.name == name) {
+            if ui.small_button(format!("Remove · {}", svc.selections[i].value)).clicked() {
+                svc.selections.remove(i);
+            }
+        } else if !matches!(value, "Unavailable" | "None active" | "No plotted route") && ui.small_button(format!("Attach {name}")).clicked() {
+            svc.selections.push(crate::assistant::Snapshot {
+                name, value: value.into(), observed: gs.last_event.0,
+                objective: active.filter(|_| name == "Active objective"),
+            });
+        }
+    });
+}
+
 pub(super) fn context_heading(ui: &mut Ui) {
     ui.label(RichText::new("Context for your next message").font(crate::theme::bold(19.)));
-    ui.label("Inspect current records below. Individual records cannot be attached.");
+    ui.label("Attach records to your next draft. Selected copies stay local and keep their journal time.");
 }
 
 pub(super) fn composer(
@@ -1153,9 +1169,12 @@ mod tests {
         use super::super::Page;
         let moved = std::cell::Cell::new(None);
         let navigation_id = std::cell::Cell::new(egui::Id::NULL);
+        let mut board = Board::default();
+        let mut prefs = Preferences::default();
+        let mut service = crate::assistant::AssistantService::default();
         let mut draw = |ui: &mut Ui| {
             navigation_id.set(ui.id().with("Navigation"));
-            if let Some(Action::Open(page)) = show(
+            if let Some(Action::Open(page)) = render(
                 ui,
                 DashboardData {
                     gs: &gs,
@@ -1166,12 +1185,12 @@ mod tests {
                     planned: None,
                 },
                 &mut draft,
-                false,
                 Context {
                     access: Access::Unavailable,
                     guidance: None,
                     source: Source::Offline,
                 },
+                &mut board, &mut prefs, &mut service, None, Connections::default(),
             ) {
                 moved.set(Some(page));
             }
@@ -1185,7 +1204,7 @@ mod tests {
         screen.key(egui::Key::Enter, &mut draw);
         screen.whole("Close");
         screen.key(egui::Key::Escape, &mut draw);
-        screen.whole("Ship details unavailable");
+        screen.whole("Ship identity unavailable");
         screen.whole("Objective storage unavailable");
         toolbar(&screen.ctx, false, false);
         screen.settle(&mut draw);
@@ -1198,10 +1217,10 @@ mod tests {
         screen.whole("Ships owned");
         screen.key(egui::Key::Escape, &mut draw);
         for (tile, detail) in [
-            ("Active ship", "Fleet & inventory"),
+            ("Active ship", "No ship identity or loadout recorded."),
             ("ACTIVE OBJECTIVE", "All objectives"),
             ("CURRENT SYSTEM", "Open navigation"),
-            ("Recovery", "Logbook"),
+            ("Full view", "Logbook"),
         ] {
             screen.click(tile, &mut draw);
             screen.whole(detail);
@@ -1213,14 +1232,18 @@ mod tests {
             ("CURRENT SYSTEM", "Exobiology", Page::Exobiology),
             ("CURRENT SYSTEM", "BGS", Page::Bgs),
             ("CURRENT SYSTEM", "Market", Page::Market),
-            ("Active ship", "Fleet & inventory", Page::Fleet),
+            ("Active ship", "Open Fleet", Page::Fleet),
             ("ACTIVE OBJECTIVE", "All objectives", Page::Objectives),
             ("CURRENT SYSTEM", "Open navigation", Page::Navigation),
             ("NAVIGATION", "Navigation", Page::Navigation),
             ("NAVIGATION", "Galaxy map", Page::GalaxyMap),
         ] {
             screen.click(tile, &mut draw);
-            screen.click(&format!("{label}  {}", icon::CARET_RIGHT), &mut draw);
+            if page == Page::Fleet {
+                screen.click(label, &mut draw);
+            } else {
+                screen.click(&format!("{label}  {}", icon::CARET_RIGHT), &mut draw);
+            }
             assert!(moved.take() == Some(page), "{label}");
         }
     }

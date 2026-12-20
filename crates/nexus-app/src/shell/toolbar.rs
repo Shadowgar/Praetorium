@@ -32,6 +32,7 @@ impl NexusApp {
             "No enabled uploads reported".into()
         };
         pages::dashboard::Connections {
+            buyers: self.buyers.quotes(),
             colors: Some(c),
             balance: BalanceEvidence::capture(AssessmentEvidence::capture(model, live)),
             process: if crate::launch::isolated() {

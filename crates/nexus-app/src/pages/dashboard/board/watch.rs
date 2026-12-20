@@ -91,6 +91,16 @@ fn symbol(a: &Notice) -> &'static str {
 // Summary, consequence and evidence. Do not infer a forecast from a status flag.
 fn copy(a: &Notice) -> (&'static str, &'static str, &'static str) {
     match a.text {
+        "Neutron star ahead" => (
+            "Neutron destination reported.",
+            "Approach conditions and boost readiness are unverified.",
+            "Journal · hyperspace StartJump · class N",
+        ),
+        "Recorded neutron transit" => (
+            "Recorded class N destination.",
+            "Current flight conditions are unverified.",
+            "Retained journal · hyperspace StartJump · class N",
+        ),
         "Low fuel" => (
             "Low fuel reported.",
             "Remaining range and access to fuel are unverified.",

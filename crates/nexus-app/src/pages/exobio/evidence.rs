@@ -165,6 +165,10 @@ impl SearchEvidence {
         changed
     }
 
+    pub(crate) fn income_fresh(&self) -> bool {
+        self.income_report.as_ref().is_some_and(|(_, _, created)| created.elapsed() < INCOME_TTL)
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

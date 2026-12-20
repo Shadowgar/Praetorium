@@ -899,6 +899,27 @@ impl View<'_> {
             3 => self.results(ui, l, o, next),
             _ => self.lifecycle(ui, l),
         }
+        if state.tab == 2 {
+            let choice = self.proposal.zip(state.activity_key.as_deref())
+                .filter(|_| state.candidate != usize::MAX && self.live && self.access == Access::Editable
+                    && self.memory.is_some_and(|m| m.mission_available() && !m.has_current_mission(o.id)))
+                .and_then(|(proposal, key)| proposal.unique_choice(&self.gs.location.system, key));
+            if let Some(choice) = choice {
+                if action(ui, c, "Preview selected mission ↗") {
+                    *dest = Some(Action::Preview(o.id, choice));
+                }
+            } else {
+                note(ui, c, if state.activity_key.is_none() {
+                    "Select a candidate to review its mission."
+                } else if !self.live {
+                    "A live journal is required for mission acceptance."
+                } else if !self.memory.is_some_and(|m| m.mission_available()) || self.access != Access::Editable {
+                    "Mission storage is unavailable or read-only."
+                } else {
+                    "No unique eligible mission for this selection. Check the current evidence in Objectives."
+                });
+            }
+        }
         ui.add_space(10.);
         ui.horizontal_wrapped(|ui| {
             if action(ui, c, "Review in Objectives ↗") {
@@ -1055,7 +1076,8 @@ impl View<'_> {
                             .stroke(Stroke::new(1., if selected { c.accent } else { c.divider }))
                             .min_size(vec2(ui.available_width(), 43.));
                             if ui.add(btn).clicked() {
-                                state.activity_key = None;
+                                state.activity_key = options.get(j).map(|o| o.id.clone())
+                                    .or_else(|| choices[j].1.map(|r| r.0.clone()));
                                 state.candidate = j
                             }
                             ui.add_space(5.);
@@ -1070,7 +1092,7 @@ impl View<'_> {
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
                     ui.add_space(9.);
-                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Net income rate",UNKNOWN.into())]);
+                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Estimated before operating costs",plan.and_then(|p| p.hourly(&item.id)).map_or_else(|| UNKNOWN.into(), |(basis,[lo,hi])| format!("{basis} · {lo}–{hi} Cr/h"))),("Net income rate",UNKNOWN.into())]);
                 }else if let Some((_,Some((_,title,detail))))=choices.get(state.candidate){
                     heading(ui,c,title);
                     note(ui,c,detail);

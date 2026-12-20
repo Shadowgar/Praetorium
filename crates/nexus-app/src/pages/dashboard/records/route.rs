@@ -305,6 +305,7 @@ impl<'a> View<'a> {
         self.nodes.iter().find(|n| !n.origin)
     }
     pub(in crate::pages::dashboard) fn next_name(&self) -> &str {
+        if let Some((system, _)) = self.g.jumping_to() { return system; }
         self.next().map_or_else(|| self.dest(), |n| &n.w.system)
     }
     #[cfg(test)]
@@ -316,6 +317,7 @@ impl<'a> View<'a> {
         (self.fuel.scoopable, self.fuel.unknown)
     }
     fn dest(&self) -> &str {
+        if self.ahead == 0 && let Some((system, _)) = self.g.jumping_to() { return system; }
         if let Some(n) = self.nodes.last() {
             &n.w.system
         } else if let Some(p) = self.plan.filter(|p| p.complete()) {
@@ -333,6 +335,7 @@ impl<'a> View<'a> {
         }
     }
     fn state(&self) -> &'static str {
+        if self.g.location.hyperspace { return if self.replay { "Recorded transit" } else { "In transit" }; }
         if self.ahead == 0 {
             if self.arrived {
                 return if self.verified {
@@ -390,6 +393,9 @@ impl<'a> View<'a> {
         }
     }
     fn note(&self) -> String {
+        if let Some((system, _)) = self.g.jumping_to() {
+            return format!("StartJump · {system} · arrival not confirmed");
+        }
         if self.active && self.plan.is_some_and(|p| p.carrier().is_some()) {
             "Carrier plan. Ship tank readings do not describe carrier fuel.".into()
         } else if self.active {
@@ -412,6 +418,10 @@ impl<'a> View<'a> {
         }
     }
     fn risk(&self) -> String {
+        if let Some((system, class)) = self.g.jumping_to() {
+            let kind = if class.is_empty() { "Class unknown".to_owned() } else { nexus_data::exploration::star_description(class) };
+            return format!("{system} · {kind} · awaiting arrival");
+        }
         if self.ahead == 0 {
             return if self.arrived {
                 "Review required stops before continuing."
@@ -769,7 +779,7 @@ impl View<'_> {
                 0.,
                 tone,
             );
-            let eyebrow = if self.active && self.plan.is_some_and(|p| p.carrier().is_some()) {
+            let eyebrow = if self.g.location.hyperspace { "JUMP DESTINATION" } else if self.active && self.plan.is_some_and(|p| p.carrier().is_some()) {
                 "CARRIER STOP"
             } else if self.active {
                 "NEXT WAYPOINT"
@@ -808,7 +818,12 @@ impl View<'_> {
             );
             y += 20.;
         }
-        if let Some(n) = self.next() {
+        if let Some((_, class)) = self.g.jumping_to() {
+            if bottom - y >= 16. {
+                line_at(ui, pos2(left, y + 8.), width, &self.risk(), bold(11.), if class == "N" { c.warn } else { c.text });
+                y += 16.;
+            }
+        } else if let Some(n) = self.next() {
             let badge = format!("{} class", n.class());
             let bw = (widgets::line_width(ui, &badge, bold(10.)) + 10.).min(width * 0.35);
             let show_class = high && width > 220.;
@@ -910,7 +925,7 @@ impl View<'_> {
                 y += 34.;
             }
         }
-        if bottom - y >= 13. {
+        if self.g.jumping_to().is_none() && bottom - y >= 13. {
             let warn = self.fuel.non_scoopable > 0 || self.fuel.unknown > 0;
             let color = if warn { c.warn } else { c.muted };
             icons::paint(ui, "info", pos2(left + 7., y + 7.), 14., color);

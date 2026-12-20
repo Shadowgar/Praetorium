@@ -66,7 +66,7 @@ const SUGGESTIONS: &[&str] = &[
 const COLUMN: f32 = 804.0;
 
 pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings,
-    media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<&str>,
+    media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<(crate::objectives::Id, &str)>,
 ) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai, svc);
@@ -83,12 +83,12 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                 ui.set_width(size.x.min(1050.));
                 ScrollArea::vertical().max_height(size.y).show(ui, |ui| {
                     super::dashboard::context_heading(ui);
-                    ui.strong("General Ask · Read-only overview");
-                    ui.label("Full Ask sends general questions. To ask in an objective conversation or inspect Activity and Watch, return to Dashboard.");
+                    ui.strong("General Ask · Select records");
+                    ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
                     if cfg.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
                     }
-                    for row in super::dashboard::context_records(gs, objective).chunks(2) {
+                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(2) {
                         ui.columns(2, |cols| {
                             for (col, &(name, value)) in cols.iter_mut().zip(row) {
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
@@ -96,6 +96,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                                         ui.set_width(ui.available_width());
                                         ui.label(RichText::new(name).font(crate::theme::bold(13.)));
                                         ui.label(RichText::new(value).size(12.).color(colors.muted));
+                                        super::dashboard::attach(ui, svc, name, value, gs, objective.map(|o| o.0));
                                     });
                             }
                         });
@@ -612,8 +613,8 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         let idle = !svc.busy() && !svc.draining();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), pill), egui::Sense::hover());
         let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        match dashboard::composer(&mut editor, "●  Current commander · General Ask", &mut st.input, !idle) {
-            Some(dashboard::Action::Ask(question)) => action = AskAction::Ask { question, allow_expanded: false },
+        match dashboard::composer(&mut editor, &format!("●  Current commander · General Ask{}", svc.selection_label()), &mut st.input, !idle) {
+            Some(dashboard::Action::Ask(question)) => { svc.sending_draft = true; action = AskAction::Ask { question, allow_expanded: false }; }
             Some(dashboard::Action::Context) => st.context_open = true,
             Some(dashboard::Action::Voice) => st.voice_info = true,
             _ => {}
@@ -626,6 +627,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
             ui.ctx().request_repaint();
         }
         if offer_expanded && idle && !st.input.trim().is_empty() && widgets::button(ui, expanded_label).clicked() {
+            svc.sending_draft = true;
             action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
             st.focus_composer = true;
         }
@@ -1027,6 +1029,7 @@ pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &
             widgets::footnote(ui, mission);
         }
         question_bubble(ui, &ex.question, width);
+        for snapshot in &ex.presentation.snapshots { ui.small(snapshot.line()); }
         ui.add_space(8.0);
         ui.label(RichText::new(format!("{} PRAETORIUM", icon::SPARKLE)).size(11.).strong().color(pal::accent()));
         ui.add_space(8.0);
@@ -1097,12 +1100,15 @@ fn ask10r_retry_and_general_scope() {
         let mut ai = AiSettings::default();
         let gs = nexus_model::GameState::default();
         let mut draw = |ui: &mut Ui| {
-            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some("Read-only goal")), AskAction::None));
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((1,"Read-only goal"))), AskAction::None));
         };
         screen.settle(&mut draw);
         screen.click(icon::PLUS, &mut draw);
         screen.whole("Read-only goal");
-        screen.whole("General Ask · Read-only overview");
+        screen.whole("General Ask · Select records");
+        screen.click("Attach Active objective", &mut draw);
+        screen.whole("Remove · Read-only goal");
+        screen.click("Remove · Read-only goal", &mut draw);
         screen.click("What Ask can see and do", &mut draw);
         screen.whole("What I can see and do");
         screen.click(icon::LIST_CHECKS, &mut draw);
