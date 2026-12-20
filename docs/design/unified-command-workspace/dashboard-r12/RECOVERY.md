@@ -39,7 +39,7 @@ Use the approved native contract sections 2–5 and existing evidence. HTML is a
 
 ## One defect register
 
-Phase 12 leaves **Phase 06 gameplay and R1–R9 open**, including R4 neutron warning admission. The placement issue identified in Phase 11 has a presentation correction awaiting review. Its tests do not establish alert admission or gameplay readiness. [Phase 12 evidence and remaining limitations](PHASE-12.md).
+Phase 12 leaves **Phase 06 gameplay and R1–R9 open**, including R4 neutron warning admission. Phase 12 received scoped independent technical acceptance and explicit owner approval at `15c6985da412c98e94551741dfb8abef598e07d3`. This covers the Phase 11 placement correction only within the Phase 12 scope. Its tests do not establish alert admission or gameplay readiness. [Phase 12 evidence and remaining limitations](PHASE-12.md).
 
 Evidence combines owner observations with source inspection at the frozen reference. Reproduce uncertain causes during stabilization. Append only new findings or changed status here.
 
@@ -55,7 +55,16 @@ Evidence combines owner observations with source inspection at the frozen refere
 | R8 | Dashboard planning has proposal fields and evaluated records but lacks structured lower and upper net rates. A comparison scale cannot safely use the simulated ranges. | Verify authoritative rate coverage and units during stabilization. Keep unsupported intervals unranked. |
 | R9 | The Dashboard market view has one matched local market and cargo record. It lacks a comparable set of verified remote buyer quotes, access and travel times. | Verify buyer coverage, timestamps and eligibility before displaying multi-station comparisons. |
 
-[Final visual comparison](FINAL-COMPARISON.md) · Owner disposition pending.
+[Final visual comparison](FINAL-COMPARISON.md) · Integrated disposition pending.
+
+### Integrated review · 20 December 2026
+
+[Dual registers and counts](dual/README.md) · [Authorization requests and journal replay](dual/BLOCKERS.md). Review implementation `9c3f5e1bf86d657c9c15e6f3c66a108234fc736d` changes display preferences. Keep the freeze and all nine rows above open. The totals are provisional indexed checks. They include 956 retained source entries whose individual branch coverage still needs reconciliation.
+
+- R4 and R5 remain visible as gaps in the offline transit case. The journal advances the system on FSDJump. Arrival intelligence has no pending-target fallback and Watch lacks a neutron event input. Offline replay cannot prove live warning timing or the original route-clear sequence.
+- R6 has new populated round-trip and draft evidence for every Page. Header consistency, physical accessibility and setup variations remain open. R7 has an exact local candidate identity in the review record.
+- ASK-SNAPSHOT is a separate frozen dependency for DASH-10 and R12 conversation continuity. The existing per-message action carries no selected record or immutable snapshot. Require explicit authorization before changing dispatch, storage or assistant context. Preserve consent and budget boundaries.
+- Phase 06 gameplay, A1–A7 and integrated review remain open. No new acceptance or roadmap authorization.
 
 [Consolidated presentation review and evidence for 07–12](PRESENTATION-07-12.md) · Visual disposition pending. Phase 06 gameplay acceptance remains open.
 

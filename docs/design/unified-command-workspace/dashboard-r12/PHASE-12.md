@@ -1,6 +1,6 @@
 # Phase 12 · Dashboard presentation review
 
-[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · alpha.16 · Native Rust/egui · Awaiting independent technical review and explicit owner acceptance
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) · alpha.16 · Native Rust/egui · Scoped independent technical acceptance and explicit owner approval at `15c6985da412c98e94551741dfb8abef598e07d3`. [Integrated review remains blocked](dual/README.md).
 
 [Phase 11](PHASE-11.md) received scoped independent technical acceptance and explicit owner approval at `efcb7c713a27b1621b693821324cc85c5cb03d2f`. Earlier scoped decisions stand. [Recovery register](RECOVERY.md#one-defect-register) remains authoritative. Phase 06 gameplay, R1–R9 including R4 neutron warning admission, and integrated acceptance remain open. All 181 requirements, deferrals and roadmap holds remain in force.
 

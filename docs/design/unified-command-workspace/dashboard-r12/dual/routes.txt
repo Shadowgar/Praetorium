@@ -1,0 +1,32 @@
+﻿running 5 tests
+running 1 test
+test pages::dashboard::board::tests::dashboard_preferences_reopen ... ok
+test pages::dashboard::board::tests::phase12_help_search_and_destination ... ok
+test pages::dashboard::board::tests::phase12_lock_live_transition_and_restore ... ok
+test pages::dashboard::board::tests::dashboard_warning_while_inspecting ... ok
+Directory round trip with draft preserved: Ask
+Directory round trip with draft preserved: Dashboard
+Directory round trip with draft preserved: Objectives
+Directory round trip with draft preserved: Navigation
+Directory round trip with draft preserved: Exploration
+Directory round trip with draft preserved: Exobiology
+Directory round trip with draft preserved: GalaxyMap
+Directory round trip with draft preserved: Market
+Directory round trip with draft preserved: Mining
+Directory round trip with draft preserved: Colonisation
+Directory round trip with draft preserved: Carrier
+Directory round trip with draft preserved: Engineering
+Directory round trip with draft preserved: Fleet
+Directory round trip with draft preserved: Missions
+Directory round trip with draft preserved: Combat
+Directory round trip with draft preserved: Bgs
+Directory round trip with draft preserved: Logbook
+Directory round trip with draft preserved: Statistics
+Directory round trip with draft preserved: Bindings
+Directory round trip with draft preserved: Hud
+Directory round trip with draft preserved: Accounts
+Directory round trip with draft preserved: Settings
+test app::shell_tests::design07_navigation ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 660 filtered out; finished in 0.63s
+test app::shell_tests::design07_navigation ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 656 filtered out; finished in 0.65s

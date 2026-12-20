@@ -1,5 +1,9 @@
 # Current development checkpoint · ALPHA-16 playable · 13 December 2026
 
+## Dashboard R12 · 20 December 2026 · integrated review blocked
+
+Phase 12 received scoped independent technical acceptance and explicit owner approval at `15c6985da412c98e94551741dfb8abef598e07d3`. [Local candidate, dual registers and open gates](design/unified-command-workspace/dashboard-r12/dual/README.md) · [Protected dependencies](design/unified-command-workspace/dashboard-r12/dual/BLOCKERS.md) · [Recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md). Phase 06 gameplay and integrated acceptance remain open. Preserve alpha.16, the protected playable, all 181 requirements, deferrals and previous approvals. Keep PR #69 draft and unrelated roadmap work on hold.
+
 ## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
