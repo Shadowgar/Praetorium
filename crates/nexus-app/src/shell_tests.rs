@@ -77,8 +77,14 @@ fn design07_navigation() {
     screen.click("Objectives", |ui| app.draw(ui));
     assert_eq!(app.page, Page::Objectives);
     let search = egui::Id::new("workspace-search");
+    app.open_workspace(Page::Dashboard);
+    let draft = "Review route\nKeep this unsent";
+    app.ask_ui.input = draft.to_owned();
+    let mut visited = Vec::new();
     for &(_, pages) in Page::GROUPS {
         for &page in pages {
+            assert!(!visited.contains(&page));
+            screen.settle(|ui| app.draw(ui));
             screen.click_at(pos2(43., 73.), |ui| app.draw(ui));
             assert!(app.directory_open && screen.ctx.memory(|m| m.has_focus(search)), "{page:?}");
             screen.frame(vec![Event::Text(page.label().into())], |ui| app.draw(ui));
@@ -86,8 +92,38 @@ fn design07_navigation() {
             screen.key(Key::Enter, |ui| app.draw(ui));
             assert_eq!(app.page, page);
             assert!(app.workspace_search.is_empty() && !app.directory_open);
+            screen.settle(|ui| app.draw(ui));
+            assert_eq!(app.ask_ui.input, draft, "opening {page:?}");
+            screen.click_at(pos2(43., 73.), |ui| app.draw(ui));
+            assert!(app.directory_open && screen.ctx.memory(|m| m.has_focus(search)));
+            screen.frame(vec![Event::Text("Dashboard".into())], |ui| app.draw(ui));
+            screen.key(Key::Enter, |ui| app.draw(ui));
+            screen.settle(|ui| app.draw(ui));
+            assert_eq!(app.page, Page::Dashboard, "return from {page:?}");
+            assert!(!app.directory_open && app.workspace_search.is_empty());
+            assert_eq!(app.ask_ui.input, draft, "return from {page:?}");
+            visited.push(page);
+            eprintln!("Directory round trip with draft preserved: {page:?}");
         }
     }
+    assert_eq!(visited.len(), 22);
+    screen.size = vec2(1440., 760.);
+    screen.settle(|ui| app.draw(ui));
+    screen.click("Preferences", |ui| app.draw(ui));
+    screen.click("Open terminology guide", |ui| app.draw(ui));
+    screen.click("Back to preferences", |ui| app.draw(ui));
+    screen.click("Collapsed sidebar", |ui| app.draw(ui));
+    assert_eq!(app.appearance.collapsed, Some(true));
+    let mut saved = Store::default();
+    eframe::App::save(&mut app, &mut saved);
+    assert_eq!(eframe::get_value::<crate::theme::Appearance>(&saved, "appearance").unwrap().collapsed, Some(true));
+    screen.click("Reset display preferences", |ui| app.draw(ui));
+    assert_eq!(app.appearance.collapsed, None);
+    screen.key(Key::Escape, |ui| app.draw(ui));
+    assert_eq!(app.ask_ui.input, draft);
+    screen.size = vec2(1152., 520.);
+    screen.settle(|ui| app.draw(ui));
+    app.ask_ui.input.clear();
     let shortcut = Event::Key {key: Key::K, physical_key: None, pressed: true, repeat: false,
         modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND};
     screen.frame(vec![shortcut.clone()], |ui| app.draw(ui));

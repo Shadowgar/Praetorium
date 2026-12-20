@@ -282,6 +282,9 @@ pub(crate) fn preview_panel(ctx: &egui::Context, tab: Option<&str>) {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("activity-preview"), true));
     }
     match tab {
+        Some("dashboard-r12-preferences") => {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Display));
+        }
         Some("dashboard-r12-environment") => {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Environment));
         }

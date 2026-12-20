@@ -23,7 +23,8 @@ pub(crate) struct Preferences {
 #[derive(Default)]
 pub(crate) struct Board {
     pub general: bool,
-    pub reset_rail: bool,
+    // Frame-local edit of the shell's appearance preference.
+    pub sidebar_collapsed: Option<bool>,
     thread: bool,
     voice_tab: usize,
     layout: Option<Activity>,
@@ -452,56 +453,85 @@ impl Board {
         *p = Preferences::default();
         self.last_fit = None;
         self.retained = None;
-        self.reset_rail = true;
+        self.sidebar_collapsed = None;
     }
 }
 
-fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board) {
-    ui.heading("Dashboard preferences");
-    ui.label("Lock keeps panel positions. Pin keeps an activity view while Watch and ship observations continue to update.");
-    ui.separator();
-    ui.checkbox(&mut p.hints, "Contextual beginner help");
-    ui.checkbox(&mut p.contrast, "Enhanced contrast");
-    ui.add_space(6.);
-    ui.strong("Activity pin");
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut p.pin, None, "Follow activity");
-        for a in Activity::ALL {
-            ui.selectable_value(&mut p.pin, Some(a), a.label());
-        }
-    });
-    ui.separator();
-    ui.strong("Favorite workspaces");
-    let count = if ui.available_width() < 520. { 2 } else { 3 };
-    ui.columns(count, |columns| {
-        for (i, page) in Page::GROUPS
-            .iter()
-            .flat_map(|(_, pages)| pages.iter().copied())
-            .enumerate()
-        {
-            let mut favorite = p.favorites.contains(&page);
-            if columns[i % count]
-                .checkbox(&mut favorite, format!("{}  {}", page.icon(), page.label()))
-                .on_hover_text(format!("Favorite · {}", page.label()))
-                .changed()
-            {
-                if favorite {
-                    p.favorites.push(page);
-                } else {
-                    p.favorites.retain(|v| *v != page);
-                }
+fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Section) {
+    let wide = ui.available_width() >= 660.;
+    ui.columns(if wide { 2 } else { 1 }, |columns| {
+        columns[0].group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Personalization");
+            let mut collapsed = b.sidebar_collapsed.unwrap_or_default();
+            if ui.checkbox(&mut collapsed, "Collapsed sidebar").changed() {
+                b.sidebar_collapsed = Some(collapsed);
             }
-        }
+            ui.checkbox(&mut p.hints, "Show contextual beginner help");
+            ui.checkbox(&mut p.contrast, "Enhanced contrast");
+            egui::ComboBox::from_label("Activity view")
+                .selected_text(p.pin.map_or("Follow current activity", Activity::label))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p.pin, None, "Follow current activity");
+                    for a in Activity::ALL {
+                        ui.selectable_value(&mut p.pin, Some(a), a.label());
+                    }
+                });
+            ui.label("Pin keeps the activity view. Watch and ship readings continue to update.");
+        });
+        columns[usize::from(wide)].group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Layout & navigation");
+            ui.label(match p.locked {
+                Some(mode) => format!("Layout: {} · locked", mode.label()),
+                None => "Layout: Automatic".to_owned(),
+            });
+            ui.label(format!("Saved workspace favorites: {}", p.favorites.len() + usize::from(p.about_pinned)));
+            if ui.button("Reset display preferences").clicked() {
+                b.reset_display(p);
+            }
+            meta(
+                ui,
+                "Resets sidebar, favorites, layout, pin, contrast and help. Your data and account settings stay intact.",
+            );
+        });
     });
-    ui.separator();
-    if ui.button("Reset Dashboard display preferences").clicked() {
-        b.reset_display(p);
-    }
-    meta(
-        ui,
-        "Resets sidebar, favorites, layout, pin, contrast and help. Your data and account settings stay intact.",
-    );
+    ui.add_space(8.);
+    ui.columns(if wide { 2 } else { 1 }, |columns| {
+        columns[0].group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Manage favorites");
+            let count = if ui.available_width() < 330. { 1 } else { 2 };
+            ui.columns(count, |columns| {
+                for (i, page) in Page::GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).enumerate() {
+                    let mut favorite = p.favorites.contains(&page);
+                    if columns[i % count]
+                        .checkbox(&mut favorite, format!("{}  {}", page.icon(), page.label()))
+                        .on_hover_text(format!("Favorite · {}", page.label()))
+                        .changed()
+                    {
+                        if favorite {
+                            p.favorites.push(page);
+                        } else {
+                            p.favorites.retain(|v| *v != page);
+                        }
+                    }
+                }
+            });
+        });
+        columns[usize::from(wide)].group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Keyboard and accessibility");
+            ui.label("Ctrl+K finds a workspace. Alt+D focuses Dashboard content. Alt+H opens terminology help.");
+            ui.label("Use Tab and Shift+Tab to move between controls. Escape closes the current detail.");
+            if ui.button("Open terminology guide").clicked() {
+                b.open_guide(None, Some(Section::Display));
+                *next = Section::Help;
+            }
+        });
+    });
 }
+
 fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
     ui.heading("Dashboard guide");
     ui.label(
@@ -1148,9 +1178,8 @@ pub(crate) fn render(
                         Section::ActivityView | Section::Current => 1170.,
                         Section::Voice | Section::Context => 1050.,
                         Section::Watch => 1160.,
-                        Section::Help | Section::Display => {
-                            760.
-                        }
+                        Section::Help => 760.,
+                        Section::Display => 1170.,
                         _ => 1050.,
                     }
                 };
@@ -1167,6 +1196,20 @@ pub(crate) fn render(
                         b.watch_tab = 0;
                     }
                     return;
+                }
+                if section == Section::Display {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Dashboard preferences").font(bold(19.)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let dismiss = ui.button("Close");
+                            if was_closed { dismiss.request_focus(); }
+                            close = dismiss.clicked();
+                            if ui.button(if b.expanded { "Restore" } else { "Expand" }).clicked() {
+                                b.expanded = !b.expanded;
+                            }
+                        });
+                    });
+                    ui.separator();
                 }
                 if inspecting && let Some(view) = &b.inspection {
                     ui.horizontal(|ui| {
@@ -1193,11 +1236,11 @@ pub(crate) fn render(
                         next = Section::Help;
                     }
                     if section == Section::Help && let Some(back) = b.help_return
-                        && ui.button("Back to activity").clicked() {
+                        && ui.button(if back == Section::Display { "Back to preferences" } else { "Back to activity" }).clicked() {
                         next = back;
                         b.help_return = None;
                     }
-                    if !inspecting {
+                    if !inspecting && section != Section::Display {
                         let dismiss = ui.button("Close");
                         if was_closed {
                             dismiss.request_focus();
@@ -1283,7 +1326,7 @@ pub(crate) fn render(
                             }
                         }
                         Section::Watch => unreachable!(),
-                        Section::Display => preferences(ui, p, b),
+                        Section::Display => preferences(ui, p, b, &mut next),
                         Section::Help => glossary(ui, b, &mut destination),
                         Section::Context => {
                             context_heading(ui);
@@ -1551,8 +1594,9 @@ mod tests {
         assert!(!broken.tts_enabled);
         settings.tts_enabled = false;
         let mut board = Board::default();
+        board.sidebar_collapsed = Some(true);
         board.reset_display(&mut settings.dashboard);
-        assert!(board.reset_rail);
+        assert_eq!(board.sidebar_collapsed, None);
         assert_eq!(settings.dashboard, original.dashboard);
         assert!(!settings.tts_enabled);
         std::fs::remove_file(dir.join("settings.json")).unwrap();

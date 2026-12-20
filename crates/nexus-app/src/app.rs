@@ -1065,6 +1065,7 @@ impl NexusApp {
                     });
                 }
                 let previous = self.settings.dashboard.clone();
+                self.board.sidebar_collapsed = self.appearance.collapsed;
                 let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
                 let destination = pages::dashboard::render(
                     ui,
@@ -1076,7 +1077,7 @@ impl NexusApp {
                     &mut self.assistant, proposal, connections,
                 );
                 if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
-                if std::mem::take(&mut self.board.reset_rail) { self.appearance.collapsed = None; }
+                self.appearance.collapsed = self.board.sidebar_collapsed.take();
                 if let Some(destination) = destination {
                     match destination {
                         pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
