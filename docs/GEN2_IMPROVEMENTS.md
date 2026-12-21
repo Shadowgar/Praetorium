@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+**PROD-RECOVERY-05A · 21 December 2026.** RECOVERY-03 reopened after gameplay. See the [audit and proposed assignments](PROD-RECOVERY-05A.md) and [permanent requirements](AI-INTEGRATION.md). Older readiness statements below are historical. Integrated acceptance remains open.
+
 **PROD-RECOVERY-03.** Shared survey ordering, last journal body evidence, conditional income comparisons and mission guidance are ready for review. See the [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) for the Windows candidate, tests and limits.
 
 **PROD-RECOVERY-02 synthesis.** The shared agent loop removes tools for the last permitted model request. Ask rechecks consent and scope before reusing matching survey evidence. The [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) separates the answer-delivery fix from route efficiency and recommendation consistency findings for RECOVERY-03.

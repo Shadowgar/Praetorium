@@ -1,5 +1,9 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-05A · 21 December 2026
+
+**RECOVERY-03 reopened.** Retain scoped 02, 02R and 02B acceptance. The previous synthetic result covers a retained reference. It does not establish continuity after a same-body exit or restart, correct body attribution or independent cross-domain coverage. See the [audit](../../../PROD-RECOVERY-05A.md) and [binding integration requirements](../../../AI-INTEGRATION.md). Review the proposed 05B scope before implementation. Historical intelligence, integration, Logbook clipping and overall acceptance remain open. Keep PR #69 draft and preserve the roadmap hold.
+
 ## PROD-RECOVERY-03 shared income assessment, 21 December 2026
 
 The owner accepted the observed RECOVERY-02, 02R and 02B conversational corrections after live retest. This decision covers those interactions only. Integrated acceptance remains withheld. The alpha.16 candidate starts from draft PR #69 at `15f30aa91cc9391476ab59f7bc3e3d2650c08783`. Independent technical review and ordinary owner gameplay verification remain open.
