@@ -109,6 +109,22 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
     })
 }
 
+/// A new current-state question can rebind after acceptance or replacement.
+/// Historical or anaphoric requests need the original anchor to remain valid.
+pub(super) fn current_request(question: &str, intent: Option<Intent>) -> bool {
+    let lower = question.to_ascii_lowercase();
+    let words: Vec<_> = lower.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty()).collect();
+    if (words.contains(&"it") && !matches!(words.as_slice(), ["is" | "would", "it", ..]))
+        || words.iter().any(|word| matches!(*word, "previous" | "earlier" | "former" | "old"
+        | "that" | "those" | "its" | "them" | "did" | "was" | "were"))
+        || words.windows(2).any(|pair| matches!(pair, ["this", "mission" | "plan" | "planet" | "one"])) {
+        return false;
+    }
+    matches!(intent, Some(Intent::Next | Intent::Progress | Intent::Context | Intent::Rewards))
+        || super::native::gameplay(question) && !matches!(intent, Some(Intent::Change | Intent::Why))
+}
+
 impl<'a> Context<'a> {
     pub(super) fn anchor(self, id: Id) -> Option<Anchor> {
         let (memory, _) = self.snapshot?;

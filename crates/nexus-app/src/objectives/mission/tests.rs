@@ -1191,3 +1191,5 @@ fn recovery02_mapping_advice_after_completion() {
     assert_eq!(calls, [Some(1)], "the entire question requires scoped advice");
     assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
 }
+
+mod conversation;

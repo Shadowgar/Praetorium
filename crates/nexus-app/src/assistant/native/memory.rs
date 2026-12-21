@@ -186,7 +186,8 @@ pub(super) fn parse(
     let local = has(&[
         "saved", "stored", "local", "memory", "remember", "recall", "named", "called",
     ]);
-    let write_or_history = has(&[
+    let write_or_history = (has(&["add", "create", "set"])
+        && !nexus_ai::budget::TaskClass::requests_proposal(body)) || has(&[
         "save",
         "forget",
         "delete",
@@ -194,9 +195,6 @@ pub(super) fn parse(
         "update",
         "change",
         "remove",
-        "add",
-        "create",
-        "set",
         "history",
         "previous",
         "yesterday",

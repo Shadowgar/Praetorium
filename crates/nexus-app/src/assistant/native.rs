@@ -55,8 +55,16 @@ fn classify(question: &str) -> Option<Fact> {
 /// Keep command recognition independent of the more permissive goal editor.
 pub(super) fn income_command(question: &str) -> Option<crate::objectives::Draft> {
     if !nexus_ai::budget::TaskClass::is_income_objective(question) { return None; }
-    crate::objectives::goal::interpret(question).ok()
+    crate::objectives::goal::interpret(question.trim().trim_end_matches('?')).ok()
         .filter(crate::objectives::goal::researches_income)
+}
+
+/// Recognize explicit draft requests before selecting a read-only mission scope.
+/// Keep the goal editor’s precise non-income targets available through Ask.
+pub(super) fn proposal_request(question: &str) -> bool {
+    nexus_ai::budget::TaskClass::requests_proposal(question)
+        || crate::objectives::goal::interpret(question).is_ok_and(|draft|
+            !crate::objectives::goal::researches_income(&draft))
 }
 
 /// Scope gameplay reasoning to the active plan. This selects evidence only,

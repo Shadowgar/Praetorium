@@ -11,27 +11,60 @@ pub enum TaskClass {
     Planning,
 }
 
+/// Strip the speaker and addressee from a request, leaving its main verb.
+/// Never search for a command inside a purpose clause or an advice question.
+fn requested_action<'a>(words: &'a [&'a str]) -> &'a [&'a str] {
+    let words = words.strip_prefix(&["please"]).unwrap_or(words);
+    let action = match words {
+        ["can" | "could" | "will" | "would", "you", rest @ ..] => rest,
+        ["i", "would", "like", rest @ ..] | ["i'd", "like", rest @ ..]
+        | ["i", "want" | "need", rest @ ..] => rest,
+        ["i" | "i'm" | "i’m", ..] => {
+            let Some(and) = words.iter().position(|w| *w == "and") else { return words };
+            match &words[and+1..] {
+                ["need" | "want", rest @ ..] => rest,
+                _ => return words,
+            }
+        }
+        _ => return words.strip_prefix(&["help", "me"]).unwrap_or(words),
+    };
+    let action = action.strip_prefix(&["please"]).unwrap_or(action);
+    let action = action.strip_prefix(&["you", "to"]).or_else(|| action.strip_prefix(&["to"])).unwrap_or(action);
+    let action = action.strip_prefix(&["help", "me"]).unwrap_or(action);
+    action.strip_prefix(&["to"]).unwrap_or(action)
+}
+
 impl TaskClass {
     /// Chat needs a directive. The budget and explicit goal editor only need a topic.
     pub fn is_income_objective(text: &str) -> bool {
+        let text = text.trim().trim_end_matches('?');
         if text.contains('?') || !Self::has_income_signal(text) { return false; }
         let lower = text.to_ascii_lowercase();
         let mut directive = false;
         for clause in lower.split([',', ';', '.', '!', '\n']) {
             let words: Vec<_> = clause.split_whitespace().collect();
-            let words = words.strip_prefix(&["please"]).unwrap_or(&words);
-            if words.iter().any(|w| matches!(*w, "should" | "would" | "could" | "whether"
+            let action = requested_action(&words);
+            if action.iter().any(|w| matches!(*w, "should" | "would" | "could" | "whether"
                 | "why" | "what" | "which" | "how" | "compare" | "explain" | "if")) {
                 return false;
             }
             if !Self::has_income_signal(clause) { continue; }
-            directive |= matches!(words, ["maximize" | "maximise" | "earn" | "make", ..])
-                || (matches!(words, ["i" | "i'm" | "i’m", ..])
-                    && words.windows(3).any(|w| matches!(w,
-                        ["want" | "need", "to", "make" | "earn" | "maximize" | "maximise"]
-                        | ["want" | "need", "more", "money" | "credits" | "income"])));
+            if action.windows(2).any(|pair| matches!(pair, ["to", "maximize" | "maximise"])) {
+                return false;
+            }
+            directive |= matches!(action, ["maximize" | "maximise" | "earn" | "make", ..])
+                || (action.len() < words.len() && matches!(action, ["more", "money" | "credits" | "income", ..]));
         }
         directive
+    }
+
+    /// A request for a new draft is distinct from editing a saved record.
+    pub fn requests_proposal(text: &str) -> bool {
+        let lower = text.trim().trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
+        let words: Vec<_> = lower.split_whitespace().collect();
+        let ["create" | "set" | "add" | "propose", rest @ ..] = requested_action(&words) else { return false };
+        let rest = match rest { ["a" | "an", rest @ ..] => rest, _ => rest };
+        matches!(rest.strip_prefix(&["new"]).unwrap_or(rest), ["goal" | "objective", ..])
     }
 
     pub fn has_income_signal(text: &str) -> bool {
@@ -362,7 +395,12 @@ mod tests {
             ("I am in Colonia and need to make the most money possible.", true),
             ("I want to map a planet to maximize my income", false),
             ("Maximize my income and explain the alternatives", false),
+            ("Can you help me make a plan to maximize income?", false),
             ("Should I maximize income", false),
+            ("Could you help me decide which planets to map to maximize income?", false),
+            ("Can you tell me how to maximize my income?", false),
+            ("Can you maximize my income? Should I map here?", false),
+            ("Would you please help me earn as many credits as possible?", true),
             ("What is the most profitable way to earn credits?", false),
             ("Do not maximize income.", false),
             ("Do not maximize exploration and exobiology income.", false),
