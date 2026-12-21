@@ -1,4 +1,4 @@
-﻿# PROD-RECOVERY-05R | Community reporting recovery
+# PROD-RECOVERY-05R | Community reporting recovery
 
 P0 | 21 December 2026 | Independent review pending | Production unverified
 
@@ -44,7 +44,7 @@ Source `5286510f7ffbbc37131cba6d202f5161743402a4`. Focused locked Rust checks pa
 
 ## Windows candidate
 
-One clean detached Release build of the implementation revision passed on 21 December 2026. Product and file version 0.1.0-alpha.16, 60,844,032 bytes. Verified SHA-256 `7A77A0287E51EACEBCAF8928B044120B8E050201F786839FD1D6FAFAD297A768`. The build tool verified accompanying game media. One existing unused Dashboard LayoutPlan.watch field warning. The protected executable hash remained unchanged. This held candidate was never launched or published.
+One clean detached Release build of the implementation revision passed on 21 December 2026. Product and file version 0.1.0-alpha.16, 60,844,032 bytes. Verified SHA-256 `7A77A0287E51EACEBCAF8928B044120B8E050201F786839FD1D6FAFAD297A768`. The build tool verified accompanying game media. One existing unused Dashboard LayoutPlan.watch field warning. The protected executable hash remained unchanged. At build handoff the candidate had not been launched or published. See the [Windows validation report](05R-V/README.md) for the subsequent isolated run and outstanding acceptance gaps.
 
 ## Historical recovery and next gate
 
