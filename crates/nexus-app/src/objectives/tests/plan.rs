@@ -83,6 +83,19 @@ fn core_regression_01_income_request_reaches_ranked_approval() {
     assert!(!mission.ranked_opportunities().is_empty());
     assert!(!planner.mission_choices(&proposal).is_empty());
     assert!(!saved.memory.has_current_mission(1));
+    let mut followup = AssistantService::default();
+    followup.sync_scope(&crate::settings::AiSettings::default(), &model);
+    for question in ["Couldn’t I make more money doing something else?", "Couldn't I make more money doing something else?",
+        "Can I earn more credits instead?", "Which alternative has a better payout?"] {
+        for target in [Target::Ask, Target::Objectives(saved.memory.active)] {
+            let mut calls = Vec::new();
+            followup.submit_conversation(question.into(), target, Context {
+                model: &model, live: true, snapshot: Some((&saved.memory, 1)), searches: None, plan: Some(planner),
+            }, |_, _, id| calls.push(id));
+            assert_eq!(calls, [saved.memory.active], "{question}");
+            assert!(followup.objective_offer(&model, std::time::Instant::now()).is_none());
+        }
+    }
 }
 
 #[test]

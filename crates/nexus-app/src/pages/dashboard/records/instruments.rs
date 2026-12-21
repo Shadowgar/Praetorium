@@ -284,6 +284,7 @@ pub(in crate::pages::dashboard) struct Instrument {
     segments: Vec<(f32, usize, String)>,
     axis: Option<(String, String)>,
     receipt: bool,
+    demand_scale: f32,
     note: String,
 }
 type Evaluation = (String, String, String);
@@ -312,9 +313,20 @@ impl Instrument {
             }
         }
         if self.mode == Trade && !buyers.is_empty() {
-            let max = buyers.iter().map(|b| b.held.max(b.quote.quantity)).max().unwrap_or(1);
-            self.axis = Some((format!("{} t", max / 2), format!("{max} t")));
-            self.source = "Market database · reported quotes".into();
+            let max = buyers.iter().map(|b| b.held.max(b.quote.quantity) as f32)
+                .fold(self.demand_scale, f32::max);
+            let mut local = std::mem::take(&mut self.items);
+            for record in &mut local {
+                if let Graphic::Bar(value, marker) = &mut record.graphic {
+                    let factor = self.demand_scale / max;
+                    *value *= factor;
+                    *marker = marker.map(|n| n * factor);
+                }
+                record.sub = format!("Local · {}", record.sub);
+            }
+            self.demand_scale = max;
+            self.axis = Some((format!("{} t", max / 2.), format!("{max} t")));
+            self.source = "Reported buyers · local cargo".into();
             self.note = "Up to three buyers per good by unit price. Check access and demand. Travel time and net proceeds unknown.".into();
             self.items = buyers.iter().map(|b| {
                 let q = &b.quote;
@@ -323,9 +335,10 @@ impl Instrument {
                     format!("{} t", q.quantity), if q.quantity < b.held { "Partial" } else { "Full quantity" })
                     .evidence(format!("{} · {distance} · market {} · pad {} · {} · {} t held · estimated gross {} Cr · quoted at Unix {}",
                         q.system, q.market_id, q.max_pad.unwrap_or('?'), if q.is_carrier { "Carrier reported open" } else { "Verify docking" }, b.held, b.gross, q.updated_unix));
-                item.graphic = Graphic::Bar(q.quantity as f32 / max as f32, Some(b.held as f32 / max as f32));
+                item.caution = q.quantity < b.held;
+                item.graphic = Graphic::Bar(q.quantity as f32 / max, Some(b.held as f32 / max));
                 item
-            }).collect();
+            }).chain(local).collect();
         }
         self
     }
@@ -364,6 +377,7 @@ impl Instrument {
             segments: Vec::new(),
             axis: None,
             receipt: false,
+            demand_scale: 0.,
             note: limit(mode).into(),
         };
         if let Some(gs) = gs {
@@ -629,6 +643,7 @@ impl Instrument {
                             .max(quote(&i.symbol).and_then(|q| q.demand).unwrap_or(0) as f32)
                     })
                     .fold(0f32, f32::max);
+                self.demand_scale = max;
                 if max > 0. {
                     self.axis = Some((format!("{} t", max / 2.), format!("{max} t")));
                 }
@@ -1577,6 +1592,21 @@ mod targeted_review {
             Graphic::Bar(0.25, Some(0.375))
         ));
         assert!(v.items[1].caution);
+        let buyer = crate::finder::Buyer {
+            good: "gold".into(), held: 6, gross: 600, age: 90,
+            quote: nexus_galaxy::CommodityHit {
+                system: "Nearby".into(), station: "Port".into(), market_id: 456,
+                system_id64: None, pos: None, distance_ly: Some(15.), station_type: None,
+                dist_ls: None, max_pad: Some('L'), price: 100, quantity: 16, updated_unix: 1234,
+                is_carrier: false, is_planetary: false, carrier_access: None, commodity: None,
+            },
+        };
+        let combined = v.comparison(None, &[buyer]);
+        assert_eq!(combined.items.len(), 3);
+        assert!(matches!(combined.items[0].graphic, Graphic::Bar(1., Some(0.375))));
+        assert!(matches!(combined.items[1].graphic, Graphic::Bar(0.5, Some(0.375))));
+        assert!(combined.items[0].evidence.contains("estimated gross 600 Cr"));
+        assert!(combined.items[2].caution);
         assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
     }
 

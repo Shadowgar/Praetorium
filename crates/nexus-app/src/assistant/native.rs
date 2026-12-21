@@ -55,12 +55,13 @@ fn classify(question: &str) -> Option<Fact> {
 /// Comparing opportunities is a read-only question, even when the goal editor
 /// can interpret the same prose as an ongoing income draft.
 pub(super) fn compares_income(question: &str) -> bool {
-    let q = question.trim().to_ascii_lowercase();
-    let asks = ["what ", "which ", "how ", "where ", "compare ", "is ", "should ", "would "]
+    let q = question.trim().to_ascii_lowercase().replace('’', "'");
+    let asks = ["what ", "which ", "how ", "where ", "compare ", "is ", "should ", "would ",
+        "could ", "couldn't ", "can ", "can't ", "wouldn't ", "isn't ", "are ", "am i ", "do i "]
         .iter().any(|prefix| q.starts_with(prefix));
     asks && ["profit", "credits", "income", "money", "earn", "payout", "cr/h"]
         .iter().any(|term| q.contains(term))
-        && ["best", "most", "more", "better", "compare", "fastest", "highest", " versus ", " vs "]
+        && ["best", "most", "more", "better", "compare", "fastest", "highest", " versus ", " vs ", "something else", "instead"]
             .iter().any(|term| q.contains(term))
 }
 

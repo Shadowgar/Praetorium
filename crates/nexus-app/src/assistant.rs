@@ -460,23 +460,32 @@ impl AssistantService {
             && context.model.verified_fid().is_some();
         let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
         let comparing = within_limit && native::compares_income(trimmed);
-        if verified && comparing
-            && let Some((memory, _)) = context.snapshot
-            && let Some(id) = memory.active
-            && matches!(target, mission::Target::Ask | mission::Target::Objectives(Some(_)))
-            && !matches!(target, mission::Target::Objectives(Some(other)) if other != id)
-            && memory.objective(id).is_some_and(|o| crate::objectives::goal::researches_income(&o.draft))
-            && let Some(mission) = context.plan.and_then(|p| p.recommendation(id))
-            && mission.mission.as_ref().is_some_and(|m| m.ranked_opportunities().len() >= 2)
-            && let Some((answer, blocks)) = context.answer(id, mission::Intent::Alternatives)
+        let comparison_id = if verified && comparing {
+            context.snapshot.and_then(|(memory, _)| {
+                let id = match target {
+                    mission::Target::Ask => memory.active?,
+                    mission::Target::Objectives(id) => id?,
+                };
+                crate::objectives::goal::researches_income(&memory.objective(id)?.draft).then_some(id)
+            })
+        } else { None };
+        if let Some(id) = comparison_id
+            && let Some(plan) = context.plan.and_then(|p| p.recommendation(id))
+            && let Some(mission) = plan.mission.as_ref()
+            && context.snapshot.is_some_and(|(memory, _)| memory.active == Some(id) && !memory.has_current_mission(id))
         {
-            self.record_native(&question, answer, Vec::new(), Instant::now());
-            if let Some(exchange) = self.exchanges.last_mut() {
-                exchange.presentation.blocks = blocks;
-                exchange.mission = context.label(id);
+            let rates: Vec<_> = mission.ranked_opportunities().into_iter().filter_map(|o| {
+                let (basis, [low, high]) = mission.hourly(&o.id)?;
+                Some((basis, format!("{} · {basis} {low}–{high} Cr/h", o.destination)))
+            }).collect();
+            if rates.len() >= 2 && rates.iter().all(|r| r.0 == rates[0].0) {
+                let mut answer = vec!["Current objective estimates before operating costs. Net income is unverified.".to_owned()];
+                answer.extend(rates.into_iter().map(|r| r.1));
+                self.record_native(&question, answer.join("\n"), Vec::new(), Instant::now());
+                if let Some(exchange) = self.exchanges.last_mut() { exchange.mission = context.label(id); }
+                self.mission_anchor = context.anchor(id);
+                return;
             }
-            self.mission_anchor = context.anchor(id);
-            return;
         }
         let intent = within_limit.then(|| mission::intent(trimmed)).flatten();
         let continues_mission = within_limit
@@ -487,6 +496,7 @@ impl AssistantService {
         } else {
             match target {
                 mission::Target::Objectives(id) => id,
+                mission::Target::Ask if comparing => comparison_id,
                 mission::Target::Ask if intent.is_some() || continues_mission => {
                     if trimmed.to_ascii_lowercase().contains("my active mission") {
                         context.snapshot.and_then(|(memory, _)| memory.active)
@@ -515,7 +525,7 @@ impl AssistantService {
                 exchange.presentation.blocks = blocks;
             }
             self.mission_anchor = context.anchor(id);
-        } else if self.dispatch_native_with_searches(&question, context.model, context.live,
+        } else if !comparing && self.dispatch_native_with_searches(&question, context.model, context.live,
             context.snapshot.filter(|(memory, _)| id.is_none_or(|id| Some(id) == memory.active)),
             context.searches)
         {
@@ -622,7 +632,9 @@ impl AssistantService {
             let context = model.active().map(crate::ai_tools::context_line).unwrap_or_default();
             nexus_ai::with_context(&context, &question)
         };
-        let error = if !self.sending.is_empty() && !local_records {
+        let error = if native::compares_income(&question) && mission_question && (memory.is_none() || !cfg.is_ready() || text_only) {
+            Some("Comparable hourly estimates are missing and scoped model evidence is unavailable. Check the current objective and quote coverage in Alternatives.".into())
+        } else if !self.sending.is_empty() && !local_records {
             Some("Selected records stay local. Remove them to send a general model question.".into())
         } else if cfg.model.trim().is_empty() {
             Some("Choose a model ID in Ask settings. Native answers are still available.".into())

@@ -1120,7 +1120,13 @@ impl BuyerBook {
         }
     }
 
-    pub fn quotes(&self) -> Vec<Buyer> {
+    pub fn quotes(&self, model: &nexus_model::Model) -> Vec<Buyer> {
+        let Some(key) = &self.key else { return Vec::new() };
+        let Some(gs) = model.active() else { return Vec::new() };
+        if (model.source_generation(), model.active_generation()) != key.0
+            || gs.location.hyperspace || gs.location.star_pos != Some(key.3)
+            || gs.inventory.cargo.updated.0 != key.1 || ship_pad(gs) != key.4
+            || sellable_hold(gs) != key.2 { return Vec::new(); }
         match (&self.key, &self.slot.last) {
             (Some(key), Some(Ok(plan))) => plan.current_buyers(nexus_journal::Timestamp::now().0, key.6),
             _ => Vec::new(),
