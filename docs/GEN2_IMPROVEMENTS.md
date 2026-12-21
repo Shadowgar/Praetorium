@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+**PROD-RECOVERY-03.** Shared survey ordering, last journal body evidence, conditional income comparisons and mission guidance are ready for review. See the [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) for the Windows candidate, tests and limits.
+
 **PROD-RECOVERY-02 synthesis.** The shared agent loop removes tools for the last permitted model request. Ask rechecks consent and scope before reusing matching survey evidence. The [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) separates the answer-delivery fix from route efficiency and recommendation consistency findings for RECOVERY-03.
 
 **PROD-RECOVERY-02 follow-up.** Conversational goal requests and current gameplay questions now use the existing review and mission paths after a change of commitment. Regression coverage includes the normal provider adapter with a loopback mock and an uninterrupted journal-driven survey. [Evidence and remaining checks](design/unified-command-workspace/dashboard-r12/RECOVERY.md).

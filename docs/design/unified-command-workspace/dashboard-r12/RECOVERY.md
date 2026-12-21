@@ -1,5 +1,37 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-03 shared income assessment, 21 December 2026
+
+The owner accepted the observed RECOVERY-02, 02R and 02B conversational corrections after live retest. This decision covers those interactions only. Integrated acceptance remains withheld. The alpha.16 candidate starts from draft PR #69 at `15f30aa91cc9391476ab59f7bc3e3d2650c08783`. Independent technical review and ordinary owner gameplay verification remain open.
+
+### What changed
+
+Ask previously sorted journal scans by incremental payout. The planner could discard profitable bodies using arrival radius as a second dominance criterion. The objective tool independently regenerated its plan and placed proposals after up to six scans in a byte-limited response. These paths could omit the Dashboard choice or suggest a different destination without showing the relationship. The exact state of the live remote destination at the time of the question cannot be reconstructed from the report alone.
+
+The existing objective service owns a revision-bound PlanProposal. Dashboard, Objectives, Navigation and specialist mission guidance use this snapshot or the persistent accepted mission. Ask now uses the snapshot for provider-visible recommendations, checks the existing restricted projection and puts the first shareable recommendation before the survey. A private or stale proposal can still be withheld. The journal survey remains a separate set of observations, marked for review. Survey results do not authorize travel. A commander can review a change in Objectives. The shared contract is available for future clients without an additional provider or ranking service.
+
+The existing journal reducer retains a transient system, body and observation time from ApproachBody or a successful DSS completion. Changes of leg clear the reference. System address, arrival and current-session checks guard its use. A selected destination is separate from this last reference. A matching stellar parent takes precedence over a qualified group-name inference. No live ship range, precise inter-body separation, supercruise time or orbital coordinates follow from these facts. The catalog fields identify arrival-star distance. Missing ship distance, ETA and net rate stay unknown.
+
+### Before and after
+
+In the synthetic journal case the ship had just mapped B 4 at 41,029 ls from arrival. The baseline put A 5 at 1,920 ls first and eliminated B 1 and B 2. After correction the shared income shortlist keeps both and reviews B 1 then B 2. A departure remains an alternative. B 4 adds no further mapping value. The test also protects an accepted destination in another system while surfacing local evidence. This reproduces the planning mechanisms using synthetic values and a separate commitment, without replaying a production profile.
+
+Using the observed approximate increments, 835,600 / 1,210,000 is about 69%. B 1 beats A 5 on gross rate if its total added time is below that proportion of A 5's. Include approach, activity and any extra return time. The same comparison for B 1 a is about 49% and B 2 about 42%. Neither A 4's 1,211 ls arrival radius nor a B label measures a flight leg. Shared return legs must be counted once. These are conditional comparisons. The best multi-stop route remains unverified.
+
+### Accounting and authority
+
+Mission economics retain generic round-trip ranges, historical observations, acquisition margin, held inventory and the existing equipment, capacity and objective constraints. Comparable estimates use the conservative hourly bound and can use after-fuel ranges when all rated offers support them. A local group prompts review before departure. Current sampling, immediate services and redemption can take precedence. An illustrative higher-payout 1,200 Cr hour loses to 800 Cr in half an hour before costs. Fuel of 100 and 300 Cr per trip respectively reverses that result. Unmeasured operating costs prevent a verified net ranking. Data at risk is shown separately from incremental mapping gains. The planner does not price loss probability or guarantee a profitable detour.
+
+The existing store and journal remain authoritative for accepted identity, requirements, progress, held rewards and confirmed settlement. Authorized research and proposals do not rewrite those records. No schema, consent, spending, provider, version, roadmap or release-policy changes. All 181 requirements and both parity inventories remain in force.
+
+### Verification and handoff
+
+Implementation `97ed1c72c8b6848f1cb4084766ad3437d5be5497`. Final locked offline tests passed 661 application, 35 AI and 74 model cases. Sixteen application cases were ignored. The sole failure was `pages::logbook::tests::design_02b_05_active_history`. An earlier parallel run exposed a missing summary fallback and a transient Logbook search failure. The fallback was restored and both cases passed in the final two-thread application run. The planning regressions cover the production mission generator, shared recommendation cache, authorized Ask tool projection, cost comparison and cargo readiness. Existing coverage includes uncertain mining equipment, survey versus sampling, changed constraints, accepted mission continuity, held inventory after restart, journal settlement, provider authorization, budgets and loopback conversation. The known Logbook clipping defect remains assigned to presentation recovery. No live provider or gameplay claim is made for this candidate.
+
+The standard local Windows x64 Release build from `tools/build-release.ps1` reports 0.1.0-alpha.16. The 60,794,368-byte executable matched the ZIP entry and build receipt. Executable SHA-256 `A36E3AB56D476F303454D3AD2EC0A213BE94556044AEF66C423F7D17DA3F8352`. The subsequent public documentation commit changes no executable inputs. No merge, publication, installation replacement or production migration.
+
+For owner verification, record the same objective, accepted mission, last mapped body and time on all surfaces. Ask about a nearby alternative and a different stellar group, check that unknown times stay qualified, then restart with data held. Verify that only matched settlement changes reported proceeds. Check the specialist guidance strip for fit. Leave RECOVERY-04/05 and roadmap continuation on hold.
+
 ## PROD-RECOVERY-02 final answer budget, 21 December 2026
 
 Verified draft PR #69 at `d23971304b653f309beb15559fbaee094fc8a48f`. Implementation `b4744d90cc1e91a44b0ee94589021691c8e33d64` remains an unmerged alpha.16 candidate. The owner verified the earlier contextual mapping advice in ordinary gameplay. A subsequent challenge to the recommended order failed. Independent technical review, live verification of the correction and integrated owner acceptance remain open.
