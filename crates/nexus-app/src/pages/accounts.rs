@@ -39,7 +39,7 @@ fn has_status(s: &ServiceStatus) -> bool {
 pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
     match state {
         UploadState::Isolated => ("Isolated", pal::gray()),
-        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
+        UploadState::Unavailable => ("No live session", pal::gray()),
         UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
         UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
         UploadState::Disabled => ("Disabled", pal::gray()),
@@ -58,25 +58,29 @@ pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) 
 fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
     if !status.commander_ready && !crate::launch::local_only() {
         g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
-        return;
     }
     let transport = service.transport(&status.uplink);
-    let (label, color) = upload_label(service.state(
+    let report = service.reporting_status(
         acc,
         status.live_upload_source,
         crate::launch::local_only(),
         transport,
-    ));
-    g.content(|ui| { badge(ui, label, color); });
+        status.journal_version.as_deref(),
+    );
+    let (label, color) = upload_label(report.primary);
+    g.content(|ui| {
+        badge(ui, label, color);
+        if !report.restrictions.is_empty() {
+            footnote(ui, &report.restrictions.join(" "));
+        }
+    });
     let endpoint=match service {
         UploadService::Eddn=>nexus_uplink::eddn::UPLOAD_URL,
         UploadService::Edsm=>nexus_uplink::edsm::JOURNAL_URL,
         UploadService::Edastro=>nexus_uplink::edastro::JOURNAL_URL,
         UploadService::Inara=>nexus_uplink::inara::API_URL,
     };
-    let mode=if !transport.enabled {"Blocked or off"} else if transport.paused.is_some() {"Suspended"}
-        else if service==UploadService::Eddn && (acc.eddn_test_mode || status.journal_version.as_deref().is_none_or(|v|nexus_uplink::json::is_beta_version(v)||!nexus_uplink::json::game_major_version(v).is_some_and(|n|n>=4))) {"Test schemas"}
-        else {"Live eligible"};
+    let mode = report.mode.label();
     g.content(|ui| {
         footnote(ui,&format!("Outbound | {mode} | consent {} | {} queued | {} failed",if acc.upload_consent[service as usize]{"yes"}else{"no"},transport.queued,transport.failed));
         if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }

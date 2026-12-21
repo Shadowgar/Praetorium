@@ -144,7 +144,7 @@ impl SyncService {
         self.uplink.as_ref().map(|u| u.receipts(service.name(), owner, at)).unwrap_or_default()
     }
 
-    pub fn reporting_answer(&self, question: &str, owner: &str, acc: &Accounts, live: bool) -> Option<String> {
+    pub fn reporting_answer(&self, question: &str, owner: &str, acc: &Accounts, live: bool, version: Option<&str>) -> Option<String> {
         let q = question.to_lowercase();
         let providers: Vec<_> = UploadService::ALL.into_iter().filter(|s| q.contains(&s.name().to_lowercase())).collect();
         if !q.contains("reporting status")
@@ -160,17 +160,24 @@ impl SyncService {
         let at =
             question.split_whitespace().find_map(|w| nexus_journal::Timestamp::parse(w.trim_end_matches(['?', '.', ','])).map(|t| t.0));
         let snapshot = self.status();
-        let mut lines=vec!["Local reporting evidence. Only a matching individual acceptance confirms a submission. Missing evidence is unknown. Filter with an ISO UTC timestamp.".to_owned()];
+        let mut lines=vec!["Local reporting evidence. Only a matching individual acceptance confirms a submission. Missing receipts prove neither successful delivery nor historical failure. Filter with an ISO UTC timestamp.".to_owned()];
         for s in UploadService::ALL {
             if !providers.is_empty() && !providers.contains(&s) {
                 continue;
             }
             let t = s.transport(&snapshot);
-            let state = s.state(acc, live, crate::launch::local_only(), t);
+            let report = s.reporting_status(acc, live, crate::launch::local_only(), t, version);
+            if s == UploadService::Eddn {
+                lines.push(report.mode.discovery_answer().into());
+                lines.push("Incoming EDDN reception is separate from uploading your discoveries. An enabled preference does not establish authorization, session consent or delivery.".into());
+            }
+            if !report.restrictions.is_empty() {
+                lines.push(format!("{}: {}", s.name(), report.restrictions.join(" ")));
+            }
             lines.push(format!(
                 "{} | {} | {} queued, {} failed{}",
                 s.name(),
-                crate::pages::accounts::upload_label(state).0,
+                crate::pages::accounts::upload_label(report.primary).0,
                 t.queued,
                 t.failed,
                 if t.paused.is_some() { " | suspended" } else { "" }
@@ -328,7 +335,7 @@ mod tests {
         let mut acc = Accounts { edsm_enabled: true, edsm_commander: "Fixture".into(), ..Default::default() };
         let mut transport = ServiceStatus::default();
         let service = UploadService::Edsm;
-        let state = |acc: &Accounts, transport: &ServiceStatus| service.state_with(acc, true, false, Approval::Approved, transport);
+        let state = |acc: &Accounts, transport: &ServiceStatus| service.status_with(acc, true, false, Approval::Approved, transport, None).primary;
         assert_eq!(state(&acc, &transport), UploadState::MissingKey);
         acc.edsm_api_key = "b64:!".into();
         assert_eq!(state(&acc, &transport), UploadState::UnreadableKey);
@@ -343,7 +350,51 @@ mod tests {
         assert_eq!(state(&acc, &transport), UploadState::Active);
         acc.edsm_paused = true;
         assert_eq!(state(&acc, &transport), UploadState::Paused);
-        assert_eq!(service.state_with(&acc, true, true, Approval::Approved, &transport), UploadState::Isolated);
+        assert_eq!(service.status_with(&acc, true, true, Approval::Approved, &transport, None).primary, UploadState::Isolated);
+    }
+
+    #[test]
+    fn reporting_explanation_keeps_simultaneous_holds() {
+        let acc = Accounts::default();
+        for service in UploadService::ALL {
+            let report = service.reporting_status(&acc, false, true, &Default::default(), None);
+            assert_eq!(report.primary, UploadState::Isolated);
+            let reasons = report.restrictions.join(" ");
+            assert!(reasons.contains("isolated") && reasons.contains("sharing is off") && reasons.contains("No consent"));
+            assert_eq!(reasons.contains("not qualified"), service != UploadService::Inara);
+            assert_eq!(reasons.contains("Inara must approve"), service == UploadService::Inara);
+            assert_eq!(reasons.contains("API key missing"), matches!(service, UploadService::Edsm | UploadService::Inara));
+            assert_eq!(reasons.contains("account name missing"), service == UploadService::Edsm);
+        }
+    }
+
+    #[test]
+    fn reporting_explanation_distinguishes_reception_and_delivery() {
+        let acc = Accounts { eddn_upload: true, ..Default::default() };
+        let answer = SyncService::disabled()
+            .reporting_answer("Is EDDN uploading my discoveries?", "Fixture", &acc, false, None)
+            .unwrap();
+        for phrase in ["currently blocked", "Incoming EDDN reception is separate", "neither successful delivery nor historical failure",
+                       "preference does not establish authorization", "No live commander session", "No consent", "No matching retained receipt"] {
+            assert!(answer.contains(phrase), "{answer}");
+        }
+        assert!(!answer.contains("sharing is off"));
+    }
+
+    #[test]
+    fn reporting_explanation_follows_qualified_transport() {
+        use nexus_uplink::ServiceStatus;
+        let mut acc = Accounts { eddn_upload: true, ..Default::default() };
+        let service = UploadService::Eddn;
+        *service.consent(&mut acc) = true;
+        let mut t = ServiceStatus { enabled: true, ..Default::default() };
+        let explain = |t: &ServiceStatus, v| service.status_with(&acc, true, false, Approval::Approved, t, v).mode.discovery_answer();
+        assert!(explain(&t, Some("4.0")).contains("eligible for live events"));
+        assert!(explain(&t, Some("4.0 Beta")).contains("Only test schemas"));
+        t.paused = Some("backoff".into());
+        assert!(explain(&t, Some("4.0")).contains("suspended"));
+        t = ServiceStatus::default();
+        assert!(explain(&t, Some("4.0")).contains("blocked"));
     }
 
     #[test]
@@ -418,9 +469,9 @@ mod tests {
         }
         assert_eq!(u.status().eddn.sent, 1);
         assert_eq!(wire.requests_to("eddn.edcd.io").len(), 1);
-        let answer = sync.reporting_answer("EDDN upload status", "Fixture", &acc, true).unwrap();
+        let answer = sync.reporting_answer("EDDN upload status", "Fixture", &acc, true, Some("4.0")).unwrap();
         assert!(answer.contains("gateway accepted"));
-        assert!(!sync.reporting_answer("EDDN upload status", "Other", &acc, true).unwrap().contains("gateway accepted"));
+        assert!(!sync.reporting_answer("EDDN upload status", "Other", &acc, true, Some("4.0")).unwrap().contains("gateway accepted"));
     }
 
     #[test]

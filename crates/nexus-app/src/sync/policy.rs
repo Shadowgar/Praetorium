@@ -36,6 +36,41 @@ pub(crate) enum UploadState {
     Failed,
 }
 
+/// Presentation only. Keep the primary badge while explaining simultaneous holds.
+pub(crate) struct ReportingStatus {
+    pub primary: UploadState,
+    pub restrictions: Vec<&'static str>,
+    pub mode: OutboundMode,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OutboundMode {
+    Blocked,
+    Suspended,
+    TestOnly,
+    Eligible,
+}
+
+impl OutboundMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Blocked => "Blocked",
+            Self::Suspended => "Suspended",
+            Self::TestOnly => "Test schemas only",
+            Self::Eligible => "Eligible for live events",
+        }
+    }
+
+    pub(super) fn discovery_answer(&self) -> &'static str {
+        match self {
+            Self::Blocked => "Outbound discovery reporting is currently blocked.",
+            Self::Suspended => "Outbound discovery reporting is currently blocked while uploads are suspended.",
+            Self::TestOnly => "Production discovery reporting is blocked. Only test schemas are available.",
+            Self::Eligible => "Outbound discovery reporting is eligible for live events. This does not confirm delivery.",
+        }
+    }
+}
+
 // Per-release authorization, never read from preferences or the runtime environment.
 fn qualified(token: Option<&str>) -> bool {
     !cfg!(debug_assertions) && token == Some(concat!("qualified-", env!("CARGO_PKG_VERSION")))
@@ -106,75 +141,108 @@ impl UploadService {
         }
     }
 
-    pub(super) fn state_with(
+    // The toolbar takes only the first state. Keep credential checks lazy there.
+    fn restrictions(
         self,
         acc: &Accounts,
         live: bool,
         isolated: bool,
         approval: Approval,
-        status: &ServiceStatus,
-    ) -> UploadState {
-        if isolated {
-            return UploadState::Isolated;
-        }
-        if !live {
-            return UploadState::Unavailable;
-        }
-        match approval {
-            Approval::OwnerHold => return UploadState::AwaitingOwnerApproval,
-            Approval::ProviderHold => return UploadState::AwaitingApplicationApproval,
-            Approval::Approved => {}
-        }
-        if !self.preferred(acc) {
-            return UploadState::Disabled;
-        }
-        if self == Self::Edsm && acc.edsm_commander.trim().is_empty() {
-            return UploadState::MissingCommander;
-        }
+    ) -> impl Iterator<Item = (UploadState, &'static str)> {
+        use UploadState::*;
+        let session = if isolated {
+            Some((Isolated, "This isolated session cannot upload."))
+        } else {
+            (!live).then_some((Unavailable, "No live commander session."))
+        };
+        let qualification = match approval {
+            Approval::OwnerHold => Some((AwaitingOwnerApproval, "This build is not qualified for production reporting.")),
+            Approval::ProviderHold => Some((AwaitingApplicationApproval, "Inara must approve Praetorium before it can upload.")),
+            Approval::Approved => None,
+        };
+        let preference = (!self.preferred(acc)).then_some((Disabled, "Outbound sharing is off."));
+        let name = (self == Self::Edsm && acc.edsm_commander.trim().is_empty())
+            .then_some((MissingCommander, "EDSM account name missing."));
         let key = match self {
             Self::Edsm => Some(acc.edsm_api_key.as_str()),
             Self::Inara => Some(acc.inara_api_key.as_str()),
             _ => None,
         };
-        if let Some(key) = key {
-            match secrets::status(key) {
-                secrets::CredentialStatus::Missing => return UploadState::MissingKey,
-                secrets::CredentialStatus::Unreadable => return UploadState::UnreadableKey,
-                secrets::CredentialStatus::Readable(_) => {}
-            }
-        }
-        if !acc.upload_consent[self as usize] {
-            return UploadState::AwaitingConsent;
-        }
+        let credentials = key.into_iter().filter_map(|key| match secrets::status(key) {
+            secrets::CredentialStatus::Missing => Some((MissingKey, "API key missing.")),
+            secrets::CredentialStatus::Unreadable => Some((UnreadableKey, "Stored API key unreadable.")),
+            secrets::CredentialStatus::Readable(_) => None,
+        });
+        let consent = (!acc.upload_consent[self as usize]).then_some((AwaitingConsent, "No consent for this session."));
         let paused = match self {
             Self::Eddn => acc.eddn_paused,
             Self::Edsm => acc.edsm_paused,
             Self::Inara => acc.inara_paused,
             Self::Edastro => acc.edastro_paused,
         };
-        if paused {
-            return UploadState::Paused;
-        }
-        if status.last_error.is_some() && !status.recovered {
-            return UploadState::Failed;
-        }
-        if status.checking {
-            return UploadState::Connecting;
-        }
-        if status.last_success.is_some() || status.account.is_some() {
-            return UploadState::Active;
-        }
-        UploadState::Ready
+        [session, qualification, preference, name].into_iter().flatten()
+            .chain(credentials)
+            .chain(consent)
+            .chain(paused.then_some((Paused, "Sharing is paused.")))
     }
 
-    pub(crate) fn state(
+    pub(crate) fn state(self, acc: &Accounts, live: bool, isolated: bool, status: &ServiceStatus) -> UploadState {
+        self.restrictions(acc, live, isolated, self.approval())
+            .next().map_or_else(|| transport_state(status), |(state, _)| state)
+    }
+
+    pub(crate) fn reporting_status(
         self,
         acc: &Accounts,
         live: bool,
         isolated: bool,
         status: &ServiceStatus,
-    ) -> UploadState {
-        self.state_with(acc, live, isolated, self.approval(), status)
+        version: Option<&str>,
+    ) -> ReportingStatus {
+        self.status_with(acc, live, isolated, self.approval(), status, version)
+    }
+
+    pub(super) fn status_with(
+        self,
+        acc: &Accounts,
+        live: bool,
+        isolated: bool,
+        approval: Approval,
+        status: &ServiceStatus,
+        version: Option<&str>,
+    ) -> ReportingStatus {
+        let mut primary = None;
+        let mut paused = false;
+        let mut restrictions = Vec::new();
+        for (state, reason) in self.restrictions(acc, live, isolated, approval) {
+            primary.get_or_insert(state);
+            paused |= state == UploadState::Paused;
+            restrictions.push(reason);
+        }
+        let mode = if status.paused.is_some() || paused {
+            OutboundMode::Suspended
+        } else if primary.is_some() || !status.enabled {
+            OutboundMode::Blocked
+        } else if self == Self::Eddn && (acc.eddn_test_mode || version.is_none_or(|v| {
+            nexus_uplink::json::is_beta_version(v) || !nexus_uplink::json::game_major_version(v).is_some_and(|n| n >= 4)
+        })) {
+            OutboundMode::TestOnly
+        } else {
+            OutboundMode::Eligible
+        };
+        ReportingStatus { primary: primary.unwrap_or_else(|| transport_state(status)), restrictions, mode }
+    }
+}
+
+fn transport_state(status: &ServiceStatus) -> UploadState {
+    if status.last_error.is_some() && !status.recovered {
+        UploadState::Failed
+    } else if status.checking {
+        UploadState::Connecting
+    } else if status.last_success.is_some() || status.account.is_some() {
+        UploadState::Active
+    } else {
+        UploadState::Ready
     }
 }
 

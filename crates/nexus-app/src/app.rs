@@ -1326,7 +1326,8 @@ impl NexusApp {
             self.assistant.sync_scope(ai, &model);
             self.assistant.retire_stale_mission(context, target);
             let owner = model.active().filter(|_| model.verified_fid().is_some()).map_or("", |g| g.cmdr.name.as_str());
-            if let Some(answer) = self.sync.reporting_answer(&question, owner, &self.settings.accounts, live && !owner.is_empty()) {
+            let version = model.active().map(|g| g.cmdr.game_version.as_str());
+            if let Some(answer) = self.sync.reporting_answer(&question, owner, &self.settings.accounts, live && !owner.is_empty(), version) {
                 self.assistant.record_native(&question, answer, Vec::new(), Instant::now());
             } else {
                 self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
