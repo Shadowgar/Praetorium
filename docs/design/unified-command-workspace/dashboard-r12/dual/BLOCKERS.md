@@ -33,3 +33,6 @@ Use [synthetic journal](replay.jsonl) as Journal.2026-12-10T180000.01.log and [c
 | HOP-4 | All three | Journal not live remains the sole Watch entry. No false all-clear. |
 
 R4 and R5 remain open. The offline trace demonstrates the displayed conditions. The source paths above explain why the missing information cannot be restored by rearranging the cards.
+
+
+The [ordinary application follow-up](ordinary/README.md) supersedes this checkpoint for launch instructions, repair authorization and current counts.

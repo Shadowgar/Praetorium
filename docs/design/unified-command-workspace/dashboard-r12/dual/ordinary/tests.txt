@@ -1,0 +1,175 @@
+c85b1f624ff5070db518f93d38bb2f8b9e391cb6
+Windows / Rust 1.100.0 / nexus-app / Praetorium / CARGO_PROFILE_TEST_DEBUG=0
+146 passed, 0 failed, 0 ignored, 517 filtered. One navigation child repeated the parent name and is counted once.
+cargo +1.100.0 test --locked --offline -j 6 -p nexus-app --bin Praetorium -- pages::dashboard:: pages::objectives:: objectives::mission::tests:: objectives::plan::tests:: assistant::tests:: assistant::mission:: finder::tests::sell_plan income_comparison trade_income_evidence ask10r launch::tests:: deterministic_gameplay destination_progress ask_returns_bounded design07_navigation phase12_ assistant::native:: --nocapture
+
+PASS ai_tools::tests::trade_income_evidence_uses_repeated_dockings_within_a_session
+PASS app::shell_tests::design07_navigation
+PASS assistant::native::memory_tests::core0307_native_ask_uses_shared_committed_recovery_without_model_requests
+PASS assistant::native::memory_tests::mission_conversation_keeps_inactive_objective_and_hosted_evidence_scoped
+PASS assistant::native::memory_tests::mission_conversation_shows_the_objectives_recommendation_as_an_unearned_opportunity
+PASS assistant::native::memory_tests::mission_conversation_uses_the_same_native_thread_and_keeps_approval_local
+PASS assistant::native::memory_tests::native_memory_ask_keeps_private_questions_and_answers_off_the_provider_wire
+PASS assistant::native::memory_tests::native_memory_ask_reads_scoped_records_without_a_provider
+PASS assistant::native::memory_tests::native_memory_ask_revalidates_anchors_and_refuses_unsupported_intents
+PASS assistant::native::memory_tests::objective_assessment_grammar_requires_the_whole_active_objective_request
+PASS assistant::native::memory_tests::objective_assessment_native_matches_selected_detail_without_model_requests
+PASS assistant::native::memory_tests::objective_mission_native_ask_matches_desktop_proposal_without_model_requests
+PASS assistant::native::memory_tests::objective_mission_search_native_ask_matches_desktop_without_requests
+PASS assistant::native::tests::design_02a_native_balance_and_system_compose_in_order
+PASS assistant::native::tests::native_dispatch_balance_provenance
+PASS assistant::native::tests::native_dispatch_evaluation
+PASS assistant::native::tests::native_dispatch_fleet_tracks_displayed_order_and_resets_scope
+PASS assistant::native::tests::native_dispatch_freshness_across_main_menu_and_login
+PASS assistant::native::tests::native_dispatch_objective_is_local_and_distinguishes_unknown_from_absent
+PASS assistant::research::tests::trade_income_evidence_rejects_stale_or_insufficient_quotes
+PASS assistant::tests::changed_credential_retires_a_pending_conversation
+PASS assistant::tests::core08_stopped_exchange_keeps_late_counters_and_discards_late_answer
+PASS assistant::tests::design_02a_hosted_text_keeps_its_sources_and_has_no_presentation_actions
+PASS assistant::tests::different_provider_commander_and_source_retire_work_and_discovery
+PASS assistant::tests::mission_conversation_blocks_raw_journal_tool_on_the_provider_path
+PASS assistant::tests::mission_conversation_retires_late_results_on_context_change_without_submitting_again
+PASS assistant::tests::model_gate_preserves_configured_providers_and_blocks_isolated_sessions
+PASS assistant::tests::objective_tool_results_stay_out_of_replay_and_offers_retire_on_scope_change
+PASS assistant::tests::openai_mode_and_consent_changes_retire_pending_answers
+PASS assistant::tests::persistent_memory_authorization_keeps_selection_and_ordinary_history
+PASS assistant::tests::route_proposals_are_single_use_and_expire_with_the_navigation_context
+PASS assistant::tests::same_scope_keeps_committed_turns_and_stop_discards_queued_result
+PASS assistant::tests::scope_policy_advertises_history_and_keeps_route_confirmation_local
+PASS assistant::tests::selected_draft_keeps_one_snapshot_and_rejects_stale_objective
+PASS assistant::tests::usage_measurements_across_mocked_question_outcomes
+PASS finder::tests::sell_plan_and_suppliers
+PASS finder::tests::sell_plan_buyer_coverage_distinguishes_complete_unknown_and_interrupted_searches
+PASS finder::tests::sell_plan_finds_the_best_full_quantity_buyer_below_the_first_sixty
+PASS launch::tests::fixture_switches_preserve_isolation_under_recovery
+PASS launch::tests::prepared_restart_pins_the_profile_and_working_directory
+PASS launch::tests::recovery_keeps_fixture_flags_and_arguments_with_spaces
+PASS launch::tests::recovery_marker_does_not_accumulate
+PASS objectives::mission::tests::collection_can_finish_early_and_redeem_only_the_analysed_species
+PASS objectives::mission::tests::collection_inventory_requires_a_verified_clearance_and_complete_itemized_history
+PASS objectives::mission::tests::core0307_replacement_requires_a_current_boundary_and_retains_evidence
+PASS objectives::mission::tests::core03d_boundary_refuses_partial_and_changed_bytes
+PASS objectives::mission::tests::core03d_matching_evidence_survives_writes_pause_resume_and_restart
+PASS objectives::mission::tests::core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics
+PASS objectives::mission::tests::live_format_vista_sale_preserves_inventory_attribution_boundary
+PASS objectives::mission::tests::researched_income_mission_reopens_and_reconciles_scoped_sale
+PASS objectives::mission::tests::researched_mining_mission_runs_and_survives_offline_rollback_and_restore
+PASS objectives::mission::tests::researched_trade_mission_shows_interrupted_attribution
+PASS objectives::mission::tests::researched_trade_mission_tracks_travel_to_the_pickup
+PASS objectives::mission::tests::researched_trade_mission_verifies_markets_reopens_and_attributes_margin
+PASS objectives::plan::mission::income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown
+PASS objectives::plan::tests::core11_owned_samples_cross_login_and_an_itemized_sale_starts_the_next_cycle
+PASS objectives::plan::tests::core11_shortlists_the_whole_system_and_keeps_biology_as_a_preference
+PASS objectives::plan::tests::core_regression_01_income_request_reaches_ranked_approval
+PASS objectives::plan::tests::objective_mission_compares_ties_tradeoffs_unknowns_and_rejected_candidates
+PASS objectives::plan::tests::objective_mission_maps_without_checklist_and_validates_scoped_dependencies
+PASS objectives::plan::tests::objective_mission_resumes_sampling_from_a_later_session_without_coordinates
+PASS objectives::plan::tests::objective_mission_search_proposes_only_conditional_survey_with_typed_completion
+PASS objectives::plan::tests::objective_mission_uses_sample_chain_then_verified_local_vista_inventory
+PASS objectives::plan::tests::objective_plan_all_five_criteria_keep_evidence_and_goal_specific_steps
+PASS objectives::plan::tests::objective_plan_dependency_validation_accepts_only_a_bounded_dag
+PASS objectives::plan::tests::objective_plan_exploration_fortune_revalidates_local_gameplay_evidence
+PASS objectives::plan::tests::objective_plan_revalidates_evidence_without_a_memory_write
+PASS objectives::plan::tests::objective_plan_scope_edits_status_and_restart
+PASS objectives::plan::tests::objective_plan_uses_current_survey_and_unsold_cartographic_evidence
+PASS objectives::tests::ask_returns_bounded_consented_data_and_cannot_save_or_accept
+PASS objectives::tests::destination_progress_clears_across_sessions_and_restores_with_arrivals
+PASS objectives::tests::deterministic_gameplay_uses_owned_evidence_and_ignores_duplicate_progress
+PASS pages::ask::ask10r_retry_and_general_scope
+PASS pages::dashboard::board::tests::activity_review_interactions
+PASS pages::dashboard::board::tests::ask10_evidence
+PASS pages::dashboard::board::tests::ask10_shared_interactions
+PASS pages::dashboard::board::tests::dashboard_composition_tracks_viewport_and_restores_columns
+PASS pages::dashboard::board::tests::dashboard_native_variants_and_multiline
+PASS pages::dashboard::board::tests::dashboard_preferences_reopen
+PASS pages::dashboard::board::tests::dashboard_warning_while_inspecting
+PASS pages::dashboard::board::tests::dashboard_workspaces_and_all_layouts
+PASS pages::dashboard::board::tests::environment_actual_activity_watch_and_loss_of_coverage
+PASS pages::dashboard::board::tests::neutron_transit_survives_route_clear_and_expires_on_arrival
+PASS pages::dashboard::board::tests::phase12_help_search_and_destination
+PASS pages::dashboard::board::tests::phase12_lock_live_transition_and_restore
+PASS pages::dashboard::board::tests::ship_review_interactions
+PASS pages::dashboard::board::tests::watch_queue_interactions
+PASS pages::dashboard::board::watch::tests::watch_visibility_tracks_identity_without_changing_queue_membership
+PASS pages::dashboard::facts::tests::dashboard_context_evidence
+PASS pages::dashboard::facts::tests::dashboard_remaining_route_does_not_imply_deviation
+PASS pages::dashboard::monitor::tests::fixed_dashboard_conditions
+PASS pages::dashboard::monitor::tests::fixed_dashboard_partial_readings
+PASS pages::dashboard::monitor::tests::fixed_dashboard_status_file
+PASS pages::dashboard::objective_review::tests::interactive_scope_retains_proposal_and_inactive_status
+PASS pages::dashboard::records::environment::tests::environment_record_actions_and_expansion
+PASS pages::dashboard::records::environment::tests::facility_identity_market_and_services
+PASS pages::dashboard::records::environment::tests::mining_requires_same_site_and_visit
+PASS pages::dashboard::records::environment::tests::scope_beats_danger_and_old_body_records
+PASS pages::dashboard::records::environment::tests::scoped_scan_surface_and_flight
+PASS pages::dashboard::records::instruments::targeted_review::degraded_retains_diagnostics_without_asserting_live_coverage
+PASS pages::dashboard::records::instruments::targeted_review::mixed_cargo_uses_each_commodity_on_one_scale
+PASS pages::dashboard::records::instruments::targeted_review::sampling_keeps_other_bodies_in_holdings_only
+PASS pages::dashboard::records::objective::tests::activity_review_key_survives_reorder_and_removal
+PASS pages::dashboard::records::objective::tests::mixed_candidate_identity_matches_selected_detail
+PASS pages::dashboard::records::objective::tests::objective_accepted_blocked_and_ledger
+PASS pages::dashboard::records::objective::tests::objective_actions_and_candidate_selection
+PASS pages::dashboard::records::objective::tests::objective_scope_progress_and_consent
+PASS pages::dashboard::records::route::tests::carrier_plan_and_occurrence_binding
+PASS pages::dashboard::records::route::tests::consumed_origin_does_not_skip_a_return_visit
+PASS pages::dashboard::records::route::tests::long_route_window_and_scope_reset
+PASS pages::dashboard::records::route::tests::only_admitted_session_matches_are_current
+PASS pages::dashboard::records::route::tests::origin_scope_and_remaining_evidence
+PASS pages::dashboard::records::route::tests::scoped_fuel
+PASS pages::dashboard::records::route::tests::track_and_table_select_the_same_record
+PASS pages::dashboard::records::system::tests::system_card_densities_and_keyboard
+PASS pages::dashboard::records::system::tests::system_inspector_actions
+PASS pages::dashboard::records::system::tests::system_scope_and_selection
+PASS pages::dashboard::records::tests::toolbar_record_transitions
+PASS pages::dashboard::tests::ask10_paste_composition_and_duplicate_enter
+PASS pages::dashboard::tests::fixed_dashboard_composer
+PASS pages::dashboard::tests::fixed_dashboard_create_and_access
+PASS pages::dashboard::tests::fixed_dashboard_decision_sources
+PASS pages::dashboard::tests::fixed_dashboard_g1_boundaries
+PASS pages::dashboard::tests::fixed_dashboard_geometry
+PASS pages::dashboard::tests::fixed_dashboard_keyboard_composer
+PASS pages::dashboard::tests::fixed_dashboard_keyboard_details
+PASS pages::dashboard::tests::fixed_dashboard_mapping_preserves_earned_bonuses
+PASS pages::dashboard::tests::fixed_dashboard_pill
+PASS pages::dashboard::tests::fixed_dashboard_rendered_g1
+PASS pages::dashboard::tests::fixed_dashboard_route_sources
+PASS pages::dashboard::tests::fixed_dashboard_routes
+PASS pages::objectives::tests::core0307_objectives_replaces_only_on_commander_approval
+PASS pages::objectives::tests::core03d_objective_scroll_position_survives_committed_update
+PASS pages::objectives::tests::core11_mock_strategy_reaches_objectives_native_ask_and_pip_with_the_same_destination
+PASS pages::objectives::tests::core_regression_01_dashboard_creation_reviews_balance_before_save
+PASS pages::objectives::tests::fixed_dashboard_editor_and_recommendation
+PASS pages::objectives::tests::fixed_dashboard_mission_evidence
+PASS pages::objectives::tests::objective_checklist_click_is_targeted_and_read_only_disables_it
+PASS pages::objectives::tests::objective_editor_accessible_save_and_activate_and_default_checklist_task
+PASS pages::objectives::tests::objective_editor_supports_all_five_measurements_and_exact_grouped_input
+PASS pages::objectives::tests::objective_mission_is_visible_without_opening_the_manual_preview
+PASS pages::objectives::tests::objective_mission_search_destinations_are_visible_in_objectives
+PASS pages::objectives::tests::objective_offer_buttons_require_local_storage_and_report_the_explicit_choice
+PASS pages::objectives::tests::objective_plan_detail_renders_assessment_preview_and_expiration
+PASS pages::objectives::tests::objective_progress_and_guidance_share_a_row_then_stack
+PASS pages::objectives::tests::objective_text_entry_requires_explicit_review_and_activation
+
+Directory round trips with multiline draft preserved
+Ask
+Dashboard
+Objectives
+Navigation
+Exploration
+Exobiology
+GalaxyMap
+Market
+Mining
+Colonisation
+Carrier
+Engineering
+Fleet
+Missions
+Combat
+Bgs
+Logbook
+Statistics
+Bindings
+Hud
+Accounts
+Settings

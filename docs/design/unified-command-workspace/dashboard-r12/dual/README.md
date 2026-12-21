@@ -46,3 +46,6 @@ The [REC register](../README.md#6-recommendation-register-all-earlier-review-fin
 | A7 | Explicit owner session on the exact build through acceptance, two-hop warning, landing, sampling, restart, redemption and follow-on with degraded recovery. No automated substitute. |
 
 All rows whose final status is other than verified remain open. Independent technical review and explicit owner acceptance are required. Do not merge, release or replace the protected playable.
+
+
+The [ordinary application follow-up](ordinary/README.md) supersedes this checkpoint for launch instructions, repair authorization and current counts.

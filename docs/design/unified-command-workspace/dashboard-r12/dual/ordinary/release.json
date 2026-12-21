@@ -1,0 +1,16 @@
+{
+  "VerifiedUtc": "2026-12-21T04:35:57.8059071Z",
+  "ProductVersion": "0.1.0-alpha.16",
+  "Bytes": 60709376,
+  "Executable": "Praetorium.exe",
+  "FileVersion": "0.1.0-alpha.16",
+  "SHA256": "A91A49C38B49F83C05C48082FBB7D1A944DA3C4AEC85C3B93A3CD6A8A448D6A0",
+  "Revision": "c85b1f624ff5070db518f93d38bb2f8b9e391cb6",
+  "CargoExitCode": 0,
+  "CleanCheckout": true,
+  "Profile": "release",
+  "Toolchain": "1.100.0",
+  "Build": "tools/build-release.ps1",
+  "PackageSHA256": "496D83E56796BC8B63CD666E910B8C23377FF32D7C7D64B055BA9C8A83CA53E6",
+  "CargoOutputMatchesPackagedExecutable": true
+}
