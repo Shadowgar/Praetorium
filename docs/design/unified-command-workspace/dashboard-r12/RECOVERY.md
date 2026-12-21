@@ -10,6 +10,14 @@ The existing objective snapshot and mission journal drive accepted actions. The 
 
 Open checks include matched R12 appearance and interaction across viewports, accessible output, current game performance, provider behavior under existing consent and limits, and an ordinary commander session through acceptance, travel, mapping, sampling, restart and sale. Preserve all 181 requirements and existing parity obligations.
 
+### Windows candidate and focused checks
+
+The ordinary local Windows Release package was built with `tools/build-release.ps1` and Rust 1.100.0 from clean implementation `52d0ac2fbc3185f0f1b4fb4db06716fcf5080326`. The unmerged alpha.16 executable is 60,734,976 bytes. SHA-256 `D57B4FEDBDFBB8DB0C06E658BAA4F34D053094EE152A07D10FC4CEA9DA09552A` matches the build receipt. Start the packaged `Praetorium.exe` without arguments. The later handoff edit changes documentation only.
+
+Three focused runs passed 24, 76 and 36 tests, with 89 distinct tests across development. The 76-test run included `design07_navigation` across all 22 workspaces, draft retention, profile access from Navigation, Watch and Dashboard interactions. The final 36 covered the revised income scopes, alternatives, ship and objective presentation, journal matching, trade and mining, restart, and itemized settlement. Held inventory excludes acquisition time and is excluded from hourly earning comparisons. No live game or hosted service acceptance is claimed.
+
+## Historical direction
+
 16 December 2026 · Draft PR #69 · Native Rust/egui · Development only
 
 This is the current sequence for R12. It overrides earlier per-stage stops and Stage 01-only instructions for this assignment. The [approved reference and requirements](README.md) and [dual-parity standard](../../../DUAL_PARITY_STANDARD.md) still govern final acceptance. No implementation starts merely by reading this document.

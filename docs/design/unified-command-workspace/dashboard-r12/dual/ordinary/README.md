@@ -1,5 +1,7 @@
 # Dashboard R12 · ordinary Windows application
 
+For the 21 December correction see [PROD-RECOVERY-01 and Windows build identity](../../RECOVERY.md). The evidence and receipt below remain tied to the preceding candidate.
+
 **Incomplete.** PR #69 remains draft. Phase 12 approval at `15c6985da412c98e94551741dfb8abef598e07d3` remains scoped. Neither integrated technical acceptance nor owner gameplay acceptance is recorded. No version change, release publication, deployment or migration.
 
 ## Identity and reproduction
