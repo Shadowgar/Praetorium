@@ -1,5 +1,24 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-02 final answer budget, 21 December 2026
+
+Verified draft PR #69 at `d23971304b653f309beb15559fbaee094fc8a48f`. Implementation `b4744d90cc1e91a44b0ee94589021691c8e33d64` remains an unmerged alpha.16 candidate. The owner verified the earlier contextual mapping advice in ordinary gameplay. A subsequent challenge to the recommended order failed. Independent technical review, live verification of the correction and integrated owner acceptance remain open.
+
+**Failure and correction.** The shared agent loop offered more research on its last allowed request and discarded the turn when the provider asked for another tool. A pre-change loopback regression reproduced four requests, three executed tools and the tool-round limit. The loop now considers both question and session capacity and removes the tool catalog for the last permitted request. Exhausted tool allowances and wholly repeated searches can cause earlier synthesis. The provider is asked to qualify conclusions and identify missing facts. A provider that still requests tools on that turn fails closed. No extra request, guessed answer, budget increase or change to mission authority.
+
+**Follow-ups.** An eligible scoped objective lookup can supply a bounded survey excerpt. Reuse requires current sharing permission, the same conversation revision, matching current survey rows and space in the question budget. The full private tool result stays outside replay. Spending, cancellation, required evidence and context limits can still stop a turn. Concurrent work can consume remaining session capacity. No answer is guaranteed.
+
+**Verification.** The corrected loopback challenge returned a qualified mock answer on the fourth request with three executed tools. One-request limits allowed no tools. Zero remaining requests produced no provider call. Tests covered duplicate searches, missing travel times, provider errors, cancellation, changed scope and sharing, and OpenAI Responses payloads retaining prior tool outputs and encrypted reasoning. The locked offline suites passed 35 AI and 659 application tests, including all ten RECOVERY-02 regressions. Sixteen application tests were ignored. The single filtered Logbook case remains a separately reproduced presentation issue on the earlier baseline.
+
+### RECOVERY-03 findings for separate review
+
+1. **Route efficiency.** A high estimated payout alone cannot establish the most profitable next stop. Compare nearby-first and distant-first sequences from the current position, accounting for incremental mapping value, travel and mapping time, and the return leg. Arrival-star distances cannot establish separation from the ship. State which measurements are missing before claiming a rate advantage.
+2. **Dashboard and conversation disagreement.** Investigate conflicting destinations with matched timestamps, objective, accepted mission, survey state and evidence sources. Identify whether each surface shows a commitment, a proposed alternative or an answer to a hypothetical question. Explain any changed ordering while preserving explicit approval for replacement.
+
+Both findings remain open. This correction changes answer delivery and evidence reuse only. Preserve R12, both parity inventories, the original 181 requirements and all existing release gates.
+
+**Windows candidate.** The normal `tools/build-release.ps1` package contains a 60,780,032-byte Windows x64 Release executable. Product and file versions are 0.1.0-alpha.16. SHA-256 `DEE888BAFB905E44EC5D3D4A29889971C85985EC43B92BB508876560FC4D2CC6` and the implementation revision match the build receipt. The following documentation commit contains no executable changes.
+
 ## PROD-RECOVERY-02 independent review follow-up, 21 December 2026
 
 Verified draft PR #69 at `35ac525bbda66de9c2d3c6727b5094f940aded44`. Implementation `0e0442d3cde85ac39a8b29d39834bfc0cc232143` keeps alpha.16, the existing provider controls, all 181 requirements and both parity inventories. Integrated acceptance remains withheld.

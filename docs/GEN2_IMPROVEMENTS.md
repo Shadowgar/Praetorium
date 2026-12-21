@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+**PROD-RECOVERY-02 synthesis.** The shared agent loop removes tools for the last permitted model request. Ask rechecks consent and scope before reusing matching survey evidence. The [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) separates the answer-delivery fix from route efficiency and recommendation consistency findings for RECOVERY-03.
+
 **PROD-RECOVERY-02 follow-up.** Conversational goal requests and current gameplay questions now use the existing review and mission paths after a change of commitment. Regression coverage includes the normal provider adapter with a loopback mock and an uninterrupted journal-driven survey. [Evidence and remaining checks](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
 
 **PROD-RECOVERY-02, 21 December 2026.** Ask distinguishes goal directives, local mission evidence and model-assisted advice. Survey evidence uses the planner’s existing DSS valuation and the existing scoped tool permissions. No journal, storage, service or profile migration. [Verification and limitations](design/unified-command-workspace/dashboard-r12/RECOVERY.md).

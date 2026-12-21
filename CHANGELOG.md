@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask reserves the last permitted model request for an answer using available evidence. Follow-ups can reuse unchanged, authorized survey observations. Existing request, tool and spending limits still apply.
+
 - Ask recognizes polite income requests, keeps equivalent active goals and offers changed restrictions for review. Explicit new survey goals can reach proposal review. Current questions can follow a newly accepted mission without reopening Objectives.
 
 - Ask separates income commands from advice about the current system. Mapping questions can use journal estimates and biology evidence through the configured model. Mission status, attributed rewards and balance remain available locally. Changes still require review.
