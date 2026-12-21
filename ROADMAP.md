@@ -2,7 +2,7 @@
 
 ## PROD-RECOVERY-05R | 21 December 2026
 
-Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-Q](docs/PROD-RECOVERY-05R-Q.md) awaits owner authorization. Reporting remains disabled and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.
+Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-L](docs/PROD-RECOVERY-05R-L.md) records owner authorization and private qualification for EDDN and EDAstro. EDSM and Inara excluded. Sharing remains off and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.
 
 ## Current R12 direction — 16 December 2026
 
