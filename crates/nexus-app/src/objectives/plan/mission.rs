@@ -425,8 +425,8 @@ impl Mission {
         let offers = self.ranked_opportunities();
         if offers.len() < 2 { return None; }
         let mut rates = offers.iter().filter_map(|o| self.hourly(&o.id));
-        let basis = rates.next().map(|r| r.0);
-        let comparable = basis.is_some() && rates.all(|r| Some(r.0) == basis) && offers.iter().all(|o| self.hourly(&o.id).is_some());
+        let (basis, _) = rates.next()?;
+        let comparable = rates.all(|r| r.0 == basis) && offers.iter().all(|o| self.hourly(&o.id).is_some());
         let mut answer = vec![if comparable {
             "Estimated ranges. Check the route and equipment before committing."
         } else {
@@ -862,8 +862,8 @@ impl Mission {
                             nexus_data::names::group_unsigned(held as u64)));
                     }
                 }
-                mapping.push(((added_credits.is_none(), income && cluster.is_none(),
-                    std::cmp::Reverse(added_credits), if income { 0 } else { arrival_ls.unwrap_or(u64::MAX) }), offer));
+                let rank = super::spatial::review_order(added_credits, cluster, income, arrival_ls);
+                mapping.push((rank, offer));
             } else {
                 offers.push(offer);
             }
@@ -1079,8 +1079,7 @@ impl Mission {
                 (Requirement::Equipment, equipment),
             ]);
             let rank = (std::cmp::Reverse(requirements.iter().all(|(_, state)| *state == PrerequisiteState::Satisfied)),
-                for_income && added_credits.is_none(), for_income && survey.cluster(body).is_none(),
-                std::cmp::Reverse(added_credits), if for_income { 0 } else { arrival_ls.unwrap_or(u64::MAX) }, body.id);
+                super::spatial::review_order(added_credits, survey.cluster(body), for_income, arrival_ls), body.id);
             let slot = best.partition_point(|(key, _)| *key < rank);
             if slot == MAX_MAPPING_BODIES {
                 self.limited = true;

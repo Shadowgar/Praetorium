@@ -70,13 +70,37 @@ impl<'a> LocalSurvey<'a> {
             .filter(|p| *p > 0)
     }
 
-    pub(crate) fn rank(&self, body: &Body) -> (bool, bool, std::cmp::Reverse<Option<u64>>, u32) {
-        let gain = mapping_gain(body);
+    pub(crate) fn rank(&self, body: &Body) -> (ReviewOrder, u32) {
         (
-            gain.is_none(),
-            self.cluster(body).is_none(),
-            std::cmp::Reverse(gain),
+            review_order(mapping_gain(body), self.cluster(body), true, None),
             body.id,
         )
+    }
+}
+
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+pub(crate) struct ReviewOrder {
+    missing_gain: bool,
+    outside_group: bool,
+    gain: std::cmp::Reverse<Option<u64>>,
+    catalog_radius: u64,
+}
+
+/// Shared before bounding the shortlist, building offers and projecting survey evidence.
+pub(super) fn review_order(
+    gain: Option<u64>,
+    cluster: Option<&str>,
+    income: bool,
+    arrival: Option<u64>,
+) -> ReviewOrder {
+    ReviewOrder {
+        missing_gain: gain.is_none(),
+        outside_group: income && cluster.is_none(),
+        gain: std::cmp::Reverse(gain),
+        catalog_radius: if income {
+            0
+        } else {
+            arrival.unwrap_or(u64::MAX)
+        },
     }
 }
