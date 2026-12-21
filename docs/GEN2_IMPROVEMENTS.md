@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+**PROD-RECOVERY-02, 21 December 2026.** Ask distinguishes goal directives, local mission evidence and model-assisted advice. Survey evidence uses the planner’s existing DSS valuation and the existing scoped tool permissions. No journal, storage, service or profile migration. [Verification and limitations](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
+
 **PROD-RECOVERY-01, 21 December 2026.** The shared toolbar, palette and record dialogs now serve the existing workspace directory. ObjectiveService continues to supply current recommendations. Ask and Navigation use the same accepted mission steps. The planner distinguishes forecasts, acquisition costs and journal-attributed settlement. These are Praetorium-specific corrections. They require no upstream synchronization, new provider or schema migration. [Recovery status](design/unified-command-workspace/dashboard-r12/RECOVERY.md) tracks remaining verification.
 
 [Stage 06 Active Objective](design/unified-command-workspace/dashboard-r12/OBJECTIVE.md) presents existing proposals, evaluated candidates, accepted mission evidence and outcome records on the draft Dashboard. Management and consent remain in Objectives.

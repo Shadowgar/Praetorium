@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Ask separates income commands from advice about the current system. Mapping questions can use journal estimates and biology evidence through the configured model. Mission status, attributed rewards and balance remain available locally. Changes still require review.
+
 - All workspaces share the application toolbar. Commander, balance and service details open over the current workspace. The narrow layout keeps Navigation in the toolbar.
 - Ask recognizes a restated income objective and keeps saved restrictions. Objectives separates completed missions from current steps. Navigation shows the accepted destination alongside the plotted route. Sampling guidance follows the journal through mapping, specimen collection and redemption.
 - Income comparisons show supported time ranges, reward basis, readiness and cost uncertainty. An alternative can open its own preview in Objectives. Acceptance still requires confirmation.

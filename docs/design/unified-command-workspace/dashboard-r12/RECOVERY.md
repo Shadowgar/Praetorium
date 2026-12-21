@@ -1,5 +1,17 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-02, 21 December 2026
+
+Draft PR #69 was verified at `d74a07b9357ef1ecb08ed89484e61d3adc49210c`. Implementation `3218bebb84c18b6c3e6e8f73f2b0d84b8ea1777c` corrects Ask in alpha.16. Integrated acceptance remains withheld. Keep R12, both parity inventories, existing service permissions and all 181 requirements in place. No release or roadmap change.
+
+**Reproduction.** With an active income objective, one completed map pending sale and another surveyed planet, a question asking whether to map more before selling failed the scoped advice assertion. The old comparison check missed the purpose clause. The goal interpreter recognized an income signal anywhere in the clause, matched the saved objective and selected the local next step. Pending sale took priority and the turn ended without provider reasoning.
+
+**Correction.** Only an explicit income directive can take the repeat or review path in chat. The explicit goal editor and budget retain their wider topic detection. Status and rewards use the mission view. Contextual advice can request read-only objective evidence when authorized. Ask distinguishes personal mapping from prior discovery, reuses the planner’s incremental DSS estimate and identifies missing evidence. The bounded mission tool includes up to six current scans for income goals, subject to its existing byte limit. A partial survey cannot establish the best destination or exact travel time. Tool results stay outside replay. With continuing consent, a follow-up can reference the preceding visible model exchange on the same mission revision. Changes still require review.
+
+**Verification.** The failing example now reaches the active objective’s model path. The same fixture answers a direct earnings question locally and reports the missing sale. Thirty focused tests passed during development. Final locked offline suites passed all 34 nexus-ai tests and 652 nexus-app tests, with 16 ignored and one unrelated failure. Record `pages::logbook::tests::design_02b_05_active_history` for presentation recovery. The whole-label assertion saw a clipped long description at 1660 × 500 after scrolling. No Logbook changes or relaxed checks. Mocked model rounds exercise tool access, follow-ups, errors and budget refusal. Ordinary configured-provider response quality, independent review and owner gameplay remain open.
+
+**Windows candidate.** `tools/build-release.ps1` completed from the clean implementation checkout with Rust 1.100.0. The normal Windows x64 Release executable is 60,760,064 bytes. File and product versions are 0.1.0-alpha.16. SHA-256 `79F868D6886EC7F7E4EEF2B0CE56A093F07E2DD71A42FFA3513986CF780B8DDC` matches the build receipt. The subsequent handoff commit is documentation only.
+
 ## PROD-RECOVERY-01, 21 December 2026
 
 The owner authorized application-wide presentation integration and targeted gameplay repairs on draft PR #69 from `466b1d9cf090894b20fb1cc13208abf96c248d42`. The earlier functional hold is superseded for this work only. Keep alpha.16 pending ordinary gameplay verification. No roadmap advancement or integrated approval. The approved R12 reference remains `a93087595bd087e4220e8ffebb94e9acebbc1fc0`.
