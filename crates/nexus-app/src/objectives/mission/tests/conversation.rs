@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// Only the remote model is simulated. Exercise the ordinary HTTP adapter,
 /// worker, tool authorization, session accounting and offer delivery.
 struct Thread {
+    challenge: bool,
+    repeat: bool,
+    fail: bool,
+    cancel: bool,
+    sharing: bool,
     service: AssistantService,
     listener: TcpListener,
     settings: AiSettings,
@@ -32,6 +37,11 @@ impl Thread {
         Self {
             service: AssistantService::default(),
             listener,
+            challenge: false,
+            repeat: false,
+            fail: false,
+            cancel: false,
+            sharing: true,
             settings,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
@@ -88,6 +98,7 @@ impl Thread {
                 None,
                 id.is_some(),
                 || match id {
+                    _ if !self.sharing => None,
                     Some(id) => context.shared_memory(id),
                     None => Some(AskMemory::new(memory, model.active())),
                 },
@@ -125,7 +136,18 @@ impl Thread {
             let mut body = vec![0; length.unwrap()];
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let message = if requests.is_empty() {
+            let message = if self.challenge {
+                if request.get("tools").is_some() {
+                    let name = if self.repeat {
+                        "commander"
+                    } else {
+                        ["commander", "exobiology_here", "fleet", "progress"][requests.len()]
+                    };
+                    json!({"tool_calls":[{"id":format!("t{}", requests.len()),"type":"function","function":{"name":name,"arguments":"{}"}}]})
+                } else {
+                    json!({"content":"Nearby targets may save time. Without current travel times I cannot verify an hourly winner."})
+                }
+            } else if requests.is_empty() {
                 let (tool, args) = if proposal {
                     (
                         PROPOSE,
@@ -139,8 +161,18 @@ impl Thread {
             } else {
                 json!({"content": if proposal {"Review the survey goal."} else {"Check Target 4 before selling."}})
             };
+            let final_request = request.get("tools").is_none();
             requests.push(request);
-            let reply = json!({"choices":[{"message":message}]}).to_string();
+            if self.cancel && final_request {
+                service.stop();
+                continue;
+            }
+            let message = if self.fail && final_request {
+                Value::Null
+            } else {
+                message
+            };
+            let reply = json!({"choices":[{"message":message}],"usage":{"prompt_tokens":50,"completion_tokens":10}}).to_string();
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
         }
         assert_eq!(service.exchanges.len(), count + 1);
@@ -493,4 +525,151 @@ fn survey_body(calls: &[Value], name: &str) -> Value {
         .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
         .find(|body| body["body"] == name)
         .unwrap_or_else(|| panic!("Missing {name} in {content}"))
+}
+
+const CHALLENGE: &str = "Why would you recommend mapping A 5 first when I'm currently near B 4? Wouldn't mapping the nearby planets first maximize my income per hour?";
+
+#[test]
+fn recovery02_mapping_challenge_synthesizes_on_fourth_request() {
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize income").unwrap();
+    let mut thread = Thread::new();
+    thread.settings.usage_limits.question_requests = 4;
+    thread.submit(&model, &memory, 1, "Which planet should I map next?", false);
+    thread.challenge = true;
+    let requests = thread.submit(&model, &memory, 1, CHALLENGE, false);
+    let exchange = thread.service.exchanges.last().unwrap();
+    let usage = exchange.usage.as_ref().unwrap();
+    assert_eq!((requests.len(), usage.tools_invoked), (4, 3));
+    assert!(
+        requests[3].get("tools").is_none(),
+        "fourth round offered tools: {:?}",
+        exchange.answer
+    );
+    assert!(thread.answer().contains("cannot verify"));
+    assert_eq!(usage.totals().input_tokens, Some(200));
+    assert_eq!(usage.totals().output_tokens, Some(40));
+    assert!(usage.tools_offered.unwrap() > 0);
+    let prompt = requests[0]["messages"].to_string();
+    assert!(prompt.contains("estimated_extra_dss_cr") && prompt.contains("Check Target 4"));
+    assert!(!prompt.contains("mission_evidence"));
+    assert!(
+        requests[3]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("identify missing information")
+    );
+    assert!(requests[3].get("tool_choice").is_none());
+    assert_eq!(
+        requests[3]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .count(),
+        3
+    );
+    assert!(
+        !requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| matches!(
+                t["function"]["name"].as_str(),
+                Some(PROPOSE | "journal_search")
+            ))
+    );
+}
+
+#[test]
+fn recovery02_synthesis_session_and_question_limits() {
+    let (model, memory) = crate::objectives::plan::mapping_fixture();
+    for (question, session, expected) in [(1, 8, 1), (4, 1, 1), (4, 2, 2), (4, 0, 0), (0, 8, 0)] {
+        let mut thread = Thread::new();
+        thread.challenge = true;
+        thread.settings.usage_limits.question_requests = question;
+        thread.settings.usage_limits.session_requests = session;
+        let calls = thread.submit(&model, &memory, 1, CHALLENGE, false);
+        assert_eq!(calls.len(), expected);
+        let exchange = thread.service.exchanges.last().unwrap();
+        if expected == 0 {
+            assert!(
+                exchange
+                    .answer
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap_err()
+                    .contains("model requests")
+            );
+            assert_eq!(thread.service.session_usage(), (0, 0));
+        } else {
+            assert!(calls.last().unwrap().get("tools").is_none());
+            assert_eq!(thread.service.session_usage(), (expected, expected - 1));
+            assert!(thread.answer().contains("Without current travel times"));
+        }
+    }
+}
+
+#[test]
+fn recovery02_synthesis_repeats_errors_and_stop() {
+    let (model, memory) = crate::objectives::plan::mapping_fixture();
+    for (fail, cancel) in [(false, false), (true, false), (false, true)] {
+        let mut thread = Thread::new();
+        thread.challenge = true;
+        thread.repeat = true;
+        thread.fail = fail;
+        thread.cancel = cancel;
+        let calls = thread.submit(&model, &memory, 1, CHALLENGE, false);
+        assert_eq!(calls.len(), 3);
+        assert!(calls[2].get("tools").is_none());
+        assert!(
+            calls[2]["messages"]
+                .to_string()
+                .contains("identical tool call")
+        );
+        assert_eq!(thread.service.session_usage(), (3, 1));
+        let exchange = thread.service.exchanges.last().unwrap();
+        if cancel {
+            assert!(exchange.stopped && exchange.answer.is_none());
+        } else if fail {
+            assert!(exchange.answer.as_ref().unwrap().is_err());
+            assert_eq!(
+                exchange.usage.as_ref().unwrap().totals().output_tokens,
+                Some(30)
+            );
+        } else {
+            assert!(thread.answer().contains("cannot verify"));
+        }
+    }
+}
+
+#[test]
+fn recovery02_survey_reuse_requires_fresh_scope_and_consent() {
+    for revoke in [false, true] {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        memory.objectives[0].draft = goal::interpret("Maximize income").unwrap();
+        let mut thread = Thread::new();
+        thread.submit(&model, &memory, 1, "Which planet should I map next?", false);
+        thread.challenge = true;
+        thread.settings.usage_limits.session_requests = 3;
+        thread.sharing = !revoke;
+        let calls = thread.submit(
+            &model,
+            &memory,
+            if revoke { 1 } else { 2 },
+            CHALLENGE,
+            false,
+        );
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].get("tools").is_none());
+        let prompt = calls[0]["messages"].to_string();
+        assert!(!prompt.contains("estimated_extra_dss_cr") && !prompt.contains("Check Target 4"));
+        assert!(
+            thread
+                .submit(&model, &memory, 2, CHALLENGE, false)
+                .is_empty()
+        );
+        assert_eq!(thread.service.session_usage(), (3, 1));
+    }
 }

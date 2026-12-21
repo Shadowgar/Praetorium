@@ -53,6 +53,24 @@ impl AskMemory {
         self
     }
 
+    /// Rebuild only the current survey rows already eligible for this scoped
+    /// tool. Never put the full mission record or saved text into chat replay.
+    pub(crate) fn survey_excerpt(&self) -> Option<String> {
+        Self::survey_rows(self.mission.as_ref()?)
+    }
+
+    pub(crate) fn survey_rows(mission: &Value) -> Option<String> {
+        if mission["objective_scope"] != "active" { return None; }
+        let mut rows = Vec::new();
+        for fact in mission["mission_evidence"].as_array()? {
+            let Ok(row) = serde_json::from_str::<Value>(fact.as_str()?) else { continue };
+            if row.get("estimated_extra_dss_cr").is_some() && row["body"].is_string() {
+                rows.push(row);
+            }
+        }
+        (!rows.is_empty()).then(|| Value::Array(rows).to_string())
+    }
+
     pub(crate) fn for_mission(active: bool, facts: Vec<String>) -> Self {
         let mut mission = json!({"objective_scope": if active { "active" } else { "selected_inactive" },
             "mission_evidence": [], "evidence_truncated": false});

@@ -252,9 +252,14 @@ mod tests {
             assert_eq!(body["model"], "gpt-5.4-mini");
             assert_eq!(body["store"], false);
             assert_eq!(body["include"][0], "reasoning.encrypted_content");
-            assert_eq!(body["instructions"], "system");
-            assert_eq!(body["tools"][0]["type"], "function");
-            assert_eq!(body["tools"][0]["name"], "commander");
+            if tools.is_empty() {
+                assert!(body["instructions"].as_str().unwrap().contains("identify missing information"));
+                assert!(body.get("tools").is_none() && body.get("parallel_tool_calls").is_none());
+            } else {
+                assert_eq!(body["instructions"], "system");
+                assert_eq!(body["tools"][0]["type"], "function");
+                assert_eq!(body["tools"][0]["name"], "commander");
+            }
             assert_eq!(body["max_output_tokens"], MAX_OUTPUT_TOKENS);
             assert_eq!(body["reasoning"]["effort"], "low");
             assert!(body.get("previous_response_id").is_none());
@@ -271,7 +276,7 @@ mod tests {
                     assert_eq!(input[3 + prior * 3]["output"], format!("{prior}"));
                 }
             }
-            let output = if round < 2 {
+            let output = if round < 2 && !tools.is_empty() {
                 json!([
                     {"type":"reasoning","id":format!("rs_{round}"),"summary":[],"encrypted_content":format!("encrypted-{round}")},
                     {"type":"function_call","id":format!("fc_{round}"),"call_id":format!("call-{round}"),"name":"commander","arguments":format!("{{\"detail\":{round}}}")}
@@ -353,6 +358,25 @@ mod tests {
         assert_eq!((usage.attempts, usage.tools, usage.failed, usage.unpriced_hosted), (3, 2, 0, 0));
         assert!(usage.reserved_usd < 1e-12);
         assert!((usage.estimated_usd.unwrap() - 0.001_588_5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn responses_final_synthesis_preserves_encrypted_reasoning_and_session_limits() {
+        for (question, session_limit) in [(1, 4), (4, 1), (2, 4), (4, 2)] {
+            let fixture = Fixture::new(Some("gpt-5.4-mini"));
+            let session = SessionUsage::default();
+            let mut policy = priced_planning();
+            policy.requests = question;
+            policy.limits.session_requests = session_limit;
+            let answer = ask_with_budget(&fixture, "system", &fixture, &mut Vec::new(), "question".into(),
+                &AtomicBool::new(false), Instant::now() + Duration::from_secs(5),
+                policy, &session, |_| {}).unwrap();
+            let rounds = question.min(session_limit);
+            assert_eq!(answer.text, "Sol");
+            assert_eq!(session.counts(), (rounds, rounds - 1));
+            assert_eq!(answer.usage.output_tokens, Some(20 * rounds as u64));
+            assert!(session.snapshot().reserved_usd < 1e-12);
+        }
     }
 
     #[test]

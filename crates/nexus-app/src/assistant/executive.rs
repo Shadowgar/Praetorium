@@ -1023,16 +1023,17 @@ mod tests {
         struct ModelChoice<'a>(&'a str);
         impl Backend for ModelChoice<'_> {
             fn complete(&self, _: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
-                assert_eq!(tools[0].name, "investigate_income");
                 let new_evidence = turns.iter().filter_map(|turn| match turn {
                     Turn::ToolResult { content, .. } => Some(content.as_str()), _ => None,
                 }).collect::<Vec<_>>();
                 let (text, calls) = if !new_evidence.is_empty() {
+                    assert!(tools.is_empty(), "the second request must synthesize both results");
                     assert!(new_evidence[0].contains("Verified Catalog Port"));
                     assert!(new_evidence[1].contains("Asp Explorer"));
                     assert!(!new_evidence[1].contains("Omit Commander Identity"));
                     (json!({"outcome":"actionable","candidate":self.0}).to_string(), Vec::new())
                 } else {
+                    assert_eq!(tools[0].name, "investigate_income");
                     let rendered = format!("{turns:?}");
                     assert!(rendered.contains(self.0));
                     (String::new(), vec![ToolCall {
