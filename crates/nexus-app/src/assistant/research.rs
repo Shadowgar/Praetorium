@@ -1182,6 +1182,8 @@ mod tests {
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
         route["sell_at"]["demand"] = json!(10);
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).unwrap().line().contains("2,000 Cr commodity margin"));
+        assert!(!TradeOpportunity::read(&route, 9, Some(2000)).unwrap().load_covered);
+        assert!(TradeOpportunity::read(&route, 10, Some(2000)).unwrap().load_covered);
         route["observed_delivery_times_s"] = json!([600, 750, 900]);
         let measured = TradeOpportunity::read(&route, 15, Some(2000)).unwrap();
         assert_eq!(measured.comparable_margin_rate(), Some([8_000, 12_000]));

@@ -1,4 +1,5 @@
 mod mission;
+pub(crate) mod spatial;
 pub(crate) use mission::mapping_gain;
 
 use super::assessment::{
@@ -308,7 +309,7 @@ pub(crate) struct PlanProposal {
 }
 
 impl PlanProposal {
-    fn primary(&self) -> Option<&super::opportunities::Opportunity> {
+    pub(crate) fn primary(&self) -> Option<&super::opportunities::Opportunity> {
         self.mission.as_ref()?.ranked_opportunities().into_iter().next()
     }
 

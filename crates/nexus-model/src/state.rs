@@ -77,6 +77,8 @@ impl ObjectiveFacts {
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
+    /// Last journal approach or DSS observation on this leg, never a live coordinate.
+    pub survey_reference: Option<(u64, u32, Timestamp)>,
     pub cmdr: Commander,
     pub location: Location,
     pub status: Option<Arc<Status>>,
@@ -436,6 +438,7 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
+                self.survey_reference = None;
                 self.pending_star_class = None;
                 self.depot_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
@@ -448,6 +451,7 @@ impl GameState {
                 self.feed(ts, "Location", format!("In {} — {}", a.star_system, self.location.situation()));
             }
             Event::FSDJump(a) => {
+                self.survey_reference = None;
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Jump);
                 self.ship_follows(a, false);
@@ -538,15 +542,18 @@ impl GameState {
                 });
             }
             Event::SupercruiseEntry(s) => {
+                self.survey_reference = None;
                 self.observe_local_cruise(s);
                 self.location.on_supercruise_entry();
                 self.mining.leave_body();
             }
             Event::SupercruiseExit(s) => {
+                self.survey_reference = None;
                 self.observe_local_cruise(s);
                 self.location.on_supercruise_exit(s);
             }
             Event::Docked(d) => {
+                self.survey_reference = None;
                 self.depot_docking_in_scope = true;
                 self.location.on_docked(d);
                 self.history.docks.push(DockRecord {
@@ -583,12 +590,14 @@ impl GameState {
             }
             Event::DockingCancelled(_) | Event::DockingTimeout(_) => self.location.docking = None,
             Event::ApproachBody(b) => {
+                self.survey_reference = Some((b.system_address, b.body_id, ts));
                 self.location.body = Some(b.body.clone());
                 self.location.body_id = Some(b.body_id);
                 self.location.body_type = Some("Planet".into());
                 self.mining.at_body(b.system_address, Some(b.body_id));
             }
             Event::LeaveBody(_) => {
+                self.survey_reference = None;
                 self.location.lat_lon = None;
                 self.mining.leave_body();
             }
@@ -876,6 +885,7 @@ impl GameState {
             }
             Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id) => {
                 if self.exploration.on_saa_complete(s, ts) {
+                    self.survey_reference = Some((s.system_address, s.body_id, ts));
                     self.session.bodies_mapped += 1;
                     let b = &self.exploration.systems[&s.system_address].bodies[&s.body_id];
                     self.history.deed(ts, Deed::Map { first: b.was_mapped == Some(false), efficient: s.probes_used <= s.efficiency_target });

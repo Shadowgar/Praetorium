@@ -920,6 +920,25 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
+        if matches!(page, Page::Navigation | Page::Exploration | Page::Exobiology | Page::Mining | Page::Market) {
+            if let Some(memory) = self.objectives.memory(&model)
+                && let Some(id) = memory.active
+            {
+                if let Some(view) = memory.current_mission(id) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("Accepted mission · {}", view.status));
+                        if let Some(action) = view.action { ui.label(action); }
+                    });
+                } else if let Some(sale) = memory.pending_sale(id) {
+                    ui.label(sale);
+                } else if let Some(plan) = self.objectives.plan_input(&model, live)
+                    .and_then(|p| p.with_searches(&self.exo.search_evidence).recommendation(id))
+                    && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
+                {
+                    ui.label(format!("Proposed · {} · {} · Review in Objectives", g.target, g.action));
+                }
+            }
+        }
         let mut body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
@@ -1253,23 +1272,6 @@ impl NexusApp {
             Page::Statistics => pages::stats::show(ui, gs),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
-                if let Some(memory) = self.objectives.memory(&model)
-                    && let Some(id) = memory.active
-                {
-                    if let Some(view) = memory.current_mission(id) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(format!("Accepted mission · {}", view.status));
-                            if let Some(action) = view.action { ui.label(action); }
-                        });
-                    } else if let Some(sale) = memory.pending_sale(id) {
-                        ui.label(sale);
-                    } else if let Some(plan) = self.objectives.plan_input(&model, live)
-                        .and_then(|p| p.with_searches(&self.exo.search_evidence).recommendation(id))
-                        && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
-                    {
-                        ui.label(format!("Proposed · {} · {} · Review in Objectives", g.target, g.action));
-                    }
-                }
                 settings_changed |=
                     pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }

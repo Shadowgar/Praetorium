@@ -1027,7 +1027,7 @@ impl NexusTools {
             .map(|b| {
                 let value = b.predicted_value(b.was_footfalled == Some(false));
                 let body = json!({
-                    "body": b.name, "biological_signals": b.bio_signals, "distance_ls": b.distance_ls.round(),
+                    "body": b.name, "biological_signals": b.bio_signals, "arrival_star_ls": (b.distance_ls > 0.0).then(|| b.distance_ls.round()),
                     "genera_from_dss": b.genuses,
                     "sampled": b.organics.iter().map(|o| json!({ "species": o.species, "samples": o.samples, "analysed": o.analysed })).collect::<Vec<_>>(),
                     "expected_value_cr": value,
@@ -2078,7 +2078,7 @@ fn planet_json(p: &Planet, footfall: &Footfall, preds: &[Prediction], ctx: &Plan
     let mut v = json!({
         "name": short_name(&p.name(), ctx.system),
         "type": p.class(),
-        "distance_ls": distance.map(f64::round),
+        "arrival_star_ls": distance.filter(|d| *d > 0.0).map(f64::round),
         "landable": p.landable(),
         "gravity_g": gravity.map(|g| (g * 100.0).round() / 100.0),
         "temperature_k": temperature.map(f64::round),
@@ -2542,7 +2542,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_bodies",
         title: "A system's planets, footfall and biology",
-        description: "Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. mapped is prior discovery history. commander_mapped is personal journal evidence. estimated_extra_dss_cr is incremental mapping value, expected_value_cr is biology. Missing fields are unknown. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
+        description: "Catalog only. Arrival distances are from the arrival star. Ship distance and ETA unknown. Check objective_context for commitments and alternatives. Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. mapped is prior discovery history. commander_mapped is personal journal evidence. estimated_extra_dss_cr is incremental mapping value, expected_value_cr is biology. Missing fields are unknown. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
         params: || {
             schema(
                 json!({

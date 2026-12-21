@@ -209,18 +209,31 @@ impl<'a> Context<'a> {
                 && let Some(system) = game.exploration.current_system()
                     .filter(|system| system.address == game.location.system_address)
             {
+                let local = crate::objectives::plan::spatial::LocalSurvey::new(game, system);
+                let reference = local.reference.map(|body| body.name.as_str());
+                let scope = if memory.has_current_mission(id) {
+                    "alternative only, retain accepted mission"
+                } else { "survey only, review proposal in Objectives" };
                 let mut scans: Vec<_> = system.bodies.values()
                     .filter(|body| body.has_scan && body.is_mappable()
                         && evidence.current(body.scanned) && body.scanned <= game.last_event)
                     .map(|body| (crate::objectives::plan::mapping_gain(body), body)).collect();
-                scans.sort_by_key(|(gain, body)| (std::cmp::Reverse(*gain), body.id));
-                facts.push(format!("{} current journal planet scans in {}. Up to six by estimated extra DSS credits. Coverage may be incomplete. Distances from arrival.", scans.len(), system.name));
+                scans.sort_by_key(|(_, body)| local.rank(body));
+                facts.push(format!("{} current journal planet scans in {}. Coverage may be incomplete. Review only in Objectives. Group is a clue. Verify ship distance and approach time before comparing net Cr/h. Allow for data loss and redemption.", scans.len(), system.name));
+                let benchmark = scans.iter().filter_map(|(gain, _)| *gain).max();
                 for (gain, body) in scans.into_iter().take(6) {
-                    facts.push(serde_json::json!({
+                    let mut row = serde_json::json!({
                         "body": body.name, "commander_mapped": body.mapped, "map_sold": body.map_sold,
                         "estimated_extra_dss_cr": gain, "bio_signals_recorded": body.bio_signals,
-                        "arrival_ls": (body.distance_ls > 0.0).then_some(body.distance_ls),
-                    }).to_string());
+                        "arrival_star_ls": (body.distance_ls.is_finite() && body.distance_ls > 0.0).then(|| body.distance_ls.round()),
+                        "last_body": reference, "cluster": local.cluster(body), "scope": scope,
+                        "ship_ls": null, "eta_min": null, "net_cr_h": null,
+                    });
+                    if let Some(percent) = gain.zip(benchmark).and_then(|(a,b)|
+                        crate::objectives::plan::spatial::LocalSurvey::break_even_percent(a,b)) {
+                        row["gross_rate_beats_top_payout_if_total_time_below_pct_of_its_time"] = percent.into();
+                    }
+                    facts.push(row.to_string());
                 }
             } else {
                 facts.push("Current journal location unverified. Do not assume a current survey.".into());
@@ -231,7 +244,12 @@ impl<'a> Context<'a> {
             if recommendations.is_empty() {
                 facts.push("Current recommendation evidence is unavailable for sharing.".into());
             }
-            facts.extend(recommendations);
+            // Keep the visible proposal ahead of the bounded survey so it cannot
+            // be silently displaced by a long list of alternative bodies.
+            if let Some(first) = recommendations.first() {
+                facts.insert(1, first.clone());
+                facts.extend(recommendations.into_iter().skip(1));
+            }
         }
         // The summary contains scoped planner and mission facts. Free-form saved text,
         // account identifiers, raw events and cached Frontier research stay local.
@@ -239,11 +257,10 @@ impl<'a> Context<'a> {
     }
 
     fn shareable_recommendations(self, id: Id, snapshot: (&Memory, i64)) -> Vec<String> {
-        let Some(plan) = self
-            .plan
-            .and_then(|input| input.generate(id).ok())
-            .and_then(|plan| plan.mission)
-        else {
+        let Some(proposal) = self.plan.and_then(|input| input.recommendation(id)) else {
+            return Vec::new();
+        };
+        let Some(plan) = proposal.mission.as_ref() else {
             return Vec::new();
         };
         let evidence =
@@ -265,7 +282,7 @@ impl<'a> Context<'a> {
                         && offer.requires == displayed.requires
                 })?;
                 let label = if position == 0 {
-                    "Leading candidate"
+                    "Leading candidate (Dashboard proposal, review in Objectives)"
                 } else {
                     "Reviewed alternative"
                 };

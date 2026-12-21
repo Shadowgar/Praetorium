@@ -1193,3 +1193,106 @@ fn recovery02_mapping_advice_after_completion() {
 }
 
 mod conversation;
+
+#[test]
+fn recovery03_cluster_and_commitment() {
+    use crate::assistant::mission::Context;
+    use crate::objectives::{
+        goal,
+        plan::{fixture_input, mapping_fixture},
+        tests::event,
+    };
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize my income.").unwrap();
+    for (id, name, mass, ls) in [
+        (3, "Sol A 5", 10., 1920.),
+        (4, "Sol B 4", 1., 41029.),
+        (5, "Sol B 1", 1., 40900.),
+        (6, "Sol B 2", 0.8, 42000.),
+    ] {
+        event(
+            &mut model,
+            6 + id,
+            "Scan",
+            &serde_json::json!({
+                "ScanType":"Detailed","SystemAddress":10477373803_u64,"StarSystem":"Sol",
+                "BodyID":id,"BodyName":name,"PlanetClass":"Earthlike body","MassEM":mass,
+                "DistanceFromArrivalLS":ls,"WasMapped":false,"WasDiscovered":false
+            })
+            .to_string(),
+        );
+    }
+    event(
+        &mut model,
+        13,
+        "ApproachBody",
+        r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol B 4","BodyID":4}"#,
+    );
+    event(
+        &mut model,
+        14,
+        "SAAScanComplete",
+        r#"{"SystemAddress":10477373803,"BodyID":4,"BodyName":"Sol B 4","ProbesUsed":3,"EfficiencyTarget":5}"#,
+    );
+    let input = fixture_input(&memory, 1, &model, true);
+    let mut cache = crate::objectives::plan::Recommendations::default();
+    cache.refresh(input, 1);
+    let input = input.with_recommendations(&cache);
+    let proposal = input.recommendation(1).unwrap();
+    let plan = proposal.mission.as_ref().unwrap();
+    let context = Context {
+        model: &model,
+        live: true,
+        snapshot: Some((&memory, 1)),
+        plan: Some(input),
+        searches: None,
+    };
+    let shared = context.shared_memory(1).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&shared.survey_excerpt().unwrap()).unwrap();
+    let offers = plan.ranked_opportunities();
+    assert_eq!(rows[0]["body"], "Sol B 1", "{rows} {offers:?}");
+    assert_eq!(rows[1]["body"], "Sol B 2");
+    assert_eq!(offers[0].destination, "Sol B 1");
+    assert_eq!(
+        crate::objectives::plan::spatial::LocalSurvey::break_even_percent(835600, 1210000),
+        Some(69)
+    );
+    assert!(offers[0].outcome.contains("cartography held"));
+    assert_eq!(rows[0]["last_body"], "Sol B 4");
+    assert_eq!(rows[0]["arrival_star_ls"], 40900.0);
+    assert_eq!(rows[0]["cluster"], "same group by name only");
+    for key in ["ship_ls", "eta_min", "net_cr_h"] {
+        assert_eq!(rows[0].get(key), Some(&serde_json::Value::Null));
+    }
+    let facts = shared
+        .call(crate::objectives::RETRIEVE, &serde_json::json!({}))
+        .unwrap();
+    assert!(
+        facts["mission_evidence"][1]
+            .as_str()
+            .unwrap()
+            .contains(&proposal.primary().unwrap().destination),
+        "{facts}"
+    );
+    populate_mission_fixture(&mut memory, false);
+    let before = memory.clone();
+    let input = fixture_input(&memory, 2, &model, true).with_recommendations(&cache);
+    assert!(input.recommendation(1).is_none());
+    let context = Context {
+        model: &model,
+        live: true,
+        snapshot: Some((&memory, 2)),
+        plan: Some(input),
+        searches: None,
+    };
+    let facts = context
+        .shared_memory(1)
+        .unwrap()
+        .call(crate::objectives::RETRIEVE, &serde_json::json!({}))
+        .unwrap();
+    assert!(
+        facts.to_string().contains("Fixture destination") && facts.to_string().contains("Sol B 1"),
+        "{facts}"
+    );
+    assert_eq!(before, memory);
+}
