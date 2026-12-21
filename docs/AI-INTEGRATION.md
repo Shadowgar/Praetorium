@@ -1,5 +1,9 @@
 # Permanent AI integration requirements
 
+## PROD-RECOVERY-05R | 21 December 2026
+
+[Community reporting recovery](PROD-RECOVERY-05R.md) adds a partially accessible local Ask route for scoped transmission evidence. Missing or ambiguous outcomes remain unknown. No activation, replay or change to the 05A roadmap.
+
 Owner addendum to PROD-RECOVERY-05A · 21 December 2026 · applicable to current and future functionality
 
 Praetorium is a whole-game intelligent copilot. This cross-cutting standard supplements all 181 requirements and accepted designs without changing their IDs, status, sequence or acceptance. Implementation proposals in the [audit](PROD-RECOVERY-05A.md) remain subject to independent review and owner authorization.

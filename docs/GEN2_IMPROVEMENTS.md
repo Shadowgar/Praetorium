@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## PROD-RECOVERY-05R | 21 December 2026
+
+[Community reporting recovery](PROD-RECOVERY-05R.md) is a P0 candidate for independent review. All production reporting remains held. Require per-provider authorization and natural gameplay evidence before acceptance. Preserve the 05A architecture, reopened RECOVERY-03, approved presentation and all 181 requirements. No 05B work or roadmap advance.
+
 **PROD-RECOVERY-05A · 21 December 2026.** RECOVERY-03 reopened after gameplay. See the [audit and proposed assignments](PROD-RECOVERY-05A.md) and [permanent requirements](AI-INTEGRATION.md). Older readiness statements below are historical. Integrated acceptance remains open.
 
 **PROD-RECOVERY-03.** Shared survey ordering, last journal body evidence, conditional income comparisons and mission guidance are ready for review. See the [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) for the Windows candidate, tests and limits.

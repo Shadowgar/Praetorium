@@ -1,5 +1,9 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-05R | 21 December 2026
+
+[Community reporting recovery](../../../PROD-RECOVERY-05R.md) is a P0 candidate for independent review. All production reporting remains held. Require per-provider authorization and natural gameplay evidence before acceptance. Preserve the 05A architecture, reopened RECOVERY-03, approved presentation and all 181 requirements. No 05B work or roadmap advance.
+
 ## PROD-RECOVERY-05A · 21 December 2026
 
 **RECOVERY-03 reopened.** Retain scoped 02, 02R and 02B acceptance. The previous synthetic result covers a retained reference. It does not establish continuity after a same-body exit or restart, correct body attribution or independent cross-domain coverage. See the [audit](../../../PROD-RECOVERY-05A.md) and [binding integration requirements](../../../AI-INTEGRATION.md). Review the proposed 05B scope before implementation. Historical intelligence, integration, Logbook clipping and overall acceptance remain open. Keep PR #69 draft and preserve the roadmap hold.
