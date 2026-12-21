@@ -45,7 +45,7 @@ impl<'a> AssessmentEvidence<'a> {
         Scope::capture(self.model, self)
     }
 
-    pub(super) fn verified_arrival(self) -> bool {
+    pub(crate) fn verified_arrival(self) -> bool {
         self.game.is_some_and(|game| {
             let loc = &game.location;
             game.journal_arrival_in_session && loc.system_address != 0 && !loc.hyperspace

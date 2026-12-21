@@ -1,4 +1,5 @@
 mod mission;
+pub(crate) use mission::mapping_gain;
 
 use super::assessment::{
     AssessedProgress, Assessment, AssessmentEvidence, AssessmentResult, EvidenceState, Selection,

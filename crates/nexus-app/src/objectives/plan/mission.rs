@@ -1035,25 +1035,7 @@ impl Mission {
             {
                 continue;
             }
-            // The specialist model defaults omitted class/mass and discovery flags.
-            // Only compare its projection when the underlying scan supplied them.
-            let added_credits = (body.unsold
-                && body
-                    .planet_class
-                    .as_ref()
-                    .is_some_and(|class| !class.is_empty())
-                && body
-                    .mass_em
-                    .is_some_and(|mass| mass.is_finite() && mass > 0.0)
-                && body.was_discovered.is_some()
-                && body.was_mapped.is_some())
-            .then(|| {
-                body.value
-                    .mapped
-                    .checked_sub(body.value.current)
-                    .and_then(|value| value.try_into().ok())
-            })
-            .flatten();
+            let added_credits = mapping_gain(body);
             // Zero is ambiguous because omitted DistanceFromArrivalLS defaults to zero.
             let arrival_ls = (body.distance_ls.is_finite() && body.distance_ls > 0.0)
                 .then(|| body.distance_ls.to_bits());
@@ -1826,4 +1808,30 @@ fn income_scenario_preserves_losses_and_rejects_invalid_intervals() {
     assert_eq!(after_fuel(100, [30, 60], [200, 400]), Some([-600, -100]));
     assert_eq!(after_fuel(100, [0, 30], [1, 2]), None);
     assert_eq!(after_fuel(100, [30, 20], [1, 2]), None);
+}
+
+/// Incremental DSS estimate shared by the planner and the survey tool.
+pub(crate) fn mapping_gain(body: &nexus_model::exploration::Body) -> Option<u64> {
+    if !body.has_scan || !body.is_mappable() || body.mapped || body.map_sold {
+        return None;
+    }
+    // The specialist model defaults omitted class/mass and discovery flags.
+    // Only compare its projection when the underlying scan supplied them.
+    (body.unsold
+        && body
+            .planet_class
+            .as_ref()
+            .is_some_and(|class| !class.is_empty())
+        && body
+            .mass_em
+            .is_some_and(|mass| mass.is_finite() && mass > 0.0)
+        && body.was_discovered.is_some()
+        && body.was_mapped.is_some())
+    .then(|| {
+        body.value
+            .mapped
+            .checked_sub(body.value.current)
+            .and_then(|value| value.try_into().ok())
+    })
+    .flatten()
 }

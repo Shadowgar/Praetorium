@@ -1145,3 +1145,49 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     let mut restored = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut restored, &journal, None).memory.missions, settled.memory.missions);
 }
+
+#[test]
+fn recovery02_mapping_advice_after_completion() {
+    use crate::assistant::{AssistantService, mission::{Context, Target as Channel}};
+    use crate::objectives::{goal, plan::{fixture_input, mapping_fixture}, tests::event};
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize my income.").unwrap();
+    populate_mission_fixture(&mut memory, false);
+    let accepted = &mut memory.missions[0];
+    accepted.choice.target = Target { system: "Sol".into(), body: "Sol A".into(),
+        system_id: Some(10477373803), body_id: Some(1) };
+    accepted.outcome = Some(outcome::Track::new(&accepted.choice, Timestamp(5), true));
+    accepted.steps[0].evidence.push(Evidence {
+        locator: accepted.cursor.clone(), at: Timestamp(6), kind: Kind::Mapping,
+        observation: Observed { system: 10477373803, body: Some(1), species: None, variant: None, commerce: None },
+    });
+    accepted.steps[0].completed_at = Some(Timestamp(6));
+    accepted.state = Lifecycle::Completed;
+    event(&mut model, 6, "SAAScanComplete", r#"{"SystemAddress":10477373803,"BodyID":1,"BodyName":"Sol A","ProbesUsed":3,"EfficiencyTarget":5}"#);
+    let question = "Should I map any other planets in this system before returning to sell my exploration data to maximize my income?";
+    let context = Context { model: &model, live: true, snapshot: Some((&memory, 1)),
+        plan: Some(fixture_input(&memory, 1, &model, true)), searches: None };
+    let before = memory.clone();
+    let mut service = AssistantService::default();
+    service.sync_scope(&crate::settings::AiSettings::default(), &model);
+    let mut calls = Vec::new();
+    service.submit_conversation(question.into(), Channel::Ask, context, |_, _, id| calls.push(id));
+    assert!(!nexus_ai::budget::TaskClass::is_income_objective(question));
+    let shared = context.shared_memory(1).unwrap().call(crate::objectives::RETRIEVE, &serde_json::json!({})).unwrap();
+    assert!(shared.to_string().contains("No sale confirmed"), "{shared}");
+    let scans: Vec<serde_json::Value> = shared["mission_evidence"].as_array().unwrap().iter()
+        .filter_map(|fact| serde_json::from_str(fact.as_str()?).ok()).collect();
+    assert_eq!(scans[0]["body"], "Sol B");
+    assert!(scans[0]["estimated_extra_dss_cr"].as_u64().unwrap() > 0);
+    assert_eq!(scans[1]["body"], "Sol A");
+    assert_eq!(scans[1]["commander_mapped"], true);
+    assert!(scans[1]["estimated_extra_dss_cr"].is_null());
+    service.submit_conversation("What have I actually earned?".into(), Channel::Ask, context,
+        |_, _, _| panic!("reward evidence is local"));
+    let answer = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer.contains("No sale confirmed"), "{answer}");
+    assert_eq!(service.session_usage(), (0, 0));
+    assert_eq!(before, memory);
+    assert_eq!(calls, [Some(1)], "the entire question requires scoped advice");
+    assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
+}

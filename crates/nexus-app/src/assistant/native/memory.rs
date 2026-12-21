@@ -216,8 +216,8 @@ pub(super) fn parse(
         || memory_category && (local || refers || write_or_history || mixed)
         || words.first().is_some_and(|word| word == "remember")
         || has(&["remember", "recall"]) && has(&["you"])
-        || after_memory && (refers || detail)
-        || local_followup && detail && refers)
+        || (after_memory && (refers || detail) || local_followup && detail && refers)
+            && (local || memory_category || !super::gameplay(body)))
         .then_some(Intent::Unsupported)
 }
 

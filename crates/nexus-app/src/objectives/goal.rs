@@ -81,7 +81,7 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         draft.validate()?;
         return Ok(draft);
     }
-    if nexus_ai::budget::TaskClass::is_income_objective(first) {
+    if nexus_ai::budget::TaskClass::has_income_signal(first) {
         draft.title = "Maximize ongoing income".into();
         draft.criterion = Criterion::OngoingIncome;
         draft.description = if seen_purpose {
@@ -352,7 +352,7 @@ impl IncomeIntent {
         }
 
         // Split attached clauses from the goal and from one another.
-        let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
+        let markers = [" without ", " except ", " exclude ", " within ", " only ", " stay in ", " for at most ",
             " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
         // The "only" in this recognized prefix belongs to the restriction itself.
         let attached = clause.strip_prefix("use only ").unwrap_or(clause);
@@ -393,7 +393,7 @@ impl IncomeIntent {
             return;
         }
         for (prefixes, domains) in [
-            (&["no ", "avoid ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
+            (&["no ", "avoid ", "exclude ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
             (&["only ", "use only "][..], &mut self.required),
         ] {
             if let Some(rest) = prefixes.iter().find_map(|prefix| clause.strip_prefix(prefix)) {
@@ -413,7 +413,7 @@ impl IncomeIntent {
             }
         }
         if conditions || clause.split_whitespace().any(|word| {
-            matches!(word, "only" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
+            matches!(word, "only" | "exclude" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
         }) {
             self.unresolved.push(clause.into());
         }
@@ -486,6 +486,7 @@ mod tests {
             "Earn as many credits as possible but don't do combat",
             "Do not do combat, maximize income",
             "Maximize income without combat",
+            "Maximize my income, but exclude combat.",
             "Maximize income; never do combat",
         ] {
             let draft = interpret(text).unwrap_or_else(|error| panic!("{text}: {error}"));

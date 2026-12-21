@@ -12,7 +12,29 @@ pub enum TaskClass {
 }
 
 impl TaskClass {
+    /// Chat needs a directive. The budget and explicit goal editor only need a topic.
     pub fn is_income_objective(text: &str) -> bool {
+        if text.contains('?') || !Self::has_income_signal(text) { return false; }
+        let lower = text.to_ascii_lowercase();
+        let mut directive = false;
+        for clause in lower.split([',', ';', '.', '!', '\n']) {
+            let words: Vec<_> = clause.split_whitespace().collect();
+            let words = words.strip_prefix(&["please"]).unwrap_or(&words);
+            if words.iter().any(|w| matches!(*w, "should" | "would" | "could" | "whether"
+                | "why" | "what" | "which" | "how" | "compare" | "explain" | "if")) {
+                return false;
+            }
+            if !Self::has_income_signal(clause) { continue; }
+            directive |= matches!(words, ["maximize" | "maximise" | "earn" | "make", ..])
+                || (matches!(words, ["i" | "i'm" | "i’m", ..])
+                    && words.windows(3).any(|w| matches!(w,
+                        ["want" | "need", "to", "make" | "earn" | "maximize" | "maximise"]
+                        | ["want" | "need", "more", "money" | "credits" | "income"])));
+        }
+        directive
+    }
+
+    pub fn has_income_signal(text: &str) -> bool {
         let text = text.to_lowercase().replace('’', "'").replace("don't", "do not");
         // A conjunction can join activity names. Only an explicit negation
         // starts a separate restriction clause here.
@@ -47,7 +69,7 @@ impl TaskClass {
         ];
         let multiple_domains = domains.iter().filter(|domain| domain.iter().any(|word| words.contains(word))).nth(1).is_some();
         let planning = ["plan", "compare", "optimize", "strategy"].iter().any(|word| words.contains(word));
-        if Self::is_income_objective(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
+        if Self::has_income_signal(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
             Self::Planning
         } else if lower.len() <= 180 && !multiple_domains && !planning
             && (lower.starts_with("define ") || lower.starts_with("explain the term ")
@@ -338,6 +360,10 @@ mod tests {
             ("Maximize income, do not do combat.", true),
             ("Maximize income through trading and mining.", true),
             ("I am in Colonia and need to make the most money possible.", true),
+            ("I want to map a planet to maximize my income", false),
+            ("Maximize my income and explain the alternatives", false),
+            ("Should I maximize income", false),
+            ("What is the most profitable way to earn credits?", false),
             ("Do not maximize income.", false),
             ("Do not maximize exploration and exobiology income.", false),
         ] {

@@ -39,6 +39,7 @@ pub(super) struct Revision {
     live: bool,
     location: Option<(u64, Option<u32>, Timestamp, bool, bool)>,
     ship: Option<(u64, Timestamp)>,
+    survey: Option<(usize, usize, u64, Option<Timestamp>, bool)>,
     searches: Option<u64>,
 }
 
@@ -61,6 +62,16 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         .replace('’', "'")
         .to_ascii_lowercase();
     let question = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Match complete status and review requests only. Extra clauses need reasoning.
+    let words: Vec<_> = question.split_whitespace().collect();
+    match words.as_slice() {
+        ["what", "is", "my" | "our", "current" | "active", "mission"] => return Some(Intent::Context),
+        ["what" | "how", rest @ .., "have", "i", "actually", "earned"]
+            if rest.is_empty() || *rest == ["much"] => return Some(Intent::Rewards),
+        ["can", "we" | "i", "change" | "replace", "my" | "our" | "the", "mission"] =>
+            return Some(Intent::Change),
+        _ => {}
+    }
     Some(match question.as_str() {
         "show mission context"
         | "what is my mission"
@@ -87,8 +98,7 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         "where should i redeem my data"
         | "where can i redeem my data"
         | "where should i sell my biological data" => Intent::Redeem,
-        "are there more profitable alternatives"
-        | "what are the alternatives"
+        "what are the alternatives"
         | "show mission alternatives" => Intent::Alternatives,
         "can we change the current plan"
         | "can we change the plan"
@@ -97,13 +107,6 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         | "abandon this mission" => Intent::Change,
         _ => return None,
     })
-}
-
-pub(super) fn explicit(question: &str) -> bool {
-    question
-        .to_ascii_lowercase()
-        .split(|ch: char| !ch.is_ascii_alphabetic())
-        .any(|word| word == "mission")
 }
 
 impl<'a> Context<'a> {
@@ -137,6 +140,12 @@ impl<'a> Context<'a> {
                     g.location.docked,
                 )
             }),
+            survey: game.and_then(|g| g.exploration.current_system()).map(|system| (
+                system.bodies.values().filter(|body| body.has_scan).count(),
+                system.bodies.values().filter(|body| body.mapped).count(),
+                system.bodies.values().map(|body| u64::from(body.bio_signals)).sum(),
+                system.sold_at, system.lost,
+            )),
             ship: game
                 .and_then(|g| g.fleet.current())
                 .map(|ship| (ship.id, ship.loadout_ts)),
@@ -166,12 +175,8 @@ impl<'a> Context<'a> {
             "Objective lifecycle · {}",
             objective.status.label()
         )];
-        if active && !memory.has_current_mission(id) {
-            let recommendations = self.shareable_recommendations(id, snapshot);
-            if recommendations.is_empty() {
-                facts.push("Current recommendation evidence is unavailable for sharing.".into());
-            }
-            facts.extend(recommendations);
+        if active && let Some(sale) = memory.pending_sale(id) {
+            facts.push(format!("Completed activity pending redemption · {sale}"));
         }
         if let Some(view) = memory.current_mission(id) {
             facts.push(view.status);
@@ -180,6 +185,37 @@ impl<'a> Context<'a> {
             facts.extend(view.progress);
         } else {
             facts.push("No accepted mission for the conversation objective.".into());
+        }
+        if active && crate::objectives::goal::researches_income(&objective.draft) {
+            facts.push("Income objective. Unaccepted opportunities are estimates.".into());
+            let evidence = AssessmentEvidence::capture(self.model, self.live);
+            if let Some(game) = evidence.game().filter(|_| evidence.verified_arrival())
+                && let Some(system) = game.exploration.current_system()
+                    .filter(|system| system.address == game.location.system_address)
+            {
+                let mut scans: Vec<_> = system.bodies.values()
+                    .filter(|body| body.has_scan && body.is_mappable()
+                        && evidence.current(body.scanned) && body.scanned <= game.last_event)
+                    .map(|body| (crate::objectives::plan::mapping_gain(body), body)).collect();
+                scans.sort_by_key(|(gain, body)| (std::cmp::Reverse(*gain), body.id));
+                facts.push(format!("{} current journal planet scans in {}. Up to six by estimated extra DSS credits. Coverage may be incomplete. Distances from arrival.", scans.len(), system.name));
+                for (gain, body) in scans.into_iter().take(6) {
+                    facts.push(serde_json::json!({
+                        "body": body.name, "commander_mapped": body.mapped, "map_sold": body.map_sold,
+                        "estimated_extra_dss_cr": gain, "bio_signals_recorded": body.bio_signals,
+                        "arrival_ls": (body.distance_ls > 0.0).then_some(body.distance_ls),
+                    }).to_string());
+                }
+            } else {
+                facts.push("Current journal location unverified. Do not assume a current survey.".into());
+            }
+        }
+        if active && !memory.has_current_mission(id) {
+            let recommendations = self.shareable_recommendations(id, snapshot);
+            if recommendations.is_empty() {
+                facts.push("Current recommendation evidence is unavailable for sharing.".into());
+            }
+            facts.extend(recommendations);
         }
         // The summary contains scoped planner and mission facts. Free-form saved text,
         // account identifiers, raw events and cached Frontier research stay local.
@@ -249,6 +285,12 @@ impl<'a> Context<'a> {
         let generate = || proposal.as_ref()?.mission.as_ref();
         match intent {
             Intent::Context => {
+                if active && running {
+                    lines.extend(mission.as_ref().and_then(|view| view.action.clone()));
+                } else if active {
+                    lines.push("No accepted mission is currently in progress.".into());
+                    if let Some(sale) = memory.pending_sale(id) { lines.push(sale.into()); }
+                }
                 if !objective.draft.constraints.is_empty() {
                     lines.push(format!(
                         "Saved constraints · {}",
@@ -277,11 +319,10 @@ impl<'a> Context<'a> {
                         ship.display_name()
                     ));
                 }
-                if active && !running && let Some(plan) = generate() {
-                    lines.push(plan.opportunity_summary());
-                }
+
             }
-            Intent::Why if running || !active => {
+            Intent::Why if active && running => return None,
+            Intent::Why if !active => {
                 lines.push(
                     "The original ranking is unavailable for this accepted or historical mission."
                         .into(),
@@ -298,7 +339,7 @@ impl<'a> Context<'a> {
                         lines.push(best.evidence.clone());
                     }
                 } else {
-                    lines.push("There is no supported recommendation for this objective in the available evidence.".into());
+                    return None;
                 }
             }
             Intent::Next => {
@@ -393,6 +434,7 @@ impl<'a> Context<'a> {
                 }
             }
             Intent::Rewards => {
+                if active && let Some(sale) = memory.pending_sale(id) { lines.push(sale.into()); }
                 let mission = if !running && mission.as_ref().is_some_and(|view| !view.completed) {
                     memory.completed_mission_view(id).or(mission)
                 } else {
@@ -453,7 +495,7 @@ impl<'a> Context<'a> {
                         lines.push("There are no validated replacement options for this accepted mission in the current evidence.".into());
                     }
                 } else if let Some(plan) = generate() {
-                    lines.push(plan.opportunity_summary());
+                    lines.push(plan.compare_income().unwrap_or_else(|| plan.opportunity_summary()));
                     let ranked = plan.ranked_opportunities();
                     if active && ranked.len() > 1 {
                         blocks.push(Block::Table(project::comparison(ranked)));

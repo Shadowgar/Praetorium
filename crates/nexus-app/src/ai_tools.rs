@@ -1294,6 +1294,17 @@ impl NexusTools {
         }
         let mut entries: Vec<(bool, i64, f64, Value)> =
             shown.iter().zip(&footfall).zip(&preds).map(|((p, f), pr)| planet_json(p, f, pr, &ctx)).collect();
+        if self.caller == Caller::Ask {
+            for (entry, planet) in entries.iter_mut().zip(&shown) {
+                if let Some(body) = planet.own.filter(|o| o.has_scan || o.mapped || o.map_sold) {
+                    entry.3["commander_mapped"] = json!(body.mapped);
+                    entry.3["commander_map_sold"] = json!(body.map_sold);
+                    if let Some(gain) = crate::objectives::plan::mapping_gain(body) {
+                        entry.3["estimated_extra_dss_cr"] = json!(gain);
+                    }
+                }
+            }
+        }
         // Biology first (most valuable first), then the rest by distance from the arrival star.
         entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.total_cmp(&b.2)));
         let listed = entries.len();
@@ -2531,7 +2542,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_bodies",
         title: "A system's planets, footfall and biology",
-        description: "Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
+        description: "Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. mapped is prior discovery history. commander_mapped is personal journal evidence. estimated_extra_dss_cr is incremental mapping value, expected_value_cr is biology. Missing fields are unknown. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
         params: || {
             schema(
                 json!({

@@ -52,17 +52,23 @@ fn classify(question: &str) -> Option<Fact> {
     })
 }
 
-/// Comparing opportunities is a read-only question, even when the goal editor
-/// can interpret the same prose as an ongoing income draft.
-pub(super) fn compares_income(question: &str) -> bool {
-    let q = question.trim().to_ascii_lowercase().replace('’', "'");
-    let asks = ["what ", "which ", "how ", "where ", "compare ", "is ", "should ", "would ",
-        "could ", "couldn't ", "can ", "can't ", "wouldn't ", "isn't ", "are ", "am i ", "do i "]
-        .iter().any(|prefix| q.starts_with(prefix));
-    asks && ["profit", "credits", "income", "money", "earn", "payout", "cr/h"]
-        .iter().any(|term| q.contains(term))
-        && ["best", "most", "more", "better", "compare", "fastest", "highest", " versus ", " vs ", "something else", "instead"]
-            .iter().any(|term| q.contains(term))
+/// Keep command recognition independent of the more permissive goal editor.
+pub(super) fn income_command(question: &str) -> Option<crate::objectives::Draft> {
+    if !nexus_ai::budget::TaskClass::is_income_objective(question) { return None; }
+    crate::objectives::goal::interpret(question).ok()
+        .filter(crate::objectives::goal::researches_income)
+}
+
+/// Scope gameplay reasoning to the active plan. This selects evidence only,
+/// never an answer, a destination or a command.
+pub(super) fn gameplay(question: &str) -> bool {
+    question.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mission" | "missions" | "planet" | "planets" | "star" | "stars" | "map" | "mapping"
+        | "system" | "survey" | "exploration" | "exobiology" | "trade" | "mining" | "combat"
+        | "income" | "money" | "profit" | "credits" | "payout" | "earn" | "earned"
+        | "recommend" | "next" | "alternative" | "alternatives" | "opportunity" | "profitable"
+    ))
 }
 
 impl AssistantService {
@@ -108,9 +114,7 @@ impl AssistantService {
             self.native_memory = Some(anchor);
             return true;
         }
-        if verified && within_limit && !compares_income(question)
-            && let Ok(draft) = crate::objectives::goal::interpret(question)
-            && crate::objectives::goal::researches_income(&draft)
+        if verified && within_limit && let Some(draft) = income_command(question)
         {
             if snapshot.is_some_and(|(memory, _)| memory.active
                 .and_then(|id| memory.objective(id))

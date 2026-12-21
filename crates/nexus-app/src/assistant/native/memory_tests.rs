@@ -659,10 +659,12 @@ fn income_restatement_preserves_the_restricted_goal_and_accepted_destination() {
         assert!(text.contains("Fixture destination"), "{text}");
     }
     let input = crate::objectives::plan::fixture_input(&memory, 1, &model, true);
+    let before = memory.clone();
+    let mut routed = None;
     service.submit_conversation("Can I earn more credits instead?".into(), Target::Ask,
-        Context { plan: Some(input), ..context }, |_, _, _| panic!("the commitment is local"));
-    let answer = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
-    assert!(answer.contains("Accepted mission unchanged") && answer.contains("Fixture destination"));
+        Context { plan: Some(input), ..context }, |_, _, id| routed = id);
+    assert_eq!(routed, memory.active);
+    assert_eq!(memory, before);
     assert!(input.recommendation(memory.active.unwrap()).is_none());
     let other = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
     assert!(!crate::objectives::goal::same_income_goal(&memory.objectives[0].draft, &other));
