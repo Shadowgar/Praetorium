@@ -775,9 +775,9 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
-    let mission_view = memory.mission_view(id);
-    let has_current_mission = memory.has_current_mission(id);
-    let current_mission = mission_view.as_ref().filter(|_| has_current_mission);
+    let mission_view = memory.current_mission(id);
+    let has_current_mission = mission_view.is_some();
+    let current_mission = mission_view.as_ref();
     let generated = plan_input.filter(|_| active && !has_current_mission)
         .and_then(|input| input.recommendation(id));
     let summary = |ui: &mut Ui| {
@@ -809,6 +809,10 @@ fn show_objective(
     };
     let mut next = |ui: &mut Ui| {
         ui.label(egui::RichText::new("Next action").color(crate::theme::pal::accent()).strong());
+            if active && let Some(sale) = memory.pending_sale(id) { ui.label(sale); }
+            if generated.is_some() && let Some(change) = plan_input.and_then(|p| p.proposal_change(id)) {
+                widgets::footnote(ui, change);
+            }
             if let Some(view) = current_mission {
                 super::response::recommendation(ui, &Recommendation {
                     title: view.status.clone(), text: view.action.clone().unwrap_or_default(),
@@ -860,6 +864,9 @@ fn show_objective(
                         let opportunities = mission.ranked_opportunities();
                         if let Some(opportunity) = opportunities.first() {
                             show_opportunity(ui, opportunity);
+                            if crate::objectives::goal::researches_income(&objective.draft) {
+                                widgets::footnote(ui, &mission.comparison_line(opportunity));
+                            }
                             if let Some(advice) = mission.strategic_advice() {
                                 if advice.rationale() != opportunity.outcome {
                                     widgets::footnote(ui, advice.rationale());
@@ -1020,7 +1027,13 @@ fn show_objective(
     }
     let mut history = memory.earlier_missions(id).peekable();
     if history.peek().is_some() {
-        ui.collapsing("Earlier missions", |ui| {
+        ui.collapsing("Mission history and receipts", |ui| {
+            if let Some(view) = memory.mission_view(id).filter(|v| v.historical) {
+                super::response::timeline(ui, &view.timeline);
+                if !view.reward_rows.is_empty() {
+                    super::response::table(ui, &project::rewards(&view.reward_rows));
+                }
+            }
             for mission in history {
                 for line in mission {
                     ui.label(line);
@@ -1050,9 +1063,21 @@ fn show_objective(
                     if !opportunity.requires.is_empty() {
                         widgets::footnote(ui, &opportunity.requires);
                     }
-                    if !opportunity.evidence.is_empty() {
-                        widgets::footnote(ui, &opportunity.evidence);
-                    }
+                    widgets::footnote(ui, &mission.comparison_line(opportunity));
+                    ui.push_id(&opportunity.id, |ui| {
+                        if !opportunity.evidence.is_empty() {
+                            ui.collapsing("Source evidence", |ui| widgets::footnote(ui, &opportunity.evidence));
+                        }
+                        if editable && memory.mission_available()
+                            && let Some(input) = plan_input
+                            && let Some(choice) = input.mission_choices(proposal).into_iter()
+                                .find(|choice| choice.opportunity_id() == opportunity.id)
+                            && widgets::button(ui, "Preview this mission").clicked()
+                        {
+                            state.mission_preview = Some((id, choice));
+                            state.plan_expired = false;
+                        }
+                    });
                 }
             });
         }
@@ -1082,6 +1107,11 @@ fn show_objective(
             if let Some((_, choice)) = &state.mission_preview {
                 let accept = widgets::card(ui, "Mission preview", |ui| {
                     ui.strong(choice.destination());
+                    ui.label(choice.label());
+                    if let Some(offer) = opportunities.iter().find(|o| o.id == choice.opportunity_id()) {
+                        ui.label(&offer.requires);
+                        widgets::footnote(ui, &mission.comparison_line(offer));
+                    }
                     for step in choice.preview_steps() {
                         ui.label(step);
                     }
@@ -1101,10 +1131,10 @@ fn show_objective(
                     state.mission_preview = None;
                 }
             } else if let Some((first, more)) = choices.split_first() {
+                ui.label(format!("{} / {}", first.label(), first.destination()));
                 let label = if matches!(mission.executive_decision(),
                     Some(crate::objectives::executive::Decision::Conditional { .. } | crate::objectives::executive::Decision::Insufficient(_)))
                 {
-                    ui.label(first.destination());
                     "Preview native mission"
                 } else {
                     "Preview plan"

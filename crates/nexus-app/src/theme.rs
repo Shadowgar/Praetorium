@@ -36,55 +36,55 @@ pub mod pal {
     pub const ISLAND_TRACK: Color32 = Color32::from_rgb(41, 41, 42);
     // Workspace roles use the palette of the current native draw. Cockpit painters retain their own colors.
     pub fn window() -> Color32 {
-        super::color(Color32::from_rgb(29, 29, 31), Color32::from_rgb(249, 249, 250))
+        super::color(Color32::from_rgb(11, 14, 18), Color32::from_rgb(249, 249, 250))
     }
     pub fn sidebar() -> Color32 {
-        super::color(Color32::from_rgb(21, 21, 23), Color32::from_rgb(240, 240, 242))
+        super::color(Color32::from_rgb(16, 20, 26), Color32::from_rgb(240, 240, 242))
     }
     pub fn card() -> Color32 {
-        super::color(Color32::from_rgb(37, 37, 39), Color32::from_rgb(255, 255, 255))
+        super::color(Color32::from_rgb(21, 26, 32), Color32::from_rgb(255, 255, 255))
     }
     pub fn card_hi() -> Color32 {
-        super::color(Color32::from_rgb(41, 41, 44), Color32::from_rgb(229, 228, 233))
+        super::color(Color32::from_rgb(27, 34, 42), Color32::from_rgb(229, 228, 233))
     }
     pub fn control() -> Color32 {
-        super::color(Color32::from_rgb(65, 64, 71), Color32::from_rgb(227, 224, 232))
+        super::color(Color32::from_rgb(34, 44, 54), Color32::from_rgb(227, 224, 232))
     }
     pub fn field() -> Color32 {
-        super::color(Color32::from_rgb(30, 30, 33), Color32::from_rgb(247, 247, 249))
+        super::color(Color32::from_rgb(16, 21, 27), Color32::from_rgb(247, 247, 249))
     }
     pub fn separator() -> Color32 {
         if super::current().contrast { return super::color(Color32::from_gray(152), Color32::from_gray(90)); }
-        super::color(Color32::from_rgb(58, 58, 61), Color32::from_rgb(222, 222, 227))
+        super::color(Color32::from_rgb(43, 51, 61), Color32::from_rgb(222, 222, 227))
     }
     pub fn text() -> Color32 {
-        super::color(Color32::from_rgb(246, 245, 247), Color32::from_rgb(32, 32, 36))
+        super::color(Color32::from_rgb(227, 232, 237), Color32::from_rgb(32, 32, 36))
     }
     pub fn dim() -> Color32 {
         if super::current().contrast { return text(); }
-        super::color(Color32::from_rgb(195, 192, 199), Color32::from_rgb(68, 66, 75))
+        super::color(Color32::from_rgb(161, 174, 188), Color32::from_rgb(68, 66, 75))
     }
     pub fn faint() -> Color32 {
         if super::current().contrast { return text(); }
-        super::color(Color32::from_rgb(165, 162, 173), Color32::from_rgb(94, 91, 104))
+        super::color(Color32::from_rgb(148, 163, 180), Color32::from_rgb(94, 91, 104))
     }
     pub fn on_accent() -> Color32 {
-        super::color(Color32::from_rgb(21, 21, 23), Color32::from_rgb(255, 255, 255))
+        super::color(Color32::from_rgb(16, 20, 26), Color32::from_rgb(255, 255, 255))
     }
     pub fn good() -> Color32 {
-        super::color(Color32::from_rgb(160, 210, 151), Color32::from_rgb(49, 107, 54))
+        super::color(Color32::from_rgb(126, 213, 174), Color32::from_rgb(49, 107, 54))
     }
     pub fn warn() -> Color32 {
-        super::color(Color32::from_rgb(240, 202, 129), Color32::from_rgb(121, 82, 16))
+        super::color(Color32::from_rgb(245, 196, 119), Color32::from_rgb(121, 82, 16))
     }
     pub fn bad() -> Color32 {
-        super::color(Color32::from_rgb(255, 170, 162), Color32::from_rgb(157, 53, 47))
+        super::color(Color32::from_rgb(241, 143, 137), Color32::from_rgb(157, 53, 47))
     }
     pub fn blue() -> Color32 {
-        super::color(Color32::from_rgb(168, 212, 245), Color32::from_rgb(40, 87, 122))
+        super::color(Color32::from_rgb(144, 191, 234), Color32::from_rgb(40, 87, 122))
     }
     pub fn cyan() -> Color32 {
-        super::color(Color32::from_rgb(168, 212, 245), Color32::from_rgb(40, 87, 122))
+        super::color(Color32::from_rgb(144, 191, 234), Color32::from_rgb(40, 87, 122))
     }
     pub fn gold() -> Color32 {
         super::color(Color32::from_rgb(230, 197, 121), Color32::from_rgb(117, 84, 22))
@@ -102,7 +102,7 @@ pub mod pal {
         super::color(Color32::from_rgb(198, 184, 255), Color32::from_rgb(91, 65, 156))
     }
     pub fn gray() -> Color32 {
-        super::color(Color32::from_rgb(165, 162, 173), Color32::from_rgb(94, 91, 104))
+        super::color(Color32::from_rgb(148, 163, 180), Color32::from_rgb(94, 91, 104))
     }
     pub fn indigo() -> Color32 {
         super::color(Color32::from_rgb(189, 183, 255), Color32::from_rgb(73, 57, 144))
@@ -112,8 +112,8 @@ pub mod pal {
     pub fn accent() -> Color32 { super::current().accent_colors().0 }
     pub fn accent_bg() -> Color32 { super::current().accent_colors().1 }
     pub fn accent_soft() -> Color32 { accent() }
-    pub fn boundary() -> Color32 { super::color(Color32::from_rgb(133, 129, 141), Color32::from_rgb(121, 117, 128)) }
-    pub fn focus() -> Color32 { super::color(Color32::from_rgb(236, 233, 244), Color32::from_rgb(52, 45, 66)) }
+    pub fn boundary() -> Color32 { super::color(Color32::from_rgb(82, 97, 112), Color32::from_rgb(121, 117, 128)) }
+    pub fn focus() -> Color32 { super::color(Color32::from_rgb(255, 211, 157), Color32::from_rgb(52, 45, 66)) }
 
 }
 
@@ -138,7 +138,7 @@ impl Accent {
 
     pub fn colors(self, theme: egui::Theme) -> (Color32, Color32) {
         let (dark, dark_tint, light, light_tint) = match self {
-            Self::Orange => (Color32::from_rgb(255, 157, 36), Color32::from_rgb(56, 42, 29), Color32::from_rgb(166, 75, 0), Color32::from_rgb(255, 240, 224)),
+            Self::Orange => (Color32::from_rgb(255, 171, 90), Color32::from_rgb(48, 37, 28), Color32::from_rgb(166, 75, 0), Color32::from_rgb(255, 240, 224)),
             Self::Neutral => (Color32::from_rgb(221, 217, 227), Color32::from_rgb(45, 45, 50), Color32::from_rgb(81, 77, 88), Color32::from_rgb(238, 238, 240)),
             Self::Violet => (Color32::from_rgb(198, 184, 255), Color32::from_rgb(44, 40, 56), Color32::from_rgb(91, 65, 156), Color32::from_rgb(243, 239, 251)),
             Self::Blue => (Color32::from_rgb(175, 207, 255), Color32::from_rgb(36, 48, 65), Color32::from_rgb(35, 79, 145), Color32::from_rgb(237, 243, 252)),
@@ -180,6 +180,11 @@ thread_local! {
     static PALETTE: std::cell::Cell<Palette> = const {
         std::cell::Cell::new(Palette { contrast: false, theme: egui::Theme::Dark, accent: Accent::Orange })
     };
+}
+
+pub(crate) fn workspace_colors() -> crate::app::shell::foundation::Colors {
+    let palette = current();
+    crate::app::shell::foundation::Colors::new(palette.theme, palette.accent, palette.contrast)
 }
 
 fn current() -> Palette {
@@ -245,12 +250,11 @@ const ICON_FILL: &str = "phosphor-fill";
 /// Type scale (points), after Apple's text styles, sized for reading at arm's length on a desktop
 /// monitor. Nothing in the app is smaller than `CAPTION`.
 pub mod size {
-    pub const LARGE_TITLE: f32 = 40.0;
     pub const TITLE: f32 = 24.0;
     pub const TITLE3: f32 = 19.0;
     pub const HEADLINE: f32 = 15.5;
-    pub const BODY: f32 = 14.5;
-    pub const CALLOUT: f32 = 14.0;
+    pub const BODY: f32 = 14.0;
+    pub const CALLOUT: f32 = 13.0;
     pub const FOOTNOTE: f32 = 13.0;
     pub const CAPTION: f32 = 12.0;
 }
@@ -332,7 +336,7 @@ fn workspace_style(style: &mut egui::Style, theme: egui::Theme) {
     .into();
     let sp = &mut style.spacing;
     sp.item_spacing = egui::vec2(8.0, 8.0);
-    sp.button_padding = egui::vec2(12.0, 5.0);
+    sp.button_padding = egui::vec2(10.0, 5.0);
     sp.interact_size = egui::vec2(40.0, 28.0);
     sp.window_margin = Margin::same(16);
     sp.menu_margin = Margin::same(6);
@@ -359,8 +363,8 @@ fn workspace_style(style: &mut egui::Style, theme: egui::Theme) {
     v.hyperlink_color = pal::accent();
     v.warn_fg_color = pal::warn();
     v.error_fg_color = pal::bad();
-    v.window_corner_radius = CornerRadius::same(14);
-    v.menu_corner_radius = CornerRadius::same(10);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(6);
     v.window_stroke = Stroke::new(1.0, pal::separator());
     v.window_shadow = Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(140) };
     v.popup_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(130) };
@@ -376,7 +380,7 @@ fn workspace_style(style: &mut egui::Style, theme: egui::Theme) {
     v.interact_cursor = None;
 
     let w = &mut v.widgets;
-    let r = CornerRadius::same(8);
+    let r = CornerRadius::same(4);
     // Static surfaces: separators and frames use this stroke, labels this text colour.
     w.noninteractive.bg_fill = pal::card();
     w.noninteractive.weak_bg_fill = pal::card();
@@ -423,7 +427,7 @@ mod tests {
         assert_eq!(defaults.collapsed, None);
         apply(&ctx, defaults);
         for (theme, accent) in [
-            (egui::Theme::Dark, Color32::from_rgb(255, 157, 36)),
+            (egui::Theme::Dark, Color32::from_rgb(255, 171, 90)),
             (egui::Theme::Light, Color32::from_rgb(166, 75, 0)),
         ] {
             let mut output = ctx.run_ui(egui::RawInput { system_theme: Some(theme), ..Default::default() }, |ui| {

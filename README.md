@@ -1,8 +1,8 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## Dashboard status · 20 December 2026
+## Application recovery · 21 December 2026
 
-The alpha.16 Dashboard is under active development in [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Phase 12 has scoped approval. Integrated visual and functional verification remains open. The [verification register](docs/design/unified-command-workspace/dashboard-r12/dual/ordinary/README.md) separates automated results from pending gameplay and accessibility checks. There is no new public release. The [roadmap](ROADMAP.md), [backlog](BACKLOG.md) and all 181 original requirements remain in effect.
+The alpha.16 Dashboard is under active development in [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Phase 12 has scoped approval. Integrated visual and functional verification remains open. See the [shared shell and mission corrections](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). The prior [verification register](docs/design/unified-command-workspace/dashboard-r12/dual/ordinary/README.md) separates automated results from pending gameplay and accessibility checks. There is no new public release. The [roadmap](ROADMAP.md), [backlog](BACKLOG.md) and all 181 original requirements remain in effect.
 
 **All systems. One command.**
 

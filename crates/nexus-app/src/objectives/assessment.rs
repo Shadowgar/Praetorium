@@ -198,6 +198,18 @@ pub(crate) struct Assessment<'a> {
 }
 
 impl Assessment<'_> {
+    pub(super) fn collection_fuel(&self, count: usize, origin: &str) -> Option<[u64; 2]> {
+        use super::mission::{Provenance, outcome};
+        let mut costs = self.memory.missions.iter().rev().filter_map(|plan| {
+            if plan.objective != self.objective.id || plan.choice.collection()?.species.len() != count
+                || !matches!(&plan.choice.provenance, Provenance::Search { origin: start, .. } if start.eq_ignore_ascii_case(origin))
+            { return None; }
+            Some(outcome::settled_collection(plan)?.0)
+        });
+        let first = costs.next()?;
+        Some(costs.fold([first, first], |[lo, hi], cost| [lo.min(cost), hi.max(cost)]))
+    }
+
     pub(super) fn observed_collection_minutes(&self, species_count: usize) -> Option<u64> {
         self.memory.observed_collection_minutes(species_count)
     }

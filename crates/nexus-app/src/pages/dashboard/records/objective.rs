@@ -246,15 +246,11 @@ impl<'a> View<'a> {
         }
         "No accepted mission".into()
     }
-    fn card_context(&self, ui: &Ui, width: f32) -> String {
-        let text = self.context();
-        // Keep the full destination in the inspector, tooltip and accessible name.
-        if self.mission.is_some_and(|m| m.historical) && self.proposal.is_none()
-            && widgets::line_width(ui, &text, FontId::proportional(11.)) > width
-        {
-            "No accepted mission · History in details".into()
+    fn card_context(&self) -> String {
+        if self.mission.is_some_and(|m| m.historical) && self.proposal.is_none() {
+            "No accepted mission".into()
         } else {
-            text
+            self.context()
         }
     }
     fn decision(&self) -> (String, String) {
@@ -542,14 +538,14 @@ impl View<'_> {
                 ui,
                 pos2(x, top + 6.),
                 w,
-                &self.card_context(ui, w),
+                &self.card_context(),
                 FontId::proportional(11.),
                 c.muted,
             );
             top += 17.;
         }
         let bottom = r.bottom() - 5.;
-        let show_ledger = remaining >= 198.;
+        let show_ledger = remaining >= 198. && self.mission.is_some_and(|m| !m.historical);
         let show_progress = remaining >= 148.;
         let foot = if show_ledger {
             75.
@@ -961,7 +957,7 @@ impl View<'_> {
                 l.group(ui,plan_title,|ui|{
                 if let Some(p)=proposal{
                     heading(ui,c,"Proposed · not accepted");
-                    if let Some(m)=&p.mission{note(ui,c,m.summary())}
+                    if let Some(m)=&p.mission{note(ui,c,m.opportunity_summary())}
                     ui.add_space(8.);
                     note(ui,c,match p.state{
                         PlanState::ReadyForReview=>"Ready for review",
@@ -1092,7 +1088,7 @@ impl View<'_> {
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
                     ui.add_space(9.);
-                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Estimated before operating costs",plan.and_then(|p| p.hourly(&item.id)).map_or_else(|| UNKNOWN.into(), |(basis,[lo,hi])| format!("{basis} · {lo}–{hi} Cr/h"))),("Net income rate",UNKNOWN.into())]);
+                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),("Net income rate",UNKNOWN.into())]);
                 }else if let Some((_,Some((_,title,detail))))=choices.get(state.candidate){
                     heading(ui,c,title);
                     note(ui,c,detail);
@@ -1139,7 +1135,7 @@ impl View<'_> {
                         ("Goal estimate", estimate.unwrap_or_else(|| UNKNOWN.into())),
                         ("Receipt attribution", receipt.into()),
                         ("Time to finish or close", s.and_then(|s| s.work_time.clone()).unwrap_or_else(|| UNKNOWN.into())),
-                        ("Recorded expenses", s.and_then(|s| s.recorded_expenses).unwrap_or(UNKNOWN).into()),
+                        ("Recorded expenses", s.and_then(|s| s.recorded_expenses.as_deref()).unwrap_or(UNKNOWN).into()),
                         ("Net income rate", s.and_then(|s| s.net_rate.as_ref()).map_or_else(|| UNKNOWN.into(), |n|format!("{n} Cr/h"))),
                     ]);
                     ui.add_space(9.);
@@ -1391,6 +1387,7 @@ mod tests {
             m.status = format!("{} · Complete", m.destination);
             let history = View::new(gs, Some(&memory), Some(&m), None, None, true, Access::Editable);
             assert_eq!(history.state(), "Active");
+            assert_eq!(history.card_context(), "No accepted mission");
             assert!(history.context().contains(&m.status));
             assert!(history.activity_scope().contains("No accepted Praetorium mission"));
             assert!(!history.activity_scope().contains(&m.destination));

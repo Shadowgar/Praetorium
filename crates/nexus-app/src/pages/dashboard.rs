@@ -11,7 +11,7 @@ use nexus_model::GameState;
 mod monitor;
 mod board;
 mod records;
-pub(crate) use records::unavailable;
+pub(crate) use records::{toolbar_open, toolbar_record};
 mod facts;
 pub(crate) use board::{Board, Connections, Preferences, render, toolbar};
 pub(crate) use monitor::Source;

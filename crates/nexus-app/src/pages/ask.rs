@@ -74,13 +74,13 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
     let cfg = ai.provider();
     let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media);
     if st.context_open {
-        let colors = crate::app::shell::foundation::Colors::new(ui.ctx().theme(), Default::default(), false);
+        let colors = crate::theme::workspace_colors();
         let dialog = egui::Modal::new(egui::Id::new("ask-general-context"))
             .frame(egui::Frame::new().fill(colors.dialog).stroke(egui::Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15))
             .backdrop_color(egui::Color32::from_black_alpha(175))
             .show(ui.ctx(), |ui| {
                 let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
-                ui.set_width(size.x.min(1050.));
+                ui.set_width(size.x.min(900.));
                 ScrollArea::vertical().max_height(size.y).show(ui, |ui| {
                     super::dashboard::context_heading(ui);
                     ui.strong("General Ask · Select records");
@@ -88,8 +88,9 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     if cfg.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
                     }
-                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(2) {
-                        ui.columns(2, |cols| {
+                    let columns = if ui.available_width() >= 540. { 2 } else { 1 };
+                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(columns) {
+                        ui.columns(columns, |cols| {
                             for (col, &(name, value)) in cols.iter_mut().zip(row) {
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
                                     .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
@@ -411,7 +412,7 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, media: &crate::game_media::Catalogue) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
-    let colors = crate::app::shell::foundation::Colors::new(ui.ctx().theme(), Default::default(), false);
+    let colors = crate::theme::workspace_colors();
     let top = ui.available_rect_before_wrap();
     let panel = ui.painter().add(egui::Shape::Noop);
     let mut back = false;

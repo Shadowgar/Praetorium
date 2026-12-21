@@ -426,14 +426,11 @@ fn show_assessment(
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
     }
-    if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
+    if let Some(lines) = memory.filter(|m| m.has_current_mission(objective.id)).and_then(|memory| memory.mission_lines(objective.id)) {
         let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
         if let Some(memory) = memory {
             if let Some(line) = crate::objectives::executive::DecisionContext::recovery_line(memory, assessment.revision, gameplay) {
                 let _ = write!(answer, "\n{line}");
-            }
-            for earlier in memory.earlier_missions(objective.id) {
-                let _ = write!(answer, "\nEarlier mission\n{}", earlier.join("\n"));
             }
         }
     }

@@ -460,6 +460,30 @@ impl AssistantService {
             && context.model.verified_fid().is_some();
         let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
         let comparing = within_limit && native::compares_income(trimmed);
+        let repeated = if verified && within_limit && !comparing {
+            context.snapshot.and_then(|(memory, _)| {
+                let id = memory.active?;
+                if matches!(target, mission::Target::Objectives(Some(selected)) if selected != id) {
+                    return None;
+                }
+                let saved = &memory.objective(id)?.draft;
+                if !crate::objectives::goal::researches_income(saved) { return None; }
+                let request = crate::objectives::goal::interpret(trimmed).ok()?;
+                crate::objectives::goal::same_income_goal(saved, &request).then_some(id)
+            })
+        } else { None };
+        if let Some(id) = repeated
+            && let Some((answer, blocks)) = context.answer(id, mission::Intent::Next)
+        {
+            self.dismiss_objective_offer();
+            self.record_native(&question, format!("Continuing your active income objective.\n{answer}"), Vec::new(), Instant::now());
+            if let Some(exchange) = self.exchanges.last_mut() {
+                exchange.mission = context.label(id);
+                exchange.presentation.blocks = blocks;
+            }
+            self.mission_anchor = context.anchor(id);
+            return;
+        }
         let comparison_id = if verified && comparing {
             context.snapshot.and_then(|(memory, _)| {
                 let id = match target {
@@ -470,18 +494,27 @@ impl AssistantService {
             })
         } else { None };
         if let Some(id) = comparison_id
-            && let Some(plan) = context.plan.and_then(|p| p.recommendation(id))
-            && let Some(mission) = plan.mission.as_ref()
-            && context.snapshot.is_some_and(|(memory, _)| memory.active == Some(id) && !memory.has_current_mission(id))
+            && let Some((memory, _)) = context.snapshot.filter(|(m, _)| m.active == Some(id))
+            && let Some(input) = context.plan
         {
-            let rates: Vec<_> = mission.ranked_opportunities().into_iter().filter_map(|o| {
-                let (basis, [low, high]) = mission.hourly(&o.id)?;
-                Some((basis, format!("{} · {basis} {low}–{high} Cr/h", o.destination)))
-            }).collect();
-            if rates.len() >= 2 && rates.iter().all(|r| r.0 == rates[0].0) {
-                let mut answer = vec!["Current objective estimates before operating costs. Net income is unverified.".to_owned()];
-                answer.extend(rates.into_iter().map(|r| r.1));
-                self.record_native(&question, answer.join("\n"), Vec::new(), Instant::now());
+            let current = memory.current_mission(id);
+            // Explicit comparisons can inspect current observations during travel.
+            // They cannot install a proposal, start a search or replace the commitment.
+            let proposal = if current.is_some() {
+                input.generate(id).ok().map(std::sync::Arc::new)
+            } else {
+                input.recommendation(id)
+            };
+            let comparison = proposal.as_ref().and_then(|p| p.mission.as_ref()?.compare_income());
+            let answer = if let Some(view) = current {
+                let next = view.action.unwrap_or_else(|| "Review the mission in Objectives.".into());
+                let alternatives = comparison.as_deref().unwrap_or("Current evidence cannot establish a better net return.");
+                Some(format!("Accepted mission unchanged. {}\n{next}\n{alternatives}", view.status))
+            } else {
+                comparison.map(|text| format!("{text}\nOpen Objectives to compare all options and preview a mission."))
+            };
+            if let Some(answer) = answer {
+                self.record_native(&question, answer, Vec::new(), Instant::now());
                 if let Some(exchange) = self.exchanges.last_mut() { exchange.mission = context.label(id); }
                 self.mission_anchor = context.anchor(id);
                 return;
@@ -503,7 +536,7 @@ impl AssistantService {
                     } else if let Some(anchor) = &self.mission_anchor {
                         stale_followup = context.anchor(anchor.id).as_ref() != Some(anchor);
                         (!stale_followup).then_some(anchor.id)
-                    } else if mission::explicit(trimmed) {
+                    } else if mission::explicit(trimmed) || matches!(intent, Some(mission::Intent::Next)) {
                         context.snapshot.and_then(|(memory, _)| memory.active)
                     } else {
                         None

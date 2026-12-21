@@ -46,6 +46,7 @@ pub(crate) struct DisplayRevision {
 /// One immutable assessment per commander, objective revision and evidence snapshot.
 #[derive(Default)]
 pub(crate) struct Recommendations {
+    change: Option<String>,
     current: Option<(DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
 }
 
@@ -54,6 +55,25 @@ impl Recommendations {
         let key = input.display_revision(id);
         if self.current.as_ref().is_some_and(|(old, _)| *old == key) { return; }
         let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
+        self.change = match (&self.current, &proposal) {
+            (Some((prior, Some(previous))), Some(next)) if prior.epoch == key.epoch
+                && prior.commander == key.commander && prior.source == key.source
+                && prior.objective == key.objective && previous.goal() == next.goal() => {
+                match (previous.primary(), next.primary()) {
+                    (Some(old), Some(new)) if old.id != new.id => {
+                        let cause = if prior.searches != key.searches || prior.income_fresh != key.income_fresh {
+                            "Research evidence changed"
+                        } else if prior.route != key.route {
+                            "The plotted route changed"
+                        } else { "The objective or journal evidence changed" };
+                        Some(format!("{cause}. Proposal changed from {} to {}. No mission accepted.", old.destination, new.destination))
+                    }
+                    (Some(old), Some(new)) if old.id == new.id => self.change.take(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         self.current = Some((key, proposal));
     }
 }
@@ -93,7 +113,14 @@ impl<'a> PlanInput<'a> {
         self
     }
 
+    pub(crate) fn proposal_change(self, id: Id) -> Option<&'a str> {
+        let shared = self.shared?;
+        let (key, _) = shared.current.as_ref()?;
+        (*key == self.display_revision(id)).then_some(shared.change.as_deref()).flatten()
+    }
+
     pub(crate) fn recommendation(self, id: Id) -> Option<std::sync::Arc<PlanProposal>> {
+        if self.snapshot.0.has_current_mission(id) { return None; }
         if let Some(shared) = self.shared {
             let (key, proposal) = shared.current.as_ref()?;
             return (*key == self.display_revision(id)).then(|| proposal.clone()).flatten();
@@ -280,6 +307,10 @@ pub(crate) struct PlanProposal {
 }
 
 impl PlanProposal {
+    fn primary(&self) -> Option<&super::opportunities::Opportunity> {
+        self.mission.as_ref()?.ranked_opportunities().into_iter().next()
+    }
+
     pub(crate) fn unique_choice(&self, system: &str, key: &str) -> Option<super::mission::Choice> {
         let mut matches = self.mission.as_ref()?.choices(system).into_iter().filter(|c| c.opportunity_id() == key);
         let choice = matches.next()?;

@@ -62,7 +62,14 @@ pub(super) struct Records<'a> {
     pub activity: Option<&'a str>,
 }
 
-pub(crate) fn unavailable(ui: &Ui, services: &Connections, status: &str) -> Option<Page> {
+pub(crate) fn toolbar_open(ui: &Ui) -> bool {
+    ui.data(|d| d.get_temp::<Section>(Id::new("dashboard-details")))
+        .is_some_and(|s| matches!(s, Section::Commander | Section::Session | Section::Holdings | Section::Connections))
+}
+
+pub(crate) fn toolbar_record(ui: &Ui, services: &Connections, status: &str,
+    gs: Option<&GameState>, hidden_depots: &[u64], memory: Option<&crate::objectives::Memory>, live: bool, source: &Source,
+) -> Option<Page> {
     let id = Id::new("dashboard-details");
     let Some(mut section) = ui
         .data(|d| d.get_temp::<Section>(id))
@@ -74,20 +81,23 @@ pub(crate) fn unavailable(ui: &Ui, services: &Connections, status: &str) -> Opti
         .data(|d| d.get_temp(id.with("expanded")))
         .unwrap_or(false);
     let mut action = None;
+    let objective = memory.and_then(|m| m.objective(m.active?));
+    let mission = objective.and_then(|o| memory?.current_mission(o.id));
+    let (_, detail, observed) = monitor::watch(source);
     let data = Records {
-        gs: None,
-        hidden_depots: &[],
-        objective: None,
-        mission: None,
-        live: false,
-        status,
-        observed: false,
+        gs, hidden_depots, objective, mission: mission.as_ref(), live,
+        status: if gs.is_some() { &detail } else { status },
+        observed: gs.is_some() && observed,
         services,
         watch: None,
         activity: None,
     };
     let close = data.show(ui.ctx(), &mut section, &mut expanded, &mut action, None, None, None, None);
-    ui.data_mut(|d| d.insert_temp(id.with("expanded"), expanded && !close));
+    if section == Section::Objective { action = Some(Action::Open(Page::Objectives)); }
+    ui.data_mut(|d| {
+        d.insert_temp(id, section);
+        d.insert_temp(id.with("expanded"), expanded && !close && action.is_none());
+    });
     if close || action.is_some() {
         let target = ui.data_mut(|d| {
             d.remove::<Section>(id);

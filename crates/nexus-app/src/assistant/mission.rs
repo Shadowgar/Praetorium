@@ -173,13 +173,9 @@ impl<'a> Context<'a> {
             }
             facts.extend(recommendations);
         }
-        if let Some(view) = memory.mission_view(id) {
-            facts.push(if view.historical {
-                format!("Historical mission only · {}. This is not current objective progress.", view.status)
-            } else { view.status });
-            if active && !view.historical {
-                facts.extend(view.action);
-            }
+        if let Some(view) = memory.current_mission(id) {
+            facts.push(view.status);
+            if active { facts.extend(view.action); }
             facts.extend(view.rewards);
             facts.extend(view.progress);
         } else {
@@ -243,17 +239,14 @@ impl<'a> Context<'a> {
         let mut next_evidence = None;
         if let Some(view) = &mission
             && !matches!(intent, Intent::Rewards)
-            && (!matches!(intent, Intent::Next) || running)
+            && (running || matches!(intent, Intent::Progress))
         {
             lines.push(if view.historical {
                 format!("Mission history · {}", view.status)
             } else { view.status.clone() });
         }
-        let generate = || {
-            self.plan
-                .and_then(|input| input.generate(id).ok())
-                .and_then(|plan| plan.mission)
-        };
+        let proposal = self.plan.filter(|_| active && !running).and_then(|p| p.recommendation(id));
+        let generate = || proposal.as_ref()?.mission.as_ref();
         match intent {
             Intent::Context => {
                 if !objective.draft.constraints.is_empty() {
@@ -284,7 +277,7 @@ impl<'a> Context<'a> {
                         ship.display_name()
                     ));
                 }
-                if active && let Some(plan) = generate() {
+                if active && !running && let Some(plan) = generate() {
                     lines.push(plan.opportunity_summary());
                 }
             }
@@ -300,16 +293,24 @@ impl<'a> Context<'a> {
             Intent::Why => {
                 if let Some(plan) = generate() {
                     lines.push(plan.opportunity_summary());
-                    if let Some(details) = plan.research_details() {
-                        lines.push(details.into());
+                    if let Some(best) = plan.ranked_opportunities().first() {
+                        lines.push(best.requires.clone());
+                        lines.push(best.evidence.clone());
                     }
-                    lines.extend(plan.options().into_iter().take(3));
                 } else {
                     lines.push("There is no supported recommendation for this objective in the available evidence.".into());
                 }
             }
             Intent::Next => {
-                if !active {
+                if active && let Some(sale) = memory.pending_sale(id) {
+                    lines.push(sale.into());
+                    recommend = true;
+                    if memory.awaiting_collection_redemption(id)
+                        && let Some(outlet) = self.plan.and_then(|p| p.redemption_line(id))
+                    {
+                        lines.push(outlet);
+                    }
+                } else if !active {
                     lines.push("This selected objective is inactive. Its saved mission details are historical.".into());
                 } else if let Some(view) = mission.as_ref().filter(|_| running) {
                     recommend = view.action.is_some();
@@ -317,6 +318,7 @@ impl<'a> Context<'a> {
                     lines.extend(self.plan.and_then(|input| input.recovery_line(id)));
                 } else if let Some(plan) = generate() {
                     recommend = true;
+                    if let Some(change) = self.plan.and_then(|p| p.proposal_change(id)) { lines.push(change.into()); }
                     use crate::objectives::executive::Decision;
                     match plan.executive_decision() {
                         Some(Decision::Conditional {
@@ -369,9 +371,6 @@ impl<'a> Context<'a> {
                     );
                 }
                 if mission.is_some() || recommend {
-                    if let Some(view) = mission.as_ref().filter(|_| !running) {
-                        blocks.push(Block::text(&view.status));
-                    }
                     blocks.push(Block::Action(Action::OpenObjective(id)));
                 }
             }
@@ -426,7 +425,7 @@ impl<'a> Context<'a> {
                     );
                 }
                 if active
-                    && !running
+                    && !running && memory.completed_mission_view(id).is_none()
                     && let Some(plan) = generate()
                 {
                     lines.push(format!("Current opportunity · {}\nOpportunity values are estimates. Realized rewards require journal receipts.", plan.opportunity_summary()));
@@ -455,18 +454,13 @@ impl<'a> Context<'a> {
                     }
                 } else if let Some(plan) = generate() {
                     lines.push(plan.opportunity_summary());
-                    let options = plan.options();
                     let ranked = plan.ranked_opportunities();
                     if active && ranked.len() > 1 {
                         blocks.push(Block::Table(project::comparison(ranked)));
+                        lines.push("Open Alternatives in Objectives for time, cost, readiness and source details.".into());
+                    } else {
+                        lines.push("There are no comparable alternatives in the available evidence.".into());
                     }
-                    if options.is_empty() {
-                        lines.push(
-                            "There are no comparable alternatives in the available evidence."
-                                .into(),
-                        );
-                    }
-                    lines.extend(options);
                 } else {
                     lines.push("There are no comparable alternatives in the available evidence for this objective.".into());
                 }

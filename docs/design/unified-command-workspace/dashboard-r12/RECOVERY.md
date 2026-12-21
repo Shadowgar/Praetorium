@@ -1,5 +1,15 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-01, 21 December 2026
+
+The owner authorized application-wide presentation integration and targeted gameplay repairs on draft PR #69 from `466b1d9cf090894b20fb1cc13208abf96c248d42`. The earlier functional hold is superseded for this work only. Keep alpha.16 pending ordinary gameplay verification. No roadmap advancement or integrated approval. The approved R12 reference remains `a93087595bd087e4220e8ffebb94e9acebbc1fc0`.
+
+The December 15 split header has been removed. The same bar now serves all 22 destinations, including the narrow drawer, with shared record dialogs and direct access to utilities. Workspace-specific headings and content remain. R12 adjustments cover Watch, environment density, empty route space, ledger visibility, Ask records, preferences and help. Native branding, the utilities menu and the accessible version footer remain in place. The prior [visual and functional registers](dual/ordinary/README.md) describe the previous candidate. No unobserved row is promoted to verified.
+
+The existing objective snapshot and mission journal drive accepted actions. The recommendation cache suppresses new suggestions while a commitment is current and reports changes between comparable proposals. Objectives retains mission history and attributed proceeds. Time and fuel scenarios are conditional. Unknown inputs, restricted activities and unavailable providers can leave no supported comparison. A change of activity still requires a validated choice and explicit acceptance.
+
+Open checks include matched R12 appearance and interaction across viewports, accessible output, current game performance, provider behavior under existing consent and limits, and an ordinary commander session through acceptance, travel, mapping, sampling, restart and sale. Preserve all 181 requirements and existing parity obligations.
+
 16 December 2026 · Draft PR #69 · Native Rust/egui · Development only
 
 This is the current sequence for R12. It overrides earlier per-stage stops and Stage 01-only instructions for this assignment. The [approved reference and requirements](README.md) and [dual-parity standard](../../../DUAL_PARITY_STANDARD.md) still govern final acceptance. No implementation starts merely by reading this document.

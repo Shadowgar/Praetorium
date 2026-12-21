@@ -575,7 +575,6 @@ impl NexusApp {
             widgets::footnote(ui, about);
             if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false).clicked() {
                 pages::dashboard::request_profile(ui.ctx());
-                self.open_workspace(Page::Dashboard);
                 ui.close();
             }
             for (page, label) in [(Page::Dashboard, "Commander overview"), (Page::Accounts, "Accounts & Sync"), (Page::Settings, "Settings")] {
@@ -595,104 +594,14 @@ impl NexusApp {
         self.workspace_match = 0;
     }
 
-    /// Large title on the left; live status, credits and the HUD button as toolbar capsules on the right.
-    fn page_header(&mut self, ui: &mut Ui, title: &str, subtitle: &str) {
-        if self.page == Page::Dashboard { return; }
-        let status = self.core.status.read().clone();
-        let narrow = ui.available_width() < 1110.0;
-        // Toolbar items, left to right: credits, live feed, uploads, their pause, status.
-        let mut items: Vec<CapItem> = Vec::new();
-        {
-            let model = self.core.model.read();
-            let gs = model.active();
-            if let Some(state) = gs {
-                let name = format!("CMDR {}", state.cmdr.name);
-                let label = if narrow || widgets::line_width(ui, &name, display(size::FOOTNOTE)) > 175. { icon::USER.to_owned() } else { name.clone() };
-                items.push(CapItem::new(label, pal::text(), true).tip(format!("{name} · Commander profile")).action(CapAction::Profile));
-                let elapsed = if state.session.start.is_zero() { "Session unknown".to_string() }
-                    else {
-                        let clock = if self.live_run() { nexus_journal::Timestamp::now() } else { state.last_event };
-                        format!("Session {}", widgets::duration(state.session.duration_secs(clock)))
-                    };
-                items.push(CapItem::new(if narrow { icon::TIMER.to_owned() } else { elapsed.clone() }, pal::dim(), false).tip(elapsed).action(CapAction::Finance));
-                use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
-                let live = self.live_run() && game_live(true, status.last_live, gs);
-                if let Some(balance) = BalanceEvidence::capture(AssessmentEvidence::capture(&model, live)) {
-                    let value = balance.tracked.map_or(balance.confirmed, |(tracked, _)| tracked);
-                    let cr = if narrow { widgets::short_credits(value) } else { widgets::credits(value) };
-                    let label = if balance.tracked.is_some() { format!("{cr} est.") } else { cr };
-                    let at = balance.confirmed_at.to_local_string("%d %b %Y, %H:%M:%S");
-                    let mut tip = format!("{} ({at})", balance.confirmed_text());
-                    if let (Some(tracked), Some((_, at))) = (balance.tracked_text(), balance.tracked) {
-                        let transaction_at = at.to_local_string("%d %b %Y, %H:%M:%S");
-                        tip.push_str(&format!("\n{tracked}\nLast applied transaction · {transaction_at}"));
-                    }
-                    if let Some(freshness) = balance.freshness_text() {
-                        tip.push_str(&format!("\n{freshness}"));
-                    }
-                    items.push(CapItem::new(label, pal::gold(), true).tip(tip).action(CapAction::Finance));
-                } else {
-                    items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed.").action(CapAction::Finance));
-                }
-            }
-            self.sharing_controls(narrow, &mut items);
-            let (label, col) = match &status.phase {
-                Phase::Live if !self.live_run() => ("Replay", pal::dim()),
-                Phase::Live => {
-                    if game_live(true, status.last_live, gs) { ("Live", pal::good()) } else { ("Offline", pal::gray()) }
-                }
-                Phase::Loading { .. } | Phase::Starting => ("Loading", pal::warn()),
-                Phase::Error(_) => ("Error", pal::bad()),
-            };
-            let tip = match label {
-                "Live" => "The game is running. Following the journal live.",
-                "Replay" => "Isolated journal source. Live game status is unavailable.",
-                "Loading" => "Reading journal files.",
-                "Error" => "Could not read the journal. Check the journal folder.",
-                _ => "Waiting for the game.",
-            };
-            items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(format!("{tip} Game and services")).action(CapAction::Connections));
+    fn workspace_heading(&self, ui: &mut Ui, title: &str, subtitle: &str) {
+        if matches!(self.page, Page::Dashboard | Page::Ask) { return; }
+        ui.add_space(10.);
+        ui.label(RichText::new(title).font(display(20.)).color(pal::text()));
+        if !subtitle.is_empty() {
+            ui.add(egui::Label::new(RichText::new(subtitle).size(size::FOOTNOTE).color(pal::dim())).wrap());
         }
-        let mut action = None;
-        ui.add_space(12.0);
-        let page_label = self.page.label();
-        let ask = self.page == Page::Ask;
-        let breadcrumb = |ui: &mut Ui| {
-            if ask {
-                ui.label(RichText::new(Page::Ask.icon()).size(16.).color(pal::accent()));
-            } else {
-                ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
-                ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
-            }
-            ui.label(RichText::new(page_label).font(display(14.0)));
-        };
-        let tight = ui.available_width() < 1040.0;
-        if tight { ui.horizontal(breadcrumb); }
-        let mut settings = false;
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
-            if !tight { breadcrumb(ui); }
-            ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
-                if ask { ui.spacing_mut().item_spacing.x = 5.; }
-                (action, settings) = self.toolbar_tools(ui, &items);
-            });
-        });
-        if settings { self.page = Page::Settings; }
-        ui.add_space(5.0);
-        let edge = ui.available_rect_before_wrap().left_top();
-        ui.painter().hline(
-            egui::Rangef::new(edge.x - 48.0, ui.max_rect().right() + 48.0),
-            edge.y, Stroke::new(1.0, pal::separator()),
-        );
-        ui.add_space(5.0);
-        if !matches!(self.page, Page::Dashboard | Page::Ask) {
-            let title_size = if self.page == Page::Objectives { 20.0 } else { size::LARGE_TITLE };
-            ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
-            if !subtitle.is_empty() {
-                ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
-            }
-            ui.add_space(14.0);
-        }
-        self.toolbar_action(ui, action);
+        ui.add_space(8.);
     }
 
     fn sharing_controls(&self, narrow: bool, items: &mut Vec<CapItem>) {
@@ -821,7 +730,6 @@ impl NexusApp {
     fn toolbar_action(&mut self, ui: &Ui, action: Option<CapAction>) {
         match action {
             Some(item @ (CapAction::Profile | CapAction::Finance | CapAction::Connections)) => {
-                self.open_workspace(Page::Dashboard);
                 pages::dashboard::toolbar(ui.ctx(), matches!(item, CapAction::Finance), matches!(item, CapAction::Connections));
             }
             Some(CapAction::MarketDb) => {
@@ -953,7 +861,7 @@ impl NexusApp {
         let Some(gs) = model.active() else {
             drop(model);
             if self.page == Page::Logbook && !self.core.index.read().is_empty() {
-                self.page_header(ui, "Logbook", "No current commander");
+                self.workspace_heading(ui, "Logbook", "No current commander");
                 pages::logbook::show_without_commander(ui, &mut self.log, &self.core.index);
                 return;
             }
@@ -979,7 +887,7 @@ impl NexusApp {
             subtitle = "Isolated objective review · read-only".into();
         }
         drop(model);
-        self.page_header(ui, &title, &subtitle);
+        self.workspace_heading(ui, &title, &subtitle);
         let model = self.core.model.clone();
         let model = model.read();
         self.sync_navigation_scope(&model);
@@ -1027,7 +935,13 @@ impl NexusApp {
                     self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence).recommendation(o.id)
                 });
                 let proposal = shared.as_ref();
-                let guidance = shared.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                let mut guidance = shared.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                if let (Some(g), Some(goal)) = (&mut guidance, active)
+                    && let Some(change) = self.objectives.plan_input(&model, live)
+                        .and_then(|p| p.with_searches(&self.exo.search_evidence).proposal_change(goal.id))
+                {
+                    g.reason = format!("{change} {}", g.reason);
+                }
                 // Read under the same model guard as the rest of this frame.
                 let source = self.core.status.read().cockpit.view(
                     &model,
@@ -1339,6 +1253,23 @@ impl NexusApp {
             Page::Statistics => pages::stats::show(ui, gs),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
+                if let Some(memory) = self.objectives.memory(&model)
+                    && let Some(id) = memory.active
+                {
+                    if let Some(view) = memory.current_mission(id) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Accepted mission · {}", view.status));
+                            if let Some(action) = view.action { ui.label(action); }
+                        });
+                    } else if let Some(sale) = memory.pending_sale(id) {
+                        ui.label(sale);
+                    } else if let Some(plan) = self.objectives.plan_input(&model, live)
+                        .and_then(|p| p.with_searches(&self.exo.search_evidence).recommendation(id))
+                        && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
+                    {
+                        ui.label(format!("Proposed · {} · {} · Review in Objectives", g.target, g.action));
+                    }
+                }
                 settings_changed |=
                     pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }
@@ -1486,7 +1417,7 @@ impl NexusApp {
             journal_version,
         };
         let frontier_preview = self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-frontier");
-        self.page_header(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
+        self.workspace_heading(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
                 self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle(), frontier_preview);
@@ -1511,7 +1442,7 @@ impl NexusApp {
     fn settings_or_journal_setup(&mut self, ui: &mut Ui, status: &crate::core::CoreStatus, journal_problem: Option<(&str, &str, &str)>) {
         let settings_page = journal_problem.is_none();
         if settings_page {
-            self.page_header(ui, "Settings", "Appearance and application controls");
+            self.workspace_heading(ui, "Settings", "Appearance and application controls");
             if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-provider") {
                 self.settings_ui.show_provider_fixture(ui.ctx());
             }
@@ -1795,18 +1726,13 @@ struct CapItem {
     text: String,
     color: Color32,
     strong: bool,
-    dot: Option<Color32>,
     tip: String,
     action: Option<CapAction>,
 }
 
 impl CapItem {
     fn new(text: String, color: Color32, strong: bool) -> Self {
-        CapItem { text, color, strong, dot: None, tip: String::new(), action: None }
-    }
-    fn dot(mut self, c: Color32) -> Self {
-        self.dot = Some(c);
-        self
+        CapItem { text, color, strong, tip: String::new(), action: None }
     }
     fn tip(mut self, t: impl Into<String>) -> Self {
         self.tip = t.into();
@@ -1831,7 +1757,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
             ui.painter().layout_no_wrap(it.text.clone(), font, it.color)
         })
         .collect();
-    let widths: Vec<f32> = items.iter().zip(&galleys).map(|(it, g)| g.size().x + if it.dot.is_some() { 14.0 } else { 0.0 }).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x).collect();
     let n = items.len();
     let total = 2.0 * PAD + widths.iter().sum::<f32>() + (n.saturating_sub(1)) as f32 * (2.0 * GAP + 1.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total, H), Sense::hover());
@@ -1863,12 +1789,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
         if it.action.is_some() && r.hovered() {
             p.rect_filled(hit.shrink2(Vec2::new(0.0, 4.0)), CornerRadius::same(8), Color32::from_white_alpha(12));
         }
-        let mut tx = x;
-        if let Some(d) = it.dot {
-            p.circle_filled(egui::pos2(x + 4.0, rect.center().y), 4.0, d);
-            tx += 14.0;
-        }
-        p.galley(egui::pos2(tx, rect.center().y - g.size().y / 2.0), g, it.color);
+        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, it.color);
         let r = if it.tip.is_empty() { r } else { r.on_hover_text(it.tip.as_str()) };
         if r.clicked() {
             clicked = it.action;
@@ -2191,17 +2112,10 @@ impl NexusApp {
                 .show_separator_line(false).frame(Frame::new().fill(colors.side))
                 .show(ui, |ui| self.sidebar(ui, nav > 54.0, false));
         }
-        if self.page == Page::Dashboard {
-            self.dashboard_toolbar(ui, colors);
-        }
+        self.workspace_toolbar(ui, colors);
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(if self.page == Page::Ask { colors.bg } else { pal::window() }).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(colors.bg).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
             .show(ui, |ui| {
-                if narrow {
-                    let button = widgets::button(ui, "Navigation");
-                    if !self.directory_open && !self.restore_navigation_focus { self.drawer_trigger = Some(button.id); }
-                    if button.clicked() { self.drawer_open = true; }
-                }
                 self.content(ui);
             });
         self.navigation_modals(&ctx);

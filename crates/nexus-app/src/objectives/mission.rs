@@ -234,7 +234,7 @@ pub(crate) struct RewardRow {
 #[derive(Default)]
 pub(crate) struct Settlement {
     pub work_time: Option<String>,
-    pub recorded_expenses: Option<&'static str>,
+    pub recorded_expenses: Option<String>,
     pub net_rate: Option<String>,
 }
 
@@ -412,6 +412,16 @@ impl Memory {
         })
     }
 
+    /// Only unfinished commitments may drive current instructions.
+    pub(crate) fn current_mission(&self, id: Id) -> Option<MissionView> {
+        self.mission_view_matching(id, |plan| !plan.state.terminal())
+    }
+
+    pub(crate) fn pending_sale(&self, id: Id) -> Option<&'static str> {
+        let plan = self.missions.iter().rev().find(|plan| plan.objective == id)?;
+        (plan.state.terminal()).then(|| outcome::Track::pending_sale(plan)).flatten()
+    }
+
     pub(crate) fn mission_view(&self, id: Id) -> Option<MissionView> {
         self.mission_view_matching(id, |_| true)
     }
@@ -429,17 +439,13 @@ impl Memory {
         };
         let action = match plan.state {
             Lifecycle::Running => next.map(|step| match step.task {
-                Task::Sample if plan.choice.collection().is_some() => {
-                    let in_chain = step.evidence.last().is_some_and(|event| {
-                        matches!(event.kind, Kind::Log | Kind::Sample)
-                            && plan.sample_floor.as_ref().is_none_or(|floor| floor.order() < event.locator.order())
-                    });
-                    if in_chain { "Continue the active sampling chain.".into() }
-                    else { "Collect the next outstanding species on this body.".into() }
-                }
+                Task::Sample => plan.sampling_action(step),
                 task => {
                     let label = plan.step_label(task);
                     match route {
+                        Some(route) if matches!(task, Task::Deliver | Task::Sell) => format!(
+                            "{label}. Sell {} t {} at {} in {}.", route.tonnes, route.commodity,
+                            route.delivery.station, route.delivery.system),
                         Some(route) => format!("{label}.\n{}", route.instructions()),
                         None => label.into(),
                     }
@@ -491,7 +497,7 @@ impl Memory {
     }
 
     pub(crate) fn mission_heading(&self, id: Id) -> Option<String> {
-        self.missions.iter().rev().find(|plan| plan.objective == id).map(Accepted::headline)
+        self.missions.iter().rev().find(|plan| plan.objective == id && !plan.state.terminal()).map(Accepted::headline)
     }
 
     pub(crate) fn mission_lines(&self, id: Id) -> Option<Vec<String>> {
@@ -513,7 +519,7 @@ impl Memory {
     }
 
     pub(crate) fn earlier_missions(&self, id: Id) -> impl Iterator<Item = Vec<String>> + '_ {
-        self.missions.iter().rev().filter(move |plan| plan.objective == id).skip(1).map(Accepted::lines)
+        self.missions.iter().rev().filter(move |plan| plan.objective == id && plan.state.terminal()).map(Accepted::lines)
     }
 
     pub(crate) fn mission_available(&self) -> bool {
@@ -826,6 +832,29 @@ impl Accepted {
             }
         }
         lines
+    }
+
+    fn sampling_action(&self, step: &Step) -> String {
+        if let Some(last) = step.evidence.last().filter(|event| {
+            matches!(event.kind, Kind::Log | Kind::Sample)
+                && self.sample_floor.as_ref().is_none_or(|floor| floor.order() < event.locator.order())
+        }) {
+            let species = last.observation.species.as_deref().unwrap_or("the same species");
+            let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
+            let number = if last.kind == Kind::Log { "second" } else { "third" };
+            return format!("Find a genetically distinct patch of {name} and take the {number} sample.");
+        }
+        let scope = self.choice.collection();
+        let target = scope.and_then(|scope| scope.species.iter().find(|species| {
+            !step.analyses().any(|e| e.observation.species.as_deref()
+                .is_some_and(|seen| Collection::matches(species, seen)))
+        }));
+        let name = target.map_or("a biological signal", |species| {
+            nexus_data::exobio::species(species).map_or(species.as_str(), |record| record.name)
+        });
+        let source = if scope.is_some_and(|s| s.predicted) { "predicted " } else { "" };
+        let stage = if step.analyses().next().is_none() { "Mapped" } else { "Next species" };
+        format!("{stage}. Check the DSS filter for {source}{name}. Land in a highlighted area and use the Artemis Genetic Sampler on three distinct patches of the same species.")
     }
 
     fn step_label(&self, task: Task) -> &'static str {

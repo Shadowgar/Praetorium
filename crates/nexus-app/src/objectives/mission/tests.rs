@@ -190,6 +190,12 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
         "Body":"Target 3 a","BodyID":7,"PlayerControlled":true,"Latitude":1.0,"Longitude":2.0}));
     let landed = update(&mut storage, &journal.index(1), 1, None);
     assert!(landed.memory.has_current_mission(objective));
+    let (background, _) = crate::objectives::plan::mapping_fixture();
+    assert!(crate::objectives::plan::fixture_input(&landed.memory, landed.revision, &background, true)
+        .recommendation(objective).is_none());
+    let mapped = landed.memory.current_mission(objective).unwrap();
+    assert!(mapped.action.unwrap().contains("Genetic Sampler"));
+    assert!(mapped.destination.contains("Target 3 a"));
     assert!(landed.memory.missions[0].steps[2].completed_at.is_some());
     assert!(landed.memory.missions[0].steps[3].evidence.is_empty());
     journal.write("F100", 2, sample("Log", 7));
@@ -272,6 +278,9 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     let reopened = update(&mut storage, &journal.index(2), 2, None);
     assert_eq!(reopened, completed);
     assert!(!reopened.memory.has_current_mission(objective));
+    assert!(reopened.memory.current_mission(objective).is_none());
+    assert!(reopened.memory.mission_heading(objective).is_none());
+    assert!(reopened.memory.earlier_missions(objective).next().is_some());
     let history = reopened.memory.mission_view(objective).unwrap();
     assert!(history.historical && history.completed && history.status.contains("Target 3 a"));
 
@@ -488,7 +497,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
                 let view = settled.memory.mission_view(id).unwrap();
                 assert_eq!(view.settlement.net_rate.as_deref(), Some("300"));
-                assert_eq!(view.settlement.recorded_expenses, Some("0 Cr recorded through Vista sale"));
+                assert_eq!(view.settlement.recorded_expenses.as_deref(), Some("0 Cr recorded through Vista sale"));
                 assert!(view.settlement.work_time.is_some());
                 assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "150 Cr"));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed Vista sale" && row.basis.starts_with("Vista Genomics journal")));
@@ -571,7 +580,9 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
             panic!("expected an ordered answer and comparison");
         };
         assert!(text.contains(&mission.opportunity_summary()));
-        assert!(mission.options().iter().all(|line| text.contains(line)));
+        assert!(text.contains("Alternatives in Objectives"));
+        assert!(text.len() <= mission.opportunity_summary().len() + 100);
+        assert_eq!(table.rows.len(), mission.ranked_opportunities().len());
         assert!(table.rows.len() > 1);
         assert!(table.rows.iter().zip(mission.ranked_opportunities()).all(|(row, option)| row[0] == option.destination && row[1] == option.action));
         let recommendation = &assistant.exchanges[1];
@@ -692,6 +703,13 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert!(!settled.memory.has_current_mission(id));
     assert!(!settled.memory.awaiting_collection_redemption(id));
     assert_eq!(settled.memory.observed_collection_minutes(8), Some(67));
+    assert!(settled.memory.pending_sale(id).is_none());
+    assert!(held.memory.pending_sale(id).unwrap().contains("Vista Genomics"));
+    let (fuel, seconds, rate) = outcome::settled_collection(&settled.memory.missions[0]).unwrap();
+    assert_eq!(fuel, 416);
+    assert_eq!(rate, (67_709_100 - 416) * 3600_i128 / i128::from(seconds));
+    assert_eq!(view.settlement.net_rate, Some(rate.to_string()), "{lines}");
+    assert!(outcome::settled_collection(&held.memory.missions[0]).is_none());
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
     event(&mut model, arrival + 3, "SellOrganicData", &sale.to_string());
     let following = crate::assistant::colonia_decide(
@@ -898,7 +916,7 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     assert_eq!(collected.memory.missions[0].steps[3].evidence.len(), 3);
     let view = collected.memory.mission_view(id).unwrap();
     assert!(view.finish_early);
-    assert_eq!(view.action.as_deref(), Some("Collect the next outstanding species on this body."));
+    assert!(view.action.as_deref().unwrap().contains("Species B"));
     assert_eq!(view.collection.as_deref(), Some("1 of 2 species analysed · 1 outstanding"));
     assert!(view.rewards.iter().any(|line| line.contains("held")));
     let closed = apply(&mut store, &journal, Some((collected.revision, Command::AbandonMission(id))));

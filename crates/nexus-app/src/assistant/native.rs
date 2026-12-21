@@ -114,7 +114,7 @@ impl AssistantService {
         {
             if snapshot.is_some_and(|(memory, _)| memory.active
                 .and_then(|id| memory.objective(id))
-                .is_some_and(|goal| goal.draft == draft))
+                .is_some_and(|goal| crate::objectives::goal::same_income_goal(&goal.draft, &draft)))
             {
                 let (answer, evidence, anchor) = memory::answer(
                     memory::Intent::Active, self.native_memory.as_ref(), true, snapshot,

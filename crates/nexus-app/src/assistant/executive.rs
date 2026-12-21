@@ -549,7 +549,7 @@ impl AssistantService {
             .collect();
         let history: Vec<_> = memory
             .active
-            .and_then(|id| memory.mission_lines(id))
+            .filter(|&id| memory.has_current_mission(id)).and_then(|id| memory.mission_lines(id))
             .unwrap_or_default()
             .into_iter()
             .take(3)

@@ -222,7 +222,7 @@ fn split(r: Rect, frac: f32, horizontal: bool, gap: f32) -> (Rect, Rect) {
 fn watch_bounds(bounds: Rect, tight: bool) -> Rect {
     let mut watch = bounds;
     let session = bounds.width() >= 900. && bounds.height() >= 617.;
-    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 98. };
+    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 92. };
     watch
 }
 
@@ -390,11 +390,12 @@ impl Placement {
             let last = rect.bottom() >= lower_edge - 1.;
             let limit = match section {
                 Section::ActivityView => self.activity,
-                Section::Route if last => self.route,
+                Section::Route => self.route,
                 Section::Environment if last => 168.,
                 Section::Ship if last && self.mode == Combat => 549.,
                 Section::Ship if last && !self.status => 425.,
                 Section::Ship if last => 563.,
+                Section::Ship if self.mode == Docked => 373.,
                 Section::Objective if last => self.goal.max(162.),
                 _ => continue,
             };
@@ -466,6 +467,7 @@ impl Board {
 }
 
 fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Section, mode: Activity) {
+    ui.spacing_mut().item_spacing = egui::vec2(12., 8.);
     let wide = ui.available_width() >= 660.;
     ui.columns(if wide { 2 } else { 1 }, |columns| {
         columns[0].group(|ui| {
@@ -583,6 +585,7 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
         ("Refinery / limpets", "A refinery processes fragments into commodities. Limpets are expendable drones. Check free cargo space.", Page::Mining),
         ("Silent running / heat", "Silent running changes heat dissipation and signature. Missing heat readings do not mean zero heat.", Page::Fleet),
         ("Objective / mission / next action", "An objective is the goal. A mission is an accepted plan. The next action is its immediate step. Comparing plans leaves the goal intact.", Page::Objectives),
+        ("After mapping", "For a sampling mission, select the biological filter on the DSS map. Check landing conditions, then use the Artemis Genetic Sampler. For mapping alone, check eligible data at Universal Cartographics.", Page::Exploration),
         ("Credits per hour", "Divide net proceeds by total time including preparation, travel and sale. Estimates differ from receipts.", Page::Objectives),
         ("Layout lock", "Keeps panel positions as readings change. Unlock to follow the current activity again.", Page::Dashboard),
         ("Activity pin", "Keeps one activity in view. Current opens the active one. Watch, route and ship readings still update.", Page::Dashboard),
@@ -668,7 +671,14 @@ pub(crate) fn render(
         && p.objective_id() == o.id && p.goal() == &o.draft && current.is_none())
         && matches!(context.access, Access::Editable | Access::ReadOnly));
     let cached = proposal.and(context.guidance.as_ref());
-    let advice = objective.map(|o| guidance(o, current, cached));
+    let pending = objective.filter(|o| o.status == GoalStatus::Running)
+        .and_then(|o| memory?.pending_sale(o.id));
+    let advice = objective.map(|o| {
+        if let Some(action) = pending {
+            Guidance { label: "Check redemption", action: action.into(), target: String::new(),
+                reason: "Further opportunities require separate acceptance.".into() }
+        } else { guidance(o, current, cached) }
+    });
     #[cfg(debug_assertions)]
     let saved = memory.and_then(|m| context.access.record(m)).filter(|_| objective.is_none())
         .map(|o| guidance(o, None, None));
@@ -783,7 +793,7 @@ pub(crate) fn render(
     let roomy = band.height() > 60.;
     let mut controls = band;
     if roomy {
-        band.min.y += if band.height() >= 98. { 40. } else { 34. };
+        band.min.y += if tight { 34. } else { 36. };
         controls.max.y = band.top() - 4.;
     }
     let mut strip = child(ui, controls);
@@ -889,7 +899,10 @@ pub(crate) fn render(
         b.watch_key = key;
         selected = Some(Section::Watch);
     }
-    let mut activity = facts::intelligence(gs, shown, options, source, &connections);
+    let commitment = current.map(|m| m.action.as_ref().map_or_else(|| m.status.clone(),
+        |action| format!("{} / {action}", m.status))).or_else(|| pending.map(str::to_owned));
+    let docked = commitment.as_ref().filter(|_| shown == Docked && offers.is_empty()).map(std::slice::from_ref);
+    let mut activity = facts::intelligence(gs, shown, docked.unwrap_or(options), source, &connections);
     if shown == Degraded {
         activity.push(format!("Frontier · {}", connections.frontier));
         activity.push(format!("NavRoute · {}", connections.route.map_or_else(|| "Not checked".into(), |r| format!("{r:?}"))));
@@ -909,7 +922,8 @@ pub(crate) fn render(
     let instrument = if shown == mode {
         let view = instruments::Instrument::new(shown, panel.identity, scope, &activity,
             Some(gs), &offers, &evaluations, &warnings)
-            .comparison(proposal.map(|p| p.as_ref()), &connections.buyers);
+            .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
+            .priority(commitment.as_deref());
         if p.pin.is_some() {
             b.retained = Some(view.retained(gs));
         }
@@ -1216,10 +1230,11 @@ pub(crate) fn render(
                     match section {
                         Section::Ship => 1010.,
                         Section::ActivityView | Section::Current => 1170.,
-                        Section::Voice | Section::Context => 1050.,
+                        Section::Voice => 640.,
+                        Section::Context => 900.,
                         Section::Watch => 1160.,
-                        Section::Help => 760.,
-                        Section::Display => 1170.,
+                        Section::Help => 920.,
+                        Section::Display => 1020.,
                         _ => 1050.,
                     }
                 };
@@ -1388,8 +1403,9 @@ pub(crate) fn render(
                                 ("Activity intelligence", mode.label(), Section::ActivityView),
                                 ("Operational Watch", label.as_str(), Section::Watch),
                             ];
-                            for row in records.chunks(2) {
-                                ui.columns(2, |cols| {
+                            let columns = if ui.available_width() >= 540. { 2 } else { 1 };
+                            for row in records.chunks(columns) {
+                                ui.columns(columns, |cols| {
                                     for (col, &(name, value, target)) in cols.iter_mut().zip(row) {
                                         let mut card = egui::text::LayoutJob::default();
                                         card.append(name, 0., egui::TextFormat { font_id: bold(13.), color: colors.text, ..Default::default() });

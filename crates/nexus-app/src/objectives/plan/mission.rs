@@ -370,6 +370,16 @@ struct IncomeEconomics {
     travel: Option<u64>,
     rate: Option<[u64; 2]>,
     immediate: bool,
+    minutes: Option<[u64; 2]>,
+    fuel_scenario: Option<([u64; 2], [i128; 2])>,
+    held_inventory: bool,
+    redemption: Option<i64>,
+}
+
+fn after_fuel(base: u64, [fast, slow]: [u64; 2], [low, high]: [u64; 2]) -> Option<[i128; 2]> {
+    if fast == 0 || fast > slow || low > high { return None; }
+    let rate = |cost: u64, minutes: u64| (i128::from(base) - i128::from(cost)) * 60 / i128::from(minutes);
+    Some([rate(high, fast).min(rate(high, slow)), rate(low, fast).max(rate(low, slow))])
 }
 
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
@@ -378,11 +388,53 @@ fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse
 
 impl Mission {
     pub(crate) fn hourly(&self, id: &str) -> Option<(&'static str, [u64; 2])> {
-        let [low, high] = self.income_economics.iter().find(|(key, _)| key == id)?.1.rate?;
+        let economics = &self.income_economics.iter().find(|(key, _)| key == id)?.1;
+        // Travel to sell existing inventory omits the work required to acquire it.
+        if economics.held_inventory { return None; }
+        let [low, high] = economics.rate?;
         let basis = if self.trades.iter().any(|(route, _)| route.key() == id) {
             "Margin"
         } else { "Gross" };
         (low <= high).then_some((basis, [low, high]))
+    }
+
+    pub(crate) fn comparison_line(&self, offer: &Opportunity) -> String {
+        let economics = self.income_economics.iter().find(|(key, _)| key == &offer.id).map(|(_, e)| e);
+        let duration = economics.and_then(|e| e.minutes)
+            .map_or_else(|| "duration unknown".into(), |[fast, slow]| format!("{fast}-{slow} min"));
+        if economics.is_some_and(|e| e.held_inventory) {
+            let value = economics.and_then(|e| e.redemption).map_or_else(|| "value unknown".to_owned(),
+                |cr| format!("{cr} Cr estimated"));
+            return format!("Held data ({value}). {duration} for redemption alone. Acquisition time and net rate unknown.");
+        }
+        let rate = self.hourly(&offer.id).map_or_else(|| "rate unknown".into(), |(basis, [lo, hi])| {
+            format!("{basis} {lo}-{hi} Cr/h before operating costs")
+        });
+        let costs = match economics.and_then(|e| e.fuel_scenario) {
+            Some(([low, high], [lo, hi])) => format!(
+                "If fuel matches prior collections from here with the same species count ({low}-{high} Cr), {lo}-{hi} Cr/h after fuel. Other costs unknown."
+            ),
+            None => "Operating costs unknown.".into(),
+        };
+        format!("{duration}, {rate}. {costs}")
+    }
+
+    pub(crate) fn compare_income(&self) -> Option<String> {
+        let offers = self.ranked_opportunities();
+        if offers.len() < 2 { return None; }
+        let mut rates = offers.iter().filter_map(|o| self.hourly(&o.id));
+        let (basis, _) = rates.next()?;
+        let comparable = rates.all(|r| r.0 == basis) && offers.iter().all(|o| self.hourly(&o.id).is_some());
+        let mut answer = vec![if comparable {
+            "Estimated ranges. Check the route and equipment before committing."
+        } else {
+            "These options have different or incomplete estimates. A net winner is unverified."
+        }.to_owned()];
+        for offer in offers.iter().take(3) {
+            answer.push(format!("{} at {}. {} {} {}", offer.short_action(), offer.destination,
+                offer.outcome, self.comparison_line(offer), offer.requires));
+        }
+        Some(answer.join("\n"))
     }
 
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
@@ -536,11 +588,14 @@ impl Mission {
                 {
                     let jump = game.fleet.current().map(|ship| ship.max_jump_range);
                     let cycle = candidate.cycle_estimate(jump);
+                    if intent.minutes.is_some_and(|limit| cycle.as_ref()
+                        .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))) { continue; }
                     mission.income_economics.push((route.key(), IncomeEconomics {
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
                         rate: cycle.as_ref().map(|(_, rate, _)| *rate)
                             .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
-                        immediate: false,
+                        minutes: cycle.as_ref().map(|(minutes, _, _)| *minutes),
+                        ..Default::default()
                     }));
                     let mut summary = candidate.line();
                     if let Some((_, _, explanation)) = cycle {
@@ -797,14 +852,17 @@ impl Mission {
         let jump = game.fleet.current().map(|ship| ship.max_jump_range);
         for outlet in outlets.into_iter().take(2) {
             let immediate = outlet.docked || outlet.refuel;
-            let rate = jump.and_then(|jump| {
+            let minutes = jump.and_then(|jump| {
                 let [fast, slow] = opportunities::survey_time_range(outlet.distance, jump, true)?;
-                let proceeds = u128::try_from(outlet.estimated?).ok()?;
-                let per_hour = |minutes| u64::try_from(proceeds * 60 / u128::from(minutes)).ok();
-                Some([per_hour(slow - 12)?, per_hour(fast - 5)?])
+                // The survey scenario includes both legs and on-site mapping.
+                // Only the outbound leg and docking remain for held inventory.
+                Some([(fast.checked_sub(10)? / 2) + 5, (slow.checked_sub(27)? / 2) + 15])
             });
+
             self.income_economics.push((outlet.offer.id.clone(), IncomeEconomics {
-                travel: Some(outlet.distance.to_bits()), rate, immediate,
+                travel: Some(outlet.distance.to_bits()), immediate, minutes,
+                held_inventory: outlet.offer.activity == OpportunityActivity::Redeem,
+                redemption: outlet.estimated, ..Default::default()
             }));
             if !offers.iter().any(|o| o.id == outlet.offer.id) {
                 offers.push(outlet.offer);
@@ -828,7 +886,13 @@ impl Mission {
                     offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
                 }
                 let observed = assessment.observed_collection_minutes(lead.species_count());
-                let rate = lead.duration(jump, observed).and_then(|[fast, slow]| {
+                let minutes = lead.duration(jump, observed);
+                let fuel_scenario = minutes.and_then(|time| {
+                    if lead.species_count() == 0 { return None; }
+                    let fuel = assessment.collection_fuel(lead.species_count(), &loc.system)?;
+                    Some((fuel, after_fuel(lead.estimate_before_costs()?, time, fuel)?))
+                });
+                let rate = minutes.and_then(|[fast, slow]| {
                     offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
                     if let Some(minutes) = observed {
                         offer.evidence.push_str(&format!(" One prior journal trip with the same species count took {minutes} min from arrival through analysis."));
@@ -838,8 +902,7 @@ impl Mission {
                     Some([per_hour(slow)?, per_hour(fast)?])
                 });
                 self.income_economics.push((offer.id.clone(), IncomeEconomics {
-                    travel: lead.travel_distance_bits(), rate,
-                    immediate: false,
+                    travel: lead.travel_distance_bits(), rate, minutes, fuel_scenario, ..Default::default()
                 }));
                 offers.push(offer);
             }
@@ -916,7 +979,7 @@ impl Mission {
                 OpportunityActivity::Survey => (1, IncomeEconomics::default()),
                 OpportunityActivity::Redeem => self.income_economics.iter().find(|(key, _)| *key == offer.id)
                     .map_or((0, IncomeEconomics::default()), |(_, economics)| {
-                        (if economics.immediate { 0 } else if economics.rate.is_some() { 2 } else { 4 }, *economics)
+                        (if economics.immediate { 0 } else { 1 }, *economics)
                     }),
                 OpportunityActivity::Trade | OpportunityActivity::Mining | OpportunityActivity::Travel => {
                     self.income_economics.iter().find(|(key, _)| *key == offer.id)
@@ -1747,12 +1810,20 @@ impl Restrictions {
 #[cfg(test)]
 #[test]
 fn income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown() {
-    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), immediate: false };
-    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), immediate: false };
+    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), ..Default::default() };
+    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), ..Default::default() };
     let unknown_near = IncomeEconomics { travel: nearer.travel, ..Default::default() };
     let unknown_far = IncomeEconomics { travel: farther.travel, ..Default::default() };
     assert!(income_order(2, farther) < income_order(2, nearer));
     assert!(income_order(2, nearer) < income_order(2, unknown_near));
     assert!(income_order(3, unknown_near) < income_order(3, unknown_far));
     assert!(income_order(2, unknown_far) < income_order(3, farther));
+}
+
+#[test]
+fn income_scenario_preserves_losses_and_rejects_invalid_intervals() {
+    assert_eq!(after_fuel(1000, [30, 60], [100, 300]), Some([700, 1800]));
+    assert_eq!(after_fuel(100, [30, 60], [200, 400]), Some([-600, -100]));
+    assert_eq!(after_fuel(100, [0, 30], [1, 2]), None);
+    assert_eq!(after_fuel(100, [30, 20], [1, 2]), None);
 }

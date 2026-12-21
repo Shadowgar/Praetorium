@@ -1,4 +1,4 @@
-//! Dashboard header. Only read existing service snapshots, never probe providers.
+//! Shared workspace header. Only read existing service snapshots, never probe providers.
 use super::*;
 use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
 use nexus_journal::Timestamp;
@@ -78,7 +78,7 @@ impl NexusApp {
         }
     }
 
-    pub(in crate::app) fn dashboard_toolbar(&mut self, ui: &mut Ui, c: Colors) {
+    pub(in crate::app) fn workspace_toolbar(&mut self, ui: &mut Ui, c: Colors) {
         let status = self.core.status.read().clone();
         let model = self.core.model.clone();
         let model = model.read();
@@ -191,18 +191,34 @@ impl NexusApp {
                 let y = bar.center().y;
                 ui.painter()
                     .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1., c.border));
+                let entry = ENTRIES.iter().find(|e| matches!(e.target, Workspace(page) if page == self.page));
+                let title = entry.map_or(self.page.label(), |e| e.name);
+                let reserved = if w > 1100. {
+                    (widgets::line_width(ui, title, display(12.)) + 82.).max(150.)
+                } else { 34. };
                 if w > 1100. {
-                    icons::paint(ui, "home", pos2(bar.left() + 20.5, y), 17., c.accent);
+                    icons::paint(ui, entry.map_or("home", |e| e.icon), pos2(bar.left() + 20.5, y), 17., c.accent);
                     tracked(
                         ui,
                         pos2(bar.left() + 38., y),
-                        "Dashboard",
+                        title,
                         display(12.),
                         0.,
                         c.text,
                     );
                 }
-                let left = bar.left() + if tiny { 4. } else { 12. };
+                let left = bar.left() + if tiny {
+                    let width = if bar.width() < 480. { 36. } else { 92. };
+                    let rect = Rect::from_min_size(pos2(bar.left() + 4., y - 17.), vec2(width, 34.));
+                    let response = hit(ui, rect, "navigation-drawer", "Navigation", None, true);
+                    if !self.directory_open && !self.restore_navigation_focus { self.drawer_trigger = Some(response.id); }
+                    if response.clicked() { self.drawer_open = true; }
+                    if response.hovered() { ui.painter().rect_filled(rect, 4., c.tool_hover); }
+                    let label = if width < 50. { icon::LIST } else { "Navigation" };
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, display(12.), c.text);
+                    focus(ui, &response, c);
+                    width + 8.
+                } else { 12. };
                 let right = bar.right() - if tiny { 4. } else { 12. };
                 let clock = if compact {
                     0.
@@ -271,7 +287,7 @@ impl NexusApp {
                         if i == 0 { 300. } else { 244. },
                     );
                 }
-                let reserved = if w > 1100. { 150. } else { 34. };
+
                 let sum = widths.iter().sum::<f32>();
                 let scale =
                     ((right - left - reserved - clock - 4. * gap - 2.) / sum).clamp(0.1, 1.);
@@ -408,11 +424,15 @@ impl NexusApp {
                 matches!(action, CapAction::Connections),
             );
         }
-        if unavailable && self.page == Page::Dashboard {
-            let records = self.service_records(&self.core.model.read(), false, &status, c);
-            if let Some(page) = pages::dashboard::unavailable(ui, &records, state) {
-                self.page = page;
-            }
+        if (unavailable || self.page != Page::Dashboard) && pages::dashboard::toolbar_open(ui) {
+            let model = self.core.model.read();
+            let records = self.service_records(&model, live, &status, c);
+            let memory = self.objectives.memory(&model).filter(|_| !unavailable);
+            let source = status.cockpit.view(&model, live, self.game_process.running(), Timestamp::now());
+            let target = pages::dashboard::toolbar_record(ui, &records, state,
+                model.active().filter(|_| !unavailable), &self.settings.colonisation.hidden, memory, live, &source);
+            drop(model);
+            if let Some(page) = target { self.open_workspace(page); }
         }
     }
 
@@ -460,10 +480,10 @@ impl NexusApp {
                     self.page = Page::Settings;
                 }
                 self.toolbar_action(ui, action);
-                if self.page != Page::Dashboard {
+                if settings || action.is_some() {
                     ui.close();
                 }
             });
-        ui.data_mut(|d| d.insert_temp(key, open && self.page == Page::Dashboard));
+        ui.data_mut(|d| d.insert_temp(key, open));
     }
 }

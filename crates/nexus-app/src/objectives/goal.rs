@@ -9,6 +9,30 @@ pub(crate) fn researches_income(draft: &Draft) -> bool {
         || (matches!(draft.criterion, Criterion::CreditBalance(_)) && draft.description == LOCAL_INCOME)
 }
 
+/// A broad restatement inherits the commander's saved restrictions. A new
+/// explicit restriction or a different balance target needs separate review.
+pub(crate) fn same_income_goal(saved: &Draft, request: &Draft) -> bool {
+    if saved.criterion != request.criterion && request.criterion != Criterion::OngoingIncome {
+        return false;
+    }
+    let (Some(saved), Some(request)) = (IncomeIntent::from_draft(saved), IncomeIntent::from_draft(request)) else {
+        return false;
+    };
+    if request == IncomeIntent::default() { return true; }
+    // Compare the effective domains, independent of the order of exclusions.
+    let mut left = saved;
+    let mut right = request;
+    if right.reported_system.is_none() { left.reported_system = None; }
+    if !IncomeDomain::ALL.into_iter().all(|domain| left.allows(domain) == right.allows(domain)) {
+        return false;
+    }
+    for intent in [&mut left, &mut right] {
+        intent.excluded.clear();
+        intent.required.clear();
+    }
+    left == right
+}
+
 fn income_balance(text: &str) -> Option<u64> {
     let (intent, request) = text.trim_end_matches('.').split_once('.')?;
     let intent = intent.trim().strip_suffix(" in this area")?;
@@ -601,4 +625,15 @@ mod tests {
             assert_eq!(domain(purpose), None, "{purpose}");
         }
     }
+}
+
+#[test]
+fn repeated_income_respects_targets_and_unordered_activity_exclusions() {
+    let saved = interpret("Maximize income without mining or combat.").unwrap();
+    let again = interpret("Maximise income without combat or mining.").unwrap();
+    assert!(same_income_goal(&saved, &again));
+    let balance = interpret("Maximize income in this area. I want 7 billion").unwrap();
+    assert!(same_income_goal(&balance, &interpret("Maximize income").unwrap()));
+    assert!(!same_income_goal(&saved, &balance));
+    assert!(!same_income_goal(&saved, &interpret("Maximize income within 20 ly").unwrap()));
 }

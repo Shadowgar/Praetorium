@@ -1,4 +1,4 @@
-//! Scoped R12 roles. Other workspaces and gameplay overlays keep their palettes.
+//! Shared R12 workspace roles. Gameplay overlays keep their palette.
 use super::*;
 
 const fn rgb(n: u32) -> Color32 {

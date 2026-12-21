@@ -289,6 +289,23 @@ pub(in crate::pages::dashboard) struct Instrument {
 }
 type Evaluation = (String, String, String);
 impl Instrument {
+    pub(in crate::pages::dashboard) fn priority(mut self, commitment: Option<&str>) -> Self {
+        if let Some(text) = commitment {
+            if self.records.first().is_none_or(|r| r != text) { self.records.insert(0, text.into()); }
+            if self.mode == Docked {
+                self.summary = "Objective priority".into();
+                self.source = "Mission journal".into();
+                self.aside.clear();
+                self.note = text.into();
+                self.items.retain(|item| item.name != text);
+                self.items.insert(0, Item::new("Next action", text, "", "Review in Objectives"));
+            } else if !matches!(self.mode, Combat | Degraded) {
+                self.note = format!("{text} {}", self.note);
+            }
+        }
+        self
+    }
+
     pub(in crate::pages::dashboard) fn comparison(mut self, plan: Option<&crate::objectives::plan::PlanProposal>, buyers: &[crate::finder::Buyer]) -> Self {
         if self.mode == Docked && let Some(mission) = plan.and_then(|p| p.mission.as_ref()) {
             let rates: Vec<_> = self.items.iter().map(|item| mission.hourly(item.key.as_deref()?)).collect();

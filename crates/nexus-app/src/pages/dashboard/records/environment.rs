@@ -988,9 +988,9 @@ impl View<'_> {
         let start = top + if small { 11. } else { 15. };
         let bottom = r.bottom() - 4.;
         let remaining = bottom - start;
-        let rows = if remaining >= 113. && self.summary.len() > 4 {
+        let rows = if remaining >= 94. && self.summary.len() > 4 {
             3
-        } else if remaining >= 55. {
+        } else if remaining >= 50. {
             2
         } else {
             1
@@ -1000,7 +1000,7 @@ impl View<'_> {
         let col = (width - 9.) / 2.;
         for (i, f) in self.summary.iter().take(rows * 2).enumerate() {
             let x = x + (i % 2) as f32 * (col + 9.);
-            let y = start + (i / 2) as f32 * step + if i >= 4 { 15. } else { 0. };
+            let y = start + (i / 2) as f32 * step;
             line_at(
                 ui,
                 pos2(x, y + 5.),
@@ -1019,7 +1019,7 @@ impl View<'_> {
             );
         }
         if show_source {
-            let y = start + step * rows.min(2) as f32 + 7.;
+            let y = start + step * rows as f32 + 7.;
             let warning = self.summary.iter().any(|f| f.tone == Warn) || self.replay;
             ui.painter().circle_filled(
                 pos2(x + 3., y),

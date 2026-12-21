@@ -114,6 +114,17 @@ fn design07_navigation() {
             assert!(app.workspace_search.is_empty() && !app.directory_open);
             screen.settle(|ui| app.draw(ui));
             assert_eq!(app.ask_ui.input, draft, "opening {page:?}");
+            if page == Page::Navigation {
+                let x = screen.size.x - 65.;
+                screen.click_at(pos2(x, 24.), |ui| app.draw(ui));
+                screen.settle(|ui| app.draw(ui));
+                screen.whole("Commander profile");
+                assert_eq!(app.page, page);
+                screen.key(Key::Escape, |ui| app.draw(ui));
+                screen.settle(|ui| app.draw(ui));
+                assert_eq!(app.page, page);
+                assert_eq!(app.ask_ui.input, draft);
+            }
             screen.click_at(pos2(43., 73.), |ui| app.draw(ui));
             assert!(app.directory_open && screen.ctx.memory(|m| m.has_focus(search)));
             screen.frame(vec![Event::Text("Dashboard".into())], |ui| app.draw(ui));

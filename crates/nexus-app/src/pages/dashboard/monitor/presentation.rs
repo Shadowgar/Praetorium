@@ -171,7 +171,7 @@ pub(in crate::pages::dashboard) fn summary(
     }
     let h = ui.available_height();
     let w = ui.available_width();
-    let tall = h >= 370.;
+    let tall = h >= 410.;
     ui.spacing_mut().item_spacing = vec2(10., if tall { 6. } else { 3. });
     let context = scope(gs, st);
     let Some(s) = gs.fleet.current() else {
@@ -394,7 +394,7 @@ pub(in crate::pages::dashboard) fn summary(
             let rows = systems(st);
             // Static indicators need no button-sized hit targets. Budget a
             // complete Evidence row and retain drive / mass lock at every tier.
-            let compact = ui.available_height() < 174.;
+            let compact = ui.available_height() < 174. || st.has(f::DOCKED);
             let pitch = if compact { 18. } else { 25. };
             let count = ((ui.available_height() - 28.) / pitch).clamp(1., 5.) as usize;
             let area = ui.allocate_space(vec2(w, count as f32 * pitch)).1;
