@@ -12,6 +12,7 @@ use nexus_uplink::{ServiceStatus, UplinkStatus};
 /// What the services report, refreshed every frame while the page is open.
 #[derive(Debug, Clone)]
 pub struct StatusView {
+    pub receipts: [Vec<String>; 4],
     pub eddn_reception: crate::market::EddnReception,
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
@@ -67,6 +68,25 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         transport,
     ));
     g.content(|ui| { badge(ui, label, color); });
+    let endpoint=match service {
+        UploadService::Eddn=>nexus_uplink::eddn::UPLOAD_URL,
+        UploadService::Edsm=>nexus_uplink::edsm::JOURNAL_URL,
+        UploadService::Edastro=>nexus_uplink::edastro::JOURNAL_URL,
+        UploadService::Inara=>nexus_uplink::inara::API_URL,
+    };
+    let mode=if !transport.enabled {"Blocked or off"} else if transport.paused.is_some() {"Suspended"}
+        else if service==UploadService::Eddn && (acc.eddn_test_mode || status.journal_version.as_deref().is_none_or(|v|nexus_uplink::json::is_beta_version(v)||!nexus_uplink::json::game_major_version(v).is_some_and(|n|n>=4))) {"Test schemas"}
+        else {"Live eligible"};
+    g.content(|ui| {
+        footnote(ui,&format!("Outbound | {mode} | consent {} | {} queued | {} failed",if acc.upload_consent[service as usize]{"yes"}else{"no"},transport.queued,transport.failed));
+        if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }
+        ui.push_id(service.name(),|ui|ui.collapsing("Transmission evidence",|ui|{
+            footnote(ui,endpoint);
+            let rows=&status.receipts[service as usize];
+            if rows.is_empty(){footnote(ui,"No retained evidence for this commander.");}
+            for row in rows {footnote(ui,row);}
+        }));
+    });
     status_row(g, transport, service);
 }
 
@@ -94,7 +114,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
             let sent = if service == UploadService::Edastro && s.sent > 0 {
                 format!("At least {} accepted", s.sent)
             } else {
-                format!("{} sent", s.sent)
+                format!("{} accepted", s.sent)
             };
             badge(ui, &sent, pal::good());
             if s.queued > 0 {
@@ -104,7 +124,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
                 badge(ui, &format!("{} failed", s.failed), pal::bad());
             }
             if let Some(t) = s.last_success {
-                ui.label(RichText::new(format!("Last accepted {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
+                ui.label(RichText::new(format!("Last acknowledgement {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
             }
         });
         if let Some(p) = &s.paused {
@@ -221,7 +241,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
                         );
                     }
-                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
+                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Unqualified senders and non-live game data cannot use live schemas.") {
                         *UploadService::Eddn.consent(acc) = false;
                         changed = true;
                     }

@@ -18,6 +18,7 @@ use crate::edsm::{self, EdsmItem, EdsmOutcome};
 use crate::inara::{self, InaraEvent, InaraItem, InaraMapper, InaraOutcome};
 use crate::json::{Obj, form_urlencode, gzip, parse_object};
 use crate::queue::DiskQueue;
+use crate::ledger::{Evidence, Ledger, Key};
 use crate::session::Session;
 use crate::status::{Counters, ServiceStatus, UplinkStatus};
 use crate::transport::{FailingTransport, HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError};
@@ -147,23 +148,53 @@ enum Input {
 
 /// Queue + wake-up + counters of one service.
 struct Service<T> {
+    ledger: Mutex<Ledger>,
+    seen: Mutex<std::collections::VecDeque<Key>>,
     queue: Mutex<DiskQueue<T>>,
     notify: Notify,
     counters: Counters,
     flush: AtomicBool,
 }
 
-impl<T: Serialize + DeserializeOwned> Service<T> {
+impl<T: Serialize + DeserializeOwned + Evidence> Service<T> {
     fn new(dir: Option<&Path>, file: &str, max_items: usize) -> Self {
         let queue = match dir {
             Some(d) => DiskQueue::open_new_session(d.join(file), max_items),
             None => DiskQueue::memory(max_items),
         };
-        Service { queue: Mutex::new(queue), notify: Notify::new(), counters: Counters::default(), flush: AtomicBool::new(false) }
+        Service {
+            ledger: Mutex::new(Ledger::open(dir.map(|p| p.join(format!("{file}.receipts"))))),
+            seen: Mutex::default(),
+            queue: Mutex::new(queue),
+            notify: Notify::new(),
+            counters: Counters::default(),
+            flush: AtomicBool::new(false),
+        }
     }
 
     fn push(&self, item: T) {
-        let evicted = self.queue.lock().push(item);
+        let mut queue = self.queue.lock();
+        let key = item.key();
+        if key.is_scan() {
+            let mut seen = self.seen.lock();
+            if seen.contains(&key) {
+                self.ledger.lock().record(key, "duplicate skipped", None);
+                return;
+            }
+            if seen.len() >= 512 {
+                seen.pop_front();
+            }
+            seen.push_back(key.clone());
+        }
+        let oldest = queue.front().map(|e| e.item.key());
+        let evicted = queue.push(item);
+        let mut ledger = self.ledger.lock();
+        ledger.record(key, "queued", None);
+        if evicted > 0
+            && let Some(old) = oldest
+        {
+            ledger.record(old, "dropped capacity", None);
+        }
         if evicted > 0 {
             self.counters.failed(evicted as u64, "queue full: oldest entries dropped");
         }
@@ -175,7 +206,13 @@ impl<T: Serialize + DeserializeOwned> Service<T> {
 
     fn retire(&self) {
         self.flush.store(false, Ordering::Relaxed);
-        self.queue.lock().clear();
+        let mut queue = self.queue.lock();
+        self.seen.lock().clear();
+        let mut ledger = self.ledger.lock();
+        for e in queue.iter() {
+            ledger.record(e.item.key(), "retired / outcome unknown", None);
+        }
+        queue.clear();
         self.counters.retire();
     }
 }
@@ -244,6 +281,13 @@ impl Shared {
     }
 
     async fn send(&self, epoch: u64, request: HttpRequest) -> Option<Result<HttpResponse, TransportError>> {
+        let _transmission = match request.url.as_str() {
+            eddn::UPLOAD_URL => Some(self.eddn.counters.transmitting()),
+            edsm::JOURNAL_URL => Some(self.edsm.counters.transmitting()),
+            edastro::JOURNAL_URL => Some(self.edastro.counters.transmitting()),
+            inara::API_URL => Some(self.inara.counters.transmitting()),
+            _ => None,
+        };
         let mut changed = self.changed.subscribe();
         let mut send = {
             let _authority = self.config.read();
@@ -502,6 +546,22 @@ impl Uplink {
     }
 
     /// Per-service counters.
+    pub fn receipts(&self, service: &str, commander: &str, at: Option<i64>) -> Vec<String> {
+        let ledger = match service {
+            "EDDN" => &self.shared.eddn.ledger,
+            "EDSM" => &self.shared.edsm.ledger,
+            "EDAstro" => &self.shared.edastro.ledger,
+            "Inara" => &self.shared.inara.ledger,
+            _ => return Vec::new(),
+        }
+        .lock();
+        let mut lines = ledger.lines(commander, at);
+        if ledger.degraded {
+            lines.insert(0, "Receipt persistence incomplete".into());
+        }
+        lines
+    }
+
     pub fn status(&self) -> UplinkStatus {
         let s = &self.shared;
         let cfg = s.config.read().clone();
@@ -716,6 +776,21 @@ impl Processor {
             self.release_held(now);
         }
         let msgs = self.eddn.on_event(&mut self.session, ctx, name, &ev, self.cfg.eddn_enabled() && live);
+        if self.cfg.eddn_enabled()
+            && !msgs.iter().any(|m| m.event_time == raw.ts)
+            && let Some(owner) = self.session.cmdr(ctx)
+        {
+            self.shared.eddn.ledger.lock().record(
+                Key::new(
+                    owner,
+                    raw.ts,
+                    &Value::Object(ev.clone()),
+                    self.cfg.eddn_force_test() || self.session.is_beta(ctx) || !self.session.is_live_galaxy(ctx),
+                ),
+                if live { "skipped / filtered or buffered" } else { "skipped age" },
+                None,
+            );
+        }
         self.queue_eddn(msgs, now);
 
         let allowed = self.journal_sync_allowed(ctx, Some(&ev), live);
@@ -731,6 +806,27 @@ impl Processor {
             self.queue_inara(inara_events, ctx, now, None);
         }
 
+        // Record filtered input without storing journal text.
+        if let Some(owner) = cmdr.as_ref() {
+            if let Some(creds) = self.cfg.edsm_sending()
+                && (!allowed
+                    || !creds.journal_commander().eq_ignore_ascii_case(owner.trim())
+                    || edsm::is_discarded(&self.shared.edsm_discard.read().set, name))
+            {
+                self.shared.edsm.ledger.lock().record(
+                    Key::new(owner, raw.ts, &Value::Object(ev.clone()), false),
+                    "skipped scope or discard",
+                    None,
+                );
+            }
+            if self.cfg.edastro_enabled() && (!allowed || edastro::whitelist(name).is_none()) {
+                self.shared.edastro.ledger.lock().record(
+                    Key::new(owner, raw.ts, &Value::Object(ev.clone()), false),
+                    "skipped scope or whitelist",
+                    None,
+                );
+            }
+        }
         // EDSM
         let shared = self.shared.clone();
         if allowed
@@ -888,10 +984,16 @@ impl Processor {
             let mut q = self.shared.inara.queue.lock();
             for e in events {
                 if let Some(k) = e.coalesce_key() {
-                    q.retain(|it| !(it.cmdr == cmdr && it.key == key && it.event.coalesce_key().as_deref() == Some(k.as_str())));
+                    let replaced =
+                        q.retain(|it| !(it.cmdr == cmdr && it.key == key && it.event.coalesce_key().as_deref() == Some(k.as_str())));
+                    for old in replaced {
+                        self.shared.inara.ledger.lock().record(old.key(), "superseded", None);
+                    }
                 }
                 let event_time = Timestamp::parse(&e.timestamp).unwrap_or(now);
-                let evicted = q.push(InaraItem { cmdr: cmdr.to_string(), fid: fid.clone(), key, event: e, event_time, queued_at: now });
+                let item = InaraItem { cmdr: cmdr.to_string(), fid: fid.clone(), key, event: e, event_time, queued_at: now };
+                self.shared.inara.ledger.lock().record(item.key(), "queued", None);
+                let evicted = q.push(item);
                 if evicted > 0 {
                     self.shared.inara.counters.failed(evicted as u64, "queue full: oldest entries dropped");
                 }
@@ -1062,6 +1164,9 @@ async fn run_eddn(shared: Arc<Shared>) {
             if !shared.active_epoch(epoch) { continue; }
             let mut q = svc.queue.lock();
             let expired = q.retain(|it| it.expires > now);
+            for it in &expired {
+                svc.ledger.lock().record(it.key(), "dropped expired", None);
+            }
             if !expired.is_empty() {
                 svc.counters.failed(expired.len() as u64, "expired before it could be sent");
             }
@@ -1076,6 +1181,7 @@ async fn run_eddn(shared: Arc<Shared>) {
             Ok(b) if b.len() < EDDN_MAX_BODY => b,
             _ => {
                 svc.queue.lock().remove(id);
+                svc.ledger.lock().record(item.key(), "dropped oversize", None);
                 svc.counters.failed(1, format!("{} message too large to send", item.schema.path()));
                 continue;
             }
@@ -1083,6 +1189,7 @@ async fn run_eddn(shared: Arc<Shared>) {
         let req = HttpRequest::post(eddn::UPLOAD_URL, body, Duration::from_secs(10))
             .header("Content-Type", "application/json")
             .header("Content-Encoding", "gzip");
+        svc.ledger.lock().record(item.key(), "attempt", None);
         let Some(res) = shared.send(epoch, req).await else { continue };
         {
             let _authority = shared.config.read();
@@ -1090,6 +1197,7 @@ async fn run_eddn(shared: Arc<Shared>) {
             match res {
                 Ok(resp) if resp.is_success() => {
                     svc.queue.lock().remove(id);
+                    svc.ledger.lock().record(item.key(), "gateway accepted", Some(resp.status));
                     svc.counters.sent(1);
                     gate.success();
                     forbidden = 0;
@@ -1097,6 +1205,7 @@ async fn run_eddn(shared: Arc<Shared>) {
                 Ok(resp) if matches!(resp.status, 400 | 403 | 413 | 426) => {
                     // Never retried (400/403/426), 413 dropped: a bad message must not block the queue.
                     svc.queue.lock().remove(id);
+                    svc.ledger.lock().record(item.key(), "rejected", Some(resp.status));
                     let reason = format!("EDDN rejected a {} message: HTTP {} {}", item.schema.path(), resp.status, short(&resp.body));
                     tracing::warn!(%reason);
                     svc.counters.failed(1, reason);
@@ -1115,6 +1224,7 @@ async fn run_eddn(shared: Arc<Shared>) {
                         Err(e) => format!("EDDN: {e}"),
                     };
                     let attempts = item.attempts + 1;
+                    svc.ledger.lock().record(item.key(), if attempts >= EDDN_MAX_ATTEMPTS { "dropped retries" } else { "retry" }, None);
                     if attempts >= EDDN_MAX_ATTEMPTS {
                         svc.queue.lock().remove(id);
                         svc.counters.failed(1, format!("{reason} (gave up after {attempts} attempts)"));
@@ -1170,6 +1280,9 @@ async fn run_edsm(shared: Arc<Shared>) {
                     && !edsm::is_discarded(&discard, &it.event)
                     && now.0 - it.queued_at.0 < EDSM_TTL_SECS
             });
+            for it in &removed {
+                svc.ledger.lock().record(it.key(), "dropped scope, age or filter", None);
+            }
             let expired = removed.iter().filter(|it| it.cred == fp && now.0 - it.queued_at.0 >= EDSM_TTL_SECS).count();
             if expired > 0 {
                 svc.counters.failed(expired as u64, "expired before it could be sent");
@@ -1218,6 +1331,9 @@ async fn run_edsm(shared: Arc<Shared>) {
         let req = HttpRequest::post(edsm::JOURNAL_URL, body.into_bytes(), Duration::from_secs(30))
             .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         last_post = Some(Instant::now());
+        for (_, it) in &batch {
+            svc.ledger.lock().record(it.key(), "attempt", None);
+        }
         let ids: Vec<u64> = batch.iter().map(|(id, _)| *id).collect();
         let Some(res) = shared.send(epoch, req).await else { continue };
         let _authority = shared.config.read();
@@ -1229,18 +1345,31 @@ async fn run_edsm(shared: Arc<Shared>) {
                 let limit = edsm::rate_limit_wait(&resp, now);
                 match edsm::classify_response(&resp, now) {
                     EdsmOutcome::Done(per_event) => {
+                        for (i, (_, it)) in batch.iter().enumerate() {
+                            let code = per_event.get(i).filter(|_| per_event.len() == batch.len()).map(|x| x.0 as u16);
+                            let state = match code {
+                                Some(100..=199) => "accepted",
+                                Some(304) => "skipped",
+                                Some(400..=499) => "ignored",
+                                Some(500..=599) => "deferred",
+                                Some(_) => "rejected",
+                                None => "batch acknowledged / individual unknown",
+                            };
+                            svc.ledger.lock().record(it.key(), state, code);
+                        }
                         remove_all(&svc.queue, &ids);
                         gate.success();
                         let (mut ok, mut bad) = (0u64, 0u64);
                         let mut last = None;
                         if per_event.is_empty() {
-                            ok = ids.len() as u64;
+                            svc.counters.sent(0);
                         }
                         for (code, msg) in per_event {
                             match code {
-                                // 1xx stored; 4xx "ignorable" (unknown item, duplicate visit);
-                                // 5xx kept by EDSM for re-processing.
-                                100..=199 | 400..=599 => ok += 1,
+                                // Only count individual storage acknowledgements.
+                                // Ignored and deferred entries remain visible in receipts.
+                                100..=199 => ok += 1,
+                                400..=599 => {},
                                 // Discarded event (the live list changed): not an error.
                                 304 => {}
                                 _ => {
@@ -1259,8 +1388,16 @@ async fn run_edsm(shared: Arc<Shared>) {
                             gate.pause(Duration::from_secs(w), &svc.counters, "EDSM rate limit reached".into());
                         }
                     }
-                    EdsmOutcome::BadCredentials(msg) | EdsmOutcome::SoftwareRejected(msg) => gate.stop(epoch, &svc.counters, msg),
+                    EdsmOutcome::BadCredentials(msg) | EdsmOutcome::SoftwareRejected(msg) => {
+                        for (_, it) in &batch {
+                            svc.ledger.lock().record(it.key(), "suspended authorization", None);
+                        }
+                        gate.stop(epoch, &svc.counters, msg);
+                    }
                     EdsmOutcome::BadBatch(msg) => {
+                        for (_, it) in &batch {
+                            svc.ledger.lock().record(it.key(), "rejected batch", None);
+                        }
                         remove_all(&svc.queue, &ids);
                         svc.counters.failed(ids.len() as u64, msg);
                     }
@@ -1383,6 +1520,9 @@ async fn run_inara(shared: Arc<Shared>) {
             if !shared.active_epoch(epoch) { continue; }
             let mut q = svc.queue.lock();
             let removed = q.retain(|it| it.key == key && now.0 - it.queued_at.0 < INARA_TTL_SECS && now.0 - it.event_time.0 < 29 * 86400);
+            for old in &removed {
+                svc.ledger.lock().record(old.key(), "dropped scope or age", None);
+            }
             let expired = removed.iter().filter(|it| it.key == key).count();
             if expired > 0 {
                 svc.counters.failed(expired as u64, "expired before it could be sent");
@@ -1435,6 +1575,9 @@ async fn run_inara(shared: Arc<Shared>) {
         last_post = Some(Instant::now());
         pacing.last_post = Some(Timestamp::now());
         pacing.save(&shared);
+        for (_, it) in &batch {
+            svc.ledger.lock().record(it.key(), "attempt", None);
+        }
         let ids: Vec<u64> = batch.iter().map(|(id, _)| *id).collect();
         let Some(res) = shared.send(epoch, req).await else { continue };
         let _authority = shared.config.read();
@@ -1463,6 +1606,18 @@ async fn run_inara(shared: Arc<Shared>) {
                     }
                     remove_all(&svc.queue, &ids);
                     gate.success();
+                    for (i, (_, it)) in batch.iter().enumerate() {
+                        let code = statuses.get(i).filter(|_| statuses.len() == batch.len()).map(|x| x.0 as u16);
+                        svc.ledger.lock().record(
+                            it.key(),
+                            match code {
+                                Some(200..=299) => "accepted",
+                                Some(_) => "rejected",
+                                None => "batch acknowledged / individual unknown",
+                            },
+                            code,
+                        );
+                    }
                     let mut ok = 0u64;
                     let mut bad = 0u64;
                     let mut last = None;
@@ -1476,7 +1631,7 @@ async fn run_inara(shared: Arc<Shared>) {
                         }
                     }
                     if statuses.is_empty() {
-                        ok = ids.len() as u64;
+                        svc.counters.sent(0);
                     }
                     if ok > 0 {
                         svc.counters.sent(ok);
@@ -1544,10 +1699,13 @@ async fn run_edastro(shared: Arc<Shared>) {
             let _authority = shared.config.read();
             if !shared.active_epoch(epoch) { continue; }
             let mut q = svc.queue.lock();
-            q.retain(|it| {
+            let removed = q.retain(|it| {
                 now.0 - it.queued_at.0 < EDASTRO_TTL_SECS
                     && it.event.get("event").and_then(Value::as_str).is_some_and(|e| accepting.contains(e))
             });
+            for it in &removed {
+                svc.ledger.lock().record(it.key(), "dropped age or filter", None);
+            }
             let mut batch: Vec<(u64, EdastroItem)> = Vec::new();
             if let Some(first) = q.front() {
                 let key = (first.item.cmdr.clone(), first.item.system.clone(), first.item.odyssey);
@@ -1590,6 +1748,9 @@ async fn run_edastro(shared: Arc<Shared>) {
         let req = HttpRequest::post(edastro::JOURNAL_URL, Value::Array(body).to_string().into_bytes(), Duration::from_secs(20))
             .header("Content-Type", "application/json");
         last_post = Some(Instant::now());
+        for (_, it) in &batch {
+            svc.ledger.lock().record(it.key(), "attempt", None);
+        }
         let ids: Vec<u64> = batch.iter().map(|(id, _)| *id).collect();
         let Some(res) = shared.send(epoch, req).await else { continue };
         let _authority = shared.config.read();
@@ -1597,6 +1758,13 @@ async fn run_edastro(shared: Arc<Shared>) {
         let res = res.map_err(|e| e.0).and_then(|r| edastro::classify_response(&r));
         match res {
             Ok(edastro::EdastroOutcome::Accepted) => {
+                for (_, it) in &batch {
+                    svc.ledger.lock().record(
+                        it.key(),
+                        if batch.len() == 1 { "accepted" } else { "batch accepted / individual unknown" },
+                        None,
+                    );
+                }
                 remove_all(&svc.queue, &ids);
                 // A successful acknowledgment confirms at least one event in the batch.
                 svc.counters.sent(1);
@@ -1604,6 +1772,9 @@ async fn run_edastro(shared: Arc<Shared>) {
                 attempts = 0;
             }
             Ok(edastro::EdastroOutcome::NoValidEvents) => {
+                for (_, it) in &batch {
+                    svc.ledger.lock().record(it.key(), "rejected batch", None);
+                }
                 remove_all(&svc.queue, &ids);
                 svc.counters.failed(ids.len() as u64, "EDAstro accepted no events from the batch. Review the supported journal events.");
                 gate.success();
@@ -1612,6 +1783,9 @@ async fn run_edastro(shared: Arc<Shared>) {
             Err(e) => {
                 attempts += 1;
                 if attempts >= EDASTRO_MAX_ATTEMPTS {
+                    for (_, it) in &batch {
+                        svc.ledger.lock().record(it.key(), "dropped retries", None);
+                    }
                     remove_all(&svc.queue, &ids);
                     svc.counters.failed(ids.len() as u64, format!("EDAstro: {e} (gave up)"));
                     attempts = 0;

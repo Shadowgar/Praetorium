@@ -7,6 +7,7 @@ use serde::Serialize;
 /// State of one upload service.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ServiceStatus {
+    pub transmitting: bool,
     /// Enabled in the configuration (and credentials present where required).
     pub enabled: bool,
     /// Messages/events waiting in the persistent queue.
@@ -53,7 +54,20 @@ pub(crate) struct Counters {
     inner: Mutex<ServiceStatus>,
 }
 
+pub(crate) struct Transmission<'a>(&'a Counters);
+
+impl Drop for Transmission<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().transmitting = false;
+    }
+}
+
 impl Counters {
+    pub fn transmitting(&self) -> Transmission<'_> {
+        self.inner.lock().transmitting = true;
+        Transmission(self)
+    }
+
     pub fn sent(&self, n: u64) {
         let mut s = self.inner.lock();
         s.sent += n;

@@ -1325,25 +1325,30 @@ impl NexusApp {
             let context = conversation_context(&self.objectives, &model, live, &self.exo.search_evidence);
             self.assistant.sync_scope(ai, &model);
             self.assistant.retire_stale_mission(context, target);
-            self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
-                let caller = crate::ai_tools::Caller::for_provider(ai.provider);
-                let mut tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
-                tools.caller = caller;
-                tools.budget = caller.budget();
-                tools.frontier = (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache());
-                let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
-                let mission_question = mission.is_some() || matches!(target, crate::assistant::mission::Target::Objectives(_));
-                assistant.ask(question, ai, allow_expanded, tools, &model, navigation, mission_question, || {
-                    if !conversation_memory_enabled(ai, &self.objectives, &model) {
-                        return None;
-                    }
-                    match mission {
-                        Some(id) => self.objectives.local_memory(&model).and_then(|_| context.shared_memory(id)),
-                        None if mission_question => None,
-                        None => Some(self.objectives.ask_memory(&model)),
-                    }
-                }, ui.ctx());
-            });
+            let owner = model.active().filter(|_| model.verified_fid().is_some()).map_or("", |g| g.cmdr.name.as_str());
+            if let Some(answer) = self.sync.reporting_answer(&question, owner, &self.settings.accounts, live && !owner.is_empty()) {
+                self.assistant.record_native(&question, answer, Vec::new(), Instant::now());
+            } else {
+                self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
+                    let caller = crate::ai_tools::Caller::for_provider(ai.provider);
+                    let mut tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
+                    tools.caller = caller;
+                    tools.budget = caller.budget();
+                    tools.frontier = (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache());
+                    let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
+                    let mission_question = mission.is_some() || matches!(target, crate::assistant::mission::Target::Objectives(_));
+                    assistant.ask(question, ai, allow_expanded, tools, &model, navigation, mission_question, || {
+                        if !conversation_memory_enabled(ai, &self.objectives, &model) {
+                            return None;
+                        }
+                        match mission {
+                            Some(id) => self.objectives.local_memory(&model).and_then(|_| context.shared_memory(id)),
+                            None if mission_question => None,
+                            None => Some(self.objectives.ask_memory(&model)),
+                        }
+                    }, ui.ctx());
+                });
+            }
             // R12 keeps ordinary conversation inline. Objective confirmation
             // still lives in Ask and must be reachable before the offer expires.
             if self.page == Page::Dashboard
@@ -1411,6 +1416,7 @@ impl NexusApp {
         let commander_ready = name.is_some();
         let isolated = crate::launch::local_only();
         let status = pages::accounts::StatusView {
+            receipts: crate::sync::UploadService::ALL.map(|s| self.sync.receipts(s, name.as_deref().unwrap_or(""), None)),
             eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, isolated),
             eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
             uplink: if commander_ready { self.sync.status() } else { Default::default() },
@@ -1971,6 +1977,7 @@ impl eframe::App for NexusApp {
             self.assistant.retire_stale_mission(conversation_context(&self.objectives, &model, live, &self.exo.search_evidence), target);
             self.assistant.poll();
         }
+        self.sync.clear_revoked(&mut self.settings.accounts);
         self.sync.tick(&self.core);
         self.watch_game();
         // While the game runs, a downloaded update waits for Praetorium to close (the banner says so).

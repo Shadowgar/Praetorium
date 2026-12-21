@@ -30,15 +30,26 @@ struct Attachment {
     id: u64,
     scope: u64,
     observed: Option<(u64, u64)>,
+    revoked: bool,
 }
 
 impl SyncService {
     pub fn start(core: &Core, acc: &Accounts, data_dir: &Path, rt: &tokio::runtime::Handle) -> SyncService {
-        if crate::launch::isolated() || !UploadService::ALL.iter().any(|service| service.approval() == Approval::Approved) {
+        Self::start_with(core, acc, crate::launch::isolated(), UploadService::approval, |cfg| Uplink::new(cfg, data_dir, rt))
+    }
+
+    fn start_with(
+        core: &Core,
+        acc: &Accounts,
+        isolated: bool,
+        approval: impl Fn(UploadService) -> Approval,
+        create: impl FnOnce(UplinkConfig) -> Uplink,
+    ) -> Self {
+        if isolated || !UploadService::ALL.iter().any(|service| approval(*service) == Approval::Approved) {
             return Self::disabled();
         }
-        let cfg = config(acc);
-        let uplink = Arc::new(Uplink::new(cfg.clone(), data_dir, rt));
+        let cfg = config_with(acc, approval);
+        let uplink = Arc::new(create(cfg.clone()));
         let inara_due = inara_snapshot_due(&UplinkConfig::default(), &cfg);
         let mut sync = SyncService { uplink: Some(uplink), applied: cfg, inara_due: None, attachment: Default::default() };
         sync.attach(core);
@@ -94,10 +105,21 @@ impl SyncService {
                 let mut a = active.lock();
                 if a.id == owner && a.observed != Some(current) && a.observed.replace(current).is_some() {
                     a.scope = a.scope.wrapping_add(1);
+                    a.revoked = true;
+                    uplink.set_config(UplinkConfig::default());
                     uplink.source_changed();
                 }
             });
             forward(core.subscribe(), u.clone(), self.attachment.clone(), owner);
+        }
+    }
+
+    pub fn clear_revoked(&mut self, acc: &mut Accounts) {
+        if std::mem::take(&mut self.attachment.lock().revoked) {
+            acc.upload_consent.fill(false);
+            acc.inara_profile_consent = false;
+            self.inara_due = None;
+            self.applied = UplinkConfig::default();
         }
     }
 
@@ -107,12 +129,65 @@ impl SyncService {
         let cfg = config(acc);
         if cfg != self.applied {
             let active = self.attachment.lock();
+            if active.revoked {
+                return;
+            }
             let previous_key = snapshot_key(&self.applied);
             let retained = self.inara_due == Some(active.scope) && previous_key.is_some() && previous_key == snapshot_key(&cfg);
             self.inara_due = (retained || inara_snapshot_due(&self.applied, &cfg)).then_some(active.scope);
             u.set_config(cfg.clone());
             self.applied = cfg;
         }
+    }
+
+    pub fn receipts(&self, service: UploadService, owner: &str, at: Option<i64>) -> Vec<String> {
+        self.uplink.as_ref().map(|u| u.receipts(service.name(), owner, at)).unwrap_or_default()
+    }
+
+    pub fn reporting_answer(&self, question: &str, owner: &str, acc: &Accounts, live: bool) -> Option<String> {
+        let q = question.to_lowercase();
+        let providers: Vec<_> = UploadService::ALL.into_iter().filter(|s| q.contains(&s.name().to_lowercase())).collect();
+        if !q.contains("reporting status")
+            && !q.contains("upload status")
+            && !q.contains("transmission history")
+            && (providers.is_empty()
+                || !["upload", "sent", "submit", "reported", "accepted", "transmit", "receipt", "status", "sync", "reporting", "rejected"]
+                    .iter()
+                    .any(|w| q.contains(w)))
+        {
+            return None;
+        }
+        let at =
+            question.split_whitespace().find_map(|w| nexus_journal::Timestamp::parse(w.trim_end_matches(['?', '.', ','])).map(|t| t.0));
+        let snapshot = self.status();
+        let mut lines=vec!["Local reporting evidence. Only a matching individual acceptance confirms a submission. Missing evidence is unknown. Filter with an ISO UTC timestamp.".to_owned()];
+        for s in UploadService::ALL {
+            if !providers.is_empty() && !providers.contains(&s) {
+                continue;
+            }
+            let t = s.transport(&snapshot);
+            let state = s.state(acc, live, crate::launch::local_only(), t);
+            lines.push(format!(
+                "{} | {} | {} queued, {} failed{}",
+                s.name(),
+                crate::pages::accounts::upload_label(state).0,
+                t.queued,
+                t.failed,
+                if t.paused.is_some() { " | suspended" } else { "" }
+            ));
+            if t.transmitting {
+                lines.push("Transmitting now".into());
+            }
+            if let Some(stamp) = t.last_success {
+                lines.push(format!("Last service acknowledgement {}", stamp.to_iso()));
+            }
+            let receipts = self.receipts(s, owner, at);
+            if receipts.is_empty() {
+                lines.push("No matching retained receipt.".into());
+            }
+            lines.extend(receipts);
+        }
+        Some(lines.join("\n"))
     }
 
     pub fn status(&self) -> UplinkStatus {
@@ -175,7 +250,13 @@ fn forward(rx: Receiver<LiveMsg>, uplink: Arc<Uplink>, attachment: Arc<parking_l
             let context = match &msg {
                 LiveMsg::Event(_, c) | LiveMsg::Companion(_, c) => c,
             };
-            if active.observed != Some((context.source_generation, context.commander_generation)) { continue; }
+            if active.revoked
+                || context.fid.trim().is_empty()
+                || context.cmdr.trim().is_empty()
+                || active.observed != Some((context.source_generation, context.commander_generation))
+            {
+                continue;
+            }
             match msg {
                 LiveMsg::Event(e, c) => {
                     if let Some(at) = c.observed_at { uplink.on_event_at(&e, &upload_context(&c), at); }
@@ -286,6 +367,60 @@ mod tests {
         let sync = SyncService::start(&core, &acc, &fixture, rt.handle());
         assert!(sync.uplink.is_none() && !sync.any_enabled());
         assert!(!fixture.join("uplink").exists());
+    }
+
+    #[test]
+    fn qualified_startup_to_recording_transport() {
+        let dir = std::env::temp_dir().join(format!("reporting-fixture-{}-{}", std::process::id(), nexus_journal::Timestamp::now().0));
+        let core = Core::start(
+            Some(dir.join("journals")),
+            || {},
+            None,
+            Default::default(),
+            Default::default(),
+            nexus_model::exploration::HIGH_VALUE_THRESHOLD,
+        );
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let mut acc = Accounts { eddn_upload: true, ..Default::default() };
+        *UploadService::Eddn.consent(&mut acc) = true;
+        let wire = nexus_uplink::RecordingTransport::simulated();
+        let allow = |s| if s == UploadService::Eddn { Approval::Approved } else { Approval::OwnerHold };
+        assert!(!SyncService::start_with(&core, &acc, true, allow, |_| panic!()).any_enabled());
+        let sync = SyncService::start_with(&core, &acc, false, allow, |cfg| Uplink::with_transport(cfg, &dir, rt.handle(), wire.clone()));
+        let u = sync.uplink.as_ref().unwrap();
+        assert!(!u.config().eddn_force_test());
+        let now = nexus_journal::Timestamp::now();
+        let line=serde_json::json!({"timestamp":now.to_iso(),"event":"Scan","BodyID":6,"BodyName":"Fixture A 3","PlanetClass":"Earthlike body","ScanType":"Detailed","WasDiscovered":false,"WasMapped":false,"StarSystem":"Fixture","SystemAddress":12345,"StarPos":[1.,2.,3.]}).to_string();
+        let raw = RawEvent::new(&line, LineSource::default()).unwrap();
+        let event = nexus_journal::Event::parse(&raw.name, &raw.line).unwrap();
+        let ctx = EventContext {
+            fid: "F123".into(),
+            observed_at: Some(std::time::Instant::now()),
+            source_generation: 1,
+            commander_generation: 1,
+            cmdr: "Fixture".into(),
+            game_version: "4.5.0.2".into(),
+            game_build: "fixture".into(),
+            system_name: "Fixture".into(),
+            system_address: 12345,
+            ..Default::default()
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let attachment = Arc::new(parking_lot::Mutex::new(Attachment { observed: Some((1, 1)), ..Default::default() }));
+        forward(rx, u.clone(), attachment, 0);
+        let msg = LiveMsg::Event(nexus_journal::LiveEvent { raw, event, live: true }, ctx);
+        tx.send(msg).unwrap();
+        for _ in 0..100 {
+            if u.status().eddn.sent > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(u.status().eddn.sent, 1);
+        assert_eq!(wire.requests_to("eddn.edcd.io").len(), 1);
+        let answer = sync.reporting_answer("EDDN upload status", "Fixture", &acc, true).unwrap();
+        assert!(answer.contains("gateway accepted"));
+        assert!(!sync.reporting_answer("EDDN upload status", "Other", &acc, true).unwrap().contains("gateway accepted"));
     }
 
     #[test]

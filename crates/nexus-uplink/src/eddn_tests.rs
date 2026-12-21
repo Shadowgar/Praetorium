@@ -530,3 +530,27 @@ fn carrier_jump_and_horizons_market_edge_cases() {
     let out = r.companion(CompanionKind::Market, empty);
     assert_eq!(msg(&out[0])["commodities"], json!([]), "an empty carrier market is meaningful and valid");
 }
+
+/// Opt-in offline diagnostic. Pipe a matching arrival and Scan via stdin.
+/// Never construct a transport, print the observation or persist an envelope.
+#[test]
+#[ignore = "requires two selected journal lines on stdin"]
+fn selected_scan_offline() {
+    let mut rig = Rig::new();
+    let mut input = std::io::stdin().lines();
+    for name in ["FSDJump", "Scan"] {
+        let line = input.next().unwrap().unwrap();
+        let event = parse_object(&line).unwrap();
+        assert_eq!(get_str(&event, "event"), Some(name));
+        let messages = rig.b.on_event(&mut rig.s, &rig.ctx, name, &event, true);
+        let message = messages.iter().find(|m| m.envelope["message"]["event"] == name).unwrap();
+        assert!(validate(message.schema, &message.envelope).is_empty());
+        assert!(preflight(message.schema, &message.envelope).is_ok());
+        if name == "Scan" {
+            let row = &message.envelope["message"];
+            assert!(row["StarPos"].is_array() && row["BodyID"] == event["BodyID"]);
+            assert!(row["SystemAddress"] == event["SystemAddress"]);
+            assert!(row["WasDiscovered"] == false && row["WasMapped"] == false);
+        }
+    }
+}

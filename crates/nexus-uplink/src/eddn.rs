@@ -10,7 +10,7 @@
 //! * every schema except `journal/1` is built from a whitelist of the schema's properties;
 //! * `StarSystem`/`StarPos`/`SystemAddress` are added only from the last
 //!   `Location`/`FSDJump`/`CarrierJump`, and only after the event's `SystemAddress` matched it;
-//! * `/test` schemas for beta clients, test mode and pre-release software;
+//! * `/test` schemas for beta clients, test mode and unqualified senders;
 //! * `uniqueItems` arrays de-duplicated; unchanged station data not re-sent;
 //! * `FSSSignalDiscovered` runs batched per system (Odyssey and Horizons orderings);
 //! * nothing while crew in someone else's ship, in CQC, or inside an Operation.
@@ -175,7 +175,7 @@ impl EddnMessage {
 pub struct EddnOptions {
     pub software_name: String,
     pub software_version: String,
-    /// Always use `/test` schemas (test mode, pre-release software).
+    /// Always use `/test` schemas (test mode, unqualified software).
     pub force_test: bool,
     /// Also send `outfitting/3` (merc-coin prices) next to `outfitting/2`. Off by default: EDDN's
     /// research recommends v2 for listener compatibility, v3 optionally as a second message.
@@ -454,7 +454,7 @@ impl EddnBuilder {
         let event_time = get_str(&msg, "timestamp").and_then(Timestamp::parse).unwrap_or(self.latest_ts);
         let cmdr = session.cmdr(ctx)?;
         let (gameversion, gamebuild) = session.game_version(ctx);
-        let test = self.opts.force_test || session.is_beta(ctx);
+        let test = self.opts.force_test || session.is_beta(ctx) || !session.is_live_galaxy(ctx);
         let envelope = json!({
             "$schemaRef": schema.schema_ref(test),
             "header": {

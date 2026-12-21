@@ -1034,3 +1034,27 @@ fn inara_profile_snapshot_sends_current_state_only() {
     assert!(names.iter().all(|n| inara::is_state(n)), "only current state, no past activity: {names:?}");
     assert!(h.transport.requests().iter().all(|r| r.url == inara::API_URL), "nothing goes to EDDN or EDSM");
 }
+
+#[test]
+fn qualified_live_scan_receipts_are_scoped_and_deduplicated() {
+    let mut h = Harness::new(UplinkConfig { eddn: true, eddn_qualified: true, ..Default::default() }, RecordingTransport::simulated());
+    h.session();
+    let scan=r#""event":"Scan","ScanType":"Detailed","PlanetClass":"Earthlike body","BodyName":"Synuefe BR-L c24-23 A 3","BodyID":6,"SystemAddress":6406446944978,"WasMapped":false,"WasDiscovered":false"#;
+    let ts=Timestamp::now();
+    h.send_at(scan,ts);
+    h.send_at(scan,ts);
+    assert!(h.wait_for(|_|h.uplink().receipts("EDDN","Jameson",Some(ts.0)).iter().any(|s|s.contains("Scan")&&s.contains("gateway accepted"))));
+    let bodies=eddn_bodies(&h.transport.requests());
+    let scans:Vec<_>=bodies.iter().filter(|v|v["message"]["event"]=="Scan").collect();
+    assert_eq!(scans.len(),1);
+    let v=scans[0];
+    assert_eq!(v["$schemaRef"],"https://eddn.edcd.io/schemas/journal/1");
+    assert_eq!(v["header"]["softwareVersion"],env!("CARGO_PKG_VERSION"));
+    assert!(v["message"]["StarPos"].is_array());
+    assert!(crate::eddn::tests::validate(Schema::Journal, v).is_empty());
+    assert!(h.uplink().receipts("EDDN", "Other", None).is_empty());
+    let file = h.dir.0.join("uplink/eddn.jsonl.receipts");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("Jameson") && !text.contains("Synuefe"));
+    assert!(Ledger::open(Some(file)).lines("Jameson", Some(ts.0)).iter().any(|s| s.contains("gateway accepted")));
+}

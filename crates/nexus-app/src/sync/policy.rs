@@ -36,6 +36,11 @@ pub(crate) enum UploadState {
     Failed,
 }
 
+// Per-release authorization, never read from preferences or the runtime environment.
+fn qualified(token: Option<&str>) -> bool {
+    !cfg!(debug_assertions) && token == Some(concat!("qualified-", env!("CARGO_PKG_VERSION")))
+}
+
 impl UploadService {
     pub(crate) const ALL: [Self; 4] = [Self::Eddn, Self::Edsm, Self::Inara, Self::Edastro];
 
@@ -51,6 +56,9 @@ impl UploadService {
     pub(crate) fn approval(self) -> Approval {
         // Each service requires its own activation decision. Preferences cannot alter this policy.
         match self {
+            Self::Eddn if qualified(option_env!("PRAETORIUM_EDDN_APPROVAL")) => Approval::Approved,
+            Self::Edsm if qualified(option_env!("PRAETORIUM_EDSM_APPROVAL")) => Approval::Approved,
+            Self::Edastro if qualified(option_env!("PRAETORIUM_EDASTRO_APPROVAL")) => Approval::Approved,
             Self::Eddn => Approval::OwnerHold,
             Self::Edsm => Approval::OwnerHold,
             Self::Inara => Approval::ProviderHold,
@@ -188,6 +196,7 @@ pub(super) fn config_with(
         software_name: crate::identity::NAME.to_owned(),
         software_version: env!("CARGO_PKG_VERSION").to_owned(),
         eddn: allowed(UploadService::Eddn),
+        eddn_qualified: approval(UploadService::Eddn) == Approval::Approved,
         eddn_test_mode: acc.eddn_test_mode,
         eddn_paused: acc.eddn_paused,
         edsm: allowed(UploadService::Edsm).then(|| EdsmCredentials {

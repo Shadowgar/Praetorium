@@ -62,8 +62,10 @@ fn redact(key: &str) -> &'static str {
 pub struct UplinkConfig {
     /// `"Elite Nexus"`.
     pub software_name: String,
-    /// Semantic version of the app. A pre-release version (`0.2.0-dev`) always uploads to the
-    /// EDDN `/test` schemas, as EDDN requires for development builds.
+    /// Truthful software version. Qualification is independent of the version string.
+    #[serde(skip)]
+    pub eddn_qualified: bool,
+    /// Advertised build identity.
     pub software_version: String,
     /// Upload to EDDN.
     pub eddn: bool,
@@ -93,6 +95,7 @@ impl Default for UplinkConfig {
         UplinkConfig {
             software_name: DEFAULT_SOFTWARE_NAME.to_string(),
             software_version: env!("CARGO_PKG_VERSION").to_string(),
+            eddn_qualified: false,
             eddn: false,
             eddn_test_mode: false,
             eddn_paused: false,
@@ -170,7 +173,7 @@ impl UplinkConfig {
 
     /// True when EDDN messages must go to the `/test` schemas regardless of the game client.
     pub fn eddn_force_test(&self) -> bool {
-        self.eddn_test_mode || is_prerelease(self.version())
+        self.eddn_test_mode || !self.eddn_qualified
     }
 
     /// User-Agent for every request.

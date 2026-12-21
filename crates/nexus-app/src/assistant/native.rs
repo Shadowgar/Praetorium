@@ -270,7 +270,7 @@ impl AssistantService {
         }
     }
 
-    pub(super) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
+    pub(crate) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
             question: question.trim().into(),
