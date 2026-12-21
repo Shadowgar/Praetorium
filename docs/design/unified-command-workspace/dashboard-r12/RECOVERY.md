@@ -1,5 +1,19 @@
 # R12 presentation completion and recovery
 
+## PROD-RECOVERY-02 independent review follow-up, 21 December 2026
+
+Verified draft PR #69 at `35ac525bbda66de9c2d3c6727b5094f940aded44`. Implementation `0e0442d3cde85ac39a8b29d39834bfc0cc232143` keeps alpha.16, the existing provider controls, all 181 requirements and both parity inventories. Integrated acceptance remains withheld.
+
+**Reproduced before production edits.** A polite income request reached the model twice instead of opening the local review. An explicit survey proposal omitted the proposal tool. After acceptance, the original objective anchor caused the same stale-context reply on four consecutive travel and survey turns and again on the post-map question. No provider request reached the final turn.
+
+**Correction.** Ask checks who is being asked to act and the main requested action. A terminal question mark can accompany a directive. Income as the purpose of a mapping decision stays advisory. Explicit new drafts in general Ask retain the authorized proposal workflow. Saved records and scoped mission evidence keep their existing protections. A new current-gameplay question can resolve the active objective after an anchor change. A historical reference to a changed commitment still requires clarification.
+
+**Evidence.** A synthetic journal and loopback model exercised ordinary submission, the provider worker, HTTP adapter, tool authorization and returned offer. The four requested income formulations passed. Equivalent goals continued, changed restrictions required review and model-proposed survey goals could be declined or approved without changing the active selection. One assistant thread carried the initial draft through activation, acceptance, transit, arrival, scans, mapping, completion and pending redemption. Before mapping, the target had a positive incremental estimate. After mapping, the provider saw it mapped with no further estimate, another surveyed candidate and no confirmed sale. Two advice turns used four mock requests and two tool calls in total. The final earnings inquiry was local. No live model quality claim.
+
+**Regression and separate presentation finding.** 33 focused tests passed. The affected suites passed 34 AI and 655 application tests, with 16 ignored and only the known Logbook case filtered. The final extension to start before activation and check local earnings passed separately. On the previous pre-RECOVERY-02 baseline `d74a07b9357ef1ecb08ed89484e61d3adc49210c`, `pages::logbook::tests::design_02b_05_active_history` independently failed at the same whole-description assertion after scrolling at 1660 × 500. Track this pre-existing clipping defect in presentation recovery. No Logbook changes or weakened checks.
+
+**Windows candidate.** The normal `tools/build-release.ps1` Windows x64 build produced `Praetorium.exe` at 60,771,328 bytes. File and product versions are 0.1.0-alpha.16. SHA-256 `1C9A47D395CC914FBFE2B91CE9D91F8347C65CF41EDCB0865754F4D0206F6ABC` and source revision match the receipt. The subsequent handoff commit changes documentation only. Independent review and ordinary live gameplay verification remain open.
+
 ## PROD-RECOVERY-02, 21 December 2026
 
 Draft PR #69 was verified at `d74a07b9357ef1ecb08ed89484e61d3adc49210c`. Implementation `3218bebb84c18b6c3e6e8f73f2b0d84b8ea1777c` corrects Ask in alpha.16. Integrated acceptance remains withheld. Keep R12, both parity inventories, existing service permissions and all 181 requirements in place. No release or roadmap change.

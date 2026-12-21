@@ -1,5 +1,7 @@
 # Praetorium improvement register
 
+**PROD-RECOVERY-02 follow-up.** Conversational goal requests and current gameplay questions now use the existing review and mission paths after a change of commitment. Regression coverage includes the normal provider adapter with a loopback mock and an uninterrupted journal-driven survey. [Evidence and remaining checks](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
+
 **PROD-RECOVERY-02, 21 December 2026.** Ask distinguishes goal directives, local mission evidence and model-assisted advice. Survey evidence uses the planner’s existing DSS valuation and the existing scoped tool permissions. No journal, storage, service or profile migration. [Verification and limitations](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
 
 **PROD-RECOVERY-01, 21 December 2026.** The shared toolbar, palette and record dialogs now serve the existing workspace directory. ObjectiveService continues to supply current recommendations. Ask and Navigation use the same accepted mission steps. The planner distinguishes forecasts, acquisition costs and journal-attributed settlement. These are Praetorium-specific corrections. They require no upstream synchronization, new provider or schema migration. [Recovery status](design/unified-command-workspace/dashboard-r12/RECOVERY.md) tracks remaining verification.
