@@ -1,6 +1,6 @@
 # PROD-RECOVERY-05R | Community reporting recovery
 
-P0 | 21 December 2026 | Independent review pending | Production unverified
+P0 | 21 December 2026 | 05R-V and 05R-VR technically accepted | [05R-Q proposal](PROD-RECOVERY-05R-Q.md) pending owner authorization | Production unverified
 
 [Outbound event inventory](05R-EVENTS.md) | [Permanent AI requirements](AI-INTEGRATION.md) | [Recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md)
 

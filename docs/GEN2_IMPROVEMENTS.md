@@ -2,7 +2,7 @@
 
 ## PROD-RECOVERY-05R | 21 December 2026
 
-[Community reporting recovery](PROD-RECOVERY-05R.md) is a P0 candidate for independent review. All production reporting remains held. Require per-provider authorization and natural gameplay evidence before acceptance. Preserve the 05A architecture, reopened RECOVERY-03, approved presentation and all 181 requirements. No 05B work or roadmap advance.
+Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-Q](PROD-RECOVERY-05R-Q.md) awaits owner authorization. Reporting remains disabled and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.
 
 **PROD-RECOVERY-05A · 21 December 2026.** RECOVERY-03 reopened after gameplay. See the [audit and proposed assignments](PROD-RECOVERY-05A.md) and [permanent requirements](AI-INTEGRATION.md). Older readiness statements below are historical. Integrated acceptance remains open.
 
