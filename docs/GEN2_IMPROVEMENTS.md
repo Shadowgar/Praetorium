@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M1-03 | Logbook active history
+
+At 1660 x 500 the original long description ended at 1660.4 after horizontal scrolling. One physical pixel of trailing scroll extent puts its right edge at 1659.4 and at 1599.4 on the adjacent 1600 x 540 viewport. Retain native column sizing, bounded row rendering, selection and journal data. Windows egui fixture evidence only. No upstream import or redesign.
+
 ## M1-02 | RECOVERY-03 continuity
 
 The shared commander model reconstructs a survey reference from physical journal events. DSS is a fallback when physical identity is absent. A catalogue name conflict disqualifies that reference. The existing recommendation cache, Ask survey projection and accepted mission ledger retain their separate roles. No persistence migration, ranking formula, native layout, upstream import or provider change. Synthetic evidence only. Ordinary gameplay and broader commander-relative intelligence remain open.

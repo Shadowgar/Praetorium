@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Logbook horizontal scrolling now reaches the end of long history descriptions when the table rounds down a fractional text width.
+
 - Recover the local survey group from journal location, cruise exit and surface events. Changing bodies clears stale surface context. A map result cannot move the commander or replace an accepted mission.
 
 - Income planning now reviews local mapping groups before departure and separates arrival-star distance from unknown ship range. Ask checks shared proposals and labels survey alternatives. Accepted missions still require explicit review to change.
