@@ -1,4 +1,4 @@
-//! Current-system review evidence. An approach or mapping fixes a reference
+//! Current-system review evidence. A location or mapping fixes a reference
 //! body, never a ship coordinate. Arrival radii cannot measure a flight leg.
 use super::mapping_gain;
 use nexus_model::{
@@ -43,7 +43,8 @@ impl<'a> LocalSurvey<'a> {
                     && !game.location.docked
                     && !game.location.hyperspace
             })
-            .and_then(|(_, id, _)| system.bodies.get(&id));
+            .and_then(|(_, id, _)| system.bodies.get(&id))
+            .filter(|body| game.location.body.as_ref().is_none_or(|name| *name == body.name));
         Self { system, reference }
     }
 

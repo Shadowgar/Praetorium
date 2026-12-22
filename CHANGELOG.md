@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Recover the local survey group from journal location, cruise exit and surface events. Changing bodies clears stale surface context. A map result cannot move the commander or replace an accepted mission.
+
 - Income planning now reviews local mapping groups before departure and separates arrival-star distance from unknown ship range. Ask checks shared proposals and labels survey alternatives. Accepted missions still require explicit review to change.
 
 - Ask reserves the last permitted model request for an answer using available evidence. Follow-ups can reuse unchanged, authorized survey observations. Existing request, tool and spending limits still apply.

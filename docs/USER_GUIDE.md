@@ -2,6 +2,8 @@
 
 ## Following an income objective
 
+After a restart, an undocked journal location with a matching system, body ID and name can restore the local survey group. Approach, cruise exit, landing and liftoff also supply location evidence. Leaving the body clears that reference. Mapping records work on the scanned body. It does not establish your position or accept a different destination.
+
 Use the top bar from any workspace to inspect your commander, finances or connections. The three-dot menu contains alerts, sharing controls, AI usage, overlay and appearance. Closing a record returns to the current workspace.
 
 Ask to maximize income. If the same income goal is active, a broad restatement keeps the saved conditions. Review changed restrictions separately. Open **Objectives** and expand **Alternatives**. Check the destination, activity, loadout, capital and evidence before choosing a preview. **Accept mission** confirms that choice. Acceptance requires enabled mission storage and current journal evidence. A suggestion can change as research refreshes. The plotted route can differ from your accepted destination.

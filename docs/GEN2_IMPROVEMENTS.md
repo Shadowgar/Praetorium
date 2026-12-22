@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M1-02 | RECOVERY-03 continuity
+
+The shared commander model reconstructs a survey reference from physical journal events. DSS is a fallback when physical identity is absent. A catalogue name conflict disqualifies that reference. The existing recommendation cache, Ask survey projection and accepted mission ledger retain their separate roles. No persistence migration, ranking formula, native layout, upstream import or provider change. Synthetic evidence only. Ordinary gameplay and broader commander-relative intelligence remain open.
+
 ## PROD-RECOVERY-05R | 21 December 2026
 
 Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-L](PROD-RECOVERY-05R-L.md) records owner authorization and private qualification for EDDN and EDAstro. EDSM and Inara excluded. Sharing remains off and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.

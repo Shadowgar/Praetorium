@@ -185,6 +185,10 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     journal.write("F100", 2, jump());
     journal.write("F100", 3, scan());
     journal.write("F100", 2, scan());
+    journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyName":"Target 3 a","BodyID":8}));
+    journal.write("F100", 2, json!({"event":"SupercruiseExit","SystemAddress":2,"Body":"Target 3 a","BodyID":7}));
+    let unrelated = update(&mut storage, &journal.index(1), 1, None);
+    assert!(unrelated.memory.missions[0].steps[2].evidence.is_empty());
     journal.write("F100", 2, map());
     journal.write("F100", 2, json!({"event":"Touchdown", "SystemAddress":2,
         "Body":"Target 3 a","BodyID":7,"PlayerControlled":true,"Latitude":1.0,"Longitude":2.0}));
@@ -1196,6 +1200,12 @@ mod conversation;
 
 #[test]
 fn recovery03_cluster_and_commitment() {
+    for transition in [None, Some("SupercruiseExit"), Some("Location"), Some("LoadGame")] {
+        check_cluster_transition(transition);
+    }
+}
+
+fn check_cluster_transition(transition: Option<&str>) {
     use crate::assistant::mission::Context;
     use crate::objectives::{
         goal,
@@ -1234,6 +1244,17 @@ fn recovery03_cluster_and_commitment() {
         "SAAScanComplete",
         r#"{"SystemAddress":10477373803,"BodyID":4,"BodyName":"Sol B 4","ProbesUsed":3,"EfficiencyTarget":5}"#,
     );
+    let here = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol B 4","BodyID":4,"BodyType":"Planet","Docked":false}"#;
+    if let Some(name) = transition {
+        if name == "LoadGame" {
+            event(&mut model, 15, "LoadGame", r#"{"Commander":"Fixture","FID":"F1","Credits":1000}"#);
+            event(&mut model, 15, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+            assert!(model.active().unwrap().survey_reference.is_none());
+            event(&mut model, 16, "Location", here);
+        } else {
+            event(&mut model, 16, name, here);
+        }
+    }
     let input = fixture_input(&memory, 1, &model, true);
     let mut cache = crate::objectives::plan::Recommendations::default();
     cache.refresh(input, 1);
@@ -1248,6 +1269,17 @@ fn recovery03_cluster_and_commitment() {
         searches: None,
     };
     let shared = context.shared_memory(1).unwrap();
+    if transition == Some("LoadGame") {
+        // Reconstructed history remains conditional. Never export old scans as current.
+        assert_eq!(model.active().unwrap().survey_reference.unwrap().1, 4);
+        assert!(shared.survey_excerpt().is_none());
+        assert!(plan.ranked_opportunities().is_empty());
+        let game = model.active().unwrap();
+        let system = game.exploration.current_system().unwrap();
+        let local = crate::objectives::plan::spatial::LocalSurvey::new(game, system);
+        assert!(local.rank(&system.bodies[&5]) < local.rank(&system.bodies[&3]));
+        return;
+    }
     let rows: serde_json::Value = serde_json::from_str(&shared.survey_excerpt().unwrap()).unwrap();
     let offers = plan.ranked_opportunities();
     assert_eq!(rows[0]["body"], "Sol B 1", "{rows} {offers:?}");
@@ -1276,6 +1308,14 @@ fn recovery03_cluster_and_commitment() {
     );
     populate_mission_fixture(&mut memory, false);
     let before = memory.clone();
+    for (at, name) in [(17, "Touchdown"), (18, "Liftoff")] {
+        event(&mut model, at, name, here);
+        let game = model.active().unwrap();
+        assert_eq!(game.location.landed, name == "Touchdown");
+        assert_eq!(game.survey_reference.unwrap().1, 4);
+    }
+    cache.refresh(fixture_input(&memory, 2, &model, true), 1);
+
     let input = fixture_input(&memory, 2, &model, true).with_recommendations(&cache);
     assert!(input.recommendation(1).is_none());
     let context = Context {
@@ -1294,5 +1334,18 @@ fn recovery03_cluster_and_commitment() {
         facts.to_string().contains("Fixture destination") && facts.to_string().contains("Sol B 1"),
         "{facts}"
     );
+    let other = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A 5","BodyID":3}"#;
+    event(&mut model, 19, "ApproachBody", other);
+    event(&mut model, 20, "LeaveBody", here);
+    event(&mut model, 21, "SAAScanComplete", r#"{"SystemAddress":10477373803,"BodyID":3,"BodyName":"Sol B 4"}"#);
+    let game = model.active().unwrap();
+    assert_eq!(game.survey_reference.unwrap().1, 3);
+    assert!(!game.exploration.systems[&10477373803].bodies[&3].mapped);
+    event(&mut model, 22, "LeaveBody", other);
+    assert!(model.active().unwrap().location.body_id.is_none());
+    event(&mut model, 23, "FSDJump", r#"{"StarSystem":"Next","SystemAddress":42}"#);
+    event(&mut model, 24, "Touchdown", here);
+    assert!(model.active().unwrap().survey_reference.is_none());
+    assert!(model.active().unwrap().location.body_id.is_none());
     assert_eq!(before, memory);
 }
