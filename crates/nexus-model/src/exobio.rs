@@ -79,10 +79,8 @@ pub struct ExoBio {
     /// Sales the game logged without their samples (`SellOrganicData` with an empty `BioData`), since the list was last
     /// cleared and the last death. No journal says which samples they sold, or for how much.
     pub unlisted_sales: Vec<Timestamp>,
-    /// How far the commander cleared the unsold list (Exobiology › Clear list, kept in Elite Nexus's settings): no
-    /// sample analysed then or before is listed, and no sale the game logged without its samples then or before is
-    /// remembered. It's set before the journals are read, so those samples never enter the list and a later sale takes
-    /// the right one off it.
+    /// Commander-specific display cutoff restored before journal replay. Older analyses
+    /// remain eligible for sale matching. Clearing does not establish redemption.
     pub cleared: Option<Timestamp>,
     /// Hidden by Clear list, retained for reconciliation with later sales.
     #[doc(hidden)]
@@ -122,11 +120,13 @@ impl ExoBio {
             "Analyse" => 3,
             _ => return ScanOutcome::Ignored,
         };
+        // An overlapping journal segment can repeat the whole chain. Reject its
+        // partial stages too, before they replace a newer sample in progress.
+        let key = (o.system_address, o.body, o.species.clone(), o.variant.clone());
+        if self.latest_analysis.get(&key).is_some_and(|previous| *previous >= ts) {
+            return ScanOutcome::Ignored;
+        }
         if stage == 3 {
-            let key = (o.system_address, o.body, o.species.clone(), o.variant.clone());
-            if self.latest_analysis.get(&key).is_some_and(|previous| *previous >= ts) {
-                return ScanOutcome::Ignored;
-            }
             self.latest_analysis.insert(key, ts);
         }
         if stage == 1 || !same {

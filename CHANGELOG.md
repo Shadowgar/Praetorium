@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Replaying a completed exobiology chain no longer reopens its partial samples or replaces a newer sampling attempt.
+
 - Logbook horizontal scrolling now reaches the end of long history descriptions when the table rounds down a fractional text width.
 
 - Recover the local survey group from journal location, cruise exit and surface events. Changing bodies clears stale surface context. A map result cannot move the commander or replace an accepted mission.

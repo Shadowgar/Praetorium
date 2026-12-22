@@ -1,5 +1,11 @@
 # Praetorium improvement register
 
+## M1-04 | G2-028 Vista sale and replay
+
+The 4202775 scenarios assumed that Clear list retired analyses. Phase 01D-C (e898842), the user guide and the variant reconciliation test retain them for later itemised sales. The updated scenarios compare both hidden and visible inventory across a restart, preserve the earlier eligible match under equal evidence and check subsequent payments independently. Body attribution remains estimated.
+
+A separate overlapping journal segment could reopen a completed chain because only Analyse checked the last completion timestamp. The commander model now checks Log and Sample against the same system, body, species and variant key. No sale ranking, valuation, mission storage, upstream import or interface change.
+
 ## M1-03 | Logbook active history
 
 At 1660 x 500 the original long description ended at 1660.4 after horizontal scrolling. One physical pixel of trailing scroll extent puts its right edge at 1659.4 and at 1599.4 on the adjacent 1600 x 540 viewport. Retain native column sizing, bounded row rendering, selection and journal data. Windows egui fixture evidence only. No upstream import or redesign.
