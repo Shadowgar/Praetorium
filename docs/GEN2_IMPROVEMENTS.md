@@ -1,8 +1,12 @@
 # Praetorium improvement register
 
+## M2-02 | Inbound system and body evidence
+
+[Review record](M2-02.md). Extends the existing galaxy writer, commander model, Ask catalog cache and native shell. This local change depends on Praetorium's commander scope and consent controls. No upstream sync or provider activation. Independent review pending.
+
 ## M2-01 | Existing provider reliability
 
-[Contract and regression record](M2-01.md). Local extension of the existing Rust senders, inbound decoder and Accounts policy. Preserve upstream privacy filters and per-version approvals. Independent technical review pending.
+[Contract and regression record](M2-01.md). Local extension of the existing Rust senders, inbound decoder and Accounts policy. Preserve upstream privacy filters and per-version approvals. Scoped technical review passed at 0231fa8.
 
 ## M1-04 | G2-028 Vista sale and replay
 

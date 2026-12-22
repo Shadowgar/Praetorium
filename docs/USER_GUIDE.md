@@ -1,5 +1,11 @@
 # Praetorium — user guide
 
+## Checking an unfamiliar system
+
+Hover over **Game & Services** in the top bar on any workspace. The journal line identifies your session arrival or last recorded location, including body zero when reported. Extra lines show stored observations and any recorded identity conflict. The database lines can take up to 30 seconds to refresh. A Frontier name check appears only with an authorized, matching profile and a source time.
+
+Ask for system facts by exact name even if the catalog has no entry. Local facts can come from the active journal before the database catches up. An online catalog question can send the system name to Spansh and, on a miss, EDSM. Local-only mode keeps those reads off. Shared history may come from another commander. Treat a missing record as unknown coverage. Neither a catalog entry nor an unclaimed scan proves first discovery.
+
 ## Following an income objective
 
 After a restart, an undocked journal location with a matching system, body ID and name can restore the local survey group. Approach, cruise exit, landing and liftoff also supply location evidence. Leaving the body clears that reference. Mapping records work on the scanned body. It does not establish your position or accept a different destination.

@@ -4,7 +4,11 @@
 
 Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
 
-## M2-01 independent review pending (22 December 2026)
+## M2-02 independent review pending (22 December 2026)
+
+[Inbound identity, freshness and fallback](M2-02.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). M2-01 passed scoped technical review at 0231fa8. M2-02 source d8ba2ae8ffca848231e0ee1c06e994d09bece2eb includes 35247e9. One ordinary Windows alpha.19 update. M1 and M2 remain open. No new live authorization, release or M3 start.
+
+## M2-01 history (22 December 2026)
 
 [Provider reliability and verification](M2-01.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Ordinary 0.1.0-alpha.18 source [f399c2a](https://github.com/Shadowgar/Praetorium/commit/f399c2a6bb2012cbfe893fdc1883b67d88b87478). Existing approvals and session consent still apply. No new reporting authorization. M2 remains open.
 
