@@ -258,6 +258,24 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    // lastSystem.id is not reliably a system address. Never promote it to one.
+    pub(crate) fn system_check(&self, model: &Model) -> Option<String> {
+        self.scope.as_ref().filter(|scope| scope.matches(model))?;
+        self.active_until.filter(|until| *until > Instant::now())?;
+        let local = &model.active()?.location;
+        let reading = self.snapshots.get(&Endpoint::Profile).filter(|r| r.issue.is_none())?;
+        let obs = reading.observation.as_ref()?;
+        let Payload::Profile(profile) = &obs.payload else { return None };
+        let name = profile.system_name()?;
+        let now = Timestamp::now();
+        let ttl = Endpoint::Profile.freshness().as_secs() as i64;
+        let at = obs.source_time?;
+        let status = if at > now || obs.received > now || local.system.is_empty() { "unknown" }
+            else if at < local.last_arrival || now.secs_since(at) >= ttl || now.secs_since(obs.received) >= ttl { "stale" }
+            else if name.eq_ignore_ascii_case(&local.system) { "name agrees" } else { "name conflict" };
+        Some(format!("Frontier profile · {status} · observed {} · retrieved {}", at.to_iso(), obs.received.to_iso()))
+    }
+
     /// Compact observational evidence for one matched, docked market and commodity.
     pub(crate) fn research_quote(&self, model: &Model, market_id: u64, symbol: &str) -> Option<serde_json::Value> {
         self.scope.as_ref().filter(|scope| scope.matches(model))?;

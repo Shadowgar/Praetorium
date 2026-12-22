@@ -73,6 +73,7 @@ pub(crate) fn relevant(event: &str, line: &str) -> bool {
 }
 
 pub struct MarketService {
+    pub inbound: crate::inbound::Readout,
     pub db: Option<GalaxyDb>,
     pub db_error: Option<String>,
     eddn: Option<EddnHandle>,
@@ -104,7 +105,7 @@ impl MarketService {
         };
         let watch_job = db.as_ref().map(|db| start_watcher(db.clone(), requests, results, ctx.clone()));
         MarketService {
-            db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
+            inbound: Default::default(), db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
             watch: WatchState::default(), watch_requests, watch_results, watch_job, watch_error: None, ctx: ctx.clone(),
         }
     }

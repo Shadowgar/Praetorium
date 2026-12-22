@@ -146,6 +146,7 @@ fn generate(db: &GalaxyDb, n_stations: usize) -> Gen {
     for (i, (id, name, pos)) in systems.iter().enumerate() {
         let populated = i < n_populated;
         batch.push(Ingest::System(SystemUpdate {
+            source: nexus_galaxy::Source::Journal,
             id64: *id,
             name: name.clone(),
             pos: Some(*pos),

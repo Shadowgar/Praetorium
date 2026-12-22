@@ -187,6 +187,27 @@ fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downl
 }
 
 #[test]
+fn inbound_frontier_name_never_replaces_the_journal_address() {
+    let now = Timestamp::now();
+    let mut model = commander_at(now);
+    local_event(&mut model, now, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100}"#, true);
+    let scope = scope(&model);
+    let profile = response(Endpoint::Profile,
+        r#"{"commander":{"name":"Test Pilot"},"lastSystem":{"id":100,"name":"Alpha B"}}"#,
+        &scope, now);
+    let mut cache = Cache {
+        scope: Some(scope),
+        active_until: Some(Instant::now() + Duration::from_secs(60)),
+        ..Cache::default()
+    };
+    cache.snapshots.entry(Endpoint::Profile).or_default().set(Ok(profile));
+    assert!(cache.system_check(&model).unwrap().contains("name conflict"));
+    assert_eq!(model.active().unwrap().location.system, "Alpha");
+    model.set_source_generation(3);
+    assert!(cache.system_check(&model).is_none());
+}
+
+#[test]
 fn native_read_only_projection_is_scoped_and_allowlisted() {
     let now = Timestamp::now();
     let mut model = commander_at(now);

@@ -23,6 +23,7 @@ mod identity;
 mod jobs;
 mod launch;
 mod market;
+mod inbound;
 mod mcp;
 mod notices;
 mod objectives;

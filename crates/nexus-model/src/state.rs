@@ -1495,6 +1495,13 @@ impl GameState {
                 return None;
             }
             let name = self.arrival_name(scan.system_address);
+            let known = self.exploration.systems.get(&scan.system_address);
+            if !scan.star_system.is_empty() && ((!name.is_empty() && !name.eq_ignore_ascii_case(&scan.star_system))
+                || known.is_some_and(|s| !s.name.is_empty() && !s.name.eq_ignore_ascii_case(&scan.star_system)))
+                || known.and_then(|s| s.bodies.get(&scan.body_id)).is_some_and(|b| b.has_scan && b.scanned > ctx.ts)
+            {
+                return None;
+            }
             return Some(if scan.star_system.is_empty() && !name.is_empty() {
                 Cow::Owned(ev::Scan { star_system: name.to_owned(), ..scan.clone() })
             } else {

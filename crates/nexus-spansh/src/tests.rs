@@ -1255,3 +1255,18 @@ async fn searches_post_json() {
             .expect("sample")
     );
 }
+
+#[tokio::test]
+async fn inbound_exact_get_rejects_duplicates_partial_coordinates_and_wrong_dump() {
+    let mock = mock::serve(vec![
+        (200, r#"{"min_max":[{"name":"Alpha B","id64":100},{"name":"Alpha","id64":101,"x":0,"y":0}]}"#),
+        (200, r#"{"min_max":[{"name":"Alpha","id64":100},{"name":"alpha","id64":101}]}"#),
+        (200, r#"{"system":{"id64":100,"name":"Alpha"}}"#),
+        (429, r#"{"error":"slow down"}"#),
+    ]).await;
+    let client = fast(&mock.base);
+    assert_eq!(client.exact_position("Alpha").await.unwrap(), Some((101, None)));
+    assert!(client.exact_position("Alpha").await.is_err());
+    assert!(client.checked_dump(101).await.is_err());
+    assert_eq!(client.checked_dump(100).await.unwrap_err().status(), Some(429));
+}

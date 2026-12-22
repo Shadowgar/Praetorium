@@ -30,6 +30,8 @@
 //! ```
 
 mod bodies;
+mod identity;
+pub use identity::IdentityObservation;
 mod commodities;
 mod conflicts;
 mod convert;

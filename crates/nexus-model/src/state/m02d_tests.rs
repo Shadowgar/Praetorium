@@ -255,3 +255,22 @@ fn station_display_prefers_localized_text_and_keeps_journal_identity() {
     let grant = model.active().unwrap().location.docking.as_ref().unwrap();
     assert_eq!((&*grant.station, grant.market_id), ("Frontline Runner", 91));
 }
+
+#[test]
+fn inbound_remote_scan_does_not_move_commander_or_rebind_body_zero() {
+    let mut model = Model::default();
+    let mut alerts = Alerts::disabled();
+    for (ts, name, line) in [
+        (1, "LoadGame", r#"{"Commander":"A","FID":"F1"}"#),
+        (2, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100}"#),
+        (5, "Scan", r#"{"StarSystem":"Alpha B","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"K"}"#),
+        (6, "Scan", r#"{"StarSystem":"Alpha","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"F"}"#),
+        (4, "Scan", r#"{"StarSystem":"Alpha B","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"M"}"#),
+    ] {
+        journal(&mut model, &mut alerts, ts, name, line);
+    }
+    let gs = model.active().unwrap();
+    assert_eq!(gs.location.system_address, 100);
+    assert_eq!(gs.exploration.systems[&200].bodies[&0].scanned, Timestamp(5));
+    assert!(!gs.history.visited.contains_key(&200));
+}

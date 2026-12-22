@@ -29,6 +29,7 @@ impl Directory {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Profile {
+    last_system: Option<Named>,
     commander: Commander,
     pub(super) ship: Option<Ship>,
     ships: Option<Ships>,
@@ -66,6 +67,10 @@ enum Ships {
 }
 
 impl Profile {
+    pub(super) fn system_name(&self) -> Option<&str> {
+        self.last_system.as_ref()?.name.as_deref().map(str::trim).filter(|name| !name.is_empty())
+    }
+
     pub(super) fn fleet_size(&self) -> Option<usize> {
         Some(match self.ships.as_ref()? {
             Ships::Array(ships) => ships.iter().flatten().count(),

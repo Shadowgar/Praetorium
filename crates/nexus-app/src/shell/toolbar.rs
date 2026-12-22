@@ -162,6 +162,15 @@ impl NexusApp {
         } else {
             "Service details"
         };
+        let mut tip = tip.to_owned();
+        if let Some(gs) = gs {
+            tip.push('\n');
+            tip.push_str(&self.market.inbound.describe(ui.ctx(), self.market.db.as_ref(), gs));
+            if let Some(check) = self.frontier.cache().read().system_check(&model) {
+                tip.push('\n');
+                tip.push_str(&check);
+            }
+        }
         let unavailable = gs.is_none();
         drop(model);
         let bg = if ui.visuals().dark_mode {

@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS market_observations (
     PRIMARY KEY (market_id, field)
 ) WITHOUT ROWID;
 
+-- Identity clocks are separate from mutable faction state. -1 denotes the system itself.
+CREATE TABLE IF NOT EXISTS identity_observations (
+    address INTEGER NOT NULL, body INTEGER NOT NULL, source INTEGER NOT NULL,
+    observed INTEGER NOT NULL, retrieved INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(address,body)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS systems (
     id64                      INTEGER PRIMARY KEY,
     name                      TEXT NOT NULL,
