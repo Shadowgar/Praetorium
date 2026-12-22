@@ -4,13 +4,19 @@
 
 Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
 
+## M2-01 independent review pending (22 December 2026)
+
+[Provider reliability and verification](M2-01.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Ordinary 0.1.0-alpha.18 source [f399c2a](https://github.com/Shadowgar/Praetorium/commit/f399c2a6bb2012cbfe893fdc1883b67d88b87478). Existing approvals and session consent still apply. No new reporting authorization. M2 remains open.
+
+M1-05 mining observations support session tracking, prospecting, refining, inventory, statistics, carrier countdown and location research. Keep the twelve findings under existing mission, evidence, readiness, mining, carrier and presentation requirements. Continue the outstanding gameplay checks below independently. No M3 start.
+
 ## M1-05 owner gameplay
 
 [Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) at [189b1f5](https://github.com/Shadowgar/Praetorium/commit/189b1f55905ff83ee6e5f3d0c0d38c70d89a302a) combines travel and body continuity, Logbook scrolling and completed-sample replay protection in 0.1.0-alpha.17. M1-01 through M1-04 have scoped technical clearance. Ordinary gameplay acceptance remains pending.
 
 Check cold commander, ship and location, compare options and accept one objective. Follow it through travel, landing, sampling and restart across Dashboard, Ask, Objectives and Logbook. Check route changes, neutron warnings when encountered, alert acknowledgement and speech. Verify unsold value before an itemised Vista sale and a single recorded payout after restart. Leave unobserved cases open.
 
-Track the separate colonisation ship-ownership failure, Phase 06, A1-A7 and both parity inventories until verified or explicitly dispositioned by the owner. Keep #69 draft and unmerged. M2 remains queued.
+Track the separate colonisation ship-ownership failure, Phase 06, A1-A7 and both parity inventories until verified or explicitly dispositioned by the owner. Keep #69 draft and unmerged.
 
 ## Historical alpha.16 checkpoint (13 December 2026)
 
