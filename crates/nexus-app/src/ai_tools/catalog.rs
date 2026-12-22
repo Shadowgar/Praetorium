@@ -8,6 +8,7 @@ use nexus_journal::Timestamp;
 enum Answer {
     Name(Place),
     Dump(Arc<SpanshSystem>, i64),
+    Bodies(Arc<Vec<BodyIdentity>>),
     Missing,
     Unavailable(String),
 }
@@ -15,7 +16,7 @@ impl Answer {
     fn ttl(&self) -> Duration {
         match self {
             Self::Name(_) => Duration::from_secs(3600),
-            Self::Dump(..) => SPANSH_CACHE_TTL,
+            Self::Dump(..) | Self::Bodies(_) => SPANSH_CACHE_TTL,
             Self::Missing => Duration::from_secs(300),
             Self::Unavailable(_) => Duration::from_secs(60),
         }
@@ -87,7 +88,72 @@ fn edsm_record(name: &str, v: &Value) -> Answer {
     })
 }
 
-async fn edsm(name: &str) -> Answer {
+struct BodyIdentity {
+    id: u32,
+    name: String,
+    observed: Option<i64>,
+}
+
+// EDSM's "id" fields are database keys. Require an address binding and a game
+// bodyId. An encoded body address, if supplied, must agree with both.
+fn edsm_bodies(name: &str, address: u64, v: &Value) -> Answer {
+    if v.as_array().is_some_and(Vec::is_empty) {
+        return Answer::Missing;
+    }
+    let conflict = || Answer::Unavailable("EDSM body association conflict".into());
+    if !v["name"]
+        .as_str()
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        || (!v["id64"].is_null() && v["id64"].as_u64() != Some(address))
+    {
+        return conflict();
+    }
+    let Some(rows) = v["bodies"].as_array() else {
+        return conflict();
+    };
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let mut bodies = Vec::new();
+    for row in rows {
+        let Some(id) = row["bodyId"].as_u64().and_then(|i| u32::try_from(i).ok()) else {
+            continue;
+        };
+        let Some(n) = row["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && n.len() <= 160)
+        else {
+            continue;
+        };
+        if !row["id64"].is_null() {
+            let Some(encoded) = row["id64"].as_u64() else {
+                return conflict();
+            };
+            if encoded & ((1u64 << 55) - 1) != address || encoded >> 55 != u64::from(id) {
+                return conflict();
+            }
+        } else if v["id64"].as_u64() != Some(address) {
+            continue;
+        }
+        if !ids.insert(id) || !names.insert(n.to_lowercase()) {
+            return conflict();
+        }
+        bodies.push(BodyIdentity {
+            id,
+            name: n.into(),
+            observed: row["updateTime"]
+                .as_str()
+                .and_then(nexus_spansh::parse_timestamp),
+        });
+    }
+    if bodies.is_empty() {
+        Answer::Missing
+    } else {
+        Answer::Bodies(Arc::new(bodies))
+    }
+}
+
+async fn edsm(name: &str, address: Option<u64>) -> Answer {
     let unavailable = || Answer::Unavailable("EDSM unavailable".into());
     let Some(http) = EDGD_HTTP.as_ref() else {
         return unavailable();
@@ -100,7 +166,11 @@ async fn edsm(name: &str) -> Answer {
         cache.edsm_after = Some(Instant::now() + Duration::from_secs(10));
     }
     let Ok(mut r) = http
-        .get("https://www.edsm.net/api-v1/system")
+        .get(if address.is_some() {
+            "https://www.edsm.net/api-system-v1/bodies"
+        } else {
+            "https://www.edsm.net/api-v1/system"
+        })
         .query(&[
             ("systemName", name),
             ("showId", "1"),
@@ -127,14 +197,27 @@ async fn edsm(name: &str) -> Answer {
     let mut bytes = Vec::new();
     loop {
         match r.chunk().await {
-            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 65536 => {
+            Ok(Some(chunk))
+                if bytes.len() + chunk.len()
+                    <= if address.is_some() {
+                        2 * 1024 * 1024
+                    } else {
+                        65536
+                    } =>
+            {
                 bytes.extend_from_slice(&chunk)
             }
             Ok(None) => break,
             _ => return unavailable(),
         }
     }
-    serde_json::from_slice(&bytes).map_or_else(|_| unavailable(), |v| edsm_record(name, &v))
+    serde_json::from_slice(&bytes).map_or_else(
+        |_| unavailable(),
+        |v| match address {
+            Some(id) => edsm_bodies(name, id, &v),
+            None => edsm_record(name, &v),
+        },
+    )
 }
 
 impl NexusTools {
@@ -266,7 +349,7 @@ impl NexusTools {
                     evidence: "Spansh".into(),
                 }),
                 Ok(Ok(None)) if self.caller == Caller::Ask => self
-                    .run_online(SPANSH_TIMEOUT, edsm(name))
+                    .run_online(SPANSH_TIMEOUT, edsm(name, None))
                     .unwrap_or(Answer::Unavailable("EDSM timeout".into())),
                 Ok(Ok(None)) => Answer::Missing,
                 _ => Answer::Unavailable("Spansh unavailable or ambiguous".into()),
@@ -313,7 +396,69 @@ impl NexusTools {
         self.online_place(name)
     }
 
-    pub(super) fn spansh_system(&self, p: &Place) -> Result<(Arc<SpanshSystem>, String), String> {
+    /// Supplemental public identities only, never evidence of a scan, landing or visit.
+    pub(super) fn public_bodies(
+        &self,
+        p: &Place,
+        filter: Option<&str>,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Value>, String> {
+        if self.caller != Caller::Ask || crate::launch::local_only() || p.name.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (answer, at) = cached(format!("edsm:{}:{}", p.id64, p.name.to_lowercase()), || {
+            self.run_online(SPANSH_TIMEOUT, edsm(&p.name, Some(p.id64)))
+                .unwrap_or(Answer::Unavailable("EDSM timeout".into()))
+        });
+        let rows = match answer {
+            Answer::Bodies(rows) => rows,
+            Answer::Unavailable(reason) => {
+                notes.push(reason);
+                return Ok(Vec::new());
+            }
+            _ => {
+                notes.push("No usable EDSM body coverage.".into());
+                return Ok(Vec::new());
+            }
+        };
+        let stored = match &self.db {
+            Some(db) => db.bodies_in_system(p.id64).map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        let model = self.model_in_scope()?;
+        let own = model
+            .active()
+            .and_then(|gs| gs.exploration.systems.get(&p.id64));
+        if own.is_some_and(|s| !s.name.is_empty() && !s.name.eq_ignore_ascii_case(&p.name)) {
+            notes.push("EDSM system conflict.".into());
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for b in rows
+            .iter()
+            .filter(|b| filter.is_none_or(|f| body_matches(&b.name, &p.name, f)))
+        {
+            let overlaps = |id: u32, n: &str| id == b.id || n.eq_ignore_ascii_case(&b.name);
+            if stored
+                .iter()
+                .any(|r| overlaps(r.body_id, r.name.as_deref().unwrap_or_default()))
+                || own.is_some_and(|s| s.bodies.iter().any(|(&id, r)| overlaps(id, &r.name)))
+            {
+                continue;
+            }
+            out.push(json!({"body_id":b.id,"name":b.name,"source":"EDSM public catalog",
+                "observed_unix":b.observed,"freshness":age(b.observed.unwrap_or(0),86400),"retrieved_at":at.to_iso()}));
+            if out.len() == 10 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn spansh_system(
+        &self,
+        p: &Place,
+    ) -> Result<Option<(Arc<SpanshSystem>, String)>, String> {
         if crate::launch::local_only() {
             return Err("local only".into());
         }
@@ -338,7 +483,7 @@ impl NexusTools {
                 if (p.name.is_empty() || p.name.eq_ignore_ascii_case(&d.name))
                     && !p.pos.zip(d.pos).is_some_and(|(a, b)| a != b) =>
             {
-                Ok((
+                Ok(Some((
                     d,
                     format!(
                         "Spansh observed {} ({}), retrieved {}",
@@ -350,11 +495,12 @@ impl NexusTools {
                         age(observed, 86400),
                         at.to_iso()
                     ),
-                ))
+                )))
             }
             Answer::Dump(..) => Err("identity conflict".into()),
             Answer::Unavailable(e) => Err(e),
-            _ => Err("no matching dump".into()),
+            Answer::Missing => Ok(None),
+            _ => Err("unexpected catalog entry".into()),
         }
     }
 }
@@ -362,6 +508,25 @@ impl NexusTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inbound_edsm_requires_bound_game_body_ids() {
+        let mut v = json!({"name":"Sol","id64":100,"bodies":[{"id":502,"name":"Other"},{"bodyId":0,"name":"Sol","id64":100}]});
+        let Answer::Bodies(rows) = edsm_bodies("Sol", 100, &v) else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 0);
+        v["bodies"][1]["id64"] = json!(101);
+        assert!(matches!(
+            edsm_bodies("Sol", 100, &v),
+            Answer::Unavailable(_)
+        ));
+        assert!(matches!(
+            edsm_bodies("Sol", 101, &v),
+            Answer::Unavailable(_)
+        ));
+    }
+
     #[test]
     fn inbound_negative_expiry_recovery_and_unavailable() {
         let now = Instant::now();

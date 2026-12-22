@@ -1221,8 +1221,14 @@ impl NexusTools {
         };
         let mut place = self.locate_system(&query, &mut filter)?;
         let mut notes = vec![FOOTFALL_NOTE.to_string()];
+        let mut catalog_missing = false;
         let mut spansh = match self.spansh_system(&place) {
-            Ok((s, evidence)) => { notes.push(evidence); Some(s) },
+            Ok(Some((s, evidence))) => { notes.push(evidence); Some(s) },
+            Ok(None) => {
+                catalog_missing = true;
+                notes.push("No matching Spansh dump. Local evidence retained.".into());
+                None
+            }
             Err(e) => {
                 notes.push(format!("Spansh is unavailable ({e}): physics and signals only from local data."));
                 None
@@ -1232,6 +1238,7 @@ impl NexusTools {
         if let Some((fresh,_)) = self.local_place(&query)? {
             if fresh.id64 != place.id64 || spansh.as_ref().is_some_and(|s|
                 !s.name.eq_ignore_ascii_case(&fresh.name) || s.pos.zip(fresh.pos).is_some_and(|(a,b)| a != b)) {
+                catalog_missing = false;
                 notes.push("Late catalog identity conflict. Using local evidence.".into());
                 spansh = None;
             }
@@ -1347,6 +1354,9 @@ impl NexusTools {
         } else if total == 0 {
             notes.push("No landable planets, biology or Earth-like/water/ammonia/terraformable worlds known in this system yet.".into());
         }
+        let public = if listed == 0 && catalog_missing {
+            self.public_bodies(&place,filter.as_deref(),&mut notes)?
+        } else {Vec::new()};
         let dist = my_pos.zip(place.pos).map(|(a, b)| r1(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()));
         // The least interesting bodies give way when the reply is too long for the caller.
         let (mut out, _) = fit(self.budget, bodies.len().max(1), |cut| {
@@ -1357,6 +1367,7 @@ impl NexusTools {
             }
             json!({
                 "system_address":place.id64,"identity":place.evidence,"system": place.name, "distance_ly": dist, "population": place.population, "region": region,
+                "supplemental_identities": (!public.is_empty()).then_some(&public),
                 "relevant_bodies": total, "bodies": &bodies[..kept], "notes": notes,
             })
         });

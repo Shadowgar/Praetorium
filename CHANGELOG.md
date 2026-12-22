@@ -7,7 +7,7 @@ Independent semantic versions. Development milestones are not public releases. T
 ### 0.1.0-alpha.19 | M2-02
 
 - Ask can recover an observed system from the active journal before the galaxy database catches up. Hover over Game & Services for the recorded location, source and age across workspaces.
-- Keep system addresses and body IDs through conflicting catalog updates. Distinguish unavailable, stale and missing evidence. Online Ask can check a public EDSM system name after a Spansh miss. Reporting settings are unchanged.
+- Keep system addresses and body IDs through conflicting catalog updates. Distinguish unavailable, stale and missing evidence. Online Ask can check public EDSM system and body identities after a Spansh miss. Reporting settings are unchanged.
 
 ### 0.1.0-alpha.18 | M2-01
 
