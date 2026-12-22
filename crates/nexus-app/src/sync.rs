@@ -166,7 +166,7 @@ impl SyncService {
                 continue;
             }
             let t = s.transport(&snapshot);
-            lines.push(format!("{} | {} | {}", s.name(), s.capability(), s.acknowledgement(t.sent)));
+            lines.push(format!("{} | {}", s.name(), s.capability()));
             let report = s.reporting_status(acc, live, crate::launch::local_only(), t, version);
             if s == UploadService::Eddn {
                 lines.push(report.mode.discovery_answer().into());
@@ -187,7 +187,7 @@ impl SyncService {
                 lines.push("Transmitting now".into());
             }
             if let Some(stamp) = t.last_success {
-                lines.push(format!("Last service acknowledgement {}", stamp.to_iso()));
+                lines.push(format!("Service-wide acknowledgement {}", stamp.to_iso()));
             }
             let receipts = self.receipts(s, owner, at);
             if receipts.is_empty() {
