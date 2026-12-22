@@ -1,5 +1,9 @@
 # Working on Praetorium
 
+## Single-user development alpha (22 December 2026)
+
+Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
+
 ## Current R12 direction — 16 December 2026
 
 Follow the [presentation freeze and recovery plan](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). This takes precedence over earlier stage sequencing, resource holds and per-phase acceptance instructions for R12. Keep 01–05 scoped decisions. Phase 06 gameplay acceptance remains open. When assigned, complete 07–12 as one native Rust/egui presentation package with a consolidated visual review. Preserve both parity inventories for final acceptance. Keep PR #69 draft and all 181 requirements intact. Separate authorization follows for targeted architecture and gameplay repairs, then integrated owner acceptance before roadmap continuation. No release or merge.
