@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.18 | M2-01
+
+- Accounts and Ask distinguish gateway receipts, journal acknowledgements and batch lower bounds. Tightened EDSM and Inara correlation, EDDN schema and freshness checks, EDAstro context and duplicate handling. No additional upload authorization.
+
 - Replaying a completed exobiology chain no longer reopens its partial samples or replaces a newer sampling attempt.
 
 - Logbook horizontal scrolling now reaches the end of long history descriptions when the table rounds down a fractional text width.

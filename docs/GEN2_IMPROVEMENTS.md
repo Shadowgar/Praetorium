@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M2-01 | Existing provider reliability
+
+[Contract and regression record](M2-01.md). Local extension of the existing Rust senders, inbound decoder and Accounts policy. Preserve upstream privacy filters and per-version approvals. Independent technical review pending.
+
 ## M1-04 | G2-028 Vista sale and replay
 
 The 4202775 scenarios assumed that Clear list retired analyses. Phase 01D-C (e898842), the user guide and the variant reconciliation test retain them for later itemised sales. The updated scenarios compare both hidden and visible inventory across a restart, preserve the earlier eligible match under equal evidence and check subsequent payments independently. Body attribution remains estimated.

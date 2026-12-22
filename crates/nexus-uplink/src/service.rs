@@ -14,6 +14,7 @@ use crate::config::{UplinkConfig, fingerprint, is_prerelease};
 use crate::context::UploadContext;
 use crate::eddn::{self, EddnBuilder, EddnMessage, EddnOptions, Schema};
 use crate::edastro::{self, EdastroItem};
+use crate::ledger::Disposition;
 use crate::edsm::{self, EdsmItem, EdsmOutcome};
 use crate::inara::{self, InaraEvent, InaraItem, InaraMapper, InaraOutcome};
 use crate::json::{Obj, form_urlencode, gzip, parse_object};
@@ -175,9 +176,9 @@ impl<T: Serialize + DeserializeOwned + Evidence> Service<T> {
     fn push(&self, item: T) {
         let mut queue = self.queue.lock();
         let key = item.key();
-        if key.is_scan() {
+        if item.deduplicate() {
             let mut seen = self.seen.lock();
-            if seen.contains(&key) {
+            if seen.contains(&key) || self.ledger.lock().acknowledged(&key) {
                 self.ledger.lock().record(key, "duplicate skipped", None);
                 return;
             }
@@ -833,7 +834,9 @@ impl Processor {
             && let (Some(creds), Some(cmdr)) = (self.cfg.edsm_sending().cloned(), cmdr.as_ref())
             && !edsm::is_discarded(&shared.edsm_discard.read().set, name)
         {
-            if !creds.journal_commander().eq_ignore_ascii_case(cmdr.trim()) {
+            if game_build.trim().is_empty() {
+                shared.edsm.counters.error("EDSM requires a live game build");
+            } else if !creds.journal_commander().eq_ignore_ascii_case(cmdr.trim()) {
                 shared.edsm.counters.error(format!("Cannot sync CMDR {cmdr} to EDSM. The configured in-game commander is {}.", creds.journal_commander()));
             } else {
                 let item = EdsmItem {
@@ -863,7 +866,14 @@ impl Processor {
             && let Some(cmdr) = cmdr
             && let Some(event) = edastro::filter_event(name, &ev)
         {
-            let system = self.session.location(ctx).map(|l| l.system_name).unwrap_or_else(|| ctx.system_name.clone());
+            let mut system = self.session.location(ctx).map(|l| l.system_name).unwrap_or_else(|| ctx.system_name.clone());
+            if matches!(name, "ScanOrganic" | "Docked") {
+                if let Some(name) = event["StarSystem"].as_str() {
+                    system = name.to_owned();
+                } else if self.session.location(ctx).is_none_or(|l| Some(l.system_address) != event["SystemAddress"].as_u64()) {
+                    system.clear();
+                }
+            }
             self.shared.edastro.push(EdastroItem {
                 cmdr,
                 system,
@@ -916,6 +926,9 @@ impl Processor {
             return;
         }
         for m in msgs {
+            if !is_live(m.event_time, now) {
+                continue;
+            }
             if hold && m.schema.is_station_data() {
                 self.held.push(m);
                 continue;
@@ -1138,8 +1151,50 @@ async fn refresh_list(shared: &Shared, epoch: u64, list: &RwLock<EventList>, url
 }
 
 // ---------------------------------------------------------------------------------------------
-// EDDN sender
-// ---------------------------------------------------------------------------------------------
+// Only individual, correlated results may advance provider counters.
+
+#[derive(Default)]
+struct ReceiptCounts {
+    accepted: u64,
+    rejected: u64,
+    unknown: u64,
+}
+
+impl ReceiptCounts {
+    fn observe(&mut self, raw: Option<i64>, classify: fn(u16) -> Disposition) -> (&'static str, Option<u16>) {
+        let code = raw.filter(|c| (100..=599).contains(c)).map(|c| c as u16);
+        let state = match code.map(classify) {
+            Some(Disposition::Accepted) => {
+                self.accepted += 1;
+                "accepted"
+            }
+            Some(Disposition::Rejected) => {
+                self.rejected += 1;
+                "rejected"
+            }
+            Some(Disposition::Other(label)) => label,
+            Some(Disposition::Unknown) | None => {
+                self.unknown += 1;
+                if code.is_some() { "unknown" } else { "individual unknown" }
+            }
+        };
+        (state, code)
+    }
+
+    fn apply(self, counters: &Counters, provider: &str) {
+        if self.accepted > 0 {
+            counters.sent(self.accepted);
+        }
+        if self.rejected + self.unknown > 0 {
+            let detail = format!("{provider}: {} rejected, {} unconfirmed", self.rejected, self.unknown);
+            if self.rejected > 0 {
+                counters.failed(self.rejected, detail);
+            } else {
+                counters.error(detail);
+            }
+        }
+    }
+}
 
 async fn run_eddn(shared: Arc<Shared>) {
     let svc = &shared.eddn;
@@ -1163,7 +1218,7 @@ async fn run_eddn(shared: Arc<Shared>) {
             let _authority = shared.config.read();
             if !shared.active_epoch(epoch) { continue; }
             let mut q = svc.queue.lock();
-            let expired = q.retain(|it| it.expires > now);
+            let expired = q.retain(|it| it.expires > now && is_live(it.event_time, now));
             for it in &expired {
                 svc.ledger.lock().record(it.key(), "dropped expired", None);
             }
@@ -1214,7 +1269,7 @@ async fn run_eddn(shared: Arc<Shared>) {
                         if forbidden >= 3 {
                             // Probably a block of this software: stop instead of hammering the gateway.
                             forbidden = 0;
-                            gate.stop(epoch, &svc.counters, "EDDN refuses uploads from Elite Nexus (HTTP 403)".into());
+                            gate.stop(epoch, &svc.counters, "EDDN refuses uploads from Praetorium (HTTP 403)".into());
                         }
                     }
                 }
@@ -1344,46 +1399,17 @@ async fn run_edsm(shared: Arc<Shared>) {
                 let now = Timestamp::now();
                 let limit = edsm::rate_limit_wait(&resp, now);
                 match edsm::classify_response(&resp, now) {
-                    EdsmOutcome::Done(per_event) => {
+                    EdsmOutcome::Done(envelope, codes) => {
+                        let mut receipts = ReceiptCounts::default();
                         for (i, (_, it)) in batch.iter().enumerate() {
-                            let code = per_event.get(i).filter(|_| per_event.len() == batch.len()).map(|x| x.0 as u16);
-                            let state = match code {
-                                Some(100..=199) => "accepted",
-                                Some(304) => "skipped",
-                                Some(400..=499) => "ignored",
-                                Some(500..=599) => "deferred",
-                                Some(_) => "rejected",
-                                None => "batch acknowledged / individual unknown",
-                            };
+                            let code = if envelope == 100 && codes.len() == batch.len() { codes[i] } else { None };
+                            let (state, code) = receipts.observe(code, edsm::disposition);
+                            let state = if envelope == 500 { "batch deferred / individual unknown" } else { state };
                             svc.ledger.lock().record(it.key(), state, code);
                         }
                         remove_all(&svc.queue, &ids);
                         gate.success();
-                        let (mut ok, mut bad) = (0u64, 0u64);
-                        let mut last = None;
-                        if per_event.is_empty() {
-                            svc.counters.sent(0);
-                        }
-                        for (code, msg) in per_event {
-                            match code {
-                                // Only count individual storage acknowledgements.
-                                // Ignored and deferred entries remain visible in receipts.
-                                100..=199 => ok += 1,
-                                400..=599 => {},
-                                // Discarded event (the live list changed): not an error.
-                                304 => {}
-                                _ => {
-                                    bad += 1;
-                                    last = Some(format!("EDSM {code}: {msg}"));
-                                }
-                            }
-                        }
-                        if ok > 0 {
-                            svc.counters.sent(ok);
-                        }
-                        if let Some(l) = last {
-                            svc.counters.failed(bad, l);
-                        }
+                        receipts.apply(&svc.counters, "EDSM");
                         if let Some(w) = limit {
                             gate.pause(Duration::from_secs(w), &svc.counters, "EDSM rate limit reached".into());
                         }
@@ -1471,7 +1497,7 @@ async fn run_inara(shared: Arc<Shared>) {
                 continue;
             }
             let header = inara_header(&software, &version, &creds.api_key);
-            let event = json!({ "eventName": "getCommanderProfile", "eventTimestamp": Timestamp::now().to_iso(), "eventData": {} });
+            let event = json!({ "eventCustomID": 1, "eventName": "getCommanderProfile", "eventTimestamp": Timestamp::now().to_iso(), "eventData": {} });
             let body = json!({ "header": header, "events": [event] }).to_string();
             let req = HttpRequest::post(inara::API_URL, body.into_bytes(), Duration::from_secs(20)).header("Content-Type", "application/json");
             last_post = Some(Instant::now());
@@ -1482,7 +1508,7 @@ async fn run_inara(shared: Arc<Shared>) {
             if !shared.active_epoch(epoch) { continue; }
             match res {
                 Err(e) => gate.retry(&INARA_BACKOFF, &svc.counters, format!("Inara: {e}")),
-                Ok(resp) => match inara::profile_response(&resp) {
+                Ok(mut resp) => match inara::single_profile_response(&mut resp) {
                     Ok(account) => {
                         shared.inara_check_now.store(false, Ordering::Relaxed);
                         shared.inara_check.store(false, Ordering::Relaxed);
@@ -1570,6 +1596,9 @@ async fn run_inara(shared: Arc<Shared>) {
             events.push(json!({ "eventName": "getCommanderProfile", "eventTimestamp": Timestamp::now().to_iso(), "eventData": {} }));
         }
         events.extend(batch.iter().map(|(_, i)| serde_json::to_value(&i.event).unwrap_or(Value::Null)));
+        for (i, event) in events.iter_mut().enumerate() {
+            event["eventCustomID"] = json!(i + 1);
+        }
         let body = json!({"header": header, "events": events}).to_string();
         let req = HttpRequest::post(inara::API_URL, body.into_bytes(), Duration::from_secs(20)).header("Content-Type", "application/json");
         last_post = Some(Instant::now());
@@ -1584,7 +1613,7 @@ async fn run_inara(shared: Arc<Shared>) {
         if !shared.active_epoch(epoch) { continue; }
         match res {
             Err(e) => gate.retry(&INARA_BACKOFF, &svc.counters, format!("Inara: {e}")),
-            Ok(resp) => match inara::classify_response(&resp) {
+            Ok(mut resp) => match inara::correlated_response(&mut resp, events.len()) {
                 InaraOutcome::Done(mut statuses) => {
                     if check {
                         shared.inara_check.store(false, Ordering::Relaxed);
@@ -1606,40 +1635,17 @@ async fn run_inara(shared: Arc<Shared>) {
                     }
                     remove_all(&svc.queue, &ids);
                     gate.success();
+                    let mut receipts = ReceiptCounts::default();
                     for (i, (_, it)) in batch.iter().enumerate() {
-                        let code = statuses.get(i).filter(|_| statuses.len() == batch.len()).map(|x| x.0 as u16);
-                        svc.ledger.lock().record(
-                            it.key(),
-                            match code {
-                                Some(200..=299) => "accepted",
-                                Some(_) => "rejected",
-                                None => "batch acknowledged / individual unknown",
-                            },
-                            code,
-                        );
+                        let raw = statuses.get(i).map(|s| s.0);
+                        let (state, code) = receipts.observe(raw, |c| match c {
+                            200..=299 => Disposition::Accepted,
+                            400..=599 => Disposition::Rejected,
+                            _ => Disposition::Unknown,
+                        });
+                        svc.ledger.lock().record(it.key(), state, code);
                     }
-                    let mut ok = 0u64;
-                    let mut bad = 0u64;
-                    let mut last = None;
-                    for (i, (status, text)) in statuses.iter().enumerate() {
-                        if (200..300).contains(status) {
-                            ok += 1;
-                        } else {
-                            bad += 1;
-                            let name = batch.get(i).map(|(_, it)| it.event.name.as_str()).unwrap_or("?");
-                            last = Some(format!("Inara {status} for {name}: {}", text.clone().unwrap_or_default()));
-                        }
-                    }
-                    if statuses.is_empty() {
-                        svc.counters.sent(0);
-                    }
-                    if ok > 0 {
-                        svc.counters.sent(ok);
-                    }
-                    if let Some(l) = last {
-                        tracing::info!(error = %l, "uplink: Inara rejected an event");
-                        svc.counters.failed(bad, l);
-                    }
+                    receipts.apply(&svc.counters, "Inara");
                 }
                 InaraOutcome::RateLimited(text) => {
                     let lock = timing().inara_lockout;
@@ -1762,7 +1768,7 @@ async fn run_edastro(shared: Arc<Shared>) {
                     svc.ledger.lock().record(
                         it.key(),
                         if batch.len() == 1 { "accepted" } else { "batch accepted / individual unknown" },
-                        None,
+                        Some(200),
                     );
                 }
                 remove_all(&svc.queue, &ids);
@@ -1773,7 +1779,7 @@ async fn run_edastro(shared: Arc<Shared>) {
             }
             Ok(edastro::EdastroOutcome::NoValidEvents) => {
                 for (_, it) in &batch {
-                    svc.ledger.lock().record(it.key(), "rejected batch", None);
+                    svc.ledger.lock().record(it.key(), "rejected batch", Some(401));
                 }
                 remove_all(&svc.queue, &ids);
                 svc.counters.failed(ids.len() as u64, "EDAstro accepted no events from the batch. Review the supported journal events.");

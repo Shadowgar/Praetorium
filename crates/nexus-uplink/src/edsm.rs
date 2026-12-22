@@ -9,7 +9,7 @@
 //! * only live, non-beta, Live-galaxy (4.x) data, never as crew in someone else's ship.
 
 use crate::context::UploadContext;
-use crate::json::{Obj, get_array, get_str};
+use crate::json::{Obj, get_str};
 use crate::transport::HttpResponse;
 use nexus_journal::{CompanionKind, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -81,11 +81,21 @@ pub fn is_discarded(list: &std::collections::HashSet<String>, name: &str) -> boo
 pub fn with_transient_fields(ev: &Obj, ctx: &UploadContext) -> Obj {
     let mut out = ev.clone();
     let opt_str = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
-    out.insert("_systemAddress".into(), if ctx.system_address > 0 { json!(ctx.system_address) } else { Value::Null });
-    out.insert("_systemName".into(), opt_str(&ctx.system_name));
-    out.insert("_systemCoordinates".into(), ctx.star_pos.map(|p| json!(p)).unwrap_or(Value::Null));
-    out.insert("_marketId".into(), ctx.market_id.map(|m| json!(m)).unwrap_or(Value::Null));
-    out.insert("_stationName".into(), ctx.station_name.as_deref().map(opt_str).unwrap_or(Value::Null));
+    // A remote scan or a newly entered system may precede the location tracker.
+    // Never splice a different system's coordinates or station onto that event.
+    let same = ev.get("SystemAddress").is_none_or(|v| v.as_u64() == Some(ctx.system_address))
+        && ev.get("StarSystem").is_none_or(|v| v.as_str().is_some_and(|n| n.eq_ignore_ascii_case(&ctx.system_name)));
+    if same {
+        out.insert("_systemAddress".into(), if ctx.system_address > 0 { json!(ctx.system_address) } else { Value::Null });
+        out.insert("_systemName".into(), opt_str(&ctx.system_name));
+        out.insert("_systemCoordinates".into(), ctx.star_pos.map(|p| json!(p)).unwrap_or(Value::Null));
+        out.insert("_marketId".into(), ctx.market_id.map(|m| json!(m)).unwrap_or(Value::Null));
+        out.insert("_stationName".into(), ctx.station_name.as_deref().map(opt_str).unwrap_or(Value::Null));
+    } else {
+        for field in ["_systemAddress", "_systemName", "_systemCoordinates", "_marketId", "_stationName"] {
+            out.insert(field.into(), Value::Null);
+        }
+    }
     out.insert("_shipId".into(), ctx.ship_id.map(|s| json!(s)).unwrap_or(Value::Null));
     out
 }
@@ -101,11 +111,29 @@ pub fn stub_companion(name: &str, ev: &Obj) -> Option<CompanionKind> {
     }
 }
 
+pub(crate) fn disposition(code: u16) -> crate::ledger::Disposition {
+    use crate::ledger::Disposition::*;
+    match code {
+        100 => Accepted,
+        101 => Other("already stored"),
+        102 => Other("older than stored"),
+        103 => Other("duplicate"),
+        104 => Other("crew skipped"),
+        304 => Other("discarded"),
+        451 => Other("system unresolved"),
+        452 | 453 => Other("adjacent visit"),
+        401 | 402 => Other("ignored"),
+        500 => Other("deferred / storage unconfirmed"),
+        201..=208 | 301..=303 => Rejected,
+        _ => Unknown,
+    }
+}
+
 /// What an EDSM journal response means for the batch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EdsmOutcome {
-    /// Processed: per-event `(msgnum, msg)`; the batch is done.
-    Done(Vec<(i64, String)>),
+    /// Envelope result and positional receipts. Missing codes retain their slots.
+    Done(i64, Vec<Option<i64>>),
     /// Credentials problem (201–203): stop until the configuration changes.
     BadCredentials(String),
     /// Software unknown or blacklisted (204/205): stop until the configuration changes.
@@ -129,24 +157,12 @@ pub fn classify_response(resp: &HttpResponse, now: Timestamp) -> EdsmOutcome {
         return EdsmOutcome::Retry("unreadable response".into());
     };
     let msgnum = body.get("msgnum").and_then(Value::as_i64).unwrap_or(0);
-    let msg = body.get("msg").and_then(Value::as_str).unwrap_or_default().to_string();
-    let text = format!("EDSM {msgnum}: {msg}");
+    let text = format!("EDSM status {msgnum}");
     match msgnum {
-        100..=199 | 500..=599 => {
-            // 5xx "Exception": EDSM keeps the message for later re-processing (EDMC: treat as sent).
-            let per_event = get_array(body.as_object().unwrap_or(&Obj::new()), "events")
-                .map(|evs| {
-                    evs.iter()
-                        .map(|e| {
-                            (
-                                e.get("msgnum").and_then(Value::as_i64).unwrap_or(msgnum),
-                                e.get("msg").and_then(Value::as_str).unwrap_or_default().to_string(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            EdsmOutcome::Done(per_event)
+        100..=199 | 300..=599 if msgnum != 429 => {
+            let codes = body["events"].as_array().into_iter().flatten()
+                .map(|event| event["msgnum"].as_i64()).collect();
+            EdsmOutcome::Done(msgnum, codes)
         }
         201..=203 => EdsmOutcome::BadCredentials(text),
         204 | 205 => EdsmOutcome::SoftwareRejected(text),
@@ -160,6 +176,11 @@ pub fn classify_response(resp: &HttpResponse, now: Timestamp) -> EdsmOutcome {
 /// The reset value is treated as an epoch if it is large, else as a delay (clients disagree);
 /// capped at one hour.
 pub fn rate_limit_wait(resp: &HttpResponse, now: Timestamp) -> Option<u64> {
+    if resp.status == 429
+        && let Some(delay) = resp.header("Retry-After").and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Some(delay.clamp(1, 3600));
+    }
     let remaining: i64 = resp.header("X-Rate-Limit-Remaining")?.trim().parse().ok()?;
     if remaining > 1 && resp.status != 429 {
         return None;
@@ -216,7 +237,7 @@ mod tests {
     fn responses() {
         let now = Timestamp(1_800_000_000);
         let ok = HttpResponse::new(200, r#"{"msgnum":100,"msg":"OK","events":[{"msgnum":100,"msg":"OK"},{"msgnum":304,"msg":"Discarded event"}]}"#);
-        assert_eq!(classify_response(&ok, now), EdsmOutcome::Done(vec![(100, "OK".into()), (304, "Discarded event".into())]));
+        assert_eq!(classify_response(&ok, now), EdsmOutcome::Done(100, vec![Some(100), Some(304)]));
         let bad = HttpResponse::new(200, r#"{"msgnum":203,"msg":"Commander name/API Key not found","events":[]}"#);
         assert!(matches!(classify_response(&bad, now), EdsmOutcome::BadCredentials(_)));
         let black = HttpResponse::new(200, r#"{"msgnum":205,"msg":"Blacklisted software"}"#);
@@ -225,6 +246,9 @@ mod tests {
         assert!(matches!(classify_response(&old, now), EdsmOutcome::BadBatch(_)));
         assert!(matches!(classify_response(&HttpResponse::new(502, ""), now), EdsmOutcome::Retry(_)));
         assert!(matches!(classify_response(&HttpResponse::new(200, "<html>"), now), EdsmOutcome::Retry(_)));
+        let mut busy = HttpResponse::new(429, "");
+        busy.headers.push(("Retry-After".into(), "90".into()));
+        assert_eq!(classify_response(&busy, now), EdsmOutcome::RateLimited(90));
         let mut limited = HttpResponse::new(200, r#"{"msgnum":100,"msg":"OK","events":[]}"#);
         limited.headers = vec![("x-rate-limit-remaining".into(), "0".into()), ("X-Rate-Limit-Reset".into(), "1800000120".into())];
         assert_eq!(rate_limit_wait(&limited, now), Some(120));

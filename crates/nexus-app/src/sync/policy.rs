@@ -88,6 +88,25 @@ impl UploadService {
         }
     }
 
+    /// Supported adapter contracts, independent of authorization and runtime health.
+    pub(crate) fn capability(self) -> &'static str {
+        match self {
+            Self::Eddn => "Live schema uploads and separate incoming feed. Gateway acceptance cannot confirm downstream ingestion.",
+            Self::Edsm => "Commander-bound live journal. Only an individual code 100 counts toward new acknowledgements.",
+            Self::Inara => "Key profile check and commander updates. Application approval required.",
+            Self::Edastro => "Filtered journal uploads. A positive batch reply confirms at least one event.",
+        }
+    }
+
+    pub(crate) fn acknowledgement(self, count: u64) -> String {
+        match self {
+            Self::Eddn => format!("{count} gateway accepted"),
+            Self::Edsm => format!("{count} individually acknowledged"),
+            Self::Edastro if count > 0 => format!("At least {count} accepted"),
+            _ => format!("{count} accepted"),
+        }
+    }
+
     pub(crate) fn approval(self) -> Approval {
         // Each service requires its own activation decision. Preferences cannot alter this policy.
         match self {

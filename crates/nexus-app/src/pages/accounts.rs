@@ -115,11 +115,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
     g.content(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let sent = if service == UploadService::Edastro && s.sent > 0 {
-                format!("At least {} accepted", s.sent)
-            } else {
-                format!("{} accepted", s.sent)
-            };
+            let sent = service.acknowledgement(s.sent);
             badge(ui, &sent, pal::good());
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::cyan());

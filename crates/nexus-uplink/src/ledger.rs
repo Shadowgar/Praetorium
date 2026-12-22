@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::VecDeque, io::Write, path::PathBuf};
 
+pub(crate) enum Disposition {
+    Accepted,
+    Rejected,
+    Unknown,
+    Other(&'static str),
+}
+
 const LIMIT: usize = 2048;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Key {
@@ -19,9 +26,6 @@ pub(crate) struct Key {
     id: u64,
 }
 impl Key {
-    pub fn is_scan(&self) -> bool {
-        self.event == "Scan"
-    }
     pub fn new(owner: &str, at: Timestamp, v: &Value, test: bool) -> Self {
         let event = v["event"].as_str().unwrap_or("Unknown");
         let event = if event.len() <= 64
@@ -46,19 +50,27 @@ impl Key {
 }
 pub(crate) trait Evidence {
     fn key(&self) -> Key;
+    fn deduplicate(&self) -> bool { false }
 }
 impl Evidence for EddnItem {
+    fn deduplicate(&self) -> bool { true }
     fn key(&self) -> Key {
         let v: Value = serde_json::from_str(&self.json).unwrap_or_default();
-        Key::new(
+        let mut key = Key::new(
             v["header"]["uploaderID"].as_str().unwrap_or(""),
             self.event_time,
             &v["message"],
             v["$schemaRef"].as_str().unwrap_or("").ends_with("/test"),
-        )
+        );
+        // Preserve the original journal receipt identity across upgrades.
+        if self.schema != crate::eddn::Schema::Journal {
+            key.id = fingerprint(&[self.schema.path(), &key.id.to_string()]);
+        }
+        key
     }
 }
 impl Evidence for EdsmItem {
+    fn deduplicate(&self) -> bool { self.event == "Scan" }
     fn key(&self) -> Key {
         Key::new(
             &self.cmdr,
@@ -69,6 +81,7 @@ impl Evidence for EdsmItem {
     }
 }
 impl Evidence for EdastroItem {
+    fn deduplicate(&self) -> bool { true }
     fn key(&self) -> Key {
         Key::new(&self.cmdr, self.event_time, &self.event, false)
     }
@@ -78,7 +91,7 @@ impl Evidence for InaraItem {
         Key::new(
             &self.cmdr,
             self.event_time,
-            &serde_json::json!({"event":self.event.name}),
+            &serde_json::json!({"event":self.event.name,"data":self.event.data}),
             false,
         )
     }
@@ -132,6 +145,10 @@ impl Ledger {
             count,
         }
     }
+    pub fn acknowledged(&self, key: &Key) -> bool {
+        self.rows.iter().rev().any(|r| &r.key == key && matches!(r.state.as_str(), "gateway accepted" | "accepted"))
+    }
+
     pub fn record(&mut self, key: Key, state: &'static str, code: Option<u16>) {
         self.rows.push_back(Receipt {
             key,

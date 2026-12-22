@@ -102,6 +102,10 @@ fn journal_scan_gets_starpos_only_after_cross_check() {
     assert_eq!(msg(&out[0])["StarPos"], json!([27.78125, -491.25, 997.09375]));
     assert!(!has_localised(&out[0].envelope));
 
+    let conflict = scan.replace(r#""StarSystem":"Swoilz MH-W c17-3""#, r#""StarPos":[1,2,3]"#);
+    assert!(r.feed(&conflict).is_empty());
+    assert!(r.feed(&scan.replace("908552967066", "0")).is_empty());
+
     // A Scan of the previous system arriving after a jump must be dropped.
     let jump = r#"{ "timestamp":"2026-09-28T03:00:00Z", "event":"FSDJump", "StarSystem":"Synuefe BR-L c24-23", "SystemAddress":6406446944978, "StarPos":[220.96875,-124.81250,-12.59375], "Population":0, "Body":"Synuefe BR-L c24-23 A", "BodyID":1, "BodyType":"Star", "JumpDist":9.851, "FuelUsed":0.484949, "FuelLevel":7.515051 }"#;
     assert_eq!(r.feed(jump).len(), 1);

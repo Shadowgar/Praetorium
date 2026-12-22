@@ -166,6 +166,7 @@ impl SyncService {
                 continue;
             }
             let t = s.transport(&snapshot);
+            lines.push(format!("{} | {} | {}", s.name(), s.capability(), s.acknowledgement(t.sent)));
             let report = s.reporting_status(acc, live, crate::launch::local_only(), t, version);
             if s == UploadService::Eddn {
                 lines.push(report.mode.discovery_answer().into());
@@ -374,7 +375,7 @@ mod tests {
         let answer = SyncService::disabled()
             .reporting_answer("Is EDDN uploading my discoveries?", "Fixture", &acc, false, None)
             .unwrap();
-        for phrase in ["currently blocked", "Incoming EDDN reception is separate", "neither successful delivery nor historical failure",
+        for phrase in ["Gateway acceptance cannot confirm downstream ingestion", "currently blocked", "Incoming EDDN reception is separate", "neither successful delivery nor historical failure",
                        "preference does not establish authorization", "No live commander session", "No consent", "No matching retained receipt"] {
             assert!(answer.contains(phrase), "{answer}");
         }

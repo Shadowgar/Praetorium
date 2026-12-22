@@ -23,8 +23,7 @@ pub fn eddn_schema_name(schema_ref: &str) -> Option<&str> {
     if s.ends_with("/test") {
         return None;
     }
-    let i = s.find("/schemas/")?;
-    let rest = &s[i + "/schemas/".len()..];
+    let rest = s.strip_prefix("https://eddn.edcd.io/schemas/")?;
     (!rest.is_empty()).then_some(rest)
 }
 
@@ -803,6 +802,8 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(eddn_schema_name("garbage"), None);
+        assert_eq!(eddn_schema_name("https://elsewhere.invalid/schemas/journal/1"), None);
+        assert_eq!(eddn_schema_name("https://eddn.edcd.io/schemas/journal/1/test/ "), None);
     }
 
     #[test]
@@ -1045,10 +1046,8 @@ pub(crate) mod tests {
         let [Ingest::Market(m)] = &out[..] else {
             panic!()
         };
-        assert_eq!(
-            m.timestamp, 1_791_796_992,
-            "clamped to the gateway timestamp"
-        );
+        assert_eq!(m.timestamp, 0, "a future quote has unknown observation time");
+        assert_eq!(m.station_timestamp, Some(1_791_796_992), "station metadata uses gateway time");
     }
 
     #[test]

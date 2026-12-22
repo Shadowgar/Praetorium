@@ -58,15 +58,18 @@ impl Decoder {
             self.stats.decode_error();
             return Vec::new();
         };
-        if schema_ref.trim_end_matches('/').ends_with("/test") {
+        if schema_ref.trim().trim_end_matches('/').ends_with("/test") {
             self.stats.test_dropped();
             return Vec::new();
         }
+        let Some(schema) = eddn_schema_name(schema_ref) else {
+            self.stats.decode_error();
+            return Vec::new();
+        };
         if self.dedupe.is_duplicate(message_key(v), Instant::now()) {
             self.stats.duplicate();
             return Vec::new();
         }
-        let schema = eddn_schema_name(schema_ref).unwrap_or("unknown");
         self.stats.message(schema, now_ms(), headline(schema, v));
         let items = Ingest::from_eddn(v);
         self.stats.ingested(items.len());
@@ -284,13 +287,15 @@ mod tests {
         let mut test = commodity();
         test["$schemaRef"] = json!("https://eddn.edcd.io/schemas/commodity/3/test");
         assert!(d.handle_frame(&zlib(&test)).is_empty());
+        test["$schemaRef"] = json!("https://elsewhere.invalid/schemas/commodity/3");
+        assert!(d.handle_frame(&zlib(&test)).is_empty());
         assert!(d.handle_frame(b"not zlib at all").is_empty());
         assert!(d.handle_frame(&zlib(&json!([1, 2]))).is_empty());
         let snap = stats.snapshot();
         assert_eq!(snap.total_messages, 1);
         assert_eq!(snap.duplicates, 1);
         assert_eq!(snap.test_dropped, 1);
-        assert_eq!(snap.decode_errors, 2);
+        assert_eq!(snap.decode_errors, 3);
         assert_eq!(snap.ingested, 1);
         assert_eq!(snap.per_schema, vec![("commodity/3".to_string(), 1)]);
         assert_eq!(

@@ -189,8 +189,8 @@ fn eddn_repeated_403_stops_until_settings_change() {
     let t = RecordingTransport::new(|r| if r.url.contains("eddn") { Ok(HttpResponse::new(403, "Forbidden")) } else { simulated_response(r) });
     let mut h = Harness::new(eddn_cfg(), t);
     h.session();
-    for _ in 0..4 {
-        h.send(DISCOVERY);
+    for offset in 0..4 {
+        h.send_at(DISCOVERY, Timestamp(Timestamp::now().0 + offset));
     }
     assert!(h.wait_for(|r| r.len() >= 3));
     h.settle();
@@ -415,7 +415,7 @@ fn edastro_records_batch_acknowledgments_without_assuming_every_event_was_accept
     let mut h = Harness::new(UplinkConfig { edastro: true, ..Default::default() }, transport);
     h.session();
     h.send(ORGANIC);
-    h.send(ORGANIC);
+    h.send(&ORGANIC.replace("Log\"", "Sample\""));
     h.uplink().flush();
     assert!(h.wait_for(|r| r.iter().any(|q| q.url == edastro::JOURNAL_URL)));
     let posts = h.transport.requests_to(edastro::JOURNAL_URL);
@@ -700,7 +700,7 @@ fn eddn_pause_while_docked_keeps_the_market_private() {
     assert!(!h.uplink().status().eddn.enabled, "status shows EDDN as not sending");
     // Resume: new data flows again.
     h.uplink().set_config(paused(false));
-    h.send(FSDJUMP);
+    h.send_at(FSDJUMP, Timestamp(Timestamp::now().0 + 1));
     assert!(h.wait_for(|r| eddn_bodies(r).len() > before), "sending resumes");
 }
 
@@ -723,7 +723,7 @@ fn rapid_pause_and_resume_retires_buffered_announcements() {
     assert_eq!(commodity_count(&requests), 0);
     assert!(!eddn_bodies(&requests).iter().any(|b| b["message"]["StarSystem"] == "Paused fixture"));
     let before = eddn_bodies(&requests).len();
-    h.send(FSDJUMP);
+    h.send_at(FSDJUMP, Timestamp(Timestamp::now().0 + 1));
     assert!(h.wait_for(|r| eddn_bodies(r).len() > before));
 }
 
@@ -1057,4 +1057,94 @@ fn qualified_live_scan_receipts_are_scoped_and_deduplicated() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("Jameson") && !text.contains("Synuefe"));
     assert!(Ledger::open(Some(file)).lines("Jameson", Some(ts.0)).iter().any(|s| s.contains("gateway accepted")));
+}
+
+#[test]
+fn edsm_invalid_receipts_never_inflate_storage() {
+    for reply in [
+        r#"{"msgnum":100,"events":[{"msgnum":100},{"msgnum":100},{"msgnum":100},{"msgnum":100},{"msgnum":100}]}"#,
+        r#"{"msgnum":100,"events":[{},{}]}"#,
+        r#"{"msgnum":500,"events":[{"msgnum":100},{"msgnum":100}]}"#,
+        r#"{"msgnum":100,"events":[{"msgnum":101},{"msgnum":103}]}"#,
+    ] {
+        let t = RecordingTransport::new(move |r| {
+            if r.url == edsm::JOURNAL_URL { Ok(HttpResponse::new(200, reply)) } else { simulated_response(r) }
+        });
+        let mut h = Harness::new(edsm_cfg(), t);
+        h.session();
+        h.uplink().flush();
+        assert!(h.wait_for(|r| !edsm_events(r).is_empty() && h.uplink().status().edsm.queued == 0));
+        let st = h.uplink().status().edsm;
+        assert_eq!(st.sent, 0, "{reply}");
+        assert!(st.last_success.is_none());
+    }
+}
+
+#[test]
+fn edsm_storage_codes_preserve_slots_and_system_identity() {
+    let r = HttpResponse::new(200, r#"{"msgnum":100,"events":[{},{"msgnum":100},null]}"#);
+    assert_eq!(edsm::classify_response(&r, Timestamp::now()), EdsmOutcome::Done(100, vec![None, Some(100), None]));
+    let mut counts = ReceiptCounts::default();
+    for (code, label) in [(100,"accepted"),(101,"already stored"),(102,"older than stored"),(103,"duplicate"),
+        (104,"crew skipped"),(304,"discarded"),(451,"system unresolved"),(500,"deferred / storage unconfirmed"),
+        (199,"unknown"),(65636,"individual unknown"),(-1,"individual unknown")] {
+        assert_eq!(counts.observe(Some(code), edsm::disposition).0, label);
+    }
+    assert_eq!(counts.accepted, 1);
+    let ctx = UploadContext { system_address: 1, system_name: "Old".into(), star_pos: Some([1.,2.,3.]), ..Default::default() };
+    let event = json!({"event":"Scan","BodyID":0,"SystemAddress":2,"WasDiscovered":false});
+    let wire = edsm::with_transient_fields(event.as_object().unwrap(), &ctx);
+    assert!(wire["_systemName"].is_null() && wire["_systemCoordinates"].is_null());
+    assert_eq!(wire["BodyID"],0);
+    assert_eq!(wire["SystemAddress"],2);
+    assert_eq!(wire["WasDiscovered"],false);
+}
+
+#[test]
+fn inara_correlates_profile_and_events_by_unique_id() {
+    for (ids, valid) in [(vec![2,1],true),(vec![1,1],false),(vec![1],false),(vec![0,2],false)] {
+        let events: Vec<_> = ids.iter().map(|id| json!({"eventCustomID":id,"eventStatus":199+id})).collect();
+        let mut reply = HttpResponse::new(200, json!({"header":{"eventStatus":200},"events":events}).to_string());
+        let InaraOutcome::Done(rows) = inara::correlated_response(&mut reply, 2) else { panic!() };
+        if valid { assert_eq!(rows, vec![(200,None),(201,None)]); } else { assert!(rows.is_empty()); }
+    }
+}
+
+#[test]
+fn repeated_live_discovery_is_filtered_across_restart() {
+    let mut h = Harness::new(eddn_cfg(), RecordingTransport::simulated());
+    let ts = Timestamp::now();
+    h.session();
+    h.send_at(DISCOVERY, ts);
+    h.send_at(DISCOVERY, ts);
+    assert!(h.wait_for(|_| h.uplink().receipts("EDDN","Jameson",Some(ts.0)).iter()
+        .any(|r| r.contains("FSSDiscoveryScan") && r.contains("gateway accepted"))));
+    h.settle();
+    assert_eq!(eddn_bodies(&h.transport.requests()).iter().filter(|v| v["message"]["event"]=="FSSDiscoveryScan").count(),1);
+    h.restart(eddn_cfg(),RecordingTransport::simulated());
+    h.session();
+    h.send_at(DISCOVERY, ts);
+    h.send_at(DISCOVERY, Timestamp(ts.0+1));
+    assert!(h.wait_for(|r| eddn_bodies(r).iter().any(|v| v["message"]["timestamp"]==Timestamp(ts.0+1).to_iso() && v["message"]["event"]=="FSSDiscoveryScan")));
+    assert_eq!(eddn_bodies(&h.transport.requests()).iter().filter(|v| v["message"]["event"]=="FSSDiscoveryScan").count(),1);
+}
+
+#[test]
+fn edastro_does_not_attach_stale_system_to_remote_scan() {
+    let mut h = Harness::new(UplinkConfig { edastro: true, ..Default::default() }, RecordingTransport::simulated());
+    h.session();
+    let event = ORGANIC.replace("6406446944978","1234");
+    let ts = Timestamp::now();
+    h.send_at(&event,ts);
+    h.send_at(&event,ts);
+    h.uplink().flush();
+    assert!(h.wait_for(|r| r.iter().any(|q| q.url == edastro::JOURNAL_URL)));
+    h.settle();
+    let posts = h.transport.requests_to(edastro::JOURNAL_URL);
+    assert_eq!(posts.len(),1);
+    let body:Vec<Value> = serde_json::from_str(&posts[0].body_text()).unwrap();
+    assert_eq!(body.len(),2);
+    assert!(body[0].get("system").is_none());
+    assert_eq!(body[1]["SystemAddress"],1234);
+    assert!(h.uplink().receipts("EDAstro","Jameson",None).iter().any(|s|s.contains("accepted (200)")));
 }

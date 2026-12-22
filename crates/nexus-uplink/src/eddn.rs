@@ -661,7 +661,7 @@ fn journal(name: &str, ev: &Obj, session: &Session, ctx: &UploadContext) -> Resu
     if !get_str(&msg, "timestamp").is_some_and(is_date_time) {
         return Err("invalid timestamp".into());
     }
-    let addr = get_u64(&msg, "SystemAddress").ok_or("missing SystemAddress")?;
+    let addr = get_u64(&msg, "SystemAddress").filter(|a| *a > 0).ok_or("missing SystemAddress")?;
     if matches!(name, "FSDJump" | "Location" | "CarrierJump") {
         get_nonempty(&msg, "StarSystem").ok_or("missing StarSystem")?;
         get_star_pos(&msg, "StarPos").ok_or("invalid StarPos")?;
@@ -674,6 +674,9 @@ fn journal(name: &str, ev: &Obj, session: &Session, ctx: &UploadContext) -> Resu
             return Err("invalid StarPos".into());
         }
         let loc = located(session, ctx, addr, get_nonempty(&msg, "StarSystem"))?;
+        if get_star_pos(&msg, "StarPos").is_some_and(|pos| pos != loc.star_pos) {
+            return Err("StarPos conflicts with the tracked location".into());
+        }
         if !has_system {
             msg.insert("StarSystem".into(), json!(loc.system_name));
         }

@@ -1218,6 +1218,30 @@ pub fn profile_response(resp: &HttpResponse) -> Result<crate::status::Account, I
     }
 }
 
+pub(crate) fn single_profile_response(resp: &mut HttpResponse) -> Result<crate::status::Account, InaraOutcome> {
+    match correlated_response(resp, 1) {
+        InaraOutcome::Done(_) => profile_response(resp),
+        other => Err(other),
+    }
+}
+
+/// Normalize both profile and event results into request order. A malformed
+/// permutation invalidates the entire association, including the profile slot.
+pub(crate) fn correlated_response(resp: &mut HttpResponse, expected: usize) -> InaraOutcome {
+    let mut body: Value = match serde_json::from_str(&resp.body) {
+        Ok(v) if resp.is_success() => v,
+        _ => return classify_response(resp),
+    };
+    if let Some(events) = body.get_mut("events").and_then(Value::as_array_mut) {
+        events.sort_by_key(|v| v["eventCustomID"].as_u64());
+        if events.len() != expected || events.iter().enumerate().any(|(i, v)| v["eventCustomID"].as_u64() != Some(i as u64 + 1)) {
+            events.clear();
+        }
+        resp.body = body.to_string();
+    }
+    classify_response(resp)
+}
+
 pub fn classify_response(resp: &HttpResponse) -> InaraOutcome {
     if !resp.is_success() {
         return InaraOutcome::Retry(format!("HTTP {}", resp.status));
