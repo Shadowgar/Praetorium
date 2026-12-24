@@ -1,8 +1,12 @@
 # Praetorium improvement register
 
+## M2-03 | Provider recovery
+
+[Qualification and recovery evidence](M2-03.md). Shared Ask and native provenance, provider cooldown and job identity checks, EDDN reconnect diagnostics and Frontier restoration safeguards. The transport fixes can be reviewed separately from local commander and consent rules. No upstream publication or provider activation.
+
 ## M2-02 | Inbound system and body evidence
 
-[Review record](M2-02.md). Extends the existing galaxy writer, commander model, Ask catalog cache and native shell. This local change depends on Praetorium's commander scope and consent controls. No upstream sync or provider activation. Independent review pending.
+[Review record](M2-02.md). Extends the existing galaxy writer, commander model, Ask catalog cache and native shell. This local change depends on Praetorium's commander scope and consent controls. No upstream sync or provider activation. Scoped review passed at 63acf64.
 
 ## M2-01 | Existing provider reliability
 
