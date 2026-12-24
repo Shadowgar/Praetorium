@@ -190,18 +190,36 @@ fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downl
 fn inbound_frontier_name_never_replaces_the_journal_address() {
     let now = Timestamp::now();
     let mut model = commander_at(now);
-    local_event(&mut model, now, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100}"#, true);
+    local_event(
+        &mut model,
+        now,
+        "Location",
+        r#"{"StarSystem":"Alpha","SystemAddress":100}"#,
+        true,
+    );
     let scope = scope(&model);
-    let profile = response(Endpoint::Profile,
+    let profile = response(
+        Endpoint::Profile,
         r#"{"commander":{"name":"Test Pilot"},"lastSystem":{"id":100,"name":"Alpha B"}}"#,
-        &scope, now);
+        &scope,
+        now,
+    );
     let mut cache = Cache {
         scope: Some(scope),
         active_until: Some(Instant::now() + Duration::from_secs(60)),
         ..Cache::default()
     };
-    cache.snapshots.entry(Endpoint::Profile).or_default().set(Ok(profile));
-    assert!(cache.system_check(&model).unwrap().contains("name conflict"));
+    cache
+        .snapshots
+        .entry(Endpoint::Profile)
+        .or_default()
+        .set(Ok(profile));
+    assert!(
+        cache
+            .system_check(&model)
+            .unwrap()
+            .contains("name conflict")
+    );
     assert_eq!(model.active().unwrap().location.system, "Alpha");
     model.set_source_generation(3);
     assert!(cache.system_check(&model).is_none());
@@ -742,4 +760,83 @@ fn repeated_authentication_failures_back_off_and_cap_retry_delay() {
         .saturating_duration_since(Instant::now());
     assert!(delay > Duration::from_secs(299) && delay <= Duration::from_secs(300));
     assert!(matches!(frontier.auth_issue, Some(Error::Network)));
+}
+
+/// Explicit local qualification only. Never open the credential or start the sync service.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires owner-authorized snapshot and journal directories"]
+fn qualify_recorded_frontier_snapshot() {
+    use std::io::BufRead;
+    let dir = PathBuf::from(std::env::var_os("PRAETORIUM_CHECK_SNAPSHOTS").unwrap());
+    let source = PathBuf::from(std::env::var_os("PRAETORIUM_CHECK_JOURNAL").unwrap());
+    let mut model = Model::default();
+    model.set_source_generation(1);
+    let source = source.canonicalize().unwrap();
+    let files = nexus_journal::list_journal_files(&source).unwrap();
+    let last = files.last().unwrap().started;
+    for file in files.iter().filter(|f| f.started == last) {
+        let reader = std::io::BufReader::new(std::fs::File::open(&file.path).unwrap());
+        for line in reader.lines().map_while(Result::ok) {
+            let Some((at, event)) = nexus_journal::raw::scan_line(&line) else {
+                continue;
+            };
+            if matches!(
+                event,
+                "Fileheader" | "Commander" | "LoadGame" | "FSDJump" | "Location" | "CarrierJump"
+            ) {
+                local_event(&mut model, at, event, &line, false);
+            }
+        }
+    }
+    let scope = Scope::capture(&model, &source).expect("verified journal identity");
+    let snapshots = Store::new(&dir, &scope).read_snapshots(&scope).unwrap();
+    let profile = snapshots
+        .get(&Endpoint::Profile)
+        .and_then(|r| r.observation.as_ref())
+        .expect("recorded profile");
+    let Payload::Profile(p) = &profile.payload else {
+        panic!("wrong endpoint")
+    };
+    assert!(p.commander_name().eq_ignore_ascii_case(&scope.commander));
+    let now = Timestamp::now();
+    println!(
+        "bound=true endpoints={} age_seconds={} source_time={} last_system={} assessment={:?}",
+        snapshots.len(),
+        now.secs_since(profile.received),
+        profile.source_time.is_some(),
+        p.system_name().is_some(),
+        profile.assess(Endpoint::Profile, model.active().unwrap(), now)
+    );
+    let cache = Cache {
+        scope: Some(scope),
+        snapshots,
+        active_until: None,
+    };
+    assert!(cache.system_check(&model).is_none() && cache.local_commander(&model).is_none());
+}
+
+#[test]
+fn outage_undated_frontier_reply_cannot_retimestamp_an_observation() {
+    let now = Timestamp::now();
+    let model = commander_at(now);
+    let scope = scope(&model);
+    let profile = response(
+        Endpoint::Profile,
+        r#"{"commander":{"name":"Test Pilot"}}"#,
+        &scope,
+        now,
+    );
+    let mut reading = Reading::default();
+    reading.set(Ok(profile.clone()));
+    reading.set(Err(Error::Network));
+    assert_eq!(reading.observation.as_ref().unwrap().source_time, Some(now));
+    let mut late = profile.clone();
+    late.received = Timestamp(now.0 + 5);
+    late.source_time = None;
+    reading.set(Ok(late));
+    assert_eq!(reading.issue, Some(Error::Incomplete));
+    assert_eq!(reading.last_success, Some(now));
+    reading.set(Ok(profile));
+    assert!(reading.issue.is_none());
 }

@@ -229,16 +229,14 @@ impl Reading {
         self.issue = result.as_ref().err().copied();
         match result {
             Ok(next) => {
-                self.last_success = Some(next.received);
-                if let Some(old) = &self.observation
-                    && (old.received > next.received
-                        || old
-                            .source_time
-                            .zip(next.source_time)
-                            .is_some_and(|(old, next)| old > next))
+                // Retrieval alone cannot refresh an older or undated observation.
+                if self.observation.as_ref().is_some_and(|old|
+                    old.received > next.received || old.source_time > next.source_time)
+                    || next.source_time.is_some_and(|at| at > next.received)
                 {
                     self.issue = Some(Error::Incomplete);
                 } else {
+                    self.last_success = Some(next.received);
                     self.observation = Some(next);
                 }
             }
@@ -263,13 +261,23 @@ impl Cache {
         self.scope.as_ref().filter(|scope| scope.matches(model))?;
         self.active_until.filter(|until| *until > Instant::now())?;
         let local = &model.active()?.location;
-        let reading = self.snapshots.get(&Endpoint::Profile).filter(|r| r.issue.is_none())?;
+        let reading = self.snapshots.get(&Endpoint::Profile)?;
+        match reading.issue {
+            Some(Error::Network | Error::Backoff(_) | Error::Provider | Error::Incomplete) => {
+                let obs = reading.observation.as_ref()?;
+                return Some(format!("Frontier profile unavailable (last retrieval {}, unverified)", obs.received.to_iso()));
+            }
+            Some(_) => return None,
+            None => {}
+        }
         let obs = reading.observation.as_ref()?;
         let Payload::Profile(profile) = &obs.payload else { return None };
         let name = profile.system_name()?;
         let now = Timestamp::now();
         let ttl = Endpoint::Profile.freshness().as_secs() as i64;
-        let at = obs.source_time?;
+        let Some(at) = obs.source_time else {
+            return Some(format!("Frontier profile observation time unknown (retrieved {})",obs.received.to_iso()));
+        };
         let status = if at > now || obs.received > now || local.system.is_empty() { "unknown" }
             else if at < local.last_arrival || now.secs_since(at) >= ttl || now.secs_since(obs.received) >= ttl { "stale" }
             else if name.eq_ignore_ascii_case(&local.system) { "name agrees" } else { "name conflict" };

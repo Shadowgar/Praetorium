@@ -2179,6 +2179,8 @@ fn journal_only_system_survives_late_conflicts_and_offline_restart() {
         db.ingest(Ingest::System(SystemUpdate { id64:id, name:name.into(), source,
             timestamp:time, pos:Some([2.,3.,4.]), details:None }));
     }
+    db.ingest(Ingest::Body(BodyUpdate { system_id64:72, body_id:1, name:Some("Unlisted X A".into()),
+        timestamp:ts+5, source:Source::Spansh, was_footfalled:Some(true), ..Default::default() }));
     db.ingest(Ingest::Body(BodyUpdate { system_id64:72, body_id:0, name:Some("Other A".into()),
         timestamp:ts+5, source:Source::Eddn, was_footfalled:Some(true), ..Default::default() }));
     db.flush().unwrap();
@@ -2189,6 +2191,7 @@ fn journal_only_system_survives_late_conflicts_and_offline_restart() {
     assert_eq!(s.name,"Unlisted X");
     assert_eq!(s.pos,None);
     let bodies = db.bodies_in_system(72).unwrap();
+    assert_eq!(bodies.len(),1);
     assert_eq!(bodies[0].body_id,0);
     assert_eq!(bodies[0].name.as_deref(),Some("Unlisted X A"));
     assert!(bodies[0].was_footfalled.is_none());

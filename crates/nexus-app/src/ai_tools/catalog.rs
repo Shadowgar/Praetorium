@@ -1,7 +1,7 @@
 //! Same bounded on-demand catalog cache for exact names, misses and dumps.
 //! Only public data enters this cache. Recheck the owner after waiting for a provider.
 use super::*;
-use crate::inbound::{age, journal, provenance};
+use crate::inbound::{age, journal, stored};
 use nexus_journal::Timestamp;
 
 #[derive(Clone)]
@@ -26,9 +26,25 @@ impl Answer {
 struct Catalog {
     entries: Vec<(String, Instant, Timestamp, Answer)>,
     edsm_after: Option<Instant>,
+    pending: std::collections::HashSet<String>,
 }
 static CATALOG: LazyLock<Mutex<Catalog>> = LazyLock::new(|| Mutex::new(Catalog::default()));
 impl Catalog {
+    fn defer_edsm(&mut self, header: Option<&str>, now: Instant) {
+        let seconds = header
+            .and_then(|raw| {
+                let raw = raw.trim();
+                raw.parse::<u64>().ok().or_else(|| {
+                    chrono::DateTime::parse_from_rfc2822(raw)
+                        .ok()
+                        .map(|at| (at.timestamp() - Timestamp::now().0).max(0) as u64)
+                })
+            })
+            .unwrap_or(300);
+        let until = now + Duration::from_secs(seconds.clamp(60, 604800));
+        self.edsm_after = self.edsm_after.max(Some(until));
+    }
+
     fn get(&self, key: &str, now: Instant) -> Option<(Answer, Timestamp)> {
         self.entries
             .iter()
@@ -47,17 +63,65 @@ impl Catalog {
     }
 }
 
+// Do not hold a mutex across transport or allow a second lookup to race the first.
+struct Pending(String);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        CATALOG.lock().pending.remove(&self.0);
+    }
+}
 fn cached(key: String, fetch: impl FnOnce() -> Answer) -> (Answer, Timestamp) {
-    if let Some(hit) = CATALOG.lock().get(&key, Instant::now()) {
-        return hit;
+    {
+        let mut cache = CATALOG.lock();
+        if let Some(hit) = cache.get(&key, Instant::now()) {
+            return hit;
+        }
+        if !cache.pending.insert(key.clone()) {
+            return (
+                Answer::Unavailable("lookup in progress".into()),
+                Timestamp::now(),
+            );
+        }
     }
+    let _pending = Pending(key.clone());
     let answer = fetch();
-    let mut cache = CATALOG.lock();
-    // A concurrent completed request wins over this late response.
-    if let Some(hit) = cache.get(&key, Instant::now()) {
-        return hit;
+    let result = CATALOG.lock().save(key, Instant::now(), answer);
+    result
+}
+
+fn agrees(d: &SpanshSystem, name: &str, pos: Option<[f64; 3]>) -> bool {
+    (name.is_empty() || name.eq_ignore_ascii_case(&d.name))
+        && pos.zip(d.pos).is_none_or(|(a, b)| a == b)
+}
+
+/// Current coverage is visible even when the query was made by another service.
+/// Only public provenance crosses this boundary. Never initiate traffic from a view.
+pub(crate) fn coverage(address: u64, name: &str, pos: Option<[f64; 3]>) -> String {
+    let dump = format!("dump:{address}");
+    let bodies = format!("edsm:{address}:{}", name.to_lowercase());
+    let mut out = String::new();
+    let Some(cache) = CATALOG.try_lock() else {
+        return out;
+    };
+    for (key, label) in [(&dump, "Spansh"), (&bodies, "EDSM")] {
+        if let Some((_, t, at, answer)) = cache.entries.iter().find(|(k, ..)| k == key) {
+            let state = if t.elapsed() >= answer.ttl() {
+                "expired, coverage unknown"
+            } else {
+                match answer {
+                    Answer::Missing => "no match, coverage unknown",
+                    Answer::Unavailable(why) if why.contains("conflict") => "identity conflict",
+                    Answer::Unavailable(_) => "unavailable, coverage unknown",
+                    Answer::Dump(d, _) if !agrees(d, name, pos) => "identity conflict",
+                    Answer::Dump(_, ts) => age(*ts, 86400),
+                    Answer::Bodies(_) => "supplemental identities",
+                    Answer::Name(_) => continue,
+                }
+            };
+            out.push_str(&format!("\n{label} - {state} (checked {})", at.to_iso()));
+        }
     }
-    cache.save(key, Instant::now(), answer)
+    out
 }
 
 fn edsm_record(name: &str, v: &Value) -> Answer {
@@ -182,13 +246,10 @@ async fn edsm(name: &str, address: Option<u64>) -> Answer {
         return unavailable();
     };
     if r.status().as_u16() == 429 || r.status().as_u16() == 503 {
-        let seconds = r
-            .headers()
-            .get("Retry-After")
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .unwrap_or(300);
-        CATALOG.lock().edsm_after =
-            Some(Instant::now() + Duration::from_secs(seconds.clamp(60, 86400)));
+        CATALOG.lock().defer_edsm(
+            r.headers().get("Retry-After").and_then(|v| v.to_str().ok()),
+            Instant::now(),
+        );
         return Answer::Unavailable("EDSM throttled or unavailable".into());
     }
     if !r.status().is_success() {
@@ -225,7 +286,7 @@ impl NexusTools {
         &self,
         name: &str,
     ) -> Result<Option<(Place, Option<nexus_galaxy::SystemInfo>)>, String> {
-        let own = {
+        let (own, body, check) = {
             let model = self.model_in_scope()?;
             let gs = model.active();
             let mut matches = gs
@@ -244,16 +305,9 @@ impl NexusTools {
                 }
                 first.map(|s| (s.address, s.name.clone(), s.star_pos))
             };
-            found.and_then(|(id64, name, pos)| {
-                let mut evidence = journal(gs?, id64)?;
-                if here.is_some()
-                    && let Some(check) = self
-                        .frontier
-                        .as_ref()
-                        .and_then(|c| c.read().system_check(&model))
-                {
-                    evidence.push_str(&format!(" · {check}"));
-                }
+            let check = here.and_then(|_| self.frontier.as_ref()?.read().system_check(&model));
+            let own = found.and_then(|(id64, name, pos)| {
+                let evidence = journal(gs?, id64)?;
                 Some(Place {
                     id64,
                     name,
@@ -262,9 +316,10 @@ impl NexusTools {
                     region: None,
                     evidence,
                 })
-            })
+            });
+            (own, here.and_then(|l| l.body_id), check)
         };
-        let row = if let Some(db) = &self.db {
+        let mut row = if let Some(db) = &self.db {
             if let Some(p) = &own {
                 db.system_by_id(p.id64).ok().flatten()
             } else {
@@ -295,36 +350,23 @@ impl NexusTools {
             },
             _ => return Ok(None),
         };
-        if row.is_none()
-            && self.db.as_ref().is_some_and(|db| {
-                db.find_systems(name, 2).is_ok_and(|matches| {
-                    matches
-                        .iter()
-                        .any(|s| s.id64 != place.id64 && s.name.eq_ignore_ascii_case(name))
-                })
-            })
-        {
-            place
-                .evidence
-                .push_str(" (different catalog address ignored)");
+        if let Some(db) = &self.db {
+            let (details, consistent) = stored(
+                db,
+                &(place.id64, body, place.name.clone(), place.pos),
+                row.as_ref(),
+            );
+            place.evidence.push_str(&details);
+            if !consistent {
+                row = None;
+            }
+        }
+        if let Some(check) = check {
+            place.evidence.push_str(&format!("\n{check}"));
         }
         if let Some(s) = &row {
-            if !s.name.eq_ignore_ascii_case(&place.name)
-                || s.pos.zip(place.pos).is_some_and(|(a, b)| a != b)
-            {
-                place
-                    .evidence
-                    .push_str(" · conflicting galaxy row excluded");
-                return Ok(Some((place, None)));
-            }
             place.pos = place.pos.or(s.pos);
             place.population = s.population;
-            let source = self
-                .db
-                .as_ref()
-                .and_then(|db| db.identity(s.id64, None).ok().flatten())
-                .map_or_else(|| "unknown source and age".into(), |o| provenance(o, false));
-            place.evidence.push_str(&format!(" · {source}"));
         }
         Ok(Some((place, row)))
     }
@@ -360,6 +402,25 @@ impl NexusTools {
         }
         match answer {
             Answer::Name(mut p) => {
+                // A name miss is insufficient if this address already has a different identity.
+                let model = self.model_in_scope()?;
+                if let Some(gs) = model.active() {
+                    if gs.location.system_address == p.id64
+                        && !gs.location.system.eq_ignore_ascii_case(&p.name)
+                        || gs.exploration.systems.get(&p.id64).is_some_and(|s| {
+                            !s.name.is_empty() && !s.name.eq_ignore_ascii_case(&p.name)
+                        })
+                    {
+                        return Err("Catalog address conflicts with the journal.".into());
+                    }
+                }
+                drop(model);
+                if let Some(db) = &self.db
+                    && let Some(row) = db.system_by_id(p.id64).map_err(|e| e.to_string())?
+                    && !row.name.eq_ignore_ascii_case(&p.name)
+                {
+                    return Err("Catalog address conflicts with the galaxy database.".into());
+                }
                 p.evidence.push_str(&format!(
                     " · estimated · observation time unknown · retrieved {}",
                     at.to_iso()
@@ -479,24 +540,19 @@ impl NexusTools {
             }
         });
         match answer {
-            Answer::Dump(d, observed)
-                if (p.name.is_empty() || p.name.eq_ignore_ascii_case(&d.name))
-                    && !p.pos.zip(d.pos).is_some_and(|(a, b)| a != b) =>
-            {
-                Ok(Some((
-                    d,
-                    format!(
-                        "Spansh observed {} ({}), retrieved {}",
-                        if observed > 0 {
-                            Timestamp(observed).to_iso()
-                        } else {
-                            "unknown".into()
-                        },
-                        age(observed, 86400),
-                        at.to_iso()
-                    ),
-                )))
-            }
+            Answer::Dump(d, observed) if agrees(&d, &p.name, p.pos) => Ok(Some((
+                d,
+                format!(
+                    "Spansh observed {} ({}), retrieved {}",
+                    if observed > 0 {
+                        Timestamp(observed).to_iso()
+                    } else {
+                        "unknown".into()
+                    },
+                    age(observed, 86400),
+                    at.to_iso()
+                ),
+            ))),
             Answer::Dump(..) => Err("identity conflict".into()),
             Answer::Unavailable(e) => Err(e),
             Answer::Missing => Ok(None),
@@ -508,6 +564,109 @@ impl NexusTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inbound_offline_restart_and_catalog_recovery_agree_in_both_views() {
+        use super::super::tests::{commander, model_tools};
+        use nexus_journal::{Event, EventCtx, raw::scan_line};
+        use nexus_model::Alerts;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut fixture = crate::testutil::TempDb::new("inbound-restart");
+        let now = Timestamp::now();
+        let id = 81032003;
+        let name = "M203 Test";
+        let event = json!({"timestamp":now.to_iso(),"event":"Location","StarSystem":name,
+            "SystemAddress":id,"StarPos":[1.,2.,3.],"BodyID":0,"Body":"M203 Test A","BodyType":"Planet"});
+        fixture.db().ingest_journal("FSDJump", &event);
+        fixture.db().ingest_journal(
+            "Scan",
+            &json!({"timestamp":now.to_iso(),"SystemAddress":id,
+            "BodyName":"M203 Test A","BodyID":0,"PlanetClass":"Rocky body","Landable":true}),
+        );
+        fixture.db().flush().unwrap();
+        let path = fixture.db().path().to_owned();
+        fixture.db = None;
+        fixture.db = Some(nexus_galaxy::GalaxyDb::open(path).unwrap());
+        let mut tools = model_tools(commander(), &rt);
+        tools.db = Some(fixture.db().clone());
+        let line = event.to_string();
+        let (ts, kind) = scan_line(&line).unwrap();
+        tools.model.write().apply(
+            &EventCtx {
+                ts,
+                name: kind,
+                line: &line,
+                live: false,
+            },
+            &Event::parse(kind, &line).unwrap(),
+            &mut Alerts::disabled(),
+        );
+        let mut view = crate::inbound::Readout::default();
+        let ctx = egui::Context::default();
+        let mut compare = |expected: &str| {
+            let answer = tools.call("system_info", &json!({"system":name})).unwrap();
+            assert_eq!(answer["system_address"], id);
+            assert_eq!(answer["coords"], json!([1., 2., 3.]));
+            let model = tools.model.read();
+            let start = Instant::now();
+            loop {
+                let text = view.describe(&ctx, tools.db.as_ref(), model.active().unwrap());
+                if text.contains("System - shared journal history") {
+                    assert_eq!(answer["identity"], text);
+                    assert!(
+                        text.contains("body 0")
+                            && text.contains("Body - shared journal history")
+                            && text.contains(expected),
+                        "{text}"
+                    );
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(3), "{text}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        compare("Commander journal");
+        let key = format!("dump:{id}");
+        let expire = || {
+            let mut cache = CATALOG.lock();
+            let (_, t, _, answer) = cache.entries.iter_mut().find(|(k, ..)| k == &key).unwrap();
+            *t = Instant::now() - answer.ttl();
+        };
+        cached(key.clone(), || {
+            assert!(matches!(
+                cached(key.clone(), || panic!("duplicate request")).0,
+                Answer::Unavailable(_)
+            ));
+            Answer::Unavailable("timeout".into())
+        });
+        compare("unavailable, coverage unknown");
+        expire();
+        cached(key.clone(), || Answer::Missing);
+        cached(key.clone(), || panic!("cached miss"));
+        compare("no match, coverage unknown");
+        expire();
+        compare("expired, coverage unknown");
+        let dump = |label: &str| {
+            Answer::Dump(
+                Arc::new(SpanshSystem {
+                    name: label.into(),
+                    pos: Some([1., 2., 3.]),
+                    population: None,
+                    bodies: vec![],
+                }),
+                now.0 - 90000,
+            )
+        };
+        cached(key.clone(), || dump("Other"));
+        compare("identity conflict");
+        expire();
+        cached(key.clone(), || dump(name));
+        compare("Spansh - stale (checked");
+        CATALOG.lock().entries.retain(|(k, ..)| k != &key);
+    }
+
     #[test]
     fn inbound_edsm_requires_bound_game_body_ids() {
         let mut v = json!({"name":"Sol","id64":100,"bodies":[{"id":502,"name":"Other"},{"bodyId":0,"name":"Sol","id64":100}]});
@@ -531,6 +690,14 @@ mod tests {
     fn inbound_negative_expiry_recovery_and_unavailable() {
         let now = Instant::now();
         let mut cache = Catalog::default();
+        cache.defer_edsm(None, now);
+        assert_eq!(cache.edsm_after, Some(now + Duration::from_secs(300)));
+        let later_date = (chrono::Utc::now() + chrono::Duration::seconds(900)).to_rfc2822();
+        cache.defer_edsm(Some(&later_date), now);
+        let gate = cache.edsm_after.unwrap();
+        assert!(gate >= now + Duration::from_secs(895));
+        cache.defer_edsm(Some("60"), now);
+        assert_eq!(cache.edsm_after, Some(gate));
         cache.save("x".into(), now, edsm_record("X", &json!([])));
         assert!(matches!(cache.get("x", now), Some((Answer::Missing, _))));
         let later = now + Duration::from_secs(300);

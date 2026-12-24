@@ -6,6 +6,10 @@ Hover over **Game & Services** in the top bar on any workspace. The journal line
 
 Ask for system facts by exact name even if the catalog has no entry. Local facts can come from the active journal before the database catches up. An online catalog question can send the system name to Spansh and, on a miss, EDSM. Local-only mode keeps those reads off. Shared history may come from another commander. Treat a missing record as unknown coverage. Neither a catalog entry nor an unclaimed scan proves first discovery.
 
+If an online question checks a Spansh dump or EDSM body list, the same check can appear under **Game & Services**. The check time tells you when Praetorium asked. The observation itself can be old or undated. A missing result expires after five minutes and a temporary failure after one minute. Provider limits may require a longer wait. Ask again when connected. Opening a page never triggers this lookup.
+
+After a restart, journal and stored galaxy observations are available offline. Public lookup results are kept in memory only. The EDDN listener reconnects automatically when enabled. A Frontier profile can be unavailable, stale or undated. Its last system never moves your commander.
+
 ## Following an income objective
 
 After a restart, an undocked journal location with a matching system, body ID and name can restore the local survey group. Approach, cruise exit, landing and liftoff also supply location evidence. Leaving the body clears that reference. Mapping records work on the scanned body. It does not establish your position or accept a different destination.

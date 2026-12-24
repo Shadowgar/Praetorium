@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.20 | M2-03
+
+- Ask and Game & Services share journal and database provenance plus recent public catalog checks. A missed lookup leaves the observed system available. Conflicting body IDs are flagged.
+- Respect provider delays during outages, bound Spansh polling by its deadline and reject mismatched jobs. Keep dated Frontier observations through incomplete refreshes. Reporting and account permissions stay unchanged.
+
 ### 0.1.0-alpha.19 | M2-02
 
 - Ask can recover an observed system from the active journal before the galaxy database catches up. Hover over Game & Services for the recorded location, source and age across workspaces.

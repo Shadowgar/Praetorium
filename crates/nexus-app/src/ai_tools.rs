@@ -31,6 +31,7 @@ use tokio::runtime::Handle;
 mod bodies;
 mod buy;
 mod catalog;
+pub(crate) use catalog::coverage;
 mod cmdr;
 pub(crate) use cmdr::{fleet_order, whereabouts};
 mod engineering;
@@ -878,7 +879,7 @@ impl NexusTools {
         let (place, row) = self.local_place(&name)?.ok_or_else(|| format!("No local evidence for {name} yet."))?;
         let Some(s) = row else {
             return Ok(json!({"system":place.name,"system_address":place.id64,"coords":place.pos,
-                "identity":place.evidence,"coverage":"Local observations only. Other facts unknown."}));
+                "identity":place.evidence,"coverage":"Journal identity. Additional galaxy facts unknown."}));
         };
         let db = self.db()?;
         let stations = db.stations_in_system(s.id64).map_err(|e| e.to_string())?;
@@ -1287,7 +1288,9 @@ impl NexusTools {
                 let name = local.map(|b| b.name.as_str()).or_else(||db.and_then(|b| b.name.as_deref()));
                 let mut candidates = spansh.iter().flat_map(|s| &s.bodies).filter(|b| b.body_id == id);
                 let first = candidates.next();
-                let sp = first.filter(|b| candidates.next().is_none() && name.is_none_or(|n| matches(n,&b.name)));
+                let sp = first.filter(|b| candidates.next().is_none() && name.is_none_or(|n| matches(n,&b.name))
+                    && !rows.iter().any(|r| r.body_id!=id && r.name.as_deref().is_some_and(|n|n.eq_ignore_ascii_case(&b.name)))
+                    && !own.as_ref().is_some_and(|s| s.bodies.iter().any(|(&other,r)|other!=id && r.name.eq_ignore_ascii_case(&b.name))));
                 if first.is_some() && sp.is_none() || db.is_none() && rows.iter().any(|b| b.body_id==id) {
                     notes.push(format!("Body {id} identity conflict. Incompatible observations excluded."));
                 }
@@ -1733,14 +1736,13 @@ impl Planet<'_> {
     }
 
     fn class(&self) -> Option<String> {
-        self.db
-            .and_then(|d| d.planet_class.clone())
-            .or_else(|| self.own_scan().and_then(|o| o.planet_class.clone()))
+        self.own_scan().and_then(|o| o.planet_class.clone())
+            .or_else(|| self.db.and_then(|d| d.planet_class.clone()))
             .or_else(|| self.sp.and_then(|s| s.class.clone()))
     }
 
     fn landable(&self) -> Option<bool> {
-        self.db.and_then(|d| d.landable).or_else(|| self.own_scan().map(|o| o.landable)).or_else(|| self.sp.map(|s| s.landable))
+        self.own_scan().map(|o| o.landable).or_else(|| self.db.and_then(|d| d.landable)).or_else(|| self.sp.map(|s| s.landable))
     }
 
     fn terraform(&self) -> Option<String> {
@@ -2952,7 +2954,7 @@ mod tests {
     use nexus_model::Alerts;
 
     /// A commander in Alpha flying an Anaconda with 100 t of gold aboard.
-    fn commander() -> Model {
+    pub(super) fn commander() -> Model {
         let now = nexus_journal::Timestamp::now().to_iso();
         let lines = [
             format!(r#"{{ "timestamp":"{now}", "event":"Fileheader", "part":1, "language":"English/UK", "Odyssey":true, "gameversion":"4.4.1.1", "build":"r1 " }}"#),
@@ -3463,7 +3465,7 @@ mod tests {
     }
 
     /// Tools over a model alone: no database, no network (Spansh is never reached by the tools these tests call).
-    fn model_tools(m: Model, rt: &tokio::runtime::Runtime) -> NexusTools {
+    pub(super) fn model_tools(m: Model, rt: &tokio::runtime::Runtime) -> NexusTools {
         NexusTools {
             model: Arc::new(RwLock::new(m)),
             commander_scope: None,

@@ -968,6 +968,19 @@ impl Ctx {
                     pos:None, details:None, timestamp:u.timestamp, source:u.source })?;
             }
         }
+        // A second provider ID for a journal-named body must not create a duplicate.
+        if u.source != Source::Journal && let Some(name) = u.name.as_deref().filter(|s| !s.is_empty()) {
+            let alias = tx.prepare_cached("SELECT b.body_id FROM bodies b JOIN identity_observations i
+                ON i.address=b.system_id64 AND i.body=b.body_id
+                WHERE b.name=? AND b.system_id64=? AND b.body_id<>? AND i.source=? LIMIT 1")?
+                .query_row(rusqlite::params![name, u.system_id64 as i64, u.body_id, Source::Journal.code()],
+                    |r| r.get::<_, i64>(0)).optional()?;
+            if let Some(id) = alias {
+                tx.execute("UPDATE identity_observations SET conflict=1 WHERE address=? AND body=? AND conflict=0",
+                    [u.system_id64 as i64, id])?;
+                return Ok(false);
+            }
+        }
         let existing = bodies::load(tx, u.system_id64, u.body_id)?;
         let mut row = match &existing {
             Some(r) => r.clone(),
