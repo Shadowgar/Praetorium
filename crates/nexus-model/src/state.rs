@@ -77,6 +77,8 @@ impl ObjectiveFacts {
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
+    /// Physical body or fallback DSS observation on this leg, never a live coordinate.
+    pub survey_reference: Option<(u64, u32, Timestamp)>,
     pub cmdr: Commander,
     pub location: Location,
     pub status: Option<Arc<Status>>,
@@ -99,6 +101,10 @@ pub struct GameState {
     pub session: Session,
     pub nav_route: Vec<RouteHop>,
     pub nav_route_revision: u64,
+    /// Immutable admitted record, before progression consumes the origin and reached stops.
+    pub route_record: Option<Arc<nexus_journal::companion::NavRouteFile>>,
+    pub route_clear_at: Option<Timestamp>,
+    pub route_missing_positions: Vec<usize>,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
     pub shipyard: Option<Arc<ShipyardFile>>,
@@ -124,6 +130,7 @@ pub struct GameState {
     depot_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
+    jump_started: Timestamp,
     last_carrier_ride: Timestamp,
     passenger_death: bool,
 }
@@ -213,6 +220,19 @@ impl GameState {
         &self.nav_route[start..]
     }
 
+    /// The current leg is independent of plotted-route exhaustion and target selection.
+    pub fn approaching(&self) -> Option<(&str, &str, &'static str)> {
+        if self.location.hyperspace {
+            return self.jumping_to().map(|(name, class)| (name, class, "In transit"));
+        }
+        self.route_remaining().first().map(|hop| (hop.star_system.as_str(), hop.star_class.as_str(), "Arrival"))
+    }
+
+    pub fn neutron_warning(&self) -> Option<(&str, Timestamp)> {
+        let (system, class) = self.jumping_to()?;
+        (class == "N" && !self.game_closed).then_some((system, self.jump_started))
+    }
+
     /// In hyperspace: the system being jumped to and its star class (`StartJump`).
     pub fn jumping_to(&self) -> Option<(&str, &str)> {
         self.pending_star_class.as_ref().filter(|_| self.location.hyperspace).map(|(s, c)| (s.as_str(), c.as_str()))
@@ -242,6 +262,14 @@ impl GameState {
     /// Applies one journal event.
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         let ts = ctx.ts;
+        // A re-read final leg must not increment distance or overwrite a newer arrival.
+        if !ts.is_zero() && match event {
+            Event::FSDJump(a) => ts < self.location.last_arrival || ts < self.jump_started
+                || (ts == self.location.last_arrival && a.star_system == self.location.system),
+            Event::StartJump(s) if s.jump_type == "Hyperspace" =>
+                ts < self.location.last_arrival || ts < self.jump_started,
+            _ => false,
+        } { return; }
         let old_ship = self.fleet.current_ship_id;
         self.last_event = ts;
         self.events_applied += 1;
@@ -254,6 +282,9 @@ impl GameState {
             Event::Fileheader(h) => {
                 // A journal's first part: the game has just started, so any session before it is over.
                 if h.part <= 1 {
+                    self.location.hyperspace = false;
+                    self.jump_started = Timestamp::default();
+                    self.pending_star_class = None;
                     self.history.logout();
                 }
                 self.apply_header(h)
@@ -265,6 +296,9 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
+                self.jump_started = Timestamp::default();
                 self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
@@ -301,6 +335,8 @@ impl GameState {
                 self.feed(ts, "LoadGame", message);
             }
             Event::Shutdown(_) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
                 self.session.end = Some(ts);
                 self.game_closed = true;
                 self.history.logout();
@@ -402,9 +438,11 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
+                self.pending_star_class = None;
                 self.depot_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
+                self.reference_location(ts);
                 self.ship_follows(a, false);
                 self.history.visit(a.system_address, &a.star_system, a.star_pos, ts);
                 self.exobio.on_system(a.system_address);
@@ -413,6 +451,7 @@ impl GameState {
                 self.feed(ts, "Location", format!("In {} — {}", a.star_system, self.location.situation()));
             }
             Event::FSDJump(a) => {
+                self.survey_reference = None;
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Jump);
                 self.ship_follows(a, false);
@@ -458,10 +497,13 @@ impl GameState {
                 self.pending_star_class = None;
             }
             Event::CarrierJump(a) => {
+                self.pending_star_class = None;
                 self.carrier.on_carrier_jump(a, ts);
                 self.squadron_carrier.on_carrier_jump(a, ts);
                 if ts > self.last_carrier_ride && ts >= self.location.last_arrival && a.docked != Some(false) && !a.star_system.is_empty() {
                     self.journal_arrival_in_session = true;
+                    self.location.clear_body();
+                    self.survey_reference = None;
                     self.last_carrier_ride = ts;
                     self.location.on_arrival(a, ts, ArrivalKind::CarrierJump);
                     self.ship_follows(a, true);
@@ -482,10 +524,17 @@ impl GameState {
                 }
             }
             Event::StartJump(s) if s.jump_type == "Hyperspace" => {
+                let system = s.star_system.as_deref().unwrap_or_default().trim();
+                let class = s.star_class.as_deref().unwrap_or_default();
+                let duplicate = self.location.hyperspace && self.jump_started == ts
+                    && self.jumping_to() == Some((system, class));
+                self.location.clear_body();
+                self.survey_reference = None;
                 self.location.hyperspace = true;
-                if let (Some(sys), Some(class)) = (&s.star_system, &s.star_class) {
-                    self.pending_star_class = Some((sys.clone(), class.clone()));
-                    self.star_class_alert(ts, sys, class, alerts);
+                self.jump_started = ts;
+                self.pending_star_class = (!system.is_empty()).then(|| (system.to_owned(), class.to_owned()));
+                if !duplicate && !system.is_empty() && !class.is_empty() {
+                    self.star_class_alert(ts, system, class, alerts);
                 }
             }
             Event::FSDTarget(t) => {
@@ -497,6 +546,7 @@ impl GameState {
                 });
             }
             Event::SupercruiseEntry(s) => {
+                self.survey_reference = None;
                 self.observe_local_cruise(s);
                 self.location.on_supercruise_entry();
                 self.mining.leave_body();
@@ -504,9 +554,13 @@ impl GameState {
             Event::SupercruiseExit(s) => {
                 self.observe_local_cruise(s);
                 self.location.on_supercruise_exit(s);
+                self.reference_location(ts);
+                self.mining.at_body(self.location.system_address, self.location.body_id);
             }
             Event::Docked(d) => {
+                self.survey_reference = None;
                 self.depot_docking_in_scope = true;
+                self.location.clear_body();
                 self.location.on_docked(d);
                 self.history.docks.push(DockRecord {
                     ts,
@@ -541,23 +595,23 @@ impl GameState {
                 alerts.push_with(|| Alert::new(ts, AlertKind::Navigation, Priority::Normal, "Docking granted").detail(detail));
             }
             Event::DockingCancelled(_) | Event::DockingTimeout(_) => self.location.docking = None,
-            Event::ApproachBody(b) => {
-                self.location.body = Some(b.body.clone());
-                self.location.body_id = Some(b.body_id);
-                self.location.body_type = Some("Planet".into());
-                self.mining.at_body(b.system_address, Some(b.body_id));
+            Event::ApproachBody(b) if self.local_body(b.system_address, &b.star_system, ts) => {
+                self.at_planet(ctx, &b.body, b.body_id);
+                self.mining.at_body(b.system_address, self.location.body_id);
             }
-            Event::LeaveBody(_) => {
-                self.location.lat_lon = None;
-                self.mining.leave_body();
-            }
-            Event::Touchdown(t) => {
-                self.location.landed = true;
-                self.location.body = Some(t.body.clone());
-                self.location.body_id = Some(t.body_id);
-                if let (Some(lat), Some(lon)) = (t.latitude, t.longitude) {
-                    self.location.lat_lon = Some((lat, lon));
+            Event::LeaveBody(b) if self.local_body(b.system_address, &b.star_system, ts) => {
+                // A delayed departure from A must not erase a later approach to B.
+                if self.location.body_id.or(self.survey_reference.map(|r| r.1)).is_none_or(|id| id == b.body_id)
+                    && self.survey_reference.is_none_or(|(_, _, at)| ts >= at) {
+                    self.survey_reference = None;
+                    self.location.clear_body();
+                    self.mining.leave_body();
                 }
+            }
+            Event::Touchdown(t) if self.local_body(t.system_address, &t.star_system, ts) => {
+                self.at_planet(ctx, &t.body, t.body_id);
+                self.location.landed = true;
+                self.location.lat_lon = t.latitude.zip(t.longitude);
                 self.mining.on_landing(t, true);
                 // Back at a mining location the Rhino worked before (not when the ship lands itself, recalled).
                 if t.player_controlled != Some(false) && let Some(site) = self.mining.returning() {
@@ -571,7 +625,9 @@ impl GameState {
                     });
                 }
             }
-            Event::Liftoff(t) => {
+            Event::Liftoff(t) if self.local_body(t.system_address, &t.star_system, ts) => {
+                self.at_planet(ctx, &t.body, t.body_id);
+                self.location.lat_lon = None;
                 self.location.landed = false;
                 self.mining.on_landing(t, false);
             }
@@ -657,6 +713,9 @@ impl GameState {
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
             Event::NavRouteClear(_) => {
+                self.route_record = None;
+                self.route_missing_positions.clear();
+                self.route_clear_at = Some(ts);
                 self.nav_route.clear();
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
             }
@@ -827,11 +886,17 @@ impl GameState {
                 });
             }
             Event::FSSBodySignals(b) | Event::SAASignalsFound(b)
-                if b.system_address != 0 && has_journal_body_id(ctx, b.body_id) => {
+                if has_journal_body_id(ctx, b.body_id) && self.body_matches(b.system_address, b.body_id, &b.body_name) => {
                 self.on_body_signals(b, matches!(event, Event::SAASignalsFound(_)), ts, alerts);
             }
-            Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id) => {
+            Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id)
+                && self.body_matches(s.system_address, s.body_id, &s.body_name) => {
                 if self.exploration.on_saa_complete(s, ts) {
+                    // Mapping another planet is evidence of work, not a change of location.
+                    if self.local_body(s.system_address, "", ts) && self.location.body_id.is_none()
+                        && self.location.body.is_none() && !self.location.docked {
+                        self.survey_reference = Some((s.system_address, s.body_id, ts));
+                    }
                     self.session.bodies_mapped += 1;
                     let b = &self.exploration.systems[&s.system_address].bodies[&s.body_id];
                     self.history.deed(ts, Deed::Map { first: b.was_mapped == Some(false), efficient: s.probes_used <= s.efficiency_target });
@@ -1330,7 +1395,7 @@ impl GameState {
         }
     }
 
-    fn in_own_main_ship(&self) -> bool {
+    pub fn in_own_main_ship(&self) -> bool {
         let loc = &self.location;
         self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
             && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_passenger_ship()
@@ -1390,7 +1455,7 @@ impl GameState {
             .unwrap_or(1.0);
         if matches!(class, "N" | "H") || class.starts_with('D') {
             alerts.push_with(|| {
-                Alert::new(ts, AlertKind::Navigation, Priority::Normal, format!("Next: {desc}"))
+                Alert::new(ts, AlertKind::Navigation, if class == "N" { Priority::High } else { Priority::Normal }, format!("Next: {desc}"))
                     .detail(system.to_string())
                     .speak(format!("Caution, {desc} ahead."))
             });
@@ -1426,7 +1491,17 @@ impl GameState {
             return None;
         }
         if scan.system_address != 0 {
+            if !self.body_matches(scan.system_address, scan.body_id, &scan.body_name) {
+                return None;
+            }
             let name = self.arrival_name(scan.system_address);
+            let known = self.exploration.systems.get(&scan.system_address);
+            if !scan.star_system.is_empty() && ((!name.is_empty() && !name.eq_ignore_ascii_case(&scan.star_system))
+                || known.is_some_and(|s| !s.name.is_empty() && !s.name.eq_ignore_ascii_case(&scan.star_system)))
+                || known.and_then(|s| s.bodies.get(&scan.body_id)).is_some_and(|b| b.has_scan && b.scanned > ctx.ts)
+            {
+                return None;
+            }
             return Some(if scan.star_system.is_empty() && !name.is_empty() {
                 Cow::Owned(ev::Scan { star_system: name.to_owned(), ..scan.clone() })
             } else {
@@ -1614,6 +1689,40 @@ impl GameState {
         }
     }
 
+    fn local_body(&self, address: u64, system: &str, ts: Timestamp) -> bool {
+        address != 0 && address == self.location.system_address && !self.location.hyperspace
+            && ts >= self.location.last_arrival
+            && (system.is_empty() || system.eq_ignore_ascii_case(&self.location.system))
+    }
+
+    fn body_matches(&self, address: u64, id: u32, name: &str) -> bool {
+        address != 0 && !name.trim().is_empty()
+            && self.exploration.systems.get(&address).and_then(|s| s.bodies.get(&id))
+                .is_none_or(|b| b.name.is_empty() || b.name == name)
+            && !(self.location.system_address == address && self.location.body_id == Some(id)
+                && self.location.body.as_deref().is_some_and(|n| n != name))
+    }
+
+    fn reference_location(&mut self, ts: Timestamp) {
+        let loc = &self.location;
+        self.survey_reference = loc.body_id.zip(loc.body.as_deref())
+            .filter(|&(id, name)| !loc.docked && self.local_body(loc.system_address, "", ts)
+                && loc.body_type.as_deref().is_none_or(|kind| kind == "Planet")
+                && self.body_matches(loc.system_address, id, name))
+            .map(|(id, _)| (loc.system_address, id, ts));
+    }
+
+    fn at_planet(&mut self, ctx: &EventCtx<'_>, name: &str, id: u32) {
+        let loc = &mut self.location;
+        if loc.body_id != Some(id) || loc.body.as_deref() != Some(name) {
+            loc.clear_body();
+        }
+        loc.body = (!name.trim().is_empty()).then(|| name.to_owned());
+        loc.body_id = has_journal_body_id(ctx, id).then_some(id);
+        loc.body_type = Some("Planet".into());
+        self.reference_location(ctx.ts);
+    }
+
     fn observe_local_cruise(&mut self, event: &ev::Supercruise) {
         let loc = &mut self.location;
         if event.system_address != 0 && event.system_address != loc.system_address
@@ -1637,7 +1746,19 @@ impl GameState {
             Companion::Market(m, _) => self.market = Some(m.clone()),
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
-            Companion::NavRoute(r, _) => {
+            Companion::NavRoute(r, raw) => {
+                self.route_record = Some(r.clone());
+                self.route_clear_at = (r.event == "NavRouteClear").then_some(r.timestamp);
+                self.route_missing_positions.clear();
+                // RouteHop defaults absent StarPos to zero. Preserve real zero coordinates.
+                if r.route.iter().any(|h| h.star_pos == [0.; 3]) {
+                    let file = serde_json::from_str::<serde_json::Value>(raw).ok();
+                    for (i, hop) in r.route.iter().enumerate() {
+                        if hop.star_pos == [0.; 3] && file.as_ref().and_then(|v| v["Route"][i].get("StarPos")).is_none() {
+                            self.route_missing_positions.push(i);
+                        }
+                    }
+                }
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
                 if r.route.is_empty() || r.event == "NavRouteClear" {
                     self.nav_route.clear();
@@ -1684,9 +1805,14 @@ impl GameState {
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
         // than the scope boundary, even when a journal event has already confirmed the cockpit.
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
-            let own_cockpit = st.has(flags::IN_MAIN_SHIP)
+            use nexus_journal::companion::ReportedVehicle;
+            // A confirmed host still pilots their own ship. passenger_context rejects guests.
+            let own_cockpit = matches!(
+                st.reported_vehicle(),
+                ReportedVehicle::MainShip | ReportedVehicle::Multicrew
+            ) && st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-                && !st.has2(flags2::ON_FOOT) && !passenger
+                && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
             self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
@@ -2039,6 +2165,8 @@ impl Model {
                 gs.depot_docking_in_scope = false;
                 gs.mining.end_session();
                 gs.journal_login_in_session = false;
+                gs.location.clear_body();
+                gs.survey_reference = None;
                 gs.journal_arrival_in_session = false;
                 gs.inventory.selected_suit_at = Timestamp::default();
                 gs.inventory.backpack.observed = [None; 4];
@@ -2131,7 +2259,7 @@ mod dashboard_fuel_tests {
     }
 
     fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {
-        let mut report: Status = serde_json::from_str(
+        let mut report = Status::parse(
             &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
         ).unwrap();
         report.timestamp = Timestamp(ts);
@@ -2141,6 +2269,24 @@ mod dashboard_fuel_tests {
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn dashboard_fuel_does_not_import_unverified_vehicle_status() {
+        let mut model = Model::default();
+        journal(
+            &mut model,
+            10,
+            "LoadGame",
+            r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1.5}"#,
+        );
+        let sample = Companion::parse(
+            nexus_journal::CompanionKind::Status,
+            r#"{"timestamp":"2026-09-05T00:13:31Z","event":"Status","Flags":16777216,"Fuel":{"FuelMain":99}}"#,
+        )
+        .unwrap();
+        model.apply_companion(&sample, false, &mut Alerts::default());
+        assert_eq!(reading(&model), (Some(1.5), false));
     }
 
     #[test]

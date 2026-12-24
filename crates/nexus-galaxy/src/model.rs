@@ -118,6 +118,7 @@ pub struct MarketItem {
 /// System position and optionally its full state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemUpdate {
+    pub source: Source,
     pub id64: u64,
     pub name: String,
     pub pos: Option<[f64; 3]>,
@@ -329,6 +330,7 @@ pub struct RingSignalsUpdate {
 /// [`crate::GalaxyOptions::all_eddn_bodies`] is set; rows that exist are always updated.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BodyUpdate {
+    pub system_name: Option<String>,
     pub system_id64: u64,
     /// Journal `BodyID` (unique within the system).
     pub body_id: u32,

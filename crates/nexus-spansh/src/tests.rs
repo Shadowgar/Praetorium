@@ -1183,6 +1183,10 @@ async fn lookups_map_http_errors() {
     let busy = spansh.system(1).await.expect_err("busy");
     assert_eq!(busy.status(), Some(503));
     assert!(busy.is_transient());
+    let blocked = spansh.clone().system(10_477_373_803).await.unwrap_err();
+    assert_eq!(blocked.status(),Some(503));
+    assert_eq!(mock.requests().len(),2);
+    tokio::time::sleep(std::time::Duration::from_millis(2050)).await;
     let sol = spansh.system(10_477_373_803).await.expect("sol");
     assert_eq!(
         (sol.name.as_str(), sol.population),
@@ -1254,4 +1258,88 @@ async fn searches_post_json() {
         serde_json::from_str::<Value>(sample!("bodies_search_painite_rings.request.json"))
             .expect("sample")
     );
+}
+
+#[tokio::test]
+async fn inbound_exact_get_rejects_duplicates_partial_coordinates_and_wrong_dump() {
+    let mock = mock::serve(vec![
+        (200, r#"{"min_max":[{"name":"Alpha B","id64":100},{"name":"Alpha","id64":101,"x":0,"y":0}]}"#),
+        (200, r#"{"min_max":[{"name":"Alpha","id64":100},{"name":"alpha","id64":101}]}"#),
+        (200, r#"{"system":{"id64":100,"name":"Alpha"}}"#),
+        (429, r#"{"error":"slow down"}"#),
+    ]).await;
+    let client = fast(&mock.base);
+    assert_eq!(client.exact_position("Alpha").await.unwrap(), Some((101, None)));
+    assert!(client.exact_position("Alpha").await.is_err());
+    assert!(client.checked_dump(101).await.is_err());
+    assert_eq!(client.checked_dump(100).await.unwrap_err().status(), Some(429));
+}
+
+#[tokio::test]
+async fn outage_cooldown_respects_poll_deadline_and_late_job_identity() {
+    let mock = mock::serve(vec![(202, QUEUED), (429, "busy"), (200, DONE)]).await;
+    let client = fast(&mock.base);
+    let opts = client
+        .job_options()
+        .clone()
+        .timeout(std::time::Duration::from_millis(200));
+    assert!(matches!(
+        client
+            .with_job_options(opts)
+            .neutron_route(&sol_colonia())
+            .await,
+        Err(Error::JobTimeout { .. })
+    ));
+    assert_eq!(
+        client.job_status("J1").await.unwrap_err().status(),
+        Some(429)
+    );
+    assert_eq!(mock.requests().len(), 2);
+    let late = mock::serve(vec![(200, DONE)]).await;
+    assert!(matches!(
+        fast(&late.base).job_status("J2").await,
+        Err(Error::Decode { .. })
+    ));
+}
+
+#[tokio::test]
+async fn outage_timeout_then_disconnect_then_success_on_same_client() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = Spansh::builder()
+        .base_url(&url)
+        .request_timeout(std::time::Duration::from_millis(500))
+        .build()
+        .unwrap();
+    // The first connection sits unanswered in the listen queue.
+    assert!(matches!(
+        client.system(100).await,
+        Err(Error::Timeout { .. })
+    ));
+    drop(listener.accept().unwrap());
+    let server = std::thread::spawn(move || {
+        for offline in [true, false] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            if offline {
+                continue;
+            }
+            let body = r#"{"record":{"id64":100,"name":"Recovered","x":1,"y":2,"z":3}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    assert!(matches!(
+        client.system(100).await,
+        Err(Error::Transport { .. })
+    ));
+    assert_eq!(client.system(100).await.unwrap().name, "Recovered");
+    server.join().unwrap();
 }

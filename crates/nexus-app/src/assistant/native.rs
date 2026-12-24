@@ -52,6 +52,33 @@ fn classify(question: &str) -> Option<Fact> {
     })
 }
 
+/// Keep command recognition independent of the more permissive goal editor.
+pub(super) fn income_command(question: &str) -> Option<crate::objectives::Draft> {
+    if !nexus_ai::budget::TaskClass::is_income_objective(question) { return None; }
+    crate::objectives::goal::interpret(question.trim().trim_end_matches('?')).ok()
+        .filter(crate::objectives::goal::researches_income)
+}
+
+/// Recognize explicit draft requests before selecting a read-only mission scope.
+/// Keep the goal editor’s precise non-income targets available through Ask.
+pub(super) fn proposal_request(question: &str) -> bool {
+    nexus_ai::budget::TaskClass::requests_proposal(question)
+        || crate::objectives::goal::interpret(question).is_ok_and(|draft|
+            !crate::objectives::goal::researches_income(&draft))
+}
+
+/// Scope gameplay reasoning to the active plan. This selects evidence only,
+/// never an answer, a destination or a command.
+pub(super) fn gameplay(question: &str) -> bool {
+    question.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mission" | "missions" | "planet" | "planets" | "star" | "stars" | "map" | "mapping"
+        | "system" | "survey" | "exploration" | "exobiology" | "trade" | "mining" | "combat"
+        | "income" | "money" | "profit" | "credits" | "payout" | "earn" | "earned"
+        | "recommend" | "next" | "alternative" | "alternatives" | "opportunity" | "profitable"
+    ))
+}
+
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
     #[cfg(test)]
@@ -95,13 +122,11 @@ impl AssistantService {
             self.native_memory = Some(anchor);
             return true;
         }
-        if verified && within_limit
-            && let Ok(draft) = crate::objectives::goal::interpret(question)
-            && draft.criterion == crate::objectives::Criterion::OngoingIncome
+        if verified && within_limit && let Some(draft) = income_command(question)
         {
             if snapshot.is_some_and(|(memory, _)| memory.active
                 .and_then(|id| memory.objective(id))
-                .is_some_and(|goal| goal.draft == draft))
+                .is_some_and(|goal| crate::objectives::goal::same_income_goal(&goal.draft, &draft)))
             {
                 let (answer, evidence, anchor) = memory::answer(
                     memory::Intent::Active, self.native_memory.as_ref(), true, snapshot,
@@ -110,7 +135,7 @@ impl AssistantService {
                 self.record_native(question, answer, evidence, started);
                 self.native_memory = Some(anchor);
             } else {
-                self.record_native(question, "Review the ongoing income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
+                self.record_native(question, "Review the income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
                 self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
             }
             return true;
@@ -202,7 +227,9 @@ impl AssistantService {
                 let location = &state.location;
                 let at = location.last_arrival;
                 let mut card = None;
-                let answer = if location.system.is_empty() || at.is_zero() {
+                let answer = if let Some(record) = self.sending.iter().find(|r| r.name == "Current system") {
+                    record.line()
+                } else if location.system.is_empty() || at.is_zero() {
                     native_evidence.push("The journal has no recorded arrival or location.".into());
                     "I don't know your current system yet.".into()
                 } else {
@@ -243,7 +270,7 @@ impl AssistantService {
         }
     }
 
-    pub(super) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
+    pub(crate) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
             question: question.trim().into(),

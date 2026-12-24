@@ -186,7 +186,8 @@ pub(super) fn parse(
     let local = has(&[
         "saved", "stored", "local", "memory", "remember", "recall", "named", "called",
     ]);
-    let write_or_history = has(&[
+    let write_or_history = (has(&["add", "create", "set"])
+        && !nexus_ai::budget::TaskClass::requests_proposal(body)) || has(&[
         "save",
         "forget",
         "delete",
@@ -194,9 +195,6 @@ pub(super) fn parse(
         "update",
         "change",
         "remove",
-        "add",
-        "create",
-        "set",
         "history",
         "previous",
         "yesterday",
@@ -216,8 +214,8 @@ pub(super) fn parse(
         || memory_category && (local || refers || write_or_history || mixed)
         || words.first().is_some_and(|word| word == "remember")
         || has(&["remember", "recall"]) && has(&["you"])
-        || after_memory && (refers || detail)
-        || local_followup && detail && refers)
+        || (after_memory && (refers || detail) || local_followup && detail && refers)
+            && (local || memory_category || !super::gameplay(body)))
         .then_some(Intent::Unsupported)
 }
 
@@ -426,14 +424,11 @@ fn show_assessment(
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
     }
-    if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
+    if let Some(lines) = memory.filter(|m| m.has_current_mission(objective.id)).and_then(|memory| memory.mission_lines(objective.id)) {
         let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
         if let Some(memory) = memory {
             if let Some(line) = crate::objectives::executive::DecisionContext::recovery_line(memory, assessment.revision, gameplay) {
                 let _ = write!(answer, "\n{line}");
-            }
-            for earlier in memory.earlier_missions(objective.id) {
-                let _ = write!(answer, "\nEarlier mission\n{}", earlier.join("\n"));
             }
         }
     }

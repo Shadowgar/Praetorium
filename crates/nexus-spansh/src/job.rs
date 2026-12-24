@@ -298,9 +298,25 @@ impl Spansh {
                     waited: elapsed,
                 });
             }
-            self.pause(delay.min(limit - elapsed)).await?;
+            let wait = self
+                .cooldown()
+                .map_or(delay, |(remaining, _)| delay.max(remaining));
+            self.pause(wait.min(limit - elapsed)).await?;
+            let remaining = limit.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(Error::JobTimeout {
+                    job,
+                    waited: started.elapsed(),
+                });
+            }
             polls += 1;
-            match self.poll_job(&job).await {
+            let poll = tokio::time::timeout(remaining, self.poll_job(&job))
+                .await
+                .map_err(|_| Error::JobTimeout {
+                    job: job.clone(),
+                    waited: started.elapsed(),
+                })?;
+            match poll {
                 Ok(Poll::Done(done)) => {
                     env = done;
                     continue;
@@ -407,6 +423,19 @@ impl Spansh {
             )),
             200..=299 => {
                 let env: JobEnvelope = decode(&url, &reply.body)?;
+                if env.job.as_deref().is_some_and(|id| id != job)
+                    || env
+                        .result
+                        .as_ref()
+                        .and_then(|v| v.get("job"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id != job)
+                {
+                    return Err(Error::Decode {
+                        url,
+                        detail: "result belongs to another job".into(),
+                    });
+                }
                 if let Some(message) = env.failure() {
                     return Err(Error::Api {
                         endpoint: format!("job {job}"),

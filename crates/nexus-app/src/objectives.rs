@@ -265,7 +265,7 @@ pub fn evaluate(criterion: &Criterion, game: &GameState) -> Option<Progress> {
             )
         }
         Criterion::Destination(place) => {
-            if !game.journal_arrival_in_session {
+            if !game.journal_arrival_in_session || game.location.hyperspace || game.game_closed {
                 return None;
             }
             let arrived = u64::from(place.eq_ignore_ascii_case(&game.location.system));

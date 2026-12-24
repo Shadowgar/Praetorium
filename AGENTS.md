@@ -1,6 +1,18 @@
 # Working on Praetorium
 
-## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
+## Single-user development alpha (22 December 2026)
+
+Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
+
+## Current R12 direction — 16 December 2026
+
+Follow the [presentation freeze and recovery plan](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). This takes precedence over earlier stage sequencing, resource holds and per-phase acceptance instructions for R12. Keep 01–05 scoped decisions. Phase 06 gameplay acceptance remains open. When assigned, complete 07–12 as one native Rust/egui presentation package with a consolidated visual review. Preserve both parity inventories for final acceptance. Keep PR #69 draft and all 181 requirements intact. Separate authorization follows for targeted architecture and gameplay repairs, then integrated owner acceptance before roadmap continuation. No release or merge.
+
+### Standing presentation rules
+
+Keep global navigation and header in the shared shell. Rendering may own local display state only. Keep new domain logic independent of egui. Use authoritative data and validated application actions. Never require a page visit to drive research or mission state. Separate mixed responsibilities incrementally during authorized functional work. Preserve existing functionality during visual work. Check mixed-file changes by function. Reuse focused evidence, summarize failures and avoid duplicate builds, broad retesting and repeated reports.
+
+## Historical governance — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](docs/DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
 

@@ -25,13 +25,13 @@ pub fn evidence_details<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -
 
 /// The card surface: a flat rounded panel one step lighter than the window.
 pub fn card_frame() -> Frame {
-    Frame::new().fill(pal::card()).corner_radius(CornerRadius::same(16))
+    Frame::new().fill(pal::card()).corner_radius(CornerRadius::same(8))
         .stroke(Stroke::new(1.0, pal::separator())).inner_margin(Margin::same(22))
 }
 
 /// A popover's surface (the alert history): a card that floats, with the theme's window rim and popup shadow.
 pub fn popover_frame(style: &egui::Style) -> Frame {
-    Frame::popup(style).fill(pal::card()).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(16))
+    Frame::popup(style).fill(pal::card()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(16))
 }
 
 /// A titled panel ("card").
@@ -325,7 +325,7 @@ pub fn split_min(ui: &mut Ui, left_frac: f32, leading: f32, trailing: f32, left:
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Group) -> R) -> R {
     Frame::new()
         .fill(pal::card())
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(16, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -981,7 +981,7 @@ fn settings_bar_frame<R>(ui: &mut Ui, market: bool, add: impl FnOnce(&mut Settin
         Frame::new()
             .fill(Color32::from_white_alpha(6))
             .stroke(Stroke::new(1.0, Color32::from_white_alpha(10)))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(16, 12))
     };
     frame
@@ -1279,7 +1279,7 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[Choice<'_,
                 continue;
             }
             let p = ui.painter();
-            let round = CornerRadius::same(12);
+            let round = CornerRadius::same(8);
             p.rect_filled(rect, round, if resp.hovered() && !picked { Color32::from_rgb(52, 52, 55) } else { pal::card() });
             if picked {
                 p.rect_filled(rect, round, pal::accent().gamma_multiply(0.08));

@@ -185,7 +185,23 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     journal.write("F100", 2, jump());
     journal.write("F100", 3, scan());
     journal.write("F100", 2, scan());
+    journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyName":"Target 3 a","BodyID":8}));
+    journal.write("F100", 2, json!({"event":"SupercruiseExit","SystemAddress":2,"Body":"Target 3 a","BodyID":7}));
+    let unrelated = update(&mut storage, &journal.index(1), 1, None);
+    assert!(unrelated.memory.missions[0].steps[2].evidence.is_empty());
     journal.write("F100", 2, map());
+    journal.write("F100", 2, json!({"event":"Touchdown", "SystemAddress":2,
+        "Body":"Target 3 a","BodyID":7,"PlayerControlled":true,"Latitude":1.0,"Longitude":2.0}));
+    let landed = update(&mut storage, &journal.index(1), 1, None);
+    assert!(landed.memory.has_current_mission(objective));
+    let (background, _) = crate::objectives::plan::mapping_fixture();
+    assert!(crate::objectives::plan::fixture_input(&landed.memory, landed.revision, &background, true)
+        .recommendation(objective).is_none());
+    let mapped = landed.memory.current_mission(objective).unwrap();
+    assert!(mapped.action.unwrap().contains("Genetic Sampler"));
+    assert!(mapped.destination.contains("Target 3 a"));
+    assert!(landed.memory.missions[0].steps[2].completed_at.is_some());
+    assert!(landed.memory.missions[0].steps[3].evidence.is_empty());
     journal.write("F100", 2, sample("Log", 7));
     let partial = update(&mut storage, &journal.index(1), 1, None);
     assert_eq!(
@@ -247,6 +263,9 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
     assert_eq!(wrong_sample.memory.missions[0].steps[3].completed_at, None);
     journal.write("F100", 2, sample("Log", 7));
     journal.write("F100", 2, sample("Sample", 7));
+    let sampled = update(&mut storage, &journal.index(2), 2, None);
+    assert!(sampled.memory.has_current_mission(objective));
+    assert_eq!(sampled.memory.missions[0].steps[3].completed_at, None);
     journal.write("F100", 2, sample("Analyse", 7));
     let completed = update(&mut storage, &journal.index(2), 2, None);
     assert_eq!(completed.memory.missions[0].state, Lifecycle::Completed);
@@ -258,7 +277,31 @@ fn core03d_matching_evidence_survives_writes_pause_resume_and_restart() {
             .iter()
             .any(|line| line.contains("held"))
     );
-    assert_eq!(update(&mut storage, &journal.index(2), 2, None), completed);
+    drop(storage);
+    let mut storage = ProfileStore::open(&db).unwrap();
+    let reopened = update(&mut storage, &journal.index(2), 2, None);
+    assert_eq!(reopened, completed);
+    assert!(!reopened.memory.has_current_mission(objective));
+    assert!(reopened.memory.current_mission(objective).is_none());
+    assert!(reopened.memory.mission_heading(objective).is_none());
+    assert!(reopened.memory.earlier_missions(objective).next().is_some());
+    let history = reopened.memory.mission_view(objective).unwrap();
+    assert!(history.historical && history.completed && history.status.contains("Target 3 a"));
+
+    // A separate mapping-only acceptance legitimately finishes without organic evidence.
+    let mut mapping = choice();
+    mapping.activity = Activity::Mapping;
+    mapping.provenance = Provenance::Local { observed_at: Timestamp(42) };
+    mapping.target.system_id = Some(2);
+    mapping.target.body_id = Some(7);
+    let accepted = update(&mut storage, &journal.index(2), 2,
+        Some((reopened.revision, Command::AcceptMission(objective, mapping))));
+    assert!(accepted.memory.has_current_mission(objective));
+    journal.write("F100", 2, map());
+    let mapped = update(&mut storage, &journal.index(2), 2, None);
+    assert_eq!(mapped.memory.missions[1].state, Lifecycle::Completed);
+    assert_eq!(mapped.memory.missions[1].analyses().count(), 0);
+    assert_eq!(mapped.memory.missions[0].analyses().count(), 1);
 }
 
 #[test]
@@ -457,6 +500,9 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
                 assert!(lines.contains("Net 150 Cr · Net Cr/h 300"), "{lines}");
                 let view = settled.memory.mission_view(id).unwrap();
+                assert_eq!(view.settlement.net_rate.as_deref(), Some("300"));
+                assert_eq!(view.settlement.recorded_expenses.as_deref(), Some("0 Cr recorded through Vista sale"));
+                assert!(view.settlement.work_time.is_some());
                 assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "150 Cr"));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed Vista sale" && row.basis.starts_with("Vista Genomics journal")));
                 assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.value == "—"));
@@ -483,6 +529,7 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             "expense" | "cartographic batch" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
                 assert!(lines.contains("Net Cr/h unknown") && !lines.contains("999 Cr"), "{lines}");
+                assert!(settled.memory.mission_view(id).unwrap().settlement.net_rate.is_none());
             }
             "death" => {
                 assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");
@@ -537,7 +584,9 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
             panic!("expected an ordered answer and comparison");
         };
         assert!(text.contains(&mission.opportunity_summary()));
-        assert!(mission.options().iter().all(|line| text.contains(line)));
+        assert!(text.contains("Alternatives in Objectives"));
+        assert!(text.len() <= mission.opportunity_summary().len() + 100);
+        assert_eq!(table.rows.len(), mission.ranked_opportunities().len());
         assert!(table.rows.len() > 1);
         assert!(table.rows.iter().zip(mission.ranked_opportunities()).all(|(row, option)| row[0] == option.destination && row[1] == option.action));
         let recommendation = &assistant.exchanges[1];
@@ -658,6 +707,13 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert!(!settled.memory.has_current_mission(id));
     assert!(!settled.memory.awaiting_collection_redemption(id));
     assert_eq!(settled.memory.observed_collection_minutes(8), Some(67));
+    assert!(settled.memory.pending_sale(id).is_none());
+    assert!(held.memory.pending_sale(id).unwrap().contains("Vista Genomics"));
+    let (fuel, seconds, rate) = outcome::settled_collection(&settled.memory.missions[0]).unwrap();
+    assert_eq!(fuel, 416);
+    assert_eq!(rate, (67_709_100 - 416) * 3600_i128 / i128::from(seconds));
+    assert_eq!(view.settlement.net_rate, Some(rate.to_string()), "{lines}");
+    assert!(outcome::settled_collection(&held.memory.missions[0]).is_none());
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
     event(&mut model, arrival + 3, "SellOrganicData", &sale.to_string());
     let following = crate::assistant::colonia_decide(
@@ -864,7 +920,7 @@ fn collection_can_finish_early_and_redeem_only_the_analysed_species() {
     assert_eq!(collected.memory.missions[0].steps[3].evidence.len(), 3);
     let view = collected.memory.mission_view(id).unwrap();
     assert!(view.finish_early);
-    assert_eq!(view.action.as_deref(), Some("Collect the next outstanding species on this body."));
+    assert!(view.action.as_deref().unwrap().contains("Species B"));
     assert_eq!(view.collection.as_deref(), Some("1 of 2 species analysed · 1 outstanding"));
     assert!(view.rewards.iter().any(|line| line.contains("held")));
     let closed = apply(&mut store, &journal, Some((collected.revision, Command::AbandonMission(id))));
@@ -1092,4 +1148,204 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     offline(profile, StorageAction::RestoreV3).unwrap();
     let mut restored = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut restored, &journal, None).memory.missions, settled.memory.missions);
+}
+
+#[test]
+fn recovery02_mapping_advice_after_completion() {
+    use crate::assistant::{AssistantService, mission::{Context, Target as Channel}};
+    use crate::objectives::{goal, plan::{fixture_input, mapping_fixture}, tests::event};
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize my income.").unwrap();
+    populate_mission_fixture(&mut memory, false);
+    let accepted = &mut memory.missions[0];
+    accepted.choice.target = Target { system: "Sol".into(), body: "Sol A".into(),
+        system_id: Some(10477373803), body_id: Some(1) };
+    accepted.outcome = Some(outcome::Track::new(&accepted.choice, Timestamp(5), true));
+    accepted.steps[0].evidence.push(Evidence {
+        locator: accepted.cursor.clone(), at: Timestamp(6), kind: Kind::Mapping,
+        observation: Observed { system: 10477373803, body: Some(1), species: None, variant: None, commerce: None },
+    });
+    accepted.steps[0].completed_at = Some(Timestamp(6));
+    accepted.state = Lifecycle::Completed;
+    event(&mut model, 6, "SAAScanComplete", r#"{"SystemAddress":10477373803,"BodyID":1,"BodyName":"Sol A","ProbesUsed":3,"EfficiencyTarget":5}"#);
+    let question = "Should I map any other planets in this system before returning to sell my exploration data to maximize my income?";
+    let context = Context { model: &model, live: true, snapshot: Some((&memory, 1)),
+        plan: Some(fixture_input(&memory, 1, &model, true)), searches: None };
+    let before = memory.clone();
+    let mut service = AssistantService::default();
+    service.sync_scope(&crate::settings::AiSettings::default(), &model);
+    let mut calls = Vec::new();
+    service.submit_conversation(question.into(), Channel::Ask, context, |_, _, id| calls.push(id));
+    assert!(!nexus_ai::budget::TaskClass::is_income_objective(question));
+    let shared = context.shared_memory(1).unwrap().call(crate::objectives::RETRIEVE, &serde_json::json!({})).unwrap();
+    assert!(shared.to_string().contains("No sale confirmed"), "{shared}");
+    let scans: Vec<serde_json::Value> = shared["mission_evidence"].as_array().unwrap().iter()
+        .filter_map(|fact| serde_json::from_str(fact.as_str()?).ok()).collect();
+    assert_eq!(scans[0]["body"], "Sol B");
+    assert!(scans[0]["estimated_extra_dss_cr"].as_u64().unwrap() > 0);
+    assert_eq!(scans[1]["body"], "Sol A");
+    assert_eq!(scans[1]["commander_mapped"], true);
+    assert!(scans[1]["estimated_extra_dss_cr"].is_null());
+    service.submit_conversation("What have I actually earned?".into(), Channel::Ask, context,
+        |_, _, _| panic!("reward evidence is local"));
+    let answer = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer.contains("No sale confirmed"), "{answer}");
+    assert_eq!(service.session_usage(), (0, 0));
+    assert_eq!(before, memory);
+    assert_eq!(calls, [Some(1)], "the entire question requires scoped advice");
+    assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
+}
+
+mod conversation;
+
+#[test]
+fn recovery03_cluster_and_commitment() {
+    for transition in [None, Some("SupercruiseExit"), Some("Location"), Some("LoadGame")] {
+        check_cluster_transition(transition);
+    }
+}
+
+fn check_cluster_transition(transition: Option<&str>) {
+    use crate::assistant::mission::Context;
+    use crate::objectives::{
+        goal,
+        plan::{fixture_input, mapping_fixture},
+        tests::event,
+    };
+    let (mut model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize my income.").unwrap();
+    for (id, name, mass, ls) in [
+        (3, "Sol A 5", 10., 1920.),
+        (4, "Sol B 4", 1., 41029.),
+        (5, "Sol B 1", 1., 40900.),
+        (6, "Sol B 2", 0.8, 42000.),
+    ] {
+        event(
+            &mut model,
+            6 + id,
+            "Scan",
+            &serde_json::json!({
+                "ScanType":"Detailed","SystemAddress":10477373803_u64,"StarSystem":"Sol",
+                "BodyID":id,"BodyName":name,"PlanetClass":"Earthlike body","MassEM":mass,
+                "DistanceFromArrivalLS":ls,"WasMapped":false,"WasDiscovered":false
+            })
+            .to_string(),
+        );
+    }
+    event(
+        &mut model,
+        13,
+        "ApproachBody",
+        r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol B 4","BodyID":4}"#,
+    );
+    event(
+        &mut model,
+        14,
+        "SAAScanComplete",
+        r#"{"SystemAddress":10477373803,"BodyID":4,"BodyName":"Sol B 4","ProbesUsed":3,"EfficiencyTarget":5}"#,
+    );
+    let here = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol B 4","BodyID":4,"BodyType":"Planet","Docked":false}"#;
+    if let Some(name) = transition {
+        if name == "LoadGame" {
+            event(&mut model, 15, "LoadGame", r#"{"Commander":"Fixture","FID":"F1","Credits":1000}"#);
+            event(&mut model, 15, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+            assert!(model.active().unwrap().survey_reference.is_none());
+            event(&mut model, 16, "Location", here);
+        } else {
+            event(&mut model, 16, name, here);
+        }
+    }
+    let input = fixture_input(&memory, 1, &model, true);
+    let mut cache = crate::objectives::plan::Recommendations::default();
+    cache.refresh(input, 1);
+    let input = input.with_recommendations(&cache);
+    let proposal = input.recommendation(1).unwrap();
+    let plan = proposal.mission.as_ref().unwrap();
+    let context = Context {
+        model: &model,
+        live: true,
+        snapshot: Some((&memory, 1)),
+        plan: Some(input),
+        searches: None,
+    };
+    let shared = context.shared_memory(1).unwrap();
+    if transition == Some("LoadGame") {
+        // Reconstructed history remains conditional. Never export old scans as current.
+        assert_eq!(model.active().unwrap().survey_reference.unwrap().1, 4);
+        assert!(shared.survey_excerpt().is_none());
+        assert!(plan.ranked_opportunities().is_empty());
+        let game = model.active().unwrap();
+        let system = game.exploration.current_system().unwrap();
+        let local = crate::objectives::plan::spatial::LocalSurvey::new(game, system);
+        assert!(local.rank(&system.bodies[&5]) < local.rank(&system.bodies[&3]));
+        return;
+    }
+    let rows: serde_json::Value = serde_json::from_str(&shared.survey_excerpt().unwrap()).unwrap();
+    let offers = plan.ranked_opportunities();
+    assert_eq!(rows[0]["body"], "Sol B 1", "{rows} {offers:?}");
+    assert_eq!(rows[1]["body"], "Sol B 2");
+    assert_eq!(offers[0].destination, "Sol B 1");
+    assert_eq!(
+        crate::objectives::plan::spatial::LocalSurvey::break_even_percent(835600, 1210000),
+        Some(69)
+    );
+    assert!(offers[0].outcome.contains("cartography held"));
+    assert_eq!(rows[0]["last_body"], "Sol B 4");
+    assert_eq!(rows[0]["arrival_star_ls"], 40900.0);
+    assert_eq!(rows[0]["cluster"], "same group by name only");
+    for key in ["ship_ls", "eta_min", "net_cr_h"] {
+        assert_eq!(rows[0].get(key), Some(&serde_json::Value::Null));
+    }
+    let facts = shared
+        .call(crate::objectives::RETRIEVE, &serde_json::json!({}))
+        .unwrap();
+    assert!(
+        facts["mission_evidence"][1]
+            .as_str()
+            .unwrap()
+            .contains(&proposal.primary().unwrap().destination),
+        "{facts}"
+    );
+    populate_mission_fixture(&mut memory, false);
+    let before = memory.clone();
+    for (at, name) in [(17, "Touchdown"), (18, "Liftoff")] {
+        event(&mut model, at, name, here);
+        let game = model.active().unwrap();
+        assert_eq!(game.location.landed, name == "Touchdown");
+        assert_eq!(game.survey_reference.unwrap().1, 4);
+    }
+    cache.refresh(fixture_input(&memory, 2, &model, true), 1);
+
+    let input = fixture_input(&memory, 2, &model, true).with_recommendations(&cache);
+    assert!(input.recommendation(1).is_none());
+    let context = Context {
+        model: &model,
+        live: true,
+        snapshot: Some((&memory, 2)),
+        plan: Some(input),
+        searches: None,
+    };
+    let facts = context
+        .shared_memory(1)
+        .unwrap()
+        .call(crate::objectives::RETRIEVE, &serde_json::json!({}))
+        .unwrap();
+    assert!(
+        facts.to_string().contains("Fixture destination") && facts.to_string().contains("Sol B 1"),
+        "{facts}"
+    );
+    let other = r#"{"StarSystem":"Sol","SystemAddress":10477373803,"Body":"Sol A 5","BodyID":3}"#;
+    event(&mut model, 19, "ApproachBody", other);
+    event(&mut model, 20, "LeaveBody", here);
+    event(&mut model, 21, "SAAScanComplete", r#"{"SystemAddress":10477373803,"BodyID":3,"BodyName":"Sol B 4"}"#);
+    let game = model.active().unwrap();
+    assert_eq!(game.survey_reference.unwrap().1, 3);
+    assert!(!game.exploration.systems[&10477373803].bodies[&3].mapped);
+    event(&mut model, 22, "LeaveBody", other);
+    assert!(model.active().unwrap().location.body_id.is_none());
+    event(&mut model, 23, "FSDJump", r#"{"StarSystem":"Next","SystemAddress":42}"#);
+    event(&mut model, 24, "Touchdown", here);
+    assert!(model.active().unwrap().survey_reference.is_none());
+    assert!(model.active().unwrap().location.body_id.is_none());
+    assert_eq!(before, memory);
 }

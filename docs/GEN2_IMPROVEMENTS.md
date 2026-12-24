@@ -1,5 +1,63 @@
 # Praetorium improvement register
 
+## M2-03 | Provider recovery
+
+[Qualification and recovery evidence](M2-03.md). Shared Ask and native provenance, provider cooldown and job identity checks, EDDN reconnect diagnostics and Frontier restoration safeguards. The transport fixes can be reviewed separately from local commander and consent rules. No upstream publication or provider activation.
+
+## M2-02 | Inbound system and body evidence
+
+[Review record](M2-02.md). Extends the existing galaxy writer, commander model, Ask catalog cache and native shell. This local change depends on Praetorium's commander scope and consent controls. No upstream sync or provider activation. Scoped review passed at 63acf64.
+
+## M2-01 | Existing provider reliability
+
+[Contract and regression record](M2-01.md). Local extension of the existing Rust senders, inbound decoder and Accounts policy. Preserve upstream privacy filters and per-version approvals. Scoped technical review passed at 0231fa8.
+
+## M1-04 | G2-028 Vista sale and replay
+
+The 4202775 scenarios assumed that Clear list retired analyses. Phase 01D-C (e898842), the user guide and the variant reconciliation test retain them for later itemised sales. The updated scenarios compare both hidden and visible inventory across a restart, preserve the earlier eligible match under equal evidence and check subsequent payments independently. Body attribution remains estimated.
+
+A separate overlapping journal segment could reopen a completed chain because only Analyse checked the last completion timestamp. The commander model now checks Log and Sample against the same system, body, species and variant key. No sale ranking, valuation, mission storage, upstream import or interface change.
+
+## M1-03 | Logbook active history
+
+At 1660 x 500 the original long description ended at 1660.4 after horizontal scrolling. One physical pixel of trailing scroll extent puts its right edge at 1659.4 and at 1599.4 on the adjacent 1600 x 540 viewport. Retain native column sizing, bounded row rendering, selection and journal data. Windows egui fixture evidence only. No upstream import or redesign.
+
+## M1-02 | RECOVERY-03 continuity
+
+The shared commander model reconstructs a survey reference from physical journal events. DSS is a fallback when physical identity is absent. A catalogue name conflict disqualifies that reference. The existing recommendation cache, Ask survey projection and accepted mission ledger retain their separate roles. No persistence migration, ranking formula, native layout, upstream import or provider change. Synthetic evidence only. Ordinary gameplay and broader commander-relative intelligence remain open.
+
+## PROD-RECOVERY-05R | 21 December 2026
+
+Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-L](PROD-RECOVERY-05R-L.md) records owner authorization and private qualification for EDDN and EDAstro. EDSM and Inara excluded. Sharing remains off and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.
+
+**PROD-RECOVERY-05A · 21 December 2026.** RECOVERY-03 reopened after gameplay. See the [audit and proposed assignments](PROD-RECOVERY-05A.md) and [permanent requirements](AI-INTEGRATION.md). Older readiness statements below are historical. Integrated acceptance remains open.
+
+**PROD-RECOVERY-03.** Shared survey ordering, last journal body evidence, conditional income comparisons and mission guidance are ready for review. See the [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) for the Windows candidate, tests and limits.
+
+**PROD-RECOVERY-02 synthesis.** The shared agent loop removes tools for the last permitted model request. Ask rechecks consent and scope before reusing matching survey evidence. The [recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md) separates the answer-delivery fix from route efficiency and recommendation consistency findings for RECOVERY-03.
+
+**PROD-RECOVERY-02 follow-up.** Conversational goal requests and current gameplay questions now use the existing review and mission paths after a change of commitment. Regression coverage includes the normal provider adapter with a loopback mock and an uninterrupted journal-driven survey. [Evidence and remaining checks](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
+
+**PROD-RECOVERY-02, 21 December 2026.** Ask distinguishes goal directives, local mission evidence and model-assisted advice. Survey evidence uses the planner’s existing DSS valuation and the existing scoped tool permissions. No journal, storage, service or profile migration. [Verification and limitations](design/unified-command-workspace/dashboard-r12/RECOVERY.md).
+
+**PROD-RECOVERY-01, 21 December 2026.** The shared toolbar, palette and record dialogs now serve the existing workspace directory. ObjectiveService continues to supply current recommendations. Ask and Navigation use the same accepted mission steps. The planner distinguishes forecasts, acquisition costs and journal-attributed settlement. These are Praetorium-specific corrections. They require no upstream synchronization, new provider or schema migration. [Recovery status](design/unified-command-workspace/dashboard-r12/RECOVERY.md) tracks remaining verification.
+
+[Stage 06 Active Objective](design/unified-command-workspace/dashboard-r12/OBJECTIVE.md) presents existing proposals, evaluated candidates, accepted mission evidence and outcome records on the draft Dashboard. Management and consent remain in Objectives.
+
+[Stage 05 Contextual Environment](design/unified-command-workspace/dashboard-r12/ENVIRONMENT.md) adds eight activity views and a shared record window using existing journal and cockpit evidence. No new provider or upstream changes.
+
+[Stage 04 Navigation](design/unified-command-workspace/dashboard-r12/NAVIGATION.md) uses existing navigation, class and cockpit evidence for a selectable route diagram and three record views. Local presentation retains the admitted plot across progression. No upstream, planner, provider or game control changes.
+
+[Stage 03 Current System](design/unified-command-workspace/dashboard-r12/SYSTEM.md) adds a native stellar summary, six journal-backed views and system-scoped body selection to the draft Dashboard. It reuses existing estimates, service evidence and workspaces without upstream or provider changes.
+
+[Stage 02 toolbar and records](design/unified-command-workspace/dashboard-r12/TOOLBAR.md) presents existing journal, objective, service and sharing evidence in three native windows on the draft Dashboard. Provider policies and the other workspaces retain their existing behavior.
+
+[Stage 01 shell recovery](design/unified-command-workspace/dashboard-r12/SHELL.md) replaces the draft sidebar presentation and adds a native workspace directory. The 22 page identities and existing profile, provider and data boundaries remain in place. This is a Praetorium interface change with no upstream service changes.
+
+[Dashboard R12](design/unified-command-workspace/dashboard-r12/NATIVE.md) adds native adaptive placement, Watch, shared Ask history, instrument details and display preferences on the draft branch. Praetorium-specific presentation, with no proposed upstream service changes. Verification and remaining limits are recorded with the implementation.
+
+Dashboard R4 readiness adds keyboard access to short-window details and named composer controls. Debug diagnostics require a fresh explicit profile and keep service traffic disabled while preserving the normal game source. Windows assistive technology and in-game evaluation remain open.
+
 [DESIGN-02B-06](design/unified-command-workspace/design-02b-06/README.md) applies shared native components to inherited bindings, graphics and overlay workflows. The page layouts and demo geometry depend on Praetorium’s shell. Preset resolution, hook permissions, provider access and gameplay selection stay unchanged.
 
 [DESIGN-02B-03](design/unified-command-workspace/design-02b-03/README.md) applies Praetorium’s measured comparisons and authenticated media to inherited Fleet, Engineering, Fleet Carrier and Colonisation workflows. The existing fitting, inventory, journal and procurement engines still supply the figures. This presentation change depends on Praetorium widgets and has no upstream service changes.

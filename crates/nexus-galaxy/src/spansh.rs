@@ -471,6 +471,7 @@ fn system_record(rec: DumpRecord, known: &FxHashSet<String>, out: &mut Parsed) {
     });
     out.counts.systems += 1;
     out.ops.push(ImportOp::from(Ingest::System(SystemUpdate {
+        source: Source::Spansh,
         id64,
         name: name.clone(),
         pos: rec.coords.as_ref().and_then(Coords::pos),

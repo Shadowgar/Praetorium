@@ -24,6 +24,7 @@ pub mod edsm;
 pub mod geo;
 pub mod inara;
 pub mod json;
+mod ledger;
 mod queue;
 pub mod service;
 pub mod session;

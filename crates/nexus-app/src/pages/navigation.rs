@@ -451,8 +451,11 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
     {
         return p.remaining().to_vec();
     }
-    gs.route_remaining()
-        .iter()
+    journal_waypoints(gs.route_remaining())
+}
+
+pub(super) fn journal_waypoints(hops: &[nexus_journal::companion::RouteHop]) -> Vec<Waypoint> {
+    hops.iter()
         .map(|h| Waypoint {
             system: h.star_system.clone(),
             pos: Some(h.star_pos),
@@ -467,7 +470,7 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
         .collect()
 }
 
-fn class_fuel_evidence(class: &str) -> Option<bool> {
+pub(super) fn class_fuel_evidence(class: &str) -> Option<bool> {
     if is_scoopable(class) {
         return Some(true);
     }
@@ -481,14 +484,14 @@ fn class_fuel_evidence(class: &str) -> Option<bool> {
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
-struct FuelEvidence {
-    scoopable: usize,
-    non_scoopable: usize,
-    unknown: usize,
-    longest_non_scoopable: usize,
+pub(super) struct FuelEvidence {
+    pub(super) scoopable: usize,
+    pub(super) non_scoopable: usize,
+    pub(super) unknown: usize,
+    pub(super) longest_non_scoopable: usize,
 }
 
-fn fuel_evidence(route: &[Waypoint]) -> FuelEvidence {
+pub(super) fn fuel_evidence(route: &[Waypoint]) -> FuelEvidence {
     let mut evidence = FuelEvidence::default();
     let mut run = 0;
     for waypoint in route {
@@ -613,7 +616,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     }
     ui.horizontal_wrapped(|ui| {
         let route = active_route(gs, st.planned.as_ref());
-        changed |= next_system_clipboard(ui, auto_copy, route.first(), crate::launch::isolated());
+        changed |= next_system_clipboard(ui, auto_copy, route.first(), crate::launch::local_only());
         if st.planned.is_some() && widgets::button(ui, &format!("{} Back to the in-game route", icon::ARROW_U_UP_LEFT)).clicked() {
             st.set_planned(None);
         }
@@ -637,9 +640,9 @@ fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypo
     changed
 }
 
-fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
+pub(super) fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
     let label = RichText::new(system).color(color);
-    if crate::launch::isolated() {
+    if crate::launch::local_only() {
         ui.label(label).on_hover_text("Clipboard copying is unavailable in isolated mode.");
     } else if ui.link(label).on_hover_text("Click to copy").clicked() {
         ui.ctx().copy_text(system.to_string());
@@ -1667,5 +1670,16 @@ mod tests {
         follow_switch(&mut on, &mut last, false);
         follow_switch(&mut on, &mut last, false);
         assert!(!on, "and off with a ship that hasn't got it");
+    }
+}
+
+impl NavUi {
+    pub(crate) fn route_request(&self) -> &'static str {
+        if self.job.busy() { return "Route request pending"; }
+        match &self.job.last {
+            Some(Err(_)) => "Last route request failed · review Navigation",
+            Some(Ok(_)) => "Last route result available",
+            None => "No route request result",
+        }
     }
 }

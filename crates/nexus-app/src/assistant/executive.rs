@@ -315,7 +315,7 @@ impl AssistantService {
                     .is_some_and(|expires| now < expires),
             })
         });
-        let model_authorized = !crate::launch::isolated()
+        let model_authorized = !crate::launch::local_only()
             && objectives
                 .ask_scope(model)
                 .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
@@ -355,7 +355,7 @@ impl AssistantService {
         let native_research = self.executive.schedule.current().is_some_and(|context| context.income.is_some());
         let cfg = ai.provider();
         self.executive.configuration_issue = if model_authorized {
-            if !cfg.is_ready() || !model_service_allowed(crate::launch::isolated(), &cfg) {
+            if !cfg.is_ready() || !model_service_allowed(crate::launch::local_only(), &cfg) {
                 Some(PlanningIssue::Blocked("Check the model connection and request permissions in Ask settings.".into()))
             } else if cfg.kind == ProviderKind::OpenAi && cfg.openai_text_only {
                 Some(PlanningIssue::Blocked("Turn off text-only mode in Ask settings to allow AI planning.".into()))
@@ -549,7 +549,7 @@ impl AssistantService {
             .collect();
         let history: Vec<_> = memory
             .active
-            .and_then(|id| memory.mission_lines(id))
+            .filter(|&id| memory.has_current_mission(id)).and_then(|id| memory.mission_lines(id))
             .unwrap_or_default()
             .into_iter()
             .take(3)
@@ -1023,16 +1023,17 @@ mod tests {
         struct ModelChoice<'a>(&'a str);
         impl Backend for ModelChoice<'_> {
             fn complete(&self, _: &str, tools: &[ToolSpec], turns: &[Turn]) -> Result<Reply, AiError> {
-                assert_eq!(tools[0].name, "investigate_income");
                 let new_evidence = turns.iter().filter_map(|turn| match turn {
                     Turn::ToolResult { content, .. } => Some(content.as_str()), _ => None,
                 }).collect::<Vec<_>>();
                 let (text, calls) = if !new_evidence.is_empty() {
+                    assert!(tools.is_empty(), "the second request must synthesize both results");
                     assert!(new_evidence[0].contains("Verified Catalog Port"));
                     assert!(new_evidence[1].contains("Asp Explorer"));
                     assert!(!new_evidence[1].contains("Omit Commander Identity"));
                     (json!({"outcome":"actionable","candidate":self.0}).to_string(), Vec::new())
                 } else {
+                    assert_eq!(tools[0].name, "investigate_income");
                     let rendered = format!("{turns:?}");
                     assert!(rendered.contains(self.0));
                     (String::new(), vec![ToolCall {

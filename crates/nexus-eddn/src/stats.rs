@@ -165,6 +165,7 @@ impl EddnStats {
     pub(crate) fn set_connected(&self, connected: bool) {
         if connected && !self.connected.swap(true, Ordering::Relaxed) {
             self.connects.fetch_add(1, Ordering::Relaxed);
+            self.inner.lock().last_error = None;
         } else if !connected {
             self.connected.store(false, Ordering::Relaxed);
         }

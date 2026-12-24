@@ -102,6 +102,10 @@ fn journal_scan_gets_starpos_only_after_cross_check() {
     assert_eq!(msg(&out[0])["StarPos"], json!([27.78125, -491.25, 997.09375]));
     assert!(!has_localised(&out[0].envelope));
 
+    let conflict = scan.replace(r#""StarSystem":"Swoilz MH-W c17-3""#, r#""StarPos":[1,2,3]"#);
+    assert!(r.feed(&conflict).is_empty());
+    assert!(r.feed(&scan.replace("908552967066", "0")).is_empty());
+
     // A Scan of the previous system arriving after a jump must be dropped.
     let jump = r#"{ "timestamp":"2026-09-28T03:00:00Z", "event":"FSDJump", "StarSystem":"Synuefe BR-L c24-23", "SystemAddress":6406446944978, "StarPos":[220.96875,-124.81250,-12.59375], "Population":0, "Body":"Synuefe BR-L c24-23 A", "BodyID":1, "BodyType":"Star", "JumpDist":9.851, "FuelUsed":0.484949, "FuelLevel":7.515051 }"#;
     assert_eq!(r.feed(jump).len(), 1);
@@ -529,4 +533,28 @@ fn carrier_jump_and_horizons_market_edge_cases() {
     let empty = r#"{ "timestamp":"2026-10-12T09:02:00Z", "event":"Market", "MarketID":3716323841, "StationName":"X9X-X9X", "StationType":"FleetCarrier", "StarSystem":"Synuefe BR-L c24-23", "Items":[ ] }"#;
     let out = r.companion(CompanionKind::Market, empty);
     assert_eq!(msg(&out[0])["commodities"], json!([]), "an empty carrier market is meaningful and valid");
+}
+
+/// Opt-in offline diagnostic. Pipe a matching arrival and Scan via stdin.
+/// Never construct a transport, print the observation or persist an envelope.
+#[test]
+#[ignore = "requires two selected journal lines on stdin"]
+fn selected_scan_offline() {
+    let mut rig = Rig::new();
+    let mut input = std::io::stdin().lines();
+    for name in ["FSDJump", "Scan"] {
+        let line = input.next().unwrap().unwrap();
+        let event = parse_object(&line).unwrap();
+        assert_eq!(get_str(&event, "event"), Some(name));
+        let messages = rig.b.on_event(&mut rig.s, &rig.ctx, name, &event, true);
+        let message = messages.iter().find(|m| m.envelope["message"]["event"] == name).unwrap();
+        assert!(validate(message.schema, &message.envelope).is_empty());
+        assert!(preflight(message.schema, &message.envelope).is_ok());
+        if name == "Scan" {
+            let row = &message.envelope["message"];
+            assert!(row["StarPos"].is_array() && row["BodyID"] == event["BodyID"]);
+            assert!(row["SystemAddress"] == event["SystemAddress"]);
+            assert!(row["WasDiscovered"] == false && row["WasMapped"] == false);
+        }
+    }
 }

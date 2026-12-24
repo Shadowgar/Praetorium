@@ -18,6 +18,8 @@ pub struct AskUi {
     key_input: String,
     key_error: Option<String>,
     show_setup: bool,
+    voice_info: bool,
+    context_open: bool,
     show_other: bool,
     show_budgets: bool,
     /// What Ask can see and do, open.
@@ -30,6 +32,11 @@ pub struct AskUi {
 }
 
 impl AskUi {
+    #[cfg(debug_assertions)]
+    pub(crate) fn preview_context(&mut self) {
+        self.context_open = true;
+    }
+
     /// `show_tools`: open what Ask can
     /// see and do (screenshot runs, `--tab tools`).
     pub fn new(show_tools: bool) -> Self {
@@ -43,6 +50,7 @@ pub enum AskAction {
     Presentation(Action),
     SettingsChanged,
     SetupDone,
+    Dashboard,
 }
 
 const NATIVE_SUGGESTIONS: &[&str] = &["How many credits do I have?", "What system am I in?", "What ships do I own?", "What is my active objective?"];
@@ -55,14 +63,63 @@ const SUGGESTIONS: &[&str] = &[
 ];
 
 /// Readable column width for the conversation.
-const COLUMN: f32 = 780.0;
+const COLUMN: f32 = 804.0;
 
-pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings, media: &crate::game_media::Catalogue) -> AskAction {
+pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings,
+    media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<(crate::objectives::Id, &str)>,
+) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai, svc);
     }
     let cfg = ai.provider();
-    chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media)
+    let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media);
+    if st.context_open {
+        let colors = crate::theme::workspace_colors();
+        let dialog = egui::Modal::new(egui::Id::new("ask-general-context"))
+            .frame(egui::Frame::new().fill(colors.dialog).stroke(egui::Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15))
+            .backdrop_color(egui::Color32::from_black_alpha(175))
+            .show(ui.ctx(), |ui| {
+                let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
+                ui.set_width(size.x.min(900.));
+                ScrollArea::vertical().max_height(size.y).show(ui, |ui| {
+                    super::dashboard::context_heading(ui);
+                    ui.strong("General Ask · Select records");
+                    ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
+                    if cfg.is_ready() && !cfg.tools_enabled() {
+                        ui.label("Text-only model requests exclude gameplay context and tools.");
+                    }
+                    let columns = if ui.available_width() >= 540. { 2 } else { 1 };
+                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(columns) {
+                        ui.columns(columns, |cols| {
+                            for (col, &(name, value)) in cols.iter_mut().zip(row) {
+                                egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
+                                    .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(name).font(crate::theme::bold(13.)));
+                                        ui.label(RichText::new(value).size(12.).color(colors.muted));
+                                        super::dashboard::attach(ui, svc, name, value, gs, objective.map(|o| o.0));
+                                    });
+                            }
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Return to composer").clicked() {
+                            st.context_open = false;
+                            st.focus_composer = true;
+                        }
+                        if ui.button("What Ask can see and do").clicked() {
+                            st.context_open = false;
+                            st.show_tools = true;
+                        }
+                    });
+                });
+            });
+        if dialog.should_close() {
+            st.context_open = false;
+            st.focus_composer = true;
+        }
+    }
+    action
 }
 
 fn short_name(k: ProviderKind) -> &'static str {
@@ -355,24 +412,56 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
 
 fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: ProviderKind, text_only: bool, ready: bool, media: &crate::game_media::Catalogue) -> AskAction {
     let caller = crate::ai_tools::Caller::for_provider(provider);
-    // Toolbar: the model in use, a new conversation, settings.
-    ui.horizontal(|ui| {
-        widgets::footnote(ui, &provider_context(provider, ready, text_only));
-        if let Some(m) = svc.model.as_ref().filter(|_| ready) {
-            widgets::badge(ui, m, pal::dim()).on_hover_text("Last model to answer successfully with these settings.");
+    let colors = crate::theme::workspace_colors();
+    let top = ui.available_rect_before_wrap();
+    let panel = ui.painter().add(egui::Shape::Noop);
+    let mut back = false;
+    let compact = ui.available_width() < 670.;
+    let status = provider_context(provider, ready, text_only);
+    let subtitle = match svc.model.as_ref().filter(|_| ready) {
+        Some(model) => format!("Shared conversation · {status} · Last model {model}"),
+        None => format!("Shared conversation · {status}"),
+    };
+    let mut toolbar = |ui: &mut Ui| {
+        if ui.add(egui::Button::new(RichText::new("Return to Dashboard").size(12.))
+            .fill(colors.secondary).stroke(egui::Stroke::new(1., colors.control))).clicked() {
+            back = true;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
-                st.show_setup = true;
-            }
-            if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
-                st.show_tools = !st.show_tools;
-            }
-            if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
-                svc.clear();
-            }
+        if widgets::icon_button(ui, icon::GEAR_SIX, "Assistant settings").clicked() {
+            st.show_setup = true;
+        }
+        if widgets::icon_button(ui, icon::LIST_CHECKS, "What Ask can see and do").clicked() {
+            st.show_tools = !st.show_tools;
+        }
+        if !svc.exchanges.is_empty() && widgets::icon_button(ui, icon::NOTE_PENCIL, "New conversation").clicked() {
+            svc.clear();
+        }
+    };
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - if compact { 0. } else { 300. }).max(1.);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 1.;
+                ui.label(RichText::new("Ask Praetorium").font(crate::theme::bold(17.)).color(colors.text));
+                ui.add(Label::new(RichText::new(&subtitle).size(11.).color(colors.muted)).truncate()).on_hover_text(subtitle);
+            });
+            if !compact { ui.with_layout(Layout::right_to_left(Align::Center), &mut toolbar); }
         });
+        if compact { ui.horizontal_wrapped(&mut toolbar); }
     });
+    if back { return AskAction::Dashboard; }
+    ui.painter().hline(top.x_range(), ui.cursor().top() - 4., egui::Stroke::new(1., colors.border));
+    if st.voice_info {
+        let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
+            ui.strong("Voice options");
+            ui.label("Dictation is unavailable. The microphone is not listening.");
+            ui.label("Spoken alerts and VoiceAttack commands are separate from voice input.");
+            if ui.button("Close").clicked() { st.voice_info = false; }
+        });
+        if voice.should_close() { st.voice_info = false; }
+    }
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
     if st.show_tools {
         ui.add_space(6.0);
@@ -385,7 +474,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
         });
         ui.add_space(6.0);
     }
-    conversation(ui, svc, st, ready, text_only, None, media)
+    conversation(ui, svc, st, ready, text_only, None, media, Some((top, panel, colors)))
 }
 
 fn provider_context(provider: ProviderKind, ready: bool, text_only: bool) -> String {
@@ -402,11 +491,12 @@ pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut Ask
 ) -> AskAction {
     let cfg = ai.provider();
     widgets::footnote(ui, &provider_context(ai.provider, cfg.is_ready(), !cfg.tools_enabled()));
-    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media)
+    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media, None)
 }
 
 fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool,
     context: Option<&str>, media: &crate::game_media::Catalogue,
+    panel: Option<(egui::Rect, egui::layers::ShapeIdx, crate::app::shell::foundation::Colors)>,
 ) -> AskAction {
     let embedded = context.is_some();
     let pane = usize::from(embedded);
@@ -432,10 +522,17 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     // interval. Leave two physical rounding boundaries inside the pane.
     let controls = 24.0 + 3.0 * gap + 36.0 + expanded + if width < 320.0 { 32.0 + gap } else { 0.0 };
     let draft_height = (ui.available_height() - controls - 24.0).clamp(line, line * 5.0 + 8.0);
-    let input_h = controls + draft_height;
+    let pill = super::dashboard::draft_height(ui, &st.input, ui.available_width());
+    let input_h = if embedded { controls + draft_height } else { pill + expanded + 2. * gap };
+    let transcript_height = (ui.available_height() - input_h).max(1.);
+    if let Some((mut rect, shape, colors)) = panel {
+        rect.max.y = ui.cursor().top() + transcript_height;
+        ui.painter().set(shape, egui::Shape::rect_filled(rect, 7, colors.panel));
+        ui.painter().rect_stroke(rect, 7, egui::Stroke::new(1., colors.border), egui::StrokeKind::Inside);
+    }
     let scroll = ScrollArea::vertical()
         .id_salt(("ask-chat", embedded))
-        .max_height((ui.available_height() - input_h).max(1.0))
+        .max_height(transcript_height)
         .min_scrolled_height(1.0)
         .auto_shrink([false, false])
         .stick_to_bottom(true)
@@ -461,77 +558,32 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
                         }
                     });
                 }
-                let width = ui.available_width();
-                for (index, ex) in svc.exchanges.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| {
-                    ui.add_space(if index == 0 { 12.0 } else { 26.0 });
-                    if let Some(mission) = &ex.mission {
-                        widgets::footnote(ui, mission);
-                    }
-                    question_bubble(ui, &ex.question, width);
-                    ui.add_space(18.0);
-                    ui.label(RichText::new(format!("{} Praetorium", icon::SPARKLE)).strong().color(pal::accent()));
-                    ui.add_space(8.0);
-                    match &ex.answer {
-                        None if ex.stopped => {
-                            widgets::recommendation(ui, "Response stopped", |ui| {
-                                widgets::footnote(ui, "The question is available to edit and retry.");
-                            });
-                        }
-                        None => {
-                            widgets::recommendation(ui, svc.status.as_deref().unwrap_or("Thinking…"), |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    widgets::footnote(ui, "Waiting for the response");
-                                });
-                            });
-                        }
-                        Some(Ok(text)) => {
-                            let format = if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
-                                ReplyFormat::Plain
-                            } else {
-                                ReplyFormat::Markdown
-                            };
-                            if let Some(selected) = super::response::show(ui, ex.presentation.content(text, format), media, embedded) {
-                                action = AskAction::Presentation(selected);
-                            }
-                            ui.add_space(6.0);
-                            let copied = ui.id().with("copy-reply");
-                            let now = ui.input(|input| input.time);
-                            let feedback = ui.ctx().data(|data| data.get_temp::<f64>(copied)).is_some_and(|until| until > now);
-                            if widgets::button(ui, if feedback { "Copied" } else { "Copy reply" }).clicked() {
-                                ui.ctx().copy_text(text.clone());
-                                ui.ctx().data_mut(|data| data.insert_temp(copied, now + 2.0));
-                                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-                            }
-                            if !ex.tools.is_empty() {
-                                // Each source once, in the order first used: two tools can share one ("Spansh").
-                                let mut nouns: Vec<&str> = Vec::new();
-                                for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
-                                    if !nouns.contains(&n) {
-                                        nouns.push(n);
-                                    }
-                                }
-                                ui.add_space(2.0);
-                                ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
-                            }
-                        }
-                        Some(Err(e)) => {
-                            ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
-                        }
-                    }
-                    if ex.answer.is_some() || ex.stopped {
-                        usage_details(ui, ex);
-                    }
-                    });
-                }
+                render_exchanges(ui, svc, media, embedded, &mut action);
                 if let Some(ex) = svc.exchanges.last()
                     && !svc.busy() && !svc.draining()
                     && (ex.stopped || matches!(ex.answer, Some(Err(_))))
-                    && widgets::button(ui, "Edit last question and retry").clicked()
                 {
-                    st.input.clone_from(&ex.question);
-                    st.focus_composer = true;
+                    let retry = widgets::button(ui, "Edit last question and retry");
+                    let replace = if st.input.is_empty() || st.input == ex.question {
+                        retry.clicked()
+                    } else {
+                        let mut confirmed = false;
+                        egui::Popup::menu(&retry).show(|ui| {
+                            ui.label("Replace your unsent draft with the last question?");
+                            ui.horizontal(|ui| {
+                                if ui.button("Keep draft").clicked() { ui.close(); }
+                                if ui.button("Replace draft").clicked() {
+                                    confirmed = true;
+                                    ui.close();
+                                }
+                            });
+                        });
+                        confirmed
+                    };
+                    if replace {
+                        st.input.clone_from(&ex.question);
+                        st.focus_composer = true;
+                    }
                 }
                 if !svc.busy() && !svc.draining()
                     && let Some(ex) = svc.exchanges.last().filter(|ex| matches!(ex.answer, Some(Ok(_))))
@@ -553,6 +605,39 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     #[cfg(test)]
     { st.transcript_offset = scroll.state.offset.y; }
     let remaining = scroll.content_size.y - scroll.inner_rect.height() - scroll.state.offset.y;
+    if !embedded {
+        use super::dashboard;
+        let id = egui::Id::new("dashboard-composer");
+        if std::mem::take(&mut st.focus_composer) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let idle = !svc.busy() && !svc.draining();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), pill), egui::Sense::hover());
+        let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        match dashboard::composer(&mut editor, &format!("●  Current commander · General Ask{}", svc.selection_label()), &mut st.input, !idle) {
+            Some(dashboard::Action::Ask(question)) => { svc.sending_draft = true; action = AskAction::Ask { question, allow_expanded: false }; }
+            Some(dashboard::Action::Context) => st.context_open = true,
+            Some(dashboard::Action::Voice) => st.voice_info = true,
+            _ => {}
+        }
+        let meta = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(138., 24.), egui::vec2(128., 22.));
+        let mut tools = ui.new_child(egui::UiBuilder::new().max_rect(meta).layout(Layout::right_to_left(Align::Center)));
+        if svc.busy() && tools.small_button("Stop").clicked() { svc.stop(); }
+        if remaining > 24. && tools.small_button("Latest").clicked() {
+            st.follow_latest[pane] = true;
+            ui.ctx().request_repaint();
+        }
+        if offer_expanded && idle && !st.input.trim().is_empty() && widgets::button(ui, expanded_label).clicked() {
+            svc.sending_draft = true;
+            action = AskAction::Ask { question: std::mem::take(&mut st.input), allow_expanded: true };
+            st.focus_composer = true;
+        }
+        if matches!(action, AskAction::Ask { .. }) {
+            st.follow_latest[pane] = true;
+            ui.ctx().request_repaint();
+        }
+        return action;
+    }
     centered(ui, COLUMN, |ui| {
         let hint = if embedded { "Ask about this objective" } else if svc.exchanges.is_empty() {
             "Ask a question"
@@ -656,6 +741,9 @@ fn usage_details(ui: &mut Ui, exchange: &mut Exchange) {
     let heading = if exchange.native_evidence.is_empty() { "Usage details" } else { "Evidence · Usage details" };
     if !widgets::disclosure(ui, &mut exchange.usage_open, heading) {
         return;
+    }
+    if exchange.native_evidence.is_empty() && exchange.mission.is_none() {
+        widgets::footnote(ui, "No historical context snapshot is available for this turn.");
     }
     let outcome = match &exchange.answer {
         Some(Ok(_)) => "Answered",
@@ -816,8 +904,8 @@ fn capabilities(ui: &mut Ui, caller: crate::ai_tools::Caller, text_only: bool, r
 /// The commander's question, aligned to the right of the conversation.
 fn question_bubble(ui: &mut Ui, text: &str, width: f32) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        egui::Frame::new().fill(pal::card_hi()).corner_radius(12).inner_margin(12).show(ui, |ui| {
-            ui.set_max_width((width * 0.75 - 24.0).max(0.0));
+        egui::Frame::new().fill(if ui.visuals().dark_mode { egui::Color32::from_rgb(41,52,64) } else { pal::card_hi() }).corner_radius(egui::CornerRadius { se: 3, ..egui::CornerRadius::same(12) }).stroke(egui::Stroke::new(1., pal::separator())).inner_margin(egui::Margin::symmetric(12,9)).show(ui, |ui| {
+            ui.set_max_width((width * 0.88 - 24.0).max(0.0));
             ui.add(Label::new(RichText::new(text).size(size::BODY)).wrap());
         });
     });
@@ -930,4 +1018,107 @@ fn refinement_objectives_drag_scroll_and_five_line_draft() {
     frame(wheel(200.0, -80.0));
     let (_, scrolled, same) = frame(vec![]);
     assert!(scrolled > 0.0 && (same - chat).abs() < 1.0, "{scrolled} {same} {chat}");
+}
+
+
+pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &crate::game_media::Catalogue, embedded: bool, action: &mut AskAction) {
+    let width = ui.available_width();
+    for (index, ex) in svc.exchanges.iter_mut().enumerate() {
+        ui.push_id(index, |ui| {
+        ui.add_space(if index == 0 { 10.0 } else { 17.0 });
+        if let Some(mission) = &ex.mission {
+            widgets::footnote(ui, mission);
+        }
+        question_bubble(ui, &ex.question, width);
+        for snapshot in &ex.presentation.snapshots { ui.small(snapshot.line()); }
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("{} PRAETORIUM", icon::SPARKLE)).size(11.).strong().color(pal::accent()));
+        ui.add_space(8.0);
+        match &ex.answer {
+            None if ex.stopped => {
+                widgets::recommendation(ui, "Response stopped", |ui| {
+                    widgets::footnote(ui, "The question is available to edit and retry.");
+                });
+            }
+            None => {
+                widgets::recommendation(ui, svc.status.as_deref().unwrap_or("Thinking…"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        widgets::footnote(ui, "Waiting for the response");
+                    });
+                });
+            }
+            Some(Ok(text)) => {
+                let format = if ex.usage.as_ref().is_some_and(|usage| usage.provider.is_none()) {
+                    ReplyFormat::Plain
+                } else {
+                    ReplyFormat::Markdown
+                };
+                if let Some(selected) = super::response::show(ui, ex.presentation.content(text, format), media, embedded) {
+                    *action = AskAction::Presentation(selected);
+                }
+                ui.add_space(6.0);
+                let copied = ui.id().with("copy-reply");
+                let now = ui.input(|input| input.time);
+                let feedback = ui.ctx().data(|data| data.get_temp::<f64>(copied)).is_some_and(|until| until > now);
+                if widgets::button(ui, if feedback { "Copied" } else { "Copy reply" }).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    ui.ctx().data_mut(|data| data.insert_temp(copied, now + 2.0));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                }
+                if !ex.tools.is_empty() {
+                    // Each source once, in the order first used: two tools can share one ("Spansh").
+                    let mut nouns: Vec<&str> = Vec::new();
+                    for n in ex.tools.iter().map(|t| crate::ai_tools::noun(t)) {
+                        if !nouns.contains(&n) {
+                            nouns.push(n);
+                        }
+                    }
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(format!("{} {}", icon::CHECK, nouns.join(" · "))).size(size::CAPTION).color(pal::dim()));
+                }
+            }
+            Some(Err(e)) => {
+                ui.add(Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            }
+        }
+        if ex.answer.is_some() || ex.stopped {
+            usage_details(ui, ex);
+        }
+        });
+    }
+}
+
+#[test]
+fn ask10r_retry_and_general_scope() {
+    use crate::interaction::Screen;
+    for draft in ["", "Unsent message", "   "] {
+        let mut screen = Screen::new(950., 620.);
+        let media = crate::game_media::Catalogue::load(&screen.ctx);
+        let mut svc = AssistantService::screenshot_pending(true);
+        let question = svc.exchanges[0].question.clone();
+        let mut st = AskUi { input: draft.into(), ..Default::default() };
+        let mut ai = AiSettings::default();
+        let gs = nexus_model::GameState::default();
+        let mut draw = |ui: &mut Ui| {
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((1,"Read-only goal"))), AskAction::None));
+        };
+        screen.settle(&mut draw);
+        screen.click(icon::PLUS, &mut draw);
+        screen.whole("Read-only goal");
+        screen.whole("General Ask · Select records");
+        screen.click("Attach Active objective", &mut draw);
+        screen.whole("Remove · Read-only goal");
+        screen.click("Remove · Read-only goal", &mut draw);
+        screen.click("What Ask can see and do", &mut draw);
+        screen.whole("What I can see and do");
+        screen.click(icon::LIST_CHECKS, &mut draw);
+        screen.click("Edit last question and retry", &mut draw);
+        if !draft.is_empty() {
+            screen.click("Replace draft", &mut draw);
+        }
+        assert_eq!(st.input, question);
+        assert_eq!(svc.exchanges.len(), 1);
+        assert!(svc.exchanges[0].stopped);
+    }
 }

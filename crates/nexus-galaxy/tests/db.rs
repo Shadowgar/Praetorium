@@ -123,6 +123,7 @@ fn flush_reports_a_rolled_back_batch_and_reopen_keeps_committed_rows() {
     let mut temp = TempDb::new("failed-commit");
     let path = temp.db().path().to_path_buf();
     let row = |id, name: &str| Ingest::System(SystemUpdate {
+        source: nexus_galaxy::Source::Journal,
         id64: id, name: name.into(), pos: Some([1.0, 2.0, 3.0]), timestamp: now(), details: None,
     });
     temp.db().ingest(row(4242, "Committed"));
@@ -203,6 +204,7 @@ const SYS_C: u64 = 1003;
 
 fn system(id: u64, name: &str, pos: [f64; 3]) -> Ingest {
     Ingest::System(SystemUpdate {
+        source: nexus_galaxy::Source::Journal,
         id64: id,
         name: name.into(),
         pos: Some(pos),
@@ -1353,6 +1355,7 @@ fn factions_replace_on_newer_info() {
     let db = t.db();
     let mk = |ts: i64, names: &[&str]| {
         Ingest::System(SystemUpdate {
+            source: nexus_galaxy::Source::Journal,
             id64: 5,
             name: "Five".into(),
             pos: Some([1.0, 2.0, 3.0]),
@@ -1575,6 +1578,8 @@ fn bodies_merge_footfall_and_signals() {
     assert_eq!(db.ingest_eddn(&eddn_msg("journal/1", planet_scan(t0 + 1, 6, a4, false))), 1);
     // Bare rock from EDDN is not kept; our own scan of it is.
     db.ingest_eddn(&eddn_msg("journal/1", planet_scan(t0 + 2, 7, "Swoilz MH-W c17-3 A 5", false)));
+    db.flush().expect("flush");
+    assert!(db.system_by_id(SWOILZ).expect("q").is_none(), "EDDN scans do not grow the system index");
     db.ingest_journal("Scan", &planet_scan(t0 + 3, 8, "Swoilz MH-W c17-3 A 6", false));
     db.flush().expect("flush");
 
@@ -1591,7 +1596,10 @@ fn bodies_merge_footfall_and_signals() {
     assert_eq!(b.footfall_source, Some(Source::Eddn));
     assert_eq!(b.was_discovered.map(|s| s.value), Some(true));
     assert_eq!(bodies[1].source, Source::Journal);
-    assert!(db.system_by_id(SWOILZ).expect("q").is_none(), "Scan/FSSBodySignals add no system rows");
+    let recovered = db.system_by_id(SWOILZ).unwrap().unwrap();
+    assert_eq!(recovered.name, "Swoilz MH-W c17-3");
+    assert_eq!(recovered.pos, None);
+    assert_eq!(db.identity(SWOILZ, None).unwrap().unwrap().source, Source::Journal);
 
     // DSS genera, then another commander samples organics there: footfalled.
     let dss = eddn_msg(
@@ -2155,4 +2163,42 @@ fn quote_freshness_does_not_use_spansh_station_time() {
     assert!(stored.station.updated_unix > 0);
     assert_eq!(stored.station.market_updated_unix, 0);
     assert_eq!(stored.items[0].updated_unix, 0);
+}
+
+#[test]
+fn journal_only_system_survives_late_conflicts_and_offline_restart() {
+    let mut t = TempDb::new("inbound");
+    let db = t.db();
+    let ts = now() - 100;
+    let stamp = nexus_journal::Timestamp(ts).to_iso();
+    db.ingest_journal("FSDJump", &json!({"timestamp":stamp,"StarSystem":"Unlisted X","SystemAddress":72}));
+    db.ingest_journal("Scan", &json!({"timestamp":stamp,"SystemAddress":72,"BodyID":0,
+        "BodyName":"Unlisted X A","Landable":true,"PlanetClass":"Rocky body"}));
+    for (source, time, name, id) in [(Source::Eddn,ts-1,"Unlisted X1",72),
+        (Source::Spansh,ts+1,"Other",72), (Source::Spansh,ts,"Unlisted X",73)] {
+        db.ingest(Ingest::System(SystemUpdate { id64:id, name:name.into(), source,
+            timestamp:time, pos:Some([2.,3.,4.]), details:None }));
+    }
+    db.ingest(Ingest::Body(BodyUpdate { system_id64:72, body_id:1, name:Some("Unlisted X A".into()),
+        timestamp:ts+5, source:Source::Spansh, was_footfalled:Some(true), ..Default::default() }));
+    db.ingest(Ingest::Body(BodyUpdate { system_id64:72, body_id:0, name:Some("Other A".into()),
+        timestamp:ts+5, source:Source::Eddn, was_footfalled:Some(true), ..Default::default() }));
+    db.flush().unwrap();
+    t.reopen();
+    let db = t.db();
+    assert!(db.system_by_name("Unlisted X").unwrap().is_none());
+    let s = db.system_by_id(72).unwrap().unwrap();
+    assert_eq!(s.name,"Unlisted X");
+    assert_eq!(s.pos,None);
+    let bodies = db.bodies_in_system(72).unwrap();
+    assert_eq!(bodies.len(),1);
+    assert_eq!(bodies[0].body_id,0);
+    assert_eq!(bodies[0].name.as_deref(),Some("Unlisted X A"));
+    assert!(bodies[0].was_footfalled.is_none());
+    for body in [None,Some(0)] {
+        let evidence = db.identity(72,body).unwrap().unwrap();
+        assert_eq!(evidence.source,Source::Journal);
+        assert_eq!(evidence.observed,ts);
+        assert!(evidence.retrieved >= ts && evidence.conflict);
+    }
 }

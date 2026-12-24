@@ -235,8 +235,8 @@ pub fn simulated_response(req: &HttpRequest) -> Result<HttpResponse, TransportEr
         let events: Vec<Value> = sent
             .iter()
             .map(|e| match e.get("eventName").and_then(Value::as_str) {
-                Some("getCommanderProfile") => json!({"eventStatus": 200, "eventData": {"userID": 1, "userName": "Test", "commanderName": "Jameson", "inaraURL": "https://inara.cz/elite/cmdr/1/"}}),
-                _ => json!({"eventStatus": 200}),
+                Some("getCommanderProfile") => json!({"eventCustomID":e["eventCustomID"], "eventStatus": 200, "eventData": {"userID": 1, "userName": "Test", "commanderName": "Jameson", "inaraURL": "https://inara.cz/elite/cmdr/1/"}}),
+                _ => json!({"eventCustomID":e["eventCustomID"], "eventStatus": 200}),
             })
             .collect();
         return Ok(HttpResponse::new(

@@ -45,7 +45,7 @@ impl<'a> AssessmentEvidence<'a> {
         Scope::capture(self.model, self)
     }
 
-    pub(super) fn verified_arrival(self) -> bool {
+    pub(crate) fn verified_arrival(self) -> bool {
         self.game.is_some_and(|game| {
             let loc = &game.location;
             game.journal_arrival_in_session && loc.system_address != 0 && !loc.hyperspace
@@ -198,6 +198,18 @@ pub(crate) struct Assessment<'a> {
 }
 
 impl Assessment<'_> {
+    pub(super) fn collection_fuel(&self, count: usize, origin: &str) -> Option<[u64; 2]> {
+        use super::mission::{Provenance, outcome};
+        let mut costs = self.memory.missions.iter().rev().filter_map(|plan| {
+            if plan.objective != self.objective.id || plan.choice.collection()?.species.len() != count
+                || !matches!(&plan.choice.provenance, Provenance::Search { origin: start, .. } if start.eq_ignore_ascii_case(origin))
+            { return None; }
+            Some(outcome::settled_collection(plan)?.0)
+        });
+        let first = costs.next()?;
+        Some(costs.fold([first, first], |[lo, hi], cost| [lo.min(cost), hi.max(cost)]))
+    }
+
     pub(super) fn observed_collection_minutes(&self, species_count: usize) -> Option<u64> {
         self.memory.observed_collection_minutes(species_count)
     }

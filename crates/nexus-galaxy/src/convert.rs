@@ -23,8 +23,7 @@ pub fn eddn_schema_name(schema_ref: &str) -> Option<&str> {
     if s.ends_with("/test") {
         return None;
     }
-    let i = s.find("/schemas/")?;
-    let rest = &s[i + "/schemas/".len()..];
+    let rest = s.strip_prefix("https://eddn.edcd.io/schemas/")?;
     (!rest.is_empty()).then_some(rest)
 }
 
@@ -202,8 +201,11 @@ pub(crate) fn convert_journal(
 ) -> Vec<Ingest> {
     let mut items = convert_journal_event(event, v, source, gateway);
     for item in &mut items {
-        if let Ingest::Station(station) = item {
-            station.source = source;
+        match item {
+            Ingest::Station(station) => station.source = source,
+            Ingest::System(s) => s.timestamp = market_timestamp(get_ts(v, "timestamp"), gateway),
+            Ingest::Body(b) => b.timestamp = market_timestamp(get_ts(v, "timestamp"), gateway),
+            _ => {}
         }
     }
     items
@@ -233,7 +235,7 @@ fn convert_journal_event(
                 return Vec::new();
             }
             let mut out = Vec::with_capacity(2);
-            let Some(sys) = system_arrival(v, ts) else {
+            let Some(sys) = system_arrival(v, source, ts) else {
                 return out;
             };
             let (id, name) = (sys.id64, sys.name.clone());
@@ -250,7 +252,7 @@ fn convert_journal_event(
             let mut out = Vec::with_capacity(2);
             let sys_id = get_id(v, "SystemAddress").filter(|a| *a > 1);
             let sys_name = get_text(v, "StarSystem");
-            out.extend(position_only(v, ts, sys_id, sys_name.as_deref()));
+            out.extend(position_only(v, source, ts, sys_id, sys_name.as_deref()));
             if let Some(st) = station_from_event(v, ts, sys_id, sys_name) {
                 out.push(Ingest::Station(st));
             }
@@ -260,7 +262,7 @@ fn convert_journal_event(
             let mut out = Vec::with_capacity(2);
             let sys_id = get_id(v, "SystemAddress").filter(|a| *a > 1);
             let sys_name = get_text(v, "StarSystem");
-            out.extend(position_only(v, ts, sys_id, sys_name.as_deref()));
+            out.extend(position_only(v, source, ts, sys_id, sys_name.as_deref()));
             if let Some(market_id) = get_id(v, "MarketID")
                 && let Some(name) = get_text(v, "Name")
                 && !name.starts_with('$')
@@ -275,7 +277,7 @@ fn convert_journal_event(
             let mut out = Vec::with_capacity(2);
             let sys_id = get_id(v, "SystemAddress").filter(|a| *a > 1);
             let sys_name = get_text(v, "StarSystem");
-            out.extend(position_only(v, ts, sys_id, sys_name.as_deref()));
+            out.extend(position_only(v, source, ts, sys_id, sys_name.as_deref()));
             match ring_signals(v, ts, sys_id, sys_name) {
                 Some(r) => out.push(Ingest::RingSignals(r)),
                 None => out.extend(body_signals(v, ts, source).map(Ingest::Body)),
@@ -380,6 +382,7 @@ fn body_scan(v: &Value, ts: i64, source: Source) -> Option<BodyUpdate> {
     Some(BodyUpdate {
         system_id64: get_id(v, "SystemAddress").filter(|a| *a > 1)?,
         body_id: get_body_id(v, "BodyID")?,
+        system_name: get_text(v, "StarSystem"),
         name: get_text(v, "BodyName"),
         scan: Some(scan),
         was_discovered: get_bool(v, "WasDiscovered"),
@@ -423,6 +426,7 @@ fn body_signals(v: &Value, ts: i64, source: Source) -> Option<BodyUpdate> {
     Some(BodyUpdate {
         system_id64: get_id(v, "SystemAddress").filter(|a| *a > 1)?,
         body_id: get_body_id(v, "BodyID")?,
+        system_name: get_text(v, "StarSystem"),
         name: get_text(v, "BodyName"),
         signals: Some(BodySignals { bio, geo, genera }),
         timestamp: ts,
@@ -446,6 +450,7 @@ fn on_foot(
     };
     vec![Ingest::Body(BodyUpdate {
         system_id64,
+        system_name: get_text(v, "StarSystem"),
         body_id,
         name,
         was_footfalled: Some(true),
@@ -457,9 +462,10 @@ fn on_foot(
 
 /// A position-only system update when the event carries `StarSystem` + `SystemAddress` + `StarPos`
 /// (EDDN senders add `StarPos` to `Docked` / `SAASignalsFound`; our own journal doesn't have it).
-fn position_only(v: &Value, ts: i64, id: Option<u64>, name: Option<&str>) -> Option<Ingest> {
+fn position_only(v: &Value, source: Source, ts: i64, id: Option<u64>, name: Option<&str>) -> Option<Ingest> {
     let pos = get_pos(v, "StarPos")?;
     Some(Ingest::System(SystemUpdate {
+        source,
         id64: id?,
         name: name?.to_string(),
         pos: Some(pos),
@@ -468,7 +474,7 @@ fn position_only(v: &Value, ts: i64, id: Option<u64>, name: Option<&str>) -> Opt
     }))
 }
 
-fn system_arrival(v: &Value, ts: i64) -> Option<SystemUpdate> {
+fn system_arrival(v: &Value, source: Source, ts: i64) -> Option<SystemUpdate> {
     let id64 = get_id(v, "SystemAddress").filter(|a| *a > 1)?;
     let name = get_text(v, "StarSystem")?;
     let (controlling_faction, controlling_faction_state) = match v.get("SystemFaction") {
@@ -502,6 +508,7 @@ fn system_arrival(v: &Value, ts: i64) -> Option<SystemUpdate> {
         conflicts,
     };
     Some(SystemUpdate {
+        source,
         id64,
         name,
         pos: get_pos(v, "StarPos"),
@@ -803,6 +810,8 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(eddn_schema_name("garbage"), None);
+        assert_eq!(eddn_schema_name("https://elsewhere.invalid/schemas/journal/1"), None);
+        assert_eq!(eddn_schema_name("https://eddn.edcd.io/schemas/journal/1/test/ "), None);
     }
 
     #[test]
@@ -1045,10 +1054,8 @@ pub(crate) mod tests {
         let [Ingest::Market(m)] = &out[..] else {
             panic!()
         };
-        assert_eq!(
-            m.timestamp, 1_791_796_992,
-            "clamped to the gateway timestamp"
-        );
+        assert_eq!(m.timestamp, 0, "a future quote has unknown observation time");
+        assert_eq!(m.station_timestamp, Some(1_791_796_992), "station metadata uses gateway time");
     }
 
     #[test]

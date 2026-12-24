@@ -3399,7 +3399,7 @@ fn status_bar(ui: &mut Ui, rect: egui::Rect, svc: &mut MarketService) -> bool {
             badge(&mut bar, if connected { "Live" } else { "Connecting" }, if connected { pal::good() } else { pal::warn() });
             text(&mut bar, line, pal::dim());
         }
-        None if crate::launch::isolated() => {
+        None if crate::launch::local_only() => {
             badge(&mut bar, "Isolated", pal::gray());
             text(&mut bar, crate::market::EddnReception::Isolated.label().into(), pal::dim());
         }

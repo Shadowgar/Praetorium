@@ -34,7 +34,7 @@ fn review_subtype_status_protects_ship_until_cockpit_returns() {
         journal(&mut model, &mut alerts, 2, "Cargo", r#"{"Vessel":"Ship","Inventory":[{"Name":"gold","Count":2}]}"#);
         journal(&mut model, &mut alerts, 3, "HullDamage", r#"{"Health":0.8,"PlayerPilot":true}"#);
         let status = |ts, flags2, fuel| {
-            let mut status: Status = serde_json::from_str(&format!(
+            let mut status = Status::parse(&format!(
                 r#"{{"Flags":{},"Flags2":{flags2},"Fuel":{{"FuelMain":{fuel}}}}}"#, flags::IN_MAIN_SHIP
             )).unwrap();
             status.timestamp = Timestamp(ts);
@@ -223,7 +223,7 @@ fn hosting_crew_keeps_current_cockpit_measurements() {
     journal(&mut model, &mut alerts, 1, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":4}"#);
     journal(&mut model, &mut alerts, 2, "CrewMemberJoins", r#"{"Crew":"Visitor"}"#);
     journal(&mut model, &mut alerts, 3, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100,"Multicrew":true}"#);
-    let mut status: Status = serde_json::from_str(&format!(
+    let mut status = Status::parse(&format!(
         r#"{{"Flags":{},"Flags2":{},"Fuel":{{"FuelMain":2,"FuelReservoir":0.4}}}}"#,
         flags::IN_MAIN_SHIP, flags2::IN_MULTICREW
     )).unwrap();
@@ -254,4 +254,23 @@ fn station_display_prefers_localized_text_and_keeps_journal_identity() {
     journal(&mut model, &mut alerts, 3, "DockingGranted", r#"{"MarketID":91,"StationName":"$Megaship_FrontlineRunner_Name:#index=1;"}"#);
     let grant = model.active().unwrap().location.docking.as_ref().unwrap();
     assert_eq!((&*grant.station, grant.market_id), ("Frontline Runner", 91));
+}
+
+#[test]
+fn inbound_remote_scan_does_not_move_commander_or_rebind_body_zero() {
+    let mut model = Model::default();
+    let mut alerts = Alerts::disabled();
+    for (ts, name, line) in [
+        (1, "LoadGame", r#"{"Commander":"A","FID":"F1"}"#),
+        (2, "Location", r#"{"StarSystem":"Alpha","SystemAddress":100}"#),
+        (5, "Scan", r#"{"StarSystem":"Alpha B","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"K"}"#),
+        (6, "Scan", r#"{"StarSystem":"Alpha","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"F"}"#),
+        (4, "Scan", r#"{"StarSystem":"Alpha B","SystemAddress":200,"BodyName":"Alpha B","BodyID":0,"StarType":"M"}"#),
+    ] {
+        journal(&mut model, &mut alerts, ts, name, line);
+    }
+    let gs = model.active().unwrap();
+    assert_eq!(gs.location.system_address, 100);
+    assert_eq!(gs.exploration.systems[&200].bodies[&0].scanned, Timestamp(5));
+    assert!(!gs.history.visited.contains_key(&200));
 }

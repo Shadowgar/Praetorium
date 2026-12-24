@@ -25,7 +25,6 @@ pub struct ObjectiveUi {
     journal_rewards: Vec<crate::objectives::mission::RewardRow>,
     pub(crate) open_tracked: bool,
     plan: Option<PlanProposal>,
-    recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
     plan_error: Option<(Id, PlanError)>,
     mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
@@ -129,6 +128,10 @@ struct Editor {
 }
 
 impl Editor {
+    fn describe() -> Self {
+        Self { goal_text: Some(String::new()), ..Self::new(None, Draft::default()) }
+    }
+
     fn new(id: Option<Id>, draft: Draft) -> Self {
         let (metric, target) = match &draft.criterion {
             Criterion::OngoingIncome => (Metric::Income, String::new()),
@@ -227,7 +230,7 @@ impl Editor {
                 .horizontal_wrapped(|ui| {
                     if widgets::primary_button(ui, "Review draft").clicked() {
                         Some(true)
-                    } else if widgets::button(ui, "Back to manual entry").clicked() {
+                    } else if widgets::button(ui, "Manual entry").clicked() {
                         Some(false)
                     } else {
                         None
@@ -402,9 +405,40 @@ impl Editor {
 }
 
 impl ObjectiveUi {
+    // Reuse the same editor and preserve drafts even when opened from the Dashboard.
+    pub(crate) fn dashboard_entry(&mut self, create: bool) {
+        if self.editor.is_none() && self.note.is_none() && self.confirm.is_none() {
+            self.selected = None;
+            if create { self.editor = Some(Editor::describe()); }
+        }
+    }
+
+    pub(crate) fn proposal_guidance(proposal: &PlanProposal) -> Option<super::dashboard::Guidance> {
+        use crate::objectives::executive::Decision;
+        use super::dashboard::Guidance;
+        let mission = proposal.mission.as_ref()?;
+        let (label, item) = match mission.executive_decision() {
+            Some(Decision::Conditional { candidate, .. }) => ("Verify preparation first", candidate),
+            Some(Decision::Insufficient(_)) => return None,
+            _ => (if mission.ai_source_local() { "Local recommendation" } else { "AI-assisted recommendation" },
+                mission.ranked_opportunities().first()?.to_owned()),
+        };
+        Some(Guidance { label, action: item.short_action().to_string(), target: item.destination.clone(),
+            reason: if item.requires.is_empty() { item.outcome.clone() } else { item.requires.clone() } })
+    }
+
     pub(crate) fn show_active_conversation(&mut self) {
         self.selected = None;
         self.conversation_hidden = false;
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        self.editor.is_some() || !self.report.trim().is_empty() || self.saving_editor
+    }
+
+    pub(crate) fn preview_candidate(&mut self, id: Id, choice: crate::objectives::mission::Choice) {
+        self.select_for_review(id);
+        self.mission_preview = Some((id, choice));
     }
 
     pub(crate) fn select_for_review(&mut self, id: Id) {
@@ -593,6 +627,13 @@ pub fn show(
     .inner
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn show_review(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory, model: &Model) {
+    let input = crate::objectives::plan::fixture_input(memory, 1, model, true);
+    // No service or submission path in this read-only presentation.
+    let _ = show_memory(ui, state, memory, Some(input), false);
+}
+
 fn show_memory(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
@@ -630,7 +671,7 @@ fn show_memory(
     }
     ui.horizontal_wrapped(|ui| {
         if editable && ui.button("New objective").clicked() {
-            state.editor = Some(Editor::new(None, Draft::default()));
+            state.editor = Some(Editor::describe());
         }
         if !memory.objectives.is_empty() {
             ui.label("View objective");
@@ -734,20 +775,11 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
-    let mission_view = memory.mission_view(id);
-    let has_current_mission = memory.has_current_mission(id);
-    let current_mission = mission_view.as_ref().filter(|_| has_current_mission);
-    let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
-        let key = input.display_revision(id);
-        if state.recommendation.as_ref().is_none_or(|(previous, _)| previous != &key) {
-            let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
-            state.recommendation = Some((key, proposal));
-        }
-        state.recommendation.as_ref().and_then(|(_, proposal)| proposal.clone())
-    } else {
-        state.recommendation = None;
-        None
-    };
+    let mission_view = memory.current_mission(id);
+    let has_current_mission = mission_view.is_some();
+    let current_mission = mission_view.as_ref();
+    let generated = plan_input.filter(|_| active && !has_current_mission)
+        .and_then(|input| input.recommendation(id));
     let summary = |ui: &mut Ui| {
         use crate::theme::display;
         ui.label(egui::RichText::new(&objective.draft.title).font(display(30.0)));
@@ -777,6 +809,10 @@ fn show_objective(
     };
     let mut next = |ui: &mut Ui| {
         ui.label(egui::RichText::new("Next action").color(crate::theme::pal::accent()).strong());
+            if active && let Some(sale) = memory.pending_sale(id) { ui.label(sale); }
+            if generated.is_some() && let Some(change) = plan_input.and_then(|p| p.proposal_change(id)) {
+                widgets::footnote(ui, change);
+            }
             if let Some(view) = current_mission {
                 super::response::recommendation(ui, &Recommendation {
                     title: view.status.clone(), text: view.action.clone().unwrap_or_default(),
@@ -828,6 +864,9 @@ fn show_objective(
                         let opportunities = mission.ranked_opportunities();
                         if let Some(opportunity) = opportunities.first() {
                             show_opportunity(ui, opportunity);
+                            if crate::objectives::goal::researches_income(&objective.draft) {
+                                widgets::footnote(ui, &mission.comparison_line(opportunity));
+                            }
                             if let Some(advice) = mission.strategic_advice() {
                                 if advice.rationale() != opportunity.outcome {
                                     widgets::footnote(ui, advice.rationale());
@@ -988,7 +1027,13 @@ fn show_objective(
     }
     let mut history = memory.earlier_missions(id).peekable();
     if history.peek().is_some() {
-        ui.collapsing("Earlier missions", |ui| {
+        ui.collapsing("Mission history and receipts", |ui| {
+            if let Some(view) = memory.mission_view(id).filter(|v| v.historical) {
+                super::response::timeline(ui, &view.timeline);
+                if !view.reward_rows.is_empty() {
+                    super::response::table(ui, &project::rewards(&view.reward_rows));
+                }
+            }
             for mission in history {
                 for line in mission {
                     ui.label(line);
@@ -1018,9 +1063,21 @@ fn show_objective(
                     if !opportunity.requires.is_empty() {
                         widgets::footnote(ui, &opportunity.requires);
                     }
-                    if !opportunity.evidence.is_empty() {
-                        widgets::footnote(ui, &opportunity.evidence);
-                    }
+                    widgets::footnote(ui, &mission.comparison_line(opportunity));
+                    ui.push_id(&opportunity.id, |ui| {
+                        if !opportunity.evidence.is_empty() {
+                            ui.collapsing("Source evidence", |ui| widgets::footnote(ui, &opportunity.evidence));
+                        }
+                        if editable && memory.mission_available()
+                            && let Some(input) = plan_input
+                            && let Some(choice) = input.mission_choices(proposal).into_iter()
+                                .find(|choice| choice.opportunity_id() == opportunity.id)
+                            && widgets::button(ui, "Preview this mission").clicked()
+                        {
+                            state.mission_preview = Some((id, choice));
+                            state.plan_expired = false;
+                        }
+                    });
                 }
             });
         }
@@ -1050,6 +1107,11 @@ fn show_objective(
             if let Some((_, choice)) = &state.mission_preview {
                 let accept = widgets::card(ui, "Mission preview", |ui| {
                     ui.strong(choice.destination());
+                    ui.label(choice.label());
+                    if let Some(offer) = opportunities.iter().find(|o| o.id == choice.opportunity_id()) {
+                        ui.label(&offer.requires);
+                        widgets::footnote(ui, &mission.comparison_line(offer));
+                    }
                     for step in choice.preview_steps() {
                         ui.label(step);
                     }
@@ -1069,10 +1131,10 @@ fn show_objective(
                     state.mission_preview = None;
                 }
             } else if let Some((first, more)) = choices.split_first() {
+                ui.label(format!("{} / {}", first.label(), first.destination()));
                 let label = if matches!(mission.executive_decision(),
                     Some(crate::objectives::executive::Decision::Conditional { .. } | crate::objectives::executive::Decision::Insufficient(_)))
                 {
-                    ui.label(first.destination());
                     "Preview native mission"
                 } else {
                     "Preview plan"
@@ -1218,7 +1280,7 @@ fn show_opportunity(ui: &mut Ui, opportunity: &crate::objectives::opportunities:
 }
 
 fn copy_destination(ui: &mut Ui, system: &str) {
-    if ui.add_enabled_ui(!crate::launch::isolated(), |ui| {
+    if ui.add_enabled_ui(!crate::launch::local_only(), |ui| {
         widgets::icon_button(ui, egui_phosphor::regular::COPY, "Copy destination system")
     }).inner.clicked() {
         ui.ctx().copy_text(system.to_owned());
@@ -1369,7 +1431,7 @@ fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
     });
 }
 
-fn fact_label(fact: Fact) -> &'static str {
+pub(super) fn fact_label(fact: Fact) -> &'static str {
     match fact {
         Fact::Baseline => "Progress evidence available",
         Fact::SavedConditions => "Saved conditions verified",
@@ -1672,6 +1734,59 @@ mod tests {
     }
 
     #[test]
+    fn fixed_dashboard_editor_and_recommendation() {
+        let (model, memory) = crate::objectives::plan::mapping_fixture();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1280., 2000.);
+        let input = fixture_input(&memory, 1, &model, true);
+        let mut service = crate::objectives::plan::Recommendations::default();
+        service.refresh(input, 1);
+        let first = input.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(ObjectiveUi::proposal_guidance(&first).is_some());
+        service.refresh(input, 1);
+        assert!(std::sync::Arc::ptr_eq(&first, &input.with_recommendations(&service).recommendation(1).unwrap()));
+        let newer = fixture_input(&memory, 2, &model, true);
+        assert!(newer.with_recommendations(&service).recommendation(1).is_none());
+        service.refresh(newer, 1);
+        let fresh = newer.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &fresh));
+        let choices = newer.mission_choices(&fresh);
+        for c in choices {
+            let key = c.opportunity_id();
+            let chosen = fresh.unique_choice(&model.active().unwrap().location.system, &key).unwrap();
+            assert_eq!(chosen, c);
+            state.preview_candidate(1, chosen);
+            assert_eq!(state.mission_preview.as_ref().unwrap().1, c);
+        }
+        assert!(fresh.unique_choice("Alpha", "stale").is_none());
+        screen.settle(|ui| { show_memory(ui,&mut state,&memory,Some(newer),true); });
+        state.dashboard_entry(true);
+        assert!(state.editor.as_ref().unwrap().goal_text.is_some());
+        state.dashboard_entry(false);
+        assert!(state.editor.is_some());
+    }
+
+    #[test]
+    fn fixed_dashboard_mission_evidence() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let view = memory.mission_view(memory.active.unwrap()).unwrap();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1300., 3600.);
+        let mut draw = |ui: &mut Ui| {
+            show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, 1, &model, true)), true);
+        };
+        screen.settle(&mut draw);
+        screen.click("Activities and evidence", &mut draw);
+        for _ in 0..3 { screen.settle(&mut draw); }
+        for step in &view.timeline {
+            screen.rect(&step.title);
+            for line in &step.evidence { screen.rect(line); }
+        }
+        for line in &view.progress { screen.rect(line); }
+    }
+
+    #[test]
     fn core03d_objective_scroll_position_survives_committed_update() {
         let ctx = context();
         let (model, mut memory) = crate::objectives::plan::mapping_fixture();
@@ -1699,6 +1814,25 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn core_regression_01_dashboard_creation_reviews_balance_before_save() {
+        let mut state = ObjectiveUi::default();
+        state.dashboard_entry(true);
+        let editor = state.editor.as_mut().unwrap();
+        *editor.goal_text.as_mut().unwrap() =
+            "Make as much money as possible in this area. I want 7 billion".into();
+        let ctx = context();
+        let entry = render(&ctx, frame(), |ui| assert!(editor.show(ui, None, true).is_none()));
+        let _ = render(&ctx, click(entry, "Review draft"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        let Command::CreateActive(draft) = editor.command(true).unwrap() else { panic!() };
+        assert_eq!(draft.criterion, Criterion::CreditBalance(7_000_000_000));
+        assert!(crate::objectives::goal::researches_income(&draft));
+        let manual = Draft { title: draft.title.clone(), criterion: Criterion::Manual(7_000_000_000), ..draft };
+        assert!(!crate::objectives::goal::researches_income(&manual));
     }
 
     #[test]

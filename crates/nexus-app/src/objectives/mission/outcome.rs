@@ -272,6 +272,22 @@ impl Track {
         }
     }
 
+    pub(super) fn pending_sale(plan: &Accepted) -> Option<&'static str> {
+        let track = plan.outcome.as_ref().filter(|track| !track.gap && !track.replaced)?;
+        let biology = if plan.choice.collection().is_some() {
+            Self::has_held_samples(plan)
+        } else {
+            track.organic.is_none() && acquired(&plan.steps, Kind::Analyse).is_some()
+        };
+        if biology {
+            Some("Analysis recorded. Check Vista Genomics for unsold samples. Earnings require a sale receipt.")
+        } else if track.mapping.is_none() && acquired(&plan.steps, Kind::Mapping).is_some() {
+            Some("Mapping recorded. Check Universal Cartographics for eligible data and sell it. No sale confirmed yet.")
+        } else {
+            None
+        }
+    }
+
     pub fn follows_rewards(plan: &Accepted) -> bool {
         plan.outcome.as_ref().is_some_and(|track| {
             !track.gap
@@ -355,7 +371,8 @@ pub(in crate::objectives) fn estimate_line(estimate: Option<&Estimate>, accepted
     }
 }
 
-pub(super) fn lines(plan: &Accepted) -> Vec<String> {
+// The Dashboard and the existing receipt narrative share the exact same coverage checks.
+pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
     let track = plan.outcome.as_ref();
     let map = acquired(&plan.steps, Kind::Mapping);
     let bio = acquired(&plan.steps, Kind::Analyse);
@@ -381,7 +398,15 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         lines.push(reward_line("Biology", bio, organic, current));
     }
     if plan.choice.collection().is_some() {
-        return lines;
+        let mut settlement = super::Settlement::default();
+        if let Some((fuel, seconds, rate)) = settled_collection(plan) {
+            let duration = duration_text(Some(seconds));
+            lines.push(format!("Acceptance through Vista sale in {duration}. Net after recorded expenses {rate} Cr/h."));
+            settlement.recorded_expenses = Some(format!("{fuel} Cr through Vista sale"));
+            settlement.work_time = Some(duration);
+            settlement.net_rate = Some(rate.to_string());
+        }
+        return (lines, settlement);
     }
     if let Some(Estimate::Species { name, base, .. }) = &plan.choice.estimate
         && let Some(ResultKind::Redeemed { base: actual, .. }) = analysed
@@ -432,21 +457,18 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         });
         (covered_costs && !ambiguous_mapping_in_interval).then_some((gross?, elapsed(track.accepted_at, record.at)?))
     });
+    let settlement = super::Settlement {
+        work_time: work_elapsed.map(|s| duration_text(Some(s))),
+        recorded_expenses: covered_costs.then(|| "0 Cr recorded through Vista sale".into()),
+        net_rate: verified_net.filter(|(_, seconds)| *seconds > 0)
+            .map(|(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64)),
+    };
     lines.push(format!(
         "Confirmed Vista receipts {} · Expenses {} · Net {} · Net Cr/h {}",
         gross.map_or_else(|| "unknown".into(), credits),
-        if covered_costs {
-            "0 Cr recorded through Vista sale"
-        } else {
-            "unknown"
-        },
+        settlement.recorded_expenses.as_deref().unwrap_or("unknown"),
         verified_net.map_or_else(|| "unknown".into(), |(amount, _)| credits(amount)),
-        verified_net
-            .filter(|(_, seconds)| *seconds > 0)
-            .map_or_else(
-                || "unknown".into(),
-                |(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64),
-            )
+        settlement.net_rate.as_deref().unwrap_or("unknown")
     ));
     if let Some((_, seconds)) = verified_net {
         lines.push(format!(
@@ -474,7 +496,7 @@ pub(super) fn lines(plan: &Accepted) -> Vec<String> {
         "Compare missions using confirmed receipts and covered costs. Check return distance before committing to a destination."
     };
     lines.push(guidance.into());
-    lines
+    (lines, settlement)
 }
 
 struct CollectionSummary<'a> {
@@ -517,6 +539,24 @@ fn collection_summary<'a>(plan: &Accepted, track: &'a Track) -> CollectionSummar
         }
     }
     CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest }
+}
+
+/// Comparable observations require a complete chain from acceptance through
+/// itemized redemption. A partial sale or a batch cartographic sale in that
+/// interval cannot establish the net return for an expedition.
+pub(in crate::objectives) fn settled_collection(plan: &Accepted) -> Option<(u64, u64, i128)> {
+    let count = plan.choice.collection()?.species.len();
+    let track = plan.outcome.as_ref()?;
+    let summary = collection_summary(plan, track);
+    let sale = summary.latest?;
+    if plan.state != Lifecycle::Completed || track.gap || summary.redeemed != count
+        || !sale.no_spend || track.mapping.as_ref().is_some_and(|m| m.event.order() <= Some(sale.event))
+    {
+        return None;
+    }
+    let seconds = elapsed(track.accepted_at, sale.at)?;
+    let net = i128::from(summary.gross?) - i128::from(track.fuel);
+    (seconds > 0).then_some((track.fuel, seconds, net * 3600 / i128::from(seconds)))
 }
 
 fn collection_lines(plan: &Accepted) -> Vec<String> {

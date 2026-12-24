@@ -7,8 +7,12 @@ const LOGIN: &str = r#"{"Commander":"Fixture","FID":"F1","Credits":1000}"#;
 const SOL: &str = r#"{"StarSystem":"Sol","SystemAddress":10477373803}"#;
 
 pub(crate) fn mapping_fixture() -> (Model, Memory) {
+    mapping_with_login(LOGIN)
+}
+
+fn mapping_with_login(login: &str) -> (Model, Memory) {
     let mut model = Model::default();
-    event(&mut model, 1, "LoadGame", LOGIN);
+    event(&mut model, 1, "LoadGame", login);
     event(&mut model, 2, "Location", SOL);
     event(
         &mut model,
@@ -39,6 +43,59 @@ pub(crate) fn mapping_fixture() -> (Model, Memory) {
         ..Default::default()
     };
     (model, memory)
+}
+
+#[test]
+fn core_regression_01_income_request_reaches_ranked_approval() {
+    use crate::assistant::{AssistantService, mission::{Context, Target}};
+    let (model, _) = mapping_with_login(r#"{"Commander":"Fixture","FID":"F1","Credits":6500000000}"#);
+    let text = "Make an much money as possible in this area.  I want 7 billion";
+    let mut service = AssistantService::default();
+    service.sync_scope(&crate::settings::AiSettings::default(), &model);
+    let empty = Memory::default();
+    let comparison = "What is the most profitable way to earn credits near my current system?";
+    let mut fallback = false;
+    service.submit_conversation(comparison.into(), Target::Ask, Context {
+        model: &model, live: true, snapshot: Some((&empty, 0)), searches: None, plan: None,
+    }, |_, _, _| fallback = true);
+    assert!(fallback && service.objective_offer(&model, std::time::Instant::now()).is_none());
+    let tools = super::super::AskMemory::new(&empty, model.active()).read_only();
+    assert!(!tools.specs().any(|s| s.name == super::super::PROPOSE));
+    assert!(tools.call(super::super::PROPOSE, &serde_json::json!({})).is_err());
+    service.submit_conversation(text.into(), Target::Ask, Context {
+        model: &model, live: true, snapshot: Some((&empty, 0)), searches: None, plan: None,
+    }, |_, _, _| panic!("expected local interpretation"));
+    let (offer, local) = service.objective_offer(&model, std::time::Instant::now()).unwrap();
+    assert!(local && empty.active.is_none());
+    assert_eq!(offer.draft.criterion, Criterion::CreditBalance(7_000_000_000));
+    let fixture = Fixture::new("income-balance");
+    let owner = scope("F1", "primary");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    save(&mut store, &owner, 0, Command::CreateActive(offer.draft.clone()));
+    drop(store);
+    let saved = Store::open(&fixture.db()).unwrap()
+        .update(&owner, None, Timestamp(6), |_| Ok(false)).unwrap();
+    let planner = input(&owner, &saved, &model);
+    let proposal = planner.generate(saved.memory.active.unwrap()).unwrap();
+    assert_eq!(proposal.progress().unwrap().recorded.confirmed, 6_500_000_000);
+    let mission = proposal.mission.as_ref().unwrap();
+    assert!(mission.decision_context.as_ref().unwrap().income.is_some());
+    assert!(!mission.ranked_opportunities().is_empty());
+    assert!(!planner.mission_choices(&proposal).is_empty());
+    assert!(!saved.memory.has_current_mission(1));
+    let mut followup = AssistantService::default();
+    followup.sync_scope(&crate::settings::AiSettings::default(), &model);
+    for question in ["Couldn’t I make more money doing something else?", "Couldn't I make more money doing something else?",
+        "Can I earn more credits instead?", "Which alternative has a better payout?"] {
+        for target in [Target::Ask, Target::Objectives(saved.memory.active)] {
+            let mut calls = Vec::new();
+            followup.submit_conversation(question.into(), target, Context {
+                model: &model, live: true, snapshot: Some((&saved.memory, 1)), searches: None, plan: Some(planner),
+            }, |_, _, id| calls.push(id));
+            assert_eq!(calls, [saved.memory.active], "{question}");
+            assert!(followup.objective_offer(&model, std::time::Instant::now()).is_none());
+        }
+    }
 }
 
 #[test]

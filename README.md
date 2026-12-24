@@ -1,8 +1,8 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## Current development priority (2026-12-05)
+## Application recovery · 21 December 2026
 
-Alpha.14 is the application baseline. AUDIT-181 is complete, the DESIGN-01R dashboard is approved, and the [permanent design package](docs/design/unified-command-workspace/README.md) is at the DESIGN-01S draft review checkpoint. See [ROADMAP.md](ROADMAP.md), [BACKLOG.md](BACKLOG.md) and [AGENTS.md](AGENTS.md) for the governing sequence and retained acceptance obligations. Frontier OAuth/CAPI integration and scoped evidence are recorded in the [Frontier capability audit](docs/FRONTIER.md#authenticated-capability-audit).
+The alpha.16 Dashboard is under active development in [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Phase 12 has scoped approval. Integrated visual and functional verification remains open. See the [Ask, shared shell and mission corrections](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). The prior [verification register](docs/design/unified-command-workspace/dashboard-r12/dual/ordinary/README.md) separates automated results from pending gameplay and accessibility checks. There is no new public release. The [roadmap](ROADMAP.md), [backlog](BACKLOG.md) and all 181 original requirements remain in effect.
 
 **All systems. One command.**
 

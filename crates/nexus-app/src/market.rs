@@ -73,6 +73,7 @@ pub(crate) fn relevant(event: &str, line: &str) -> bool {
 }
 
 pub struct MarketService {
+    pub inbound: crate::inbound::Readout,
     pub db: Option<GalaxyDb>,
     pub db_error: Option<String>,
     eddn: Option<EddnHandle>,
@@ -104,7 +105,7 @@ impl MarketService {
         };
         let watch_job = db.as_ref().map(|db| start_watcher(db.clone(), requests, results, ctx.clone()));
         MarketService {
-            db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
+            inbound: Default::default(), db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
             watch: WatchState::default(), watch_requests, watch_results, watch_job, watch_error: None, ctx: ctx.clone(),
         }
     }
@@ -633,7 +634,7 @@ impl MarketService {
 /// An HTTP body as a blocking `Read`, downloaded on the shared runtime with back-pressure (at most
 /// 64 chunks buffered), so a 4.5 GB dump never sits in memory or on disk.
 fn http_reader(url: &str, rt: &tokio::runtime::Handle) -> Result<(BodyReader, Option<u64>), String> {
-    if crate::launch::isolated() {
+    if crate::launch::local_only() {
         return Err("Network downloads are unavailable in an isolated run.".into());
     }
     let (meta_tx, meta_rx) = tokio::sync::oneshot::channel::<Result<Option<u64>, String>>();

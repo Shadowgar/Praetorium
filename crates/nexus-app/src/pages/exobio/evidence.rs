@@ -165,6 +165,10 @@ impl SearchEvidence {
         changed
     }
 
+    pub(crate) fn income_fresh(&self) -> bool {
+        self.income_report.as_ref().is_some_and(|(_, _, created)| created.elapsed() < INCOME_TTL)
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -326,7 +330,7 @@ impl ExobioUi {
         snapshot: (&crate::objectives::Memory, i64),
     ) {
         if snapshot.0.active.and_then(|id| snapshot.0.objective(id))
-            .is_some_and(|goal| goal.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+            .is_some_and(|goal| crate::objectives::goal::researches_income(&goal.draft))
         {
             return; // The executive owns the ongoing income cycle.
         }

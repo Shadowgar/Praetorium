@@ -363,6 +363,9 @@ fn history_table(ui: &mut Ui, headers: &[&str], rows: usize, selectable: bool, d
                 h.col(|ui| { widgets::th(ui, t); });
             }
         }).body(|body| body.rows(40.0, rows, draw));
+        // The table rounds its extent to pixels, but the final glyph bounds can
+        // end between pixels. Leave one physical pixel of horizontal travel.
+        ui.expand_to_include_x(ui.min_rect().right() + 1.0 / ui.pixels_per_point());
     });
 }
 
@@ -376,8 +379,20 @@ mod tests {
 
     #[test]
     fn design_02b_05_active_history() {
+        for (w, h) in [(1660.0, 500.0), (1600.0, 540.0)] {
+            active_history(w, h, false);
+            active_history(w, h, true);
+        }
+    }
+
+    fn active_history(w: f32, h: f32, extended: bool) {
         let mut gs = GameState::default();
         let ts = Timestamp(1);
+        if extended {
+            for i in 0..40 {
+                gs.feed.push_back(FeedItem { ts, event: "Scan".into(), text: format!("Older entry {i}") });
+            }
+        }
         gs.feed.push_back(FeedItem { ts, event: "Docked".into(), text: "Earlier".into() });
         gs.feed.push_back(FeedItem { ts, event: "LongEvent".repeat(5), text: "Description ".repeat(9) });
         gs.history.jumps.push(JumpRecord { ts, ship: None, system: "Lave".into(), address: 1, pos: None, dist: 34.75, fuel_used: 4.13, carrier: false });
@@ -385,23 +400,37 @@ mod tests {
         for amount in [-9876543210, 12345678901] {
             gs.history.ledger.push(LedgerEntry { ts, ship: None, category: LedgerCategory::Trade, amount, note: "Recorded".into() });
         }
-        let mut screen = Screen::new(1660.0, 500.0);
+        let mut screen = Screen::new(w, h);
         let mut state = LogbookUi::default();
         let index = Default::default();
         let mut draw = |ui: &mut Ui| show(ui, &gs, &mut state, &index);
         screen.settle(&mut draw);
         screen.whole(&"LongEvent".repeat(5));
-        screen.frame(vec![egui::Event::PointerMoved(egui::pos2(1220.0, 140.0)), egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point, delta: egui::vec2(-2200.0, 0.0),
-            phase: egui::TouchPhase::Move, modifiers: Default::default(),
-        }], &mut draw);
-        screen.settle(&mut draw);
-        screen.whole(&"Description ".repeat(9));
+        if extended {
+            screen.scroll(1220.0, 180.0, -5000.0, &mut draw);
+            screen.whole("Older entry 0");
+            screen.whole("Filter");
+            screen.scroll(1220.0, 180.0, 5000.0, &mut draw);
+            screen.whole(&"LongEvent".repeat(5));
+        }
+        // Auto-sized columns follow visible rows. Check the rightmost extent
+        // both on first access and after returning from another table.
+        let reveal = |screen: &mut Screen, mut draw: &mut dyn FnMut(&mut Ui)| {
+            screen.frame(vec![egui::Event::PointerMoved(egui::pos2(1220.0, 140.0)), egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point, delta: egui::vec2(-2200.0, 0.0),
+                phase: egui::TouchPhase::Move, modifiers: Default::default(),
+            }], &mut draw);
+            screen.settle(&mut draw);
+            screen.whole(&"Description ".repeat(9));
+        };
+        reveal(&mut screen, &mut draw);
         screen.click("Filter", &mut draw);
         screen.frame(vec![egui::Event::Text("DOCK".into())], &mut draw);
         screen.settle(&mut draw);
         screen.whole("Earlier");
         assert!(screen.find("LongEvent").is_none());
+        screen.key(egui::Key::Backspace, &mut draw);
+        screen.whole("DOC");
         screen.click("Clear", &mut draw);
         screen.click("Travel", &mut draw);
         screen.whole("34.75 ly");
@@ -412,6 +441,9 @@ mod tests {
         screen.click("Credits ledger", &mut draw);
         screen.whole("+12,345,678,901 Cr");
         screen.whole("-9,876,543,210 Cr");
+        screen.click("Activity", &mut draw);
+        screen.whole(&"LongEvent".repeat(5));
+        reveal(&mut screen, &mut draw);
         screen.click("All commanders", &mut draw);
         screen.rect("No events indexed");
     }
@@ -460,6 +492,7 @@ mod tests {
         let index = Arc::new(RwLock::new(index));
         let hits = full_text_search(&index, "marker");
         assert_eq!(hits, [0, 1, 2]);
+        let gs = GameState::default();
         let mut screen = Screen::new(1580.0, 580.0);
         let mut st = LogbookUi::default();
         let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
@@ -487,6 +520,21 @@ mod tests {
         let second = screen.text.iter().filter(|t| t.0.contains("nexus-logbook-fixture")).nth(1).unwrap().1;
         screen.click_at(second.center(), &mut draw);
         screen.rect("F2 · byte 15");
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut st, &index);
+        for (w, h) in [(1660.0, 500.0), (1600.0, 540.0)] {
+            screen.size = egui::vec2(w, h);
+            screen.settle(&mut draw);
+            screen.rect("F2 · byte 15");
+            let row = |n| screen.text.iter().filter(|t| t.0.contains("nexus-logbook-fixture")).nth(n).unwrap().1.center();
+            let (first, second) = (row(0), row(1));
+            screen.click_at(first, &mut draw);
+            screen.rect("Unknown commander · byte 29");
+            screen.click_at(second, &mut draw);
+            screen.click("Activity", &mut draw);
+            screen.click("All commanders", &mut draw);
+            screen.rect("F2 · byte 15");
+        }
+        let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
         screen.size = egui::vec2(490.0, 545.0);
         screen.settle(&mut draw);
         screen.rect("Copy JSON");

@@ -12,6 +12,7 @@ use nexus_uplink::{ServiceStatus, UplinkStatus};
 /// What the services report, refreshed every frame while the page is open.
 #[derive(Debug, Clone)]
 pub struct StatusView {
+    pub receipts: [Vec<String>; 4],
     pub eddn_reception: crate::market::EddnReception,
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
@@ -35,15 +36,10 @@ fn has_status(s: &ServiceStatus) -> bool {
     s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
 }
 
-fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
-    if !status.commander_ready && !crate::launch::isolated() {
-        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
-        return;
-    }
-    let transport = service.transport(&status.uplink);
-    let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
+pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
+    match state {
         UploadState::Isolated => ("Isolated", pal::gray()),
-        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
+        UploadState::Unavailable => ("No live session", pal::gray()),
         UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
         UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
         UploadState::Disabled => ("Disabled", pal::gray()),
@@ -56,14 +52,55 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
         UploadState::Active => ("Active", pal::good()),
         UploadState::Failed => ("Failed. Review the service message below.", pal::bad()),
+    }
+}
+
+fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    if !status.commander_ready && !crate::launch::local_only() {
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
+    }
+    let transport = service.transport(&status.uplink);
+    let report = service.reporting_status(
+        acc,
+        status.live_upload_source,
+        crate::launch::local_only(),
+        transport,
+        status.journal_version.as_deref(),
+    );
+    let (label, color) = upload_label(report.primary);
+    g.content(|ui| {
+        badge(ui, label, color);
+        if !report.restrictions.is_empty() {
+            footnote(ui, &report.restrictions.join(" "));
+        }
+    });
+    let endpoint=match service {
+        UploadService::Eddn=>nexus_uplink::eddn::UPLOAD_URL,
+        UploadService::Edsm=>nexus_uplink::edsm::JOURNAL_URL,
+        UploadService::Edastro=>nexus_uplink::edastro::JOURNAL_URL,
+        UploadService::Inara=>nexus_uplink::inara::API_URL,
     };
-    g.content(|ui| { badge(ui, label, color); });
+    let mode = report.mode.label();
+    g.content(|ui| {
+        footnote(ui,&format!("Outbound | {mode} | consent {} | {} queued | {} failed",if acc.upload_consent[service as usize]{"yes"}else{"no"},transport.queued,transport.failed));
+        if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }
+        ui.push_id(service.name(),|ui|ui.collapsing("Transmission evidence",|ui|{
+            footnote(ui,endpoint);
+            let rows=&status.receipts[service as usize];
+            if rows.is_empty(){footnote(ui,"No retained evidence for this commander.");}
+            for row in rows {footnote(ui,row);}
+        }));
+    });
     status_row(g, transport, service);
 }
 
 fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
     let consent = service.consent(acc);
-    if preferred && service.approval() == Approval::Approved && status.live_upload_source && !crate::launch::isolated() {
+    if preferred
+        && service.approval() == Approval::Approved
+        && status.live_upload_source
+        && !crate::launch::local_only()
+    {
         g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
     } else {
         std::mem::take(consent)
@@ -78,11 +115,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
     g.content(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let sent = if service == UploadService::Edastro && s.sent > 0 {
-                format!("At least {} accepted", s.sent)
-            } else {
-                format!("{} sent", s.sent)
-            };
+            let sent = service.acknowledgement(s.sent);
             badge(ui, &sent, pal::good());
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::cyan());
@@ -91,7 +124,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
                 badge(ui, &format!("{} failed", s.failed), pal::bad());
             }
             if let Some(t) = s.last_success {
-                ui.label(RichText::new(format!("Last accepted {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
+                ui.label(RichText::new(format!("Last acknowledgement {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
             }
         });
         if let Some(p) = &s.paused {
@@ -139,7 +172,7 @@ fn key_row(g: &mut Group, stored: &mut String, input: &mut String, error: &mut O
 
 fn link_row(g: &mut Group, text: &str, url: &str) {
     g.content(|ui| {
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             footnote(ui, &format!("{text} — external links are disabled in isolated mode."));
         } else {
             ui.hyperlink_to(format!("{text} {}", icon::ARROW_SQUARE_OUT), url);
@@ -163,7 +196,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     }, |ui| {
         widgets::card(ui, "Profile and sharing", |ui| {
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             badge(ui, "Isolated test profile", pal::dim());
             footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }
@@ -208,7 +241,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
                         );
                     }
-                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
+                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Unqualified senders and non-live game data cannot use live schemas.") {
                         *UploadService::Eddn.consent(acc) = false;
                         changed = true;
                     }
@@ -227,7 +260,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                 });
             });
             widgets::evidence_details(ui, "EDGalaxyData", |ui| {
-                footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
+                footnote(ui, crate::ai_tools::archive_status(crate::launch::local_only()));
             });
         });
         c.add(|ui| {

@@ -36,6 +36,7 @@ fn now() -> i64 {
 
 fn system(id: u64, name: &str, pos: [f64; 3]) -> Ingest {
     Ingest::System(SystemUpdate {
+        source: nexus_galaxy::Source::Journal,
         id64: id,
         name: name.into(),
         pos: Some(pos),

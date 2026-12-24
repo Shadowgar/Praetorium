@@ -1,10 +1,47 @@
-# Current development checkpoint · ALPHA-16 playable · 13 December 2026
+# Praetorium development checkpoint
+
+## Single-user development alpha (22 December 2026)
+
+Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
+
+## M2-03 independent review and owner decision pending (24 December 2026)
+
+[Provider qualification, outage recovery and M2 exit assessment](M2-03.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). M2-02 passed scoped technical review at 63acf64. Ordinary Windows alpha.20 source e20ebab63bc91422e43411452d9869ed51aea5d8. Recommend closure of the existing integration milestone subject to independent review and owner decision. Retain M1 acceptance and provider holds. No M3 start.
+
+## M2-02 history (22 December 2026)
+
+[Inbound identity, freshness and fallback](M2-02.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). M2-01 passed scoped technical review at 0231fa8. M2-02 source d8ba2ae8ffca848231e0ee1c06e994d09bece2eb includes 35247e9. One ordinary Windows alpha.19 update. M1 and M2 remain open. No new live authorization, release or M3 start.
+
+## M2-01 history (22 December 2026)
+
+[Provider reliability and verification](M2-01.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Ordinary 0.1.0-alpha.18 source [f399c2a](https://github.com/Shadowgar/Praetorium/commit/f399c2a6bb2012cbfe893fdc1883b67d88b87478). Existing approvals and session consent still apply. No new reporting authorization. M2 remains open.
+
+M1-05 mining observations support session tracking, prospecting, refining, inventory, statistics, carrier countdown and location research. Keep the twelve findings under existing mission, evidence, readiness, mining, carrier and presentation requirements. Continue the outstanding gameplay checks below independently. No M3 start.
+
+## M1-05 owner gameplay
+
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) at [189b1f5](https://github.com/Shadowgar/Praetorium/commit/189b1f55905ff83ee6e5f3d0c0d38c70d89a302a) combines travel and body continuity, Logbook scrolling and completed-sample replay protection in 0.1.0-alpha.17. M1-01 through M1-04 have scoped technical clearance. Ordinary gameplay acceptance remains pending.
+
+Check cold commander, ship and location, compare options and accept one objective. Follow it through travel, landing, sampling and restart across Dashboard, Ask, Objectives and Logbook. Check route changes, neutron warnings when encountered, alert acknowledgement and speech. Verify unsold value before an itemised Vista sale and a single recorded payout after restart. Leave unobserved cases open.
+
+Track the separate colonisation ship-ownership failure, Phase 06, A1-A7 and both parity inventories until verified or explicitly dispositioned by the owner. Keep #69 draft and unmerged.
+
+## Historical alpha.16 checkpoint (13 December 2026)
+
+## Dashboard R12 · 20 December 2026 · integrated review blocked
+
+Phase 12 received scoped independent technical acceptance and explicit owner approval at `15c6985da412c98e94551741dfb8abef598e07d3`. [Local candidate, dual registers and open gates](design/unified-command-workspace/dashboard-r12/dual/README.md) · [Protected dependencies](design/unified-command-workspace/dashboard-r12/dual/BLOCKERS.md) · [Recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md). Phase 06 gameplay and integrated acceptance remain open. Preserve alpha.16, the protected playable, all 181 requirements, deferrals and previous approvals. Keep PR #69 draft and unrelated roadmap work on hold.
 
 ## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
 
 Stage 00 governance, then **Stage 01 only** (DASH-01 shell/sidebar/shared visual foundation) under a separate bounded execution prompt. Each subsequent stage requires independent review and explicit owner acceptance of the preceding stage. No automatic advance. Exact matched reference/native comparison and focused functional regression evidence are mandatory. The protected integrated alpha.16 and owner data remain unchanged; PR #69 stays draft/unmerged. No merge, release, version increment, provider/control expansion or production replacement authorized. Core/Objectives and P01–P12 remain held until integrated R12 acceptance. Preserve all 181 requirements, existing parity obligations, historic evidence and deferrals. This section supersedes older current-checkpoint, single-closure sequencing and conflicting visual dimensions below, not the original approved design or safety and functionality constraints.
+
+## Historical DASH-R12-NATIVE · draft review checkpoint · 14 December 2026
+
+The owner authorized this native Dashboard assignment on PR #69. [Inventory, map and validation](design/unified-command-workspace/dashboard-r12/NATIVE.md). This branch keeps alpha.16, the integrated playable installation, original roadmap and all acceptance gates. Independent oversight and owner gameplay review remain pending. Earlier holds below are historical for this assignment only.
+
 
 
 ## Dashboard R12 — approved design checkpoint (14 December 2026)

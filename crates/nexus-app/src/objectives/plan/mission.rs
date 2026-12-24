@@ -370,6 +370,18 @@ struct IncomeEconomics {
     travel: Option<u64>,
     rate: Option<[u64; 2]>,
     immediate: bool,
+    minutes: Option<[u64; 2]>,
+    fuel_scenario: Option<([u64; 2], [i128; 2])>,
+    // A reason to inspect an in-system detour before a departure, never a measured rate.
+    cluster_review: bool,
+    held_inventory: bool,
+    redemption: Option<i64>,
+}
+
+fn after_fuel(base: u64, [fast, slow]: [u64; 2], [low, high]: [u64; 2]) -> Option<[i128; 2]> {
+    if fast == 0 || fast > slow || low > high { return None; }
+    let rate = |cost: u64, minutes: u64| (i128::from(base) - i128::from(cost)) * 60 / i128::from(minutes);
+    Some([rate(high, fast).min(rate(high, slow)), rate(low, fast).max(rate(low, slow))])
 }
 
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
@@ -377,6 +389,56 @@ fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse
 }
 
 impl Mission {
+    pub(crate) fn hourly(&self, id: &str) -> Option<(&'static str, [u64; 2])> {
+        let economics = &self.income_economics.iter().find(|(key, _)| key == id)?.1;
+        // Travel to sell existing inventory omits the work required to acquire it.
+        if economics.held_inventory { return None; }
+        let [low, high] = economics.rate?;
+        let basis = if self.trades.iter().any(|(route, _)| route.key() == id) {
+            "Margin"
+        } else { "Gross" };
+        (low <= high).then_some((basis, [low, high]))
+    }
+
+    pub(crate) fn comparison_line(&self, offer: &Opportunity) -> String {
+        let economics = self.income_economics.iter().find(|(key, _)| key == &offer.id).map(|(_, e)| e);
+        let duration = economics.and_then(|e| e.minutes)
+            .map_or_else(|| "duration unknown".into(), |[fast, slow]| format!("{fast}-{slow} min"));
+        if economics.is_some_and(|e| e.held_inventory) {
+            let value = economics.and_then(|e| e.redemption).map_or_else(|| "value unknown".to_owned(),
+                |cr| format!("{cr} Cr estimated"));
+            return format!("Held data ({value}). {duration} for redemption alone. Acquisition time and net rate unknown.");
+        }
+        let rate = self.hourly(&offer.id).map_or_else(|| "rate unknown".into(), |(basis, [lo, hi])| {
+            format!("{basis} {lo}-{hi} Cr/h before operating costs")
+        });
+        let costs = match economics.and_then(|e| e.fuel_scenario) {
+            Some(([low, high], [lo, hi])) => format!(
+                "If fuel matches prior collections from here with the same species count ({low}-{high} Cr), {lo}-{hi} Cr/h after fuel. Other costs unknown."
+            ),
+            None => "Operating costs unknown.".into(),
+        };
+        format!("{duration}, {rate}. {costs}")
+    }
+
+    pub(crate) fn compare_income(&self) -> Option<String> {
+        let offers = self.ranked_opportunities();
+        if offers.len() < 2 { return None; }
+        let mut rates = offers.iter().filter_map(|o| self.hourly(&o.id));
+        let (basis, _) = rates.next()?;
+        let comparable = rates.all(|r| r.0 == basis) && offers.iter().all(|o| self.hourly(&o.id).is_some());
+        let mut answer = vec![if comparable {
+            "Estimated ranges. Check the route and equipment before committing."
+        } else {
+            "These options have different or incomplete estimates. A net winner is unverified."
+        }.to_owned()];
+        for offer in offers.iter().take(3) {
+            answer.push(format!("{} at {}. {} {} {}", offer.short_action(), offer.destination,
+                offer.outcome, self.comparison_line(offer), offer.requires));
+        }
+        Some(answer.join("\n"))
+    }
+
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
         let mut choices: Vec<_> = self.trades.iter().map(|(route, _)| route.choice()).collect();
         let mut frontier = self.frontier.clone();
@@ -445,7 +507,7 @@ impl Mission {
                 Some(Domain::Exobiology)
             }
             (Criterion::CreditBalance(_), Some(domain), _) => Some(domain),
-            (Criterion::OngoingIncome, _, Some(intent)) => {
+            (Criterion::OngoingIncome | Criterion::CreditBalance(_), _, Some(intent)) => {
                 match (intent.allows(IncomeDomain::Exploration), intent.allows(IncomeDomain::Exobiology)) {
                     (true, true) => Some(Domain::Both),
                     (true, false) => Some(Domain::Exploration),
@@ -528,11 +590,14 @@ impl Mission {
                 {
                     let jump = game.fleet.current().map(|ship| ship.max_jump_range);
                     let cycle = candidate.cycle_estimate(jump);
+                    if intent.minutes.is_some_and(|limit| cycle.as_ref()
+                        .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))) { continue; }
                     mission.income_economics.push((route.key(), IncomeEconomics {
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
                         rate: cycle.as_ref().map(|(_, rate, _)| *rate)
                             .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
-                        immediate: false,
+                        minutes: cycle.as_ref().map(|(minutes, _, _)| *minutes),
+                        ..Default::default()
                     }));
                     let mut summary = candidate.line();
                     if let Some((_, _, explanation)) = cycle {
@@ -570,7 +635,7 @@ impl Mission {
         if matches!(domain, Domain::Exploration | Domain::Both)
             && previous.is_none_or(|plan| plan.choice.activity == Activity::Mapping)
         {
-            mission.mapping(game, evidence, restrictions, previous);
+            mission.mapping(game, evidence, restrictions, previous, income.is_some());
         }
         let biology = matches!(domain, Domain::Exobiology | Domain::Both);
         if biology && previous.is_none() {
@@ -677,7 +742,7 @@ impl Mission {
                 "Mission blocked. No local mapping, sampling or docked redemption candidate is verified. Check Exploration → Unsold data or the unsold sample list under Exobiology → This system. For a new activity, resolve an unmapped planet with the Full Spectrum System Scanner or start a Genetic Sampler chain on your current body."
             }
         };
-        mission.compare();
+        mission.compare(income.is_some());
         if previous.is_none() {
             mission.build_decision(assessment, evidence, game, Some(domain), restrictions, &region);
         }
@@ -748,6 +813,9 @@ impl Mission {
         let local_bio = (bio && restrictions.area)
             .then(|| opportunities::biology(game))
             .flatten();
+        let local = game.exploration.current_system().filter(|s| s.address == loc.system_address)
+            .map(|s| (s, super::spatial::LocalSurvey::new(game, s)));
+        let held = game.exploration.unsold_value();
         let mut mapping = Vec::new();
         for &index in &self.frontier {
             let c = &self.candidates[index];
@@ -774,13 +842,28 @@ impl Mission {
                 arrival_ls,
             } = c.metrics
             {
-                mapping.push((
-                    (
-                        std::cmp::Reverse(added_credits),
-                        arrival_ls.unwrap_or(u64::MAX),
-                    ),
-                    offer,
-                ));
+                let mut offer = offer;
+                let cluster = local.as_ref().and_then(|(system, survey)| {
+                    let CandidateId::Map { body, .. } = c.id else { return None };
+                    survey.cluster(system.bodies.get(&body)?)
+                });
+                let income = super::super::goal::researches_income(&assessment.objective.draft);
+                if income {
+                    if let Some(reason) = cluster {
+                        offer.outcome.push_str(&format!(". Local review ({reason})."));
+                    }
+                    self.income_economics.push((offer.id.clone(), IncomeEconomics {
+                        cluster_review: cluster.is_some() && added_credits.is_some_and(|gain| gain > 0),
+                        ..Default::default()
+                    }));
+                    offer.outcome.push_str(" Ship distance, ETA and net Cr/h unknown.");
+                    if held > 0 {
+                        offer.outcome.push_str(&format!(" About {} Cr cartography held. Check detour time and loss risk before delaying sale.",
+                            nexus_data::names::group_unsigned(held as u64)));
+                    }
+                }
+                let rank = super::spatial::review_order(added_credits, cluster, income, arrival_ls);
+                mapping.push((rank, offer));
             } else {
                 offers.push(offer);
             }
@@ -789,14 +872,17 @@ impl Mission {
         let jump = game.fleet.current().map(|ship| ship.max_jump_range);
         for outlet in outlets.into_iter().take(2) {
             let immediate = outlet.docked || outlet.refuel;
-            let rate = jump.and_then(|jump| {
+            let minutes = jump.and_then(|jump| {
                 let [fast, slow] = opportunities::survey_time_range(outlet.distance, jump, true)?;
-                let proceeds = u128::try_from(outlet.estimated?).ok()?;
-                let per_hour = |minutes| u64::try_from(proceeds * 60 / u128::from(minutes)).ok();
-                Some([per_hour(slow - 12)?, per_hour(fast - 5)?])
+                // The survey scenario includes both legs and on-site mapping.
+                // Only the outbound leg and docking remain for held inventory.
+                Some([(fast.checked_sub(10)? / 2) + 5, (slow.checked_sub(27)? / 2) + 15])
             });
+
             self.income_economics.push((outlet.offer.id.clone(), IncomeEconomics {
-                travel: Some(outlet.distance.to_bits()), rate, immediate,
+                travel: Some(outlet.distance.to_bits()), immediate, minutes,
+                held_inventory: outlet.offer.activity == OpportunityActivity::Redeem,
+                redemption: outlet.estimated, ..Default::default()
             }));
             if !offers.iter().any(|o| o.id == outlet.offer.id) {
                 offers.push(outlet.offer);
@@ -820,7 +906,13 @@ impl Mission {
                     offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
                 }
                 let observed = assessment.observed_collection_minutes(lead.species_count());
-                let rate = lead.duration(jump, observed).and_then(|[fast, slow]| {
+                let minutes = lead.duration(jump, observed);
+                let fuel_scenario = minutes.and_then(|time| {
+                    if lead.species_count() == 0 { return None; }
+                    let fuel = assessment.collection_fuel(lead.species_count(), &loc.system)?;
+                    Some((fuel, after_fuel(lead.estimate_before_costs()?, time, fuel)?))
+                });
+                let rate = minutes.and_then(|[fast, slow]| {
                     offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
                     if let Some(minutes) = observed {
                         offer.evidence.push_str(&format!(" One prior journal trip with the same species count took {minutes} min from arrival through analysis."));
@@ -830,8 +922,7 @@ impl Mission {
                     Some([per_hour(slow)?, per_hour(fast)?])
                 });
                 self.income_economics.push((offer.id.clone(), IncomeEconomics {
-                    travel: lead.travel_distance_bits(), rate,
-                    immediate: false,
+                    travel: lead.travel_distance_bits(), rate, minutes, fuel_scenario, ..Default::default()
                 }));
                 offers.push(offer);
             }
@@ -871,7 +962,7 @@ impl Mission {
                         else { "Use Find valuable bodies to select a new survey destination within your saved area" }.into(),
                 });
         }
-        if assessment.objective.draft.criterion == Criterion::OngoingIncome {
+        if super::super::goal::researches_income(&assessment.objective.draft) {
             self.rank_income_offers(&mut offers);
         }
         if !offers.is_empty() {
@@ -896,13 +987,21 @@ impl Mission {
     }
 
     fn rank_income_offers(&self, offers: &mut [Opportunity]) {
+        // Never compare sale receipts directly to margins after commodity purchases.
+        let comparable_fuel = self.income_economics.iter().filter(|(_, e)| e.rate.is_some())
+            .all(|(_, e)| e.fuel_scenario.is_some());
+        let mixed = offers.iter().filter_map(|o| self.hourly(&o.id).map(|r| r.0))
+            .try_fold(None, |basis, next| match basis {
+                Some(previous) if previous != next => Err(()),
+                _ => Ok(Some(next)),
+            }).is_err();
         offers.sort_by_cached_key(|offer| {
             let (group, economics) = match offer.activity {
                 OpportunityActivity::Service | OpportunityActivity::Sample => (0, IncomeEconomics::default()),
                 OpportunityActivity::Survey => (1, IncomeEconomics::default()),
                 OpportunityActivity::Redeem => self.income_economics.iter().find(|(key, _)| *key == offer.id)
                     .map_or((0, IncomeEconomics::default()), |(_, economics)| {
-                        (if economics.immediate { 0 } else if economics.rate.is_some() { 2 } else { 4 }, *economics)
+                        (if economics.immediate { 0 } else { 1 }, *economics)
                     }),
                 OpportunityActivity::Trade | OpportunityActivity::Mining | OpportunityActivity::Travel => {
                     self.income_economics.iter().find(|(key, _)| *key == offer.id)
@@ -910,10 +1009,16 @@ impl Mission {
                             (if economics.rate.is_some() || offer.activity == OpportunityActivity::Trade { 2 } else { 3 }, *economics)
                         })
                 }
-                OpportunityActivity::Map => (2, IncomeEconomics { travel: Some(0), ..Default::default() }),
+                OpportunityActivity::Map => {
+                    let local = self.income_economics.iter().any(|(id, e)| id == &offer.id && e.cluster_review);
+                    (if local { 1 } else { 2 }, IncomeEconomics::default())
+                }
                 _ => (4, IncomeEconomics::default()),
             };
-            income_order(group, economics)
+            let adjusted = (comparable_fuel && !mixed).then_some(economics.fuel_scenario).flatten()
+                .map(|(_, [low, _])| low);
+            (group, std::cmp::Reverse(adjusted),
+                income_order(group, if mixed { IncomeEconomics { rate: None, ..economics } } else { economics }))
         });
     }
 
@@ -923,6 +1028,7 @@ impl Mission {
         evidence: AssessmentEvidence<'_>,
         restrictions: Restrictions,
         previous: Option<&Accepted>,
+        for_income: bool,
     ) {
         let loc = &game.location;
         let Some(system) = game
@@ -943,6 +1049,7 @@ impl Mission {
         });
         let aboard = ship.is_some() && evidence.aboard_mapping_ship();
         // Inspect every body, retaining a bounded shortlist before pairwise comparison.
+        let survey = super::spatial::LocalSurvey::new(game, system);
         let mut best = Vec::with_capacity(MAX_MAPPING_BODIES + 1);
         for body in system.bodies.values() {
             if !body.has_scan
@@ -958,25 +1065,7 @@ impl Mission {
             {
                 continue;
             }
-            // The specialist model defaults omitted class/mass and discovery flags.
-            // Only compare its projection when the underlying scan supplied them.
-            let added_credits = (body.unsold
-                && body
-                    .planet_class
-                    .as_ref()
-                    .is_some_and(|class| !class.is_empty())
-                && body
-                    .mass_em
-                    .is_some_and(|mass| mass.is_finite() && mass > 0.0)
-                && body.was_discovered.is_some()
-                && body.was_mapped.is_some())
-            .then(|| {
-                body.value
-                    .mapped
-                    .checked_sub(body.value.current)
-                    .and_then(|value| value.try_into().ok())
-            })
-            .flatten();
+            let added_credits = mapping_gain(body);
             // Zero is ambiguous because omitted DistanceFromArrivalLS defaults to zero.
             let arrival_ls = (body.distance_ls.is_finite() && body.distance_ls > 0.0)
                 .then(|| body.distance_ls.to_bits());
@@ -990,7 +1079,7 @@ impl Mission {
                 (Requirement::Equipment, equipment),
             ]);
             let rank = (std::cmp::Reverse(requirements.iter().all(|(_, state)| *state == PrerequisiteState::Satisfied)),
-                std::cmp::Reverse(added_credits), arrival_ls.unwrap_or(u64::MAX), body.id);
+                super::spatial::review_order(added_credits, survey.cluster(body), for_income, arrival_ls), body.id);
             let slot = best.partition_point(|(key, _)| *key < rank);
             if slot == MAX_MAPPING_BODIES {
                 self.limited = true;
@@ -1149,7 +1238,7 @@ impl Mission {
         });
     }
 
-    fn compare(&mut self) {
+    fn compare(&mut self, for_income: bool) {
         use std::cmp::Ordering::Equal;
         // Inputs come from a per-body map and one active sample. IDs are distinct by construction.
         self.candidates
@@ -1160,6 +1249,13 @@ impl Mission {
             .enumerate()
             .filter(|(_, candidate)| candidate.feasible())
             .collect();
+        // Arrival radius is a catalog property. It cannot establish dominance for income.
+        if for_income && feasible.len() > 1 {
+            self.frontier = feasible.iter().map(|(index, _)| *index).collect();
+            self.decision = Decision::Incomparable;
+            self.selected = None;
+            return;
+        }
         self.frontier = nondominated(&feasible, |(_, other), (_, candidate)| {
             other.metrics.compare(candidate.metrics)
         })
@@ -1316,13 +1412,28 @@ impl Mission {
             .map(|i| &context.offers[i]).collect()
     }
 
-    pub(crate) fn options(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn append_rejected_mapping_fixture(&mut self) {
+        self.candidates.push(Candidate {
+            id: CandidateId::Map { system: 10477373803, body: 3 },
+            name: "Sol C".into(),
+            observed_at: Timestamp(5),
+            equipment_at: None,
+            metrics: Metrics::Mapping { added_credits: Some(123), arrival_ls: Some(65_f64.to_bits()) },
+            requirements: vec![(Requirement::Equipment, PrerequisiteState::Unmet)],
+            held_samples: Vec::new(),
+        });
+    }
+
+    // Keep the stable candidate key alongside the existing presentation so that
+    // unranked and rejected evaluations can also be inspected by the Dashboard.
+    pub(crate) fn candidate_records(&self) -> Vec<(String, String, String)> {
         let order = self
             .frontier
             .iter()
             .copied()
             .chain((0..self.candidates.len()).filter(|index| !self.frontier.contains(index)));
-        let mut lines: Vec<_> = order
+        order
             .take(MAX_SHOWN)
             .map(|index| {
                 let candidate = &self.candidates[index];
@@ -1365,9 +1476,13 @@ impl Mission {
                         line.push_str(REFRESH_BALANCE);
                     }
                 }
-                line
+                (candidate.key(), format!("{} · {state}", candidate.name), line)
             })
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn options(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.candidate_records().into_iter().map(|(_, _, line)| line).collect();
         if self.candidates.len() > MAX_SHOWN {
             lines.push(format!(
                 "{} evaluated options omitted here.",
@@ -1714,12 +1829,84 @@ impl Restrictions {
 #[cfg(test)]
 #[test]
 fn income_comparison_prefers_supported_conservative_rate_and_uses_travel_when_rates_are_unknown() {
-    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), immediate: false };
-    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), immediate: false };
+    let farther = IncomeEconomics { travel: Some(20.0_f64.to_bits()), rate: Some([800, 1_200]), ..Default::default() };
+    let nearer = IncomeEconomics { travel: Some(4.0_f64.to_bits()), rate: Some([600, 2_000]), ..Default::default() };
     let unknown_near = IncomeEconomics { travel: nearer.travel, ..Default::default() };
     let unknown_far = IncomeEconomics { travel: farther.travel, ..Default::default() };
     assert!(income_order(2, farther) < income_order(2, nearer));
     assert!(income_order(2, nearer) < income_order(2, unknown_near));
     assert!(income_order(3, unknown_near) < income_order(3, unknown_far));
     assert!(income_order(2, unknown_far) < income_order(3, farther));
+}
+
+#[test]
+fn income_scenario_preserves_losses_and_rejects_invalid_intervals() {
+    assert_eq!(after_fuel(1000, [30, 60], [100, 300]), Some([700, 1800]));
+    assert_eq!(after_fuel(100, [30, 60], [200, 400]), Some([-600, -100]));
+    assert_eq!(after_fuel(100, [0, 30], [1, 2]), None);
+    assert_eq!(after_fuel(100, [30, 20], [1, 2]), None);
+}
+
+/// Incremental DSS estimate shared by the planner and the survey tool.
+pub(crate) fn mapping_gain(body: &nexus_model::exploration::Body) -> Option<u64> {
+    if !body.has_scan || !body.is_mappable() || body.mapped || body.map_sold {
+        return None;
+    }
+    // The specialist model defaults omitted class/mass and discovery flags.
+    // Only compare its projection when the underlying scan supplied them.
+    (body.unsold
+        && body
+            .planet_class
+            .as_ref()
+            .is_some_and(|class| !class.is_empty())
+        && body
+            .mass_em
+            .is_some_and(|mass| mass.is_finite() && mass > 0.0)
+        && body.was_discovered.is_some()
+        && body.was_mapped.is_some())
+    .then(|| {
+        body.value
+            .mapped
+            .checked_sub(body.value.current)
+            .and_then(|value| value.try_into().ok())
+    })
+    .flatten()
+}
+
+#[test]
+fn recovery03_compares_cycle_rates_and_after_fuel_scenarios() {
+    use super::{fixture_input, mapping_fixture};
+    let (model, mut memory) = mapping_fixture();
+    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income").unwrap();
+    let mut mission = fixture_input(&memory, 1, &model, true)
+        .generate(1)
+        .unwrap()
+        .mission
+        .unwrap();
+    let template = mission.decision_context.take().unwrap().offers.remove(0);
+    let mut offers = [template.clone(), template];
+    mission.income_economics.clear();
+    // Higher gross per trip loses to the shorter cycle. Fuel costs can reverse that comparison.
+    for (offer, (id, gross, minutes)) in
+        offers.iter_mut().zip([("map", 1200, 60), ("bio", 800, 30)])
+    {
+        offer.id = id.into();
+        offer.activity = OpportunityActivity::Travel;
+        mission.income_economics.push((
+            id.into(),
+            IncomeEconomics {
+                rate: Some([gross * 60 / minutes; 2]),
+                minutes: Some([minutes; 2]),
+                ..Default::default()
+            },
+        ));
+    }
+    mission.rank_income_offers(&mut offers);
+    assert_eq!(offers[0].id, "bio");
+    mission.income_economics[0].1.fuel_scenario =
+        Some(([100; 2], after_fuel(1200, [60; 2], [100; 2]).unwrap()));
+    mission.income_economics[1].1.fuel_scenario =
+        Some(([300; 2], after_fuel(800, [30; 2], [300; 2]).unwrap()));
+    mission.rank_income_offers(&mut offers);
+    assert_eq!(offers[0].id, "map");
 }

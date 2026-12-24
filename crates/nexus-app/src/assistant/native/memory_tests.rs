@@ -641,3 +641,31 @@ fn objective_assessment_grammar_requires_the_whole_active_objective_request() {
         );
     }
 }
+
+#[test]
+fn income_restatement_preserves_the_restricted_goal_and_accepted_destination() {
+    use crate::assistant::mission::{Context, Target};
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income without mining.").unwrap();
+    crate::objectives::populate_mission_fixture(&mut memory, false);
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    let context = Context { snapshot: Some((&memory, 1)), model: &model, live: true, plan: None, searches: None };
+    for target in [Target::Ask, Target::Objectives(memory.active)] {
+        service.submit_conversation("Maximize income".into(), target, context,
+            |_, _, _| panic!("existing commitment must stay local"));
+        assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
+        let text = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+        assert!(text.contains("Fixture destination"), "{text}");
+    }
+    let input = crate::objectives::plan::fixture_input(&memory, 1, &model, true);
+    let before = memory.clone();
+    let mut routed = None;
+    service.submit_conversation("Can I earn more credits instead?".into(), Target::Ask,
+        Context { plan: Some(input), ..context }, |_, _, id| routed = id);
+    assert_eq!(routed, memory.active);
+    assert_eq!(memory, before);
+    assert!(input.recommendation(memory.active.unwrap()).is_none());
+    let other = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
+    assert!(!crate::objectives::goal::same_income_goal(&memory.objectives[0].draft, &other));
+}

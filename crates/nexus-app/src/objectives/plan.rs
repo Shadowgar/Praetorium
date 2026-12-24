@@ -1,4 +1,6 @@
 mod mission;
+pub(crate) mod spatial;
+pub(crate) use mission::mapping_gain;
 
 use super::assessment::{
     AssessedProgress, Assessment, AssessmentEvidence, AssessmentResult, EvidenceState, Selection,
@@ -39,7 +41,43 @@ pub(crate) struct DisplayRevision {
     live: bool,
     aboard: bool,
     searches: u64,
+    income_fresh: bool,
     needed_services: nexus_galaxy::Services,
+}
+
+/// One immutable assessment per commander, objective revision and evidence snapshot.
+#[derive(Default)]
+pub(crate) struct Recommendations {
+    change: Option<String>,
+    current: Option<(DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
+}
+
+impl Recommendations {
+    pub(crate) fn refresh(&mut self, input: PlanInput<'_>, id: Id) {
+        let key = input.display_revision(id);
+        if self.current.as_ref().is_some_and(|(old, _)| *old == key) { return; }
+        let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
+        self.change = match (&self.current, &proposal) {
+            (Some((prior, Some(previous))), Some(next)) if prior.epoch == key.epoch
+                && prior.commander == key.commander && prior.source == key.source
+                && prior.objective == key.objective && previous.goal() == next.goal() => {
+                match (previous.primary(), next.primary()) {
+                    (Some(old), Some(new)) if old.id != new.id => {
+                        let cause = if prior.searches != key.searches || prior.income_fresh != key.income_fresh {
+                            "Research evidence changed"
+                        } else if prior.route != key.route {
+                            "The plotted route changed"
+                        } else { "The objective or journal evidence changed" };
+                        Some(format!("{cause}. Proposal changed from {} to {}. No mission accepted.", old.destination, new.destination))
+                    }
+                    (Some(old), Some(new)) if old.id == new.id => self.change.take(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        self.current = Some((key, proposal));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +88,7 @@ pub(crate) struct PlanInput<'a> {
     model: &'a Model,
     live: bool,
     searches: Option<&'a SearchEvidence>,
+    shared: Option<&'a Recommendations>,
 }
 
 impl<'a> PlanInput<'a> {
@@ -67,7 +106,29 @@ impl<'a> PlanInput<'a> {
             model,
             live,
             searches: None,
+            shared: None,
         }
+    }
+
+    pub(crate) fn with_recommendations(mut self, shared: &'a Recommendations) -> Self {
+        self.shared = Some(shared);
+        self
+    }
+
+    pub(crate) fn proposal_change(self, id: Id) -> Option<&'a str> {
+        let shared = self.shared?;
+        let (key, _) = shared.current.as_ref()?;
+        (*key == self.display_revision(id)).then_some(shared.change.as_deref()).flatten()
+    }
+
+    pub(crate) fn recommendation(self, id: Id) -> Option<std::sync::Arc<PlanProposal>> {
+        if self.snapshot.0.has_current_mission(id) { return None; }
+        if let Some(shared) = self.shared {
+            let (key, proposal) = shared.current.as_ref()?;
+            return (*key == self.display_revision(id)).then(|| proposal.clone()).flatten();
+        }
+        // Standalone planner consumers (including isolated previews) have no service.
+        self.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new)
     }
 
     pub(crate) fn with_searches(mut self, searches: &'a SearchEvidence) -> Self {
@@ -90,7 +151,8 @@ impl<'a> PlanInput<'a> {
         DisplayRevision { objective, epoch: self.epoch, commander: self.model.active_generation(),
             source: self.model.source_generation(), snapshot: self.snapshot.1, events: self.model.events_applied,
             route: self.model.active().map_or(0, |g| g.nav_route_revision), live: self.live,
-            aboard: evidence.aboard_mapping_ship(), needed_services: super::opportunities::needed_services(evidence), searches: self.searches.map_or(0, |s| s.revision()) }
+            aboard: evidence.aboard_mapping_ship(), needed_services: super::opportunities::needed_services(evidence), income_fresh: self.searches.is_some_and(|s| s.income_fresh()),
+            searches: self.searches.map_or(0, |s| s.revision()) }
     }
 
     pub(crate) fn recovery_line(self, id: Id) -> Option<String> {
@@ -247,6 +309,18 @@ pub(crate) struct PlanProposal {
 }
 
 impl PlanProposal {
+    pub(crate) fn primary(&self) -> Option<&super::opportunities::Opportunity> {
+        self.mission.as_ref()?.ranked_opportunities().into_iter().next()
+    }
+
+    pub(crate) fn unique_choice(&self, system: &str, key: &str) -> Option<super::mission::Choice> {
+        let mut matches = self.mission.as_ref()?.choices(system).into_iter().filter(|c| c.opportunity_id() == key);
+        let choice = matches.next()?;
+        matches.next().is_none().then_some(choice)
+    }
+
+    pub(crate) fn objective_id(&self) -> Id { self.id.objective }
+
     pub(crate) fn goal(&self) -> &Draft {
         &self.revision.goal
     }
@@ -575,7 +649,7 @@ fn validate_references<T: PartialEq>(references: &[T], known: &[T]) -> Result<()
 #[path = "tests/plan.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn fixture_input<'a>(
     memory: &'a Memory,
     revision: i64,

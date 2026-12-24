@@ -141,11 +141,22 @@ pub fn ask_with_budget(
     let mut used = Vec::new();
     let mut attempted = Vec::<(String, Value)>::new();
     let mut total_calls = 0;
-    let fixed_size = system.len() + tools.iter().map(|tool| {
+    let synthesis = format!("{system}\n\nFinal request. No tools are available. Answer now in the required format using only available evidence. Qualify conclusions, identify missing information and say what would resolve it. Do not invent facts or request another tool.");
+    let catalog_size = system.len() + tools.iter().map(|tool| {
         tool.name.len() + tool.description.len() + tool.parameters.to_string().len()
     }).sum::<usize>();
+    let mut repeated = false;
     for round in 0..policy.requests {
         check_active(stop, deadline)?;
+        let (requests, executed) = session.counts();
+        let finish = repeated || round + 1 == policy.requests
+            || requests.saturating_add(1) >= policy.limits.session_requests
+            || total_calls >= policy.tools || executed >= policy.limits.session_tools;
+        // A concurrent worker can claim a session slot before our reservation.
+        // Bound both possible payloads and check the remaining slots again afterwards.
+        let fixed_size = if tools.is_empty() { catalog_size } else if finish {
+            synthesis.len()
+        } else { catalog_size.max(synthesis.len()) };
         while fixed_size.saturating_add(context_bytes(&draft)) > policy.context_bytes {
             if start == 0 {
                 return Err(AiError::Limit("conversation context"));
@@ -153,9 +164,15 @@ pub fn ask_with_budget(
             start -= drop_oldest(&mut draft);
         }
         let mut attempt = session.request(policy, fixed_size.saturating_add(context_bytes(&draft)))?;
+        let (requests, executed) = session.counts();
+        let answer_only = !tools.is_empty() && (finish || requests >= policy.limits.session_requests
+            || executed >= policy.limits.session_tools);
+        let (instructions, offered) = if answer_only {
+            (synthesis.as_str(), &[][..])
+        } else { (system, tools.as_slice()) };
         let mut observed = Usage::default();
-        step(Step::Thinking { tools_offered: tools.len() });
-        let reply = backend.complete_reported(system, &tools, &draft, &mut |reported| {
+        step(Step::Thinking { tools_offered: offered.len() });
+        let reply = backend.complete_reported(instructions, offered, &draft, &mut |reported| {
             if round == 0 { usage = reported; } else { usage += reported; }
             observed = reported;
             step(Step::Usage(reported));
@@ -166,7 +183,8 @@ pub fn ask_with_budget(
             ReportedModel::Invalid => Some(false),
             ReportedModel::Unavailable => None,
         };
-        attempt.finish(observed, price_matches, reply.is_err() || stop.load(Ordering::Acquire));
+        let unexpected_call = offered.is_empty() && reply.as_ref().is_ok_and(|r| !r.calls.is_empty());
+        attempt.finish(observed, price_matches, unexpected_call || reply.is_err() || stop.load(Ordering::Acquire));
         if policy.is_hosted() && price_matches != Some(true) {
             step(Step::PriceUnverified);
         }
@@ -175,7 +193,10 @@ pub fn ask_with_budget(
         }
         let reply = reply?;
         check_active(stop, deadline)?;
-        if tools.is_empty() && !reply.calls.is_empty() {
+        if unexpected_call {
+            if answer_only {
+                return Err(AiError::Parse("the provider requested a tool during the final answer-only request".into()));
+            }
             return Err(AiError::Parse("the model requested a tool when none were available".into()));
         }
         total_calls += reply.calls.len();
@@ -202,15 +223,14 @@ pub fn ask_with_budget(
             *conv = draft;
             return Ok(Answer { text, tools_used: used, usage, truncated: reply.truncated });
         }
-        if round + 1 == policy.requests {
-            return Err(AiError::Limit("tool rounds"));
-        }
         session.check_request(policy.limits)?;
         for (i, call) in calls.iter().enumerate() {
             if call.id.len() > 256 || call.id.is_empty() || calls[..i].iter().any(|prior| prior.id == call.id) {
                 return Err(AiError::Parse("invalid or duplicate tool call ID".into()));
             }
         }
+        // A repeated batch cannot add evidence. Use the next request to answer.
+        repeated = calls.iter().all(|c| attempted.iter().any(|(name, args)| *name == c.name && *args == c.args));
         for c in calls {
             check_active(stop, deadline)?;
             let permitted = tools.iter().any(|tool| tool.name == c.name);
@@ -239,7 +259,7 @@ pub fn ask_with_budget(
             draft.push(Turn::ToolResult { call_id: c.id, name: c.name, content, is_error });
         }
     }
-    Err(AiError::Limit("tool rounds"))
+    Err(AiError::Limit("question model requests"))
 }
 
 /// Apply the existing replay limits after combining complete exchanges.
@@ -351,18 +371,20 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut steps = Vec::new();
         let script = Script { replies: RefCell::new(vec![tool(), tool(), tool()]), seen: RefCell::new(vec![]) };
+        let refused = || AiError::Parse("the provider requested a tool during the final answer-only request".into());
         for (limits, expected) in [
-            (UsageLimits { question_requests: 0, ..UsageLimits::default() }, "question model requests"),
-            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, "session model requests"),
-            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, "session model requests"),
-            (UsageLimits { session_tools: 0, ..UsageLimits::default() }, "session tool calls"),
-            (UsageLimits { question_tools: 0, ..UsageLimits::default() }, "tool calls"),
+            (UsageLimits { question_requests: 0, ..UsageLimits::default() }, AiError::Limit("question model requests")),
+            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, refused()),
+            (UsageLimits { session_requests: 1, ..UsageLimits::default() }, AiError::Limit("session model requests")),
+            (UsageLimits { session_tools: 0, ..UsageLimits::default() }, refused()),
+            (UsageLimits { question_tools: 0, ..UsageLimits::default() }, refused()),
         ] {
             let policy = QuestionPolicy::new(TaskClass::ToolReasoning, false, limits);
             assert_eq!(ask_with_budget(&script, "sys", &Host, &mut history, "question".into(),
-                &stop, deadline(), policy, &session, |step| steps.push(step)), Err(AiError::Limit(expected)));
+                &stop, deadline(), policy, &session, |step| steps.push(step)), Err(expected));
             assert!(history.is_empty());
         }
+        assert!(steps.iter().all(|step| !matches!(step, Step::Thinking { tools_offered } if *tools_offered != 0)));
         assert_eq!(session.counts(), (3, 0));
         assert_eq!(script.seen.borrow().len(), 3);
         assert_eq!(steps.iter().filter(|step| matches!(step, Step::Usage(_))).count(), 3);
@@ -466,9 +488,9 @@ mod tests {
         let result = ask(&script, "s", &Host, &mut history, "new".into(), &AtomicBool::new(false), deadline(), |s| {
             executions += usize::from(matches!(s, Step::Tool(_)));
         });
-        assert_eq!(result, Err(AiError::Limit("tool rounds")));
+        assert!(matches!(result, Err(AiError::Parse(reason)) if reason.contains("answer-only")));
         assert_eq!(executions, 1);
-        assert_eq!(script.seen.borrow().len(), MAX_ROUNDS);
+        assert_eq!(script.seen.borrow().len(), 4, "a repeated lookup forces synthesis early");
         assert!(history.is_empty());
     }
 }

@@ -1,5 +1,50 @@
 use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, validate_text};
 
+// A reviewed purpose, separate from the journal measurement. Never infer
+// research consent from the title of an existing manual or balance objective.
+const LOCAL_INCOME: &str = "Compare income opportunities near my current location (no fixed radius)";
+
+pub(crate) fn researches_income(draft: &Draft) -> bool {
+    draft.criterion == Criterion::OngoingIncome
+        || (matches!(draft.criterion, Criterion::CreditBalance(_)) && draft.description == LOCAL_INCOME)
+}
+
+/// A broad restatement inherits the commander's saved restrictions. A new
+/// explicit restriction or a different balance target needs separate review.
+pub(crate) fn same_income_goal(saved: &Draft, request: &Draft) -> bool {
+    if saved.criterion != request.criterion && request.criterion != Criterion::OngoingIncome {
+        return false;
+    }
+    let (Some(saved), Some(request)) = (IncomeIntent::from_draft(saved), IncomeIntent::from_draft(request)) else {
+        return false;
+    };
+    if request == IncomeIntent::default() { return true; }
+    // Compare the effective domains, independent of the order of exclusions.
+    let mut left = saved;
+    let mut right = request;
+    if right.reported_system.is_none() { left.reported_system = None; }
+    if !IncomeDomain::ALL.into_iter().all(|domain| left.allows(domain) == right.allows(domain)) {
+        return false;
+    }
+    for intent in [&mut left, &mut right] {
+        intent.excluded.clear();
+        intent.required.clear();
+    }
+    left == right
+}
+
+fn income_balance(text: &str) -> Option<u64> {
+    let (intent, request) = text.trim_end_matches('.').split_once('.')?;
+    let intent = intent.trim().strip_suffix(" in this area")?;
+    if !matches!(intent, "make as much money as possible" | "make an much money as possible"
+        | "make as many credits as possible" | "maximize income" | "maximise income") {
+        return None;
+    }
+    let amount = request.trim().strip_prefix("i want ")?;
+    let number = amount.strip_suffix(" credits").or_else(|| amount.strip_suffix(" cr")).unwrap_or(amount);
+    credit_number(number)
+}
+
 /// Read one explicit target, with optional free-text fields for intent.
 pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
     const TARGET_HELP: &str =
@@ -26,7 +71,17 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         *seen = true;
         *field = value.strip_prefix(' ').unwrap_or(value).into();
     }
-    if nexus_ai::budget::TaskClass::is_income_objective(first) {
+    if let Some(balance) = income_balance(&lower) {
+        if seen_purpose {
+            return Err("Keep one income purpose and put restrictions under Conditions.".into());
+        }
+        draft.title = "Reach a credit balance through local income".into();
+        draft.description = LOCAL_INCOME.into();
+        draft.criterion = Criterion::CreditBalance(balance);
+        draft.validate()?;
+        return Ok(draft);
+    }
+    if nexus_ai::budget::TaskClass::has_income_signal(first) {
         draft.title = "Maximize ongoing income".into();
         draft.criterion = Criterion::OngoingIncome;
         draft.description = if seen_purpose {
@@ -259,7 +314,7 @@ pub(crate) struct IncomeIntent {
 
 impl IncomeIntent {
     pub(crate) fn from_draft(draft: &Draft) -> Option<Self> {
-        if draft.criterion != Criterion::OngoingIncome {
+        if !researches_income(draft) {
             return None;
         }
         let mut intent = Self::default();
@@ -297,7 +352,7 @@ impl IncomeIntent {
         }
 
         // Split attached clauses from the goal and from one another.
-        let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
+        let markers = [" without ", " except ", " exclude ", " within ", " only ", " stay in ", " for at most ",
             " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
         // The "only" in this recognized prefix belongs to the restriction itself.
         let attached = clause.strip_prefix("use only ").unwrap_or(clause);
@@ -338,7 +393,7 @@ impl IncomeIntent {
             return;
         }
         for (prefixes, domains) in [
-            (&["no ", "avoid ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
+            (&["no ", "avoid ", "exclude ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
             (&["only ", "use only "][..], &mut self.required),
         ] {
             if let Some(rest) = prefixes.iter().find_map(|prefix| clause.strip_prefix(prefix)) {
@@ -358,7 +413,7 @@ impl IncomeIntent {
             }
         }
         if conditions || clause.split_whitespace().any(|word| {
-            matches!(word, "only" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
+            matches!(word, "only" | "exclude" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
         }) {
             self.unresolved.push(clause.into());
         }
@@ -431,6 +486,7 @@ mod tests {
             "Earn as many credits as possible but don't do combat",
             "Do not do combat, maximize income",
             "Maximize income without combat",
+            "Maximize my income, but exclude combat.",
             "Maximize income; never do combat",
         ] {
             let draft = interpret(text).unwrap_or_else(|error| panic!("{text}: {error}"));
@@ -570,4 +626,15 @@ mod tests {
             assert_eq!(domain(purpose), None, "{purpose}");
         }
     }
+}
+
+#[test]
+fn repeated_income_respects_targets_and_unordered_activity_exclusions() {
+    let saved = interpret("Maximize income without mining or combat.").unwrap();
+    let again = interpret("Maximise income without combat or mining.").unwrap();
+    assert!(same_income_goal(&saved, &again));
+    let balance = interpret("Maximize income in this area. I want 7 billion").unwrap();
+    assert!(same_income_goal(&balance, &interpret("Maximize income").unwrap()));
+    assert!(!same_income_goal(&saved, &balance));
+    assert!(!same_income_goal(&saved, &interpret("Maximize income within 20 ly").unwrap()));
 }

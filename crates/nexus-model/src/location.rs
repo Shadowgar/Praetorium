@@ -199,6 +199,7 @@ impl Location {
             self.star_pos = position;
         }
         self.info = SystemInfo::from_arrival(a, ts);
+        self.clear_body();
         self.body = a.body.clone();
         self.body_id = a.body_id;
         self.body_type = a.body_type.clone();
@@ -312,6 +313,12 @@ impl Location {
         self.docked = false;
         self.landed = false;
         self.docking = None;
+        self.clear_body();
+    }
+
+    pub(crate) fn clear_body(&mut self) {
+        self.lat_lon = None;
+        self.landed = false;
         self.body = None;
         self.body_id = None;
         self.body_type = None;
@@ -321,7 +328,9 @@ impl Location {
 
     pub fn on_supercruise_exit(&mut self, s: &ev::Supercruise) {
         self.supercruise = false;
-        if s.body.is_some() {
+        self.clear_body();
+        if s.body.is_some() && s.system_address == self.system_address && s.system_address != 0
+            && (s.star_system.is_empty() || s.star_system.eq_ignore_ascii_case(&self.system)) {
             self.body = s.body.clone();
             self.body_id = s.body_id;
             self.body_type = s.body_type.clone();
