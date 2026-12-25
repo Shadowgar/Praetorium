@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.21 | M3-01
+
+- Research and objective planning share personal survey exclusions and gross return scenarios. Show catalog totals separately from the value of remaining work.
+- Ask can review a current ranked mission and propose bounded mining or delivery goals. Review and accept goals and missions separately. Unsupported AI choices lead back to validated options.
+- Show journal resources alongside mission context. Keep personal progress, held inventory and confirmed receipts separate.
+
 ### 0.1.0-alpha.20 | M2-03
 
 - Ask and Game & Services share journal and database provenance plus recent public catalog checks. A missed lookup leaves the observed system available. Conflicting body IDs are flagged.

@@ -352,7 +352,7 @@ impl NexusTools {
         Ok(())
     }
 
-    fn model_in_scope(&self) -> Result<parking_lot::RwLockReadGuard<'_, Model>, String> {
+    pub(crate) fn model_in_scope(&self) -> Result<parking_lot::RwLockReadGuard<'_, Model>, String> {
         let model = self.model.read();
         if self.commander_scope.as_ref().is_some_and(|scope| !scope.matches(&model)) {
             return Err("The commander changed while reading game data.".into());

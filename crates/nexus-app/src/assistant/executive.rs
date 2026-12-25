@@ -30,6 +30,28 @@ enum PlanningIssue {
     ProviderBlocked(&'static str, String),
 }
 
+fn unsupported_candidate(context: &DecisionContext) -> PlanningIssue {
+    let options = context
+        .offers
+        .iter()
+        .filter(|o| context.mission_ids.contains(&o.id))
+        .take(3)
+        .map(|o| o.destination.as_str())
+        .collect::<Vec<_>>();
+    let recovery = if options.is_empty() {
+        "Refresh research for this objective. No supported mission is currently available.".into()
+    } else {
+        format!(
+            "Review the supported options in Objectives at {}. Approval is still required.",
+            options.join(" / ")
+        )
+    };
+    PlanningIssue::Failed(format!(
+        "{} {recovery}",
+        Rejection::UnknownCandidate.message()
+    ))
+}
+
 impl PlanningIssue {
     fn status(&self) -> &'static str {
         match self {
@@ -433,6 +455,10 @@ impl AssistantService {
                             }
                             // Progress-only changes can invalidate a recommendation while
                             // the request failure still applies to the same planned work.
+                            (Some(Err(PlanningIssue::Rejected(Rejection::UnknownCandidate))), Some(context)) => {
+                                searches.set_decision(None);
+                                self.executive.issue = Some(unsupported_candidate(context));
+                            }
                             (Some(Err(issue)), _) => self.executive.issue = Some(issue),
                             _ => {}
                         }
@@ -620,6 +646,13 @@ impl AssistantService {
                 report.log_coverage();
                 report
             });
+            // Cached research can outlive a journal analysis at the same location.
+            let mut ranking_report = ranking_report;
+            if let Some(report) = &mut ranking_report {
+                for search in &mut report.regional {
+                    super::research::personalize(&tools, search);
+                }
+            }
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
                 .map(|(report, context)| {
                     let host = DecisionEvidence::new(&tools, context, report, allow_frontier)
@@ -989,6 +1022,13 @@ mod tests {
         };
         assert!(candidate.action.contains("Depot"));
         assert!(matches!(execute("invented/0", policy), Err(PlanningIssue::Rejected(Rejection::UnknownCandidate))));
+        assert!(unsupported_candidate(&context).detail().contains("Refresh research"));
+        let mut fallback = context.clone();
+        fallback.offers.push(candidate.clone());
+        fallback.mission_ids.push(candidate.id.clone());
+        let message = unsupported_candidate(&fallback);
+        assert!(message.detail().contains(&candidate.destination));
+        assert!(!message.detail().contains("invented/0"));
         let mut blocked = policy;
         blocked.limits.session_spend_usd = Some(0.0);
         assert!(matches!(execute("expanded_trade/0", blocked), Err(PlanningIssue::Blocked(_))));

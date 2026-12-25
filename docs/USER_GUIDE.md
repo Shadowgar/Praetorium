@@ -10,6 +10,16 @@ If an online question checks a Spansh dump or EDSM body list, the same check can
 
 After a restart, journal and stored galaxy observations are available offline. Public lookup results are kept in memory only. The EDDN listener reconnects automatically when enabled. A Frontier profile can be unavailable, stale or undated. Its last system never moves your commander.
 
+## Reviewing a mission
+
+Ask **Show mission context** for your recorded ship, cargo, fuel, balance and held data when available. An unverified reading stays unknown. **Show mission progress** and **Show mission rewards** use the saved mission and its journal evidence.
+
+After research, ask **What are the alternatives?** and **Review the recommended mission**. The latter checks the current top option, even if earlier conversation mentioned another destination. Review the named target, route, prerequisites and steps in Objectives before accepting. To pick a different option, select it there. If a plan is already running, review replacement separately. A suggested plan never starts from chat alone.
+
+- **Create a mining mission for Platinum** proposes a mining-only income goal. The current mining proof covers one tonne from a supported ring to a qualified buyer. Check actual equipment and access. Hotspots give no measured yield.
+- **Acquire 200 t of Tritium and deliver it to my fleet carrier** drafts a manual objective with acquisition and delivery steps. Record the cumulative delivered tonnes after checking the transfer. Carrying cargo, selling elsewhere and refueling a carrier are different activities.
+- When comparing survey work, check the full catalog estimate against the remaining species and the age of the observation. Gross hourly scenarios assume a round trip and redemption. First-logged credits stay conditional. The journal sale determines realized proceeds.
+
 ## Following an income objective
 
 After a restart, an undocked journal location with a matching system, body ID and name can restore the local survey group. Approach, cruise exit, landing and liftoff also supply location evidence. Leaving the body clears that reference. Mapping records work on the scanned body. It does not establish your position or accept a different destination.

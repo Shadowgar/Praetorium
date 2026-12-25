@@ -1,3 +1,4 @@
+pub(crate) use super::goal_work::work_order;
 use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, validate_text};
 
 // A reviewed purpose, separate from the journal measurement. Never infer
@@ -70,6 +71,13 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         }
         *seen = true;
         *field = value.strip_prefix(' ').unwrap_or(value).into();
+    }
+    if let Some(bounded) = work_order(first) {
+        if seen_purpose || seen_conditions {
+            return Err("Review additional conditions in the manual editor.".into());
+        }
+        bounded.validate()?;
+        return Ok(bounded);
     }
     if let Some(balance) = income_balance(&lower) {
         if seen_purpose {
@@ -302,6 +310,7 @@ impl IncomeDomain {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IncomeIntent {
+    pub(crate) commodity: Option<String>,
     pub(crate) reported_system: Option<String>,
     pub(crate) stay_in: Option<String>,
     pub(crate) radius: Option<(u32, Option<String>)>,
@@ -364,6 +373,14 @@ impl IncomeIntent {
             return;
         }
 
+        if conditions && let Some(item) = clause.strip_prefix("mine commodity ")
+            && matches!(item, "tritium" | "platinum" | "painite" | "low temperature diamonds")
+            && self.commodity.is_none()
+        {
+            self.commodity = Some(item.into());
+            self.required.push(IncomeDomain::Mining);
+            return;
+        }
         if let Some(place) = clause.strip_prefix("stay in ").filter(|place| named_area(place)) {
             if self.stay_in.as_deref().is_some_and(|saved| saved != place) {
                 self.unresolved.push(clause.into());

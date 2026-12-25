@@ -6,7 +6,8 @@ use crate::pages::exobio::evidence::{Request, Search, regional_search};
 use nexus_ai::{ToolHost, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::objectives::opportunities::{Activity, Opportunity, survey_time_range};
+use crate::objectives::opportunities::{Activity, Opportunity};
+use crate::objectives::valuation;
 use crate::objectives::executive::DecisionContext;
 use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 
@@ -76,6 +77,19 @@ pub(super) struct DecisionEvidence<'a> {
     jump: Option<f64>,
     mining_equipment: Option<MiningEquipment>,
     owned: RefCell<Vec<u64>>,
+}
+
+pub(super) fn personalize(tools: &NexusTools, search: &mut Search) {
+    let Ok(model) = tools.model_in_scope() else {
+        search.leads.clear();
+        return;
+    };
+    let Some(game) = model.active().filter(|_| model.verified_fid().is_some()) else {
+        search.leads.clear();
+        return;
+    };
+    let personal = crate::objectives::evidence::PersonalSurvey::new(game);
+    search.leads.retain_mut(|lead| personal.remaining(search.kind, lead));
 }
 
 impl<'a> DecisionEvidence<'a> {
@@ -164,7 +178,7 @@ impl<'a> DecisionEvidence<'a> {
                 .flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
                 .filter(|(_, lead)| self.context.survey_available(&lead.system, &lead.body, !mapping))
                 .filter_map(|(search, lead)| Some((search, lead, f64::from_bits(lead.distance?))))
-                .max_by_key(|(_, lead, _)| lead.remaining.unwrap_or(lead.base));
+                .max_by_key(|(search, lead, _)| valuation::remaining(lead,search.kind));
             let Some((search, lead, distance)) = pick else {
                 let status = self.report.regional_status.iter()
                     .find(|line| line.starts_with(domain.label()))
@@ -173,7 +187,7 @@ impl<'a> DecisionEvidence<'a> {
                     .unwrap_or("No regional lead published.");
                 return format!("{} {}", summary(domain), status);
             };
-            let duration = self.jump.and_then(|range| survey_time_range(distance, range, mapping))
+            let duration = valuation::survey(lead,search.kind,self.jump,None).map(|s|s.total)
                 .map_or_else(|| "Duration unverified".into(), |[low, high]| format!("{low}–{high} min illustrative round trip"));
             let (equipment, outlet) = if mapping {
                 ("Detailed Surface Scanner", "Universal Cartographics")
@@ -181,7 +195,7 @@ impl<'a> DecisionEvidence<'a> {
                 ("Artemis suit and Genetic Sampler", "Vista Genomics")
             };
             format!("{} / {}, {distance:.1} ly. {} Cr estimated before costs; {duration}. Verify {equipment}, access and {outlet}. {} ly Spansh search on {}. {}",
-                lead.system, lead.body, lead.remaining.unwrap_or(lead.base), search.radius, search.requested_at().to_iso(),
+                lead.system, lead.body, valuation::remaining(lead,search.kind).map_or_else(|| "unknown".into(),|v|v.to_string()), search.radius, search.requested_at().to_iso(),
                 if mapping { "Payout depends on mapping." } else { "First-logged bonus unverified." })
         };
         let trade = || self.report.trades.first().map_or_else(|| summary(IncomeDomain::Trading).to_owned(), |route| {
@@ -232,7 +246,7 @@ impl<'a> DecisionEvidence<'a> {
         {
             match tools.run_provider_lookup(Duration::from_secs(22),
                 regional_search(request, &tools.spansh, jump, [max; 2], cartography)) {
-                Ok(Ok(search)) => searches.push(search),
+                Ok(Ok(mut search)) => { personalize(tools, &mut search); searches.push(search); },
                 _ => expansion_issue = Some("The wider Spansh search failed or timed out. Showing available evidence."),
             }
         } else if expand && self.regional.is_none() {
@@ -241,34 +255,37 @@ impl<'a> DecisionEvidence<'a> {
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
             .filter(|(_, lead)| lead.distance.is_some()
                 && self.context.survey_available(&lead.system, &lead.body, !cartography)).collect::<Vec<_>>();
-        leads.sort_by_key(|(_, lead)| std::cmp::Reverse(lead.remaining.unwrap_or(lead.base)));
+        leads.sort_by_key(|(search, lead)| std::cmp::Reverse((
+            valuation::survey(lead,search.kind,self.jump,None).and_then(|s|s.gross_hourly).map(|r|r[0]),
+            valuation::remaining(lead,search.kind))));
         let mut seen = Vec::new();
         let rows = leads.into_iter().filter(|(_, lead)| {
             let key = (&lead.system, &lead.body);
             if seen.contains(&key) { false } else { seen.push(key); true }
         }).take(6).map(|(search, lead)| {
             let distance = lead.distance.map(f64::from_bits).unwrap_or_default();
-            let estimated = lead.remaining.unwrap_or(lead.base);
+            let estimated = valuation::remaining(lead,search.kind);
             let units = nexus_data::names::group_unsigned;
             let equipment = if cartography { "Detailed Surface Scanner" } else { "Artemis suit, Genetic Sampler and landing access" };
             let basis = if cartography { "estimated mapping payout" } else { "base reward, first-logged bonus unverified" };
             let scenario = self.jump.and_then(|jump| {
-                let [fast, slow] = survey_time_range(distance, jump, cartography)?;
+                let scenario = valuation::survey(lead,search.kind,Some(jump),None)?;
+                let [fast, slow] = scenario.total;
                 let cap = self.context.income.as_ref()?.minutes;
                 if cap.is_some_and(|cap| slow > u64::from(cap)) {
                     return Some("The illustrative duration can exceed the saved time limit.".into());
                 }
-                let rate = |minutes| u64::try_from(u128::from(estimated) * 60 / u128::from(minutes)).ok();
-                Some(format!("{}-{} min and {}-{} gross Cr/hour before operating costs. Scenario assumes 2-3 min per jump each way, {} min on site and 5-15 min for redemption near the origin. Verify the outlet and actual route.",
-                    fast, slow, units(rate(slow)?), units(rate(fast)?), if cartography { "5-12" } else { "15-35" }))
+                let rate = scenario.gross_hourly.map_or_else(|| "gross rate unknown".into(),
+                    |[lo,hi]| format!("{}-{} gross Cr/hour before operating costs",units(lo),units(hi)));
+                Some(format!("{fast}-{slow} min and {rate}. {}",scenario.assumptions()))
             }).unwrap_or_else(|| "Full duration and hourly return are unverified.".into());
             Opportunity {
                 activity: Activity::Travel,
                 id: crate::objectives::opportunities::survey_id(&lead.system, &lead.body, !cartography),
                 destination: format!("{} · {}", lead.system, lead.body),
                 action: format!("Travel {distance:.1} ly to survey the body."),
-                evidence: search.provenance(),
-                outcome: format!("{} Cr {basis}. {scenario}", units(estimated)),
+                evidence: valuation::source(lead, &search.provenance()),
+                outcome: format!("{} Cr {basis}. {scenario}", estimated.map_or_else(|| "unknown".into(),units)),
                 requires: format!("Verify {equipment}, the route and the redemption outlet before leaving."),
             }
         }).collect();
@@ -578,7 +595,8 @@ impl<'a> Research<'a> {
         match result {
             Ok(results) => for (domain, result) in results {
                 let status = match result {
-                    Ok(Ok(search)) => {
+                    Ok(Ok(mut search)) => {
+                        personalize(tools, &mut search);
                         let status = format!("{} validated leads within {} ly. {}", search.leads.len(), search.radius, search.provenance());
                         report.regional.push(search);
                         status
@@ -696,7 +714,14 @@ impl<'a> Research<'a> {
         }
         let mut results = Vec::new();
         // Bounded sample across laser and core commodities. A hotspot remains a lead.
-        for commodity in ["Platinum", "Painite", "Low Temperature Diamonds", "Monazite"] {
+        let requested;
+        let sample = if let Some(item) = self.intent.commodity.as_deref() {
+            requested = [item];
+            requested.as_slice()
+        } else {
+            &["Platinum", "Painite", "Low Temperature Diamonds", "Monazite"][..]
+        };
+        for &commodity in sample {
             let Ok(data) = self.tools.call("mining_hotspots", &json!({
                 "commodity": commodity, "max_distance_ly": radius, "limit": 4,
             })) else { continue };
@@ -1033,7 +1058,7 @@ impl MiningLead {
         // This is a one-tonne laser-mining proof. Core-only deposits remain research leads.
         let suitable_ring = match symbol {
             "platinum" | "painite" => "Metallic",
-            "lowtemperaturediamond" | "lowtemperaturediamonds" => "Icy",
+            "tritium" | "lowtemperaturediamond" | "lowtemperaturediamonds" => "Icy",
             _ => return None,
         };
         let (source, ring_from_origin_ly) = rings.filter(|ring| {
@@ -1066,10 +1091,11 @@ impl MiningLead {
         use crate::objectives::mission::commerce::Trade;
         let ship = game.fleet.current()?;
         let cargo = &game.inventory.cargo;
-        if !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty() || intent.minutes.is_some()
+        if intent.commodity.as_ref().is_some_and(|name| !self.commodity.eq_ignore_ascii_case(name))
+            || !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty() || intent.minutes.is_some()
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
             || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
-            || cargo.updated.is_zero() || cargo.updated < game.cmdr.last_login
+            || cargo.updated.is_zero() || cargo.updated > game.last_event || cargo.updated < game.cmdr.last_login
             || cargo.count(&self.symbol) != 0 || i64::from(ship.cargo_capacity) <= cargo.total()
         {
             return None;

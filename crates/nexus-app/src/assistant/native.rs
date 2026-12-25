@@ -54,6 +54,11 @@ fn classify(question: &str) -> Option<Fact> {
 
 /// Keep command recognition independent of the more permissive goal editor.
 pub(super) fn income_command(question: &str) -> Option<crate::objectives::Draft> {
+    if let Some(draft) = crate::objectives::goal::work_order(question)
+        && crate::objectives::goal::researches_income(&draft) && draft.validate().is_ok()
+    {
+        return Some(draft);
+    }
     if !nexus_ai::budget::TaskClass::is_income_objective(question) { return None; }
     crate::objectives::goal::interpret(question.trim().trim_end_matches('?')).ok()
         .filter(crate::objectives::goal::researches_income)
@@ -73,6 +78,7 @@ pub(super) fn gameplay(question: &str) -> bool {
     question.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(
         word.to_ascii_lowercase().as_str(),
         "mission" | "missions" | "planet" | "planets" | "star" | "stars" | "map" | "mapping"
+        | "engineer" | "engineering" | "materials" | "tritium" | "mine" | "deliver"
         | "system" | "survey" | "exploration" | "exobiology" | "trade" | "mining" | "combat"
         | "income" | "money" | "profit" | "credits" | "payout" | "earn" | "earned"
         | "recommend" | "next" | "alternative" | "alternatives" | "opportunity" | "profitable"
@@ -120,6 +126,15 @@ impl AssistantService {
             );
             self.record_native(question, answer, evidence, started);
             self.native_memory = Some(anchor);
+            return true;
+        }
+        if verified && within_limit
+            && let Some(draft) = crate::objectives::goal::work_order(question)
+            && matches!(draft.criterion, crate::objectives::Criterion::Manual(_))
+            && draft.validate().is_ok()
+        {
+            self.record_native(question, "Review delivery quantity and destination. Report verified delivered tonnes manually. Your active objective stays unchanged until approval.".into(), Vec::new(), started);
+            self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
             return true;
         }
         if verified && within_limit && let Some(draft) = income_command(question)

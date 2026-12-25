@@ -52,6 +52,7 @@ pub(super) enum Intent {
     Rewards,
     Redeem,
     Alternatives,
+    Review,
     Change,
 }
 
@@ -98,6 +99,8 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         "where should i redeem my data"
         | "where can i redeem my data"
         | "where should i sell my biological data" => Intent::Redeem,
+        "make that a mission" | "turn that into a mission" | "create a mission from that research"
+        | "review the recommended mission" | "make this a mission" => Intent::Review,
         "what are the alternatives"
         | "show mission alternatives" => Intent::Alternatives,
         "can we change the current plan"
@@ -122,7 +125,7 @@ pub(super) fn current_request(question: &str, intent: Option<Intent>) -> bool {
         return false;
     }
     matches!(intent, Some(Intent::Next | Intent::Progress | Intent::Context | Intent::Rewards))
-        || super::native::gameplay(question) && !matches!(intent, Some(Intent::Change | Intent::Why))
+        || super::native::gameplay(question) && !matches!(intent, Some(Intent::Change | Intent::Why | Intent::Review))
 }
 
 impl<'a> Context<'a> {
@@ -317,6 +320,24 @@ impl<'a> Context<'a> {
         let proposal = self.plan.filter(|_| active && !running).and_then(|p| p.recommendation(id));
         let generate = || proposal.as_ref()?.mission.as_ref();
         match intent {
+            Intent::Review => {
+                if running {
+                    lines.push("Keep the accepted mission until you explicitly review a replacement in Objectives.".into());
+                } else if let Some(input) = self.plan
+                    && let Some(plan) = proposal.as_ref().filter(|p| input.is_current(p))
+                    && let Some(primary) = plan.primary()
+                    && let Some(game) = self.model.active()
+                    && let Some(choice) = plan.unique_choice(&game.location.system, &primary.id)
+                    && input.mission_choices(plan).contains(&choice)
+                {
+                    lines.push(format!("Current ranked option for review at {}. {}. {}",choice.preview_system_name(),primary.evidence,primary.outcome));
+                    lines.extend(choice.preview_steps());
+                    blocks.push(Block::Action(Action::OpenObjective(id)));
+                    lines.push("Confirm the destination and accept the matching plan in Objectives. Nothing has been accepted yet.".into());
+                } else {
+                    lines.push("No current evidence-backed plan matches the recommendation. Refresh research for the active goal and review the supported alternatives in Objectives.".into());
+                }
+            }
             Intent::Context => {
                 if active && running {
                     lines.extend(mission.as_ref().and_then(|view| view.action.clone()));
@@ -331,6 +352,7 @@ impl<'a> Context<'a> {
                     ));
                 }
                 let evidence = AssessmentEvidence::capture(self.model, self.live);
+                lines.extend(evidence.resources());
                 if let Some(game) = evidence.game() {
                     let location = &game.location;
                     if game.journal_arrival_in_session

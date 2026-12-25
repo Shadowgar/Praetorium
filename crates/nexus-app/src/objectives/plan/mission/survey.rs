@@ -177,26 +177,12 @@ impl SurveyLead {
         self.lead.species_names().len()
     }
 
-    pub(super) fn duration(&self, jump_range: Option<f64>, observed_minutes: Option<u64>) -> Option<[u64; 2]> {
-        let [mut fast, mut slow] = crate::objectives::opportunities::survey_time_range(
-            f64::from_bits(self.travel_distance_bits()?), jump_range?, self.kind == Kind::Cartography,
-        )?;
-        if self.kind != Kind::Cartography {
-            let extra = self.species_count().saturating_sub(1) as u64;
-            fast += 4 * extra;
-            let on_site = (35 + 10 * extra).max(observed_minutes.unwrap_or_default());
-            slow = (slow - 35).saturating_add(on_site);
-        }
-        Some([fast, slow])
+    pub(super) fn scenario(&self, jump: Option<f64>, observed: Option<u64>) -> Option<crate::objectives::valuation::Scenario> {
+        crate::objectives::valuation::survey(&self.lead, self.kind, jump, observed)
     }
 
     pub(super) fn estimate_before_costs(&self) -> Option<u64> {
-        match self.kind {
-            Kind::Recorded => self.lead.remaining.or_else(|| {
-                (self.lead.complete_species_list() && !self.lead.partly_collected).then_some(self.lead.base)
-            }),
-            Kind::Predicted | Kind::Cartography => Some(self.lead.base),
-        }
+        crate::objectives::valuation::remaining(&self.lead, self.kind)
     }
 
     pub(super) fn opportunity(&self) -> crate::objectives::opportunities::Opportunity {
@@ -218,7 +204,7 @@ impl SurveyLead {
             } else {
                 "Travel to survey, map and collect the listed species"
             }.into(),
-            evidence: self.provenance.clone(),
+            evidence: crate::objectives::valuation::source(lead, &self.provenance),
             outcome: if self.kind == Kind::Cartography {
                 format!("{basis} · {estimate}")
             } else {
@@ -301,7 +287,7 @@ impl SurveyLead {
         }
         format!(
             "{} · Survey candidate
-{species} ? {} · Estimated base value {} Cr{conditional}{remaining} · {distance}
+{species} ? {} · Full catalog base estimate {} Cr{conditional}{remaining} · {distance}
 {}
 {} · {time}
 {}",

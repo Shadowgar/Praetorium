@@ -674,12 +674,7 @@ impl Mission {
                         "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
                     )
                 } else {
-                    let analysed: Vec<_> = game.exobio.latest_analysis.keys()
-                        .filter_map(|(system, body, species, _)| {
-                            let system = game.exploration.systems.get(system)?;
-                            let body = system.bodies.get(body)?;
-                            Some((&system.name, &body.name, species))
-                        }).collect();
+                    let personal = crate::objectives::evidence::PersonalSurvey::new(game);
                     let completed = assessment.completed_survey_ids();
                     let mut widened = false;
                     let survey = Survey::compare(
@@ -696,30 +691,7 @@ impl Mission {
                             && !completed.iter().any(|id| id.eq_ignore_ascii_case(
                                 &opportunities::survey_id(&lead.system, &lead.body, kind != Kind::Cartography)))
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
-                            && !game.exploration.current_system().filter(|system| {
-                                system.address == loc.system_address && loc.system.eq_ignore_ascii_case(&lead.system)
-                            }).is_some_and(|system| system.bodies.values().any(|body| {
-                                body.name.eq_ignore_ascii_case(&lead.body)
-                                    && body.has_scan && body.star_type.is_some()
-                            }))
-                            && if kind == Kind::Cartography {
-                                !game.exploration.systems.values().any(|system| {
-                                    system.name.eq_ignore_ascii_case(&lead.system)
-                                        && system.bodies.values().any(|body| {
-                                            body.name.eq_ignore_ascii_case(&lead.body) && (body.mapped || body.map_sold)
-                                        })
-                                })
-                            } else {
-                                let system_name = lead.system.clone();
-                                let body_name = lead.body.clone();
-                                lead.exclude_collected(|name| analysed.iter().any(|(system, body, species)| {
-                                    system.eq_ignore_ascii_case(&system_name)
-                                        && body.eq_ignore_ascii_case(&body_name)
-                                        && (name.eq_ignore_ascii_case(species)
-                                            || nexus_data::exobio::species(name).zip(nexus_data::exobio::species(species))
-                                                .is_some_and(|(candidate, collected)| candidate.codex == collected.codex))
-                                }))
-                            },
+                            && personal.remaining(kind, lead),
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
@@ -873,10 +845,8 @@ impl Mission {
         for outlet in outlets.into_iter().take(2) {
             let immediate = outlet.docked || outlet.refuel;
             let minutes = jump.and_then(|jump| {
-                let [fast, slow] = opportunities::survey_time_range(outlet.distance, jump, true)?;
-                // The survey scenario includes both legs and on-site mapping.
-                // Only the outbound leg and docking remain for held inventory.
-                Some([(fast.checked_sub(10)? / 2) + 5, (slow.checked_sub(27)? / 2) + 15])
+                let [fast, slow] = crate::objectives::valuation::travel_minutes(outlet.distance, jump)?;
+                Some([fast / 2 + 5, slow / 2 + 15])
             });
 
             self.income_economics.push((outlet.offer.id.clone(), IncomeEconomics {
@@ -906,20 +876,21 @@ impl Mission {
                     offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
                 }
                 let observed = assessment.observed_collection_minutes(lead.species_count());
-                let minutes = lead.duration(jump, observed);
+                let scenario = lead.scenario(jump, observed);
+                let minutes = scenario.as_ref().map(|s| s.total);
                 let fuel_scenario = minutes.and_then(|time| {
                     if lead.species_count() == 0 { return None; }
                     let fuel = assessment.collection_fuel(lead.species_count(), &loc.system)?;
                     Some((fuel, after_fuel(lead.estimate_before_costs()?, time, fuel)?))
                 });
-                let rate = minutes.and_then(|[fast, slow]| {
+                let rate = scenario.and_then(|scenario| {
+                    let [fast, slow] = scenario.total;
+                    offer.evidence.push_str(&format!(" {}",scenario.assumptions()));
                     offer.outcome.push_str(&format!(". {fast}–{slow} min illustrative round trip through redemption."));
                     if let Some(minutes) = observed {
                         offer.evidence.push_str(&format!(" One prior journal trip with the same species count took {minutes} min from arrival through analysis."));
                     }
-                    let credits = u128::from(lead.estimate_before_costs()?);
-                    let per_hour = |minutes| u64::try_from(credits * 60 / u128::from(minutes)).ok();
-                    Some([per_hour(slow)?, per_hour(fast)?])
+                    scenario.gross_hourly
                 });
                 self.income_economics.push((offer.id.clone(), IncomeEconomics {
                     travel: lead.travel_distance_bits(), rate, minutes, fuel_scenario, ..Default::default()

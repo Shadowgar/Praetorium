@@ -187,6 +187,7 @@ fn objective_mission_search_native_ask_matches_desktop_without_requests() {
     let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
     assert!(answer.contains("903,300,000"), "{answer}");
     assert!(answer.contains("Community-recorded species") && answer.contains("40,000,000 Cr"));
+    assert!(answer.contains("Full catalog base estimate") && answer.contains("estimated base for species still listed"));
     assert!(answer.contains("Predicted species") && answer.contains("95,000,000 Cr only if first logged"));
     assert!(answer.contains("First-logged eligibility unknown"));
     for label in std::iter::once(mission.summary()).chain(mission.options()) {
@@ -668,4 +669,78 @@ fn income_restatement_preserves_the_restricted_goal_and_accepted_destination() {
     assert!(input.recommendation(memory.active.unwrap()).is_none());
     let other = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
     assert!(!crate::objectives::goal::same_income_goal(&memory.objectives[0].draft, &other));
+}
+
+#[test]
+fn m301_compound_gameplay_and_explicit_work_do_not_become_private_lookups() {
+    use crate::assistant::mission::{Context, Target};
+    let (model, memory) = crate::objectives::plan::mapping_fixture();
+    let context = Context {
+        snapshot: Some((&memory, 1)),
+        model: &model,
+        live: true,
+        plan: None,
+        searches: None,
+    };
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    for text in [
+        "Research my mining objective and plan a mission for Tritium",
+        "Create an objective to engineer my distributor and find materials for this ship",
+        "Plan my engineering objective and compare materials for the distributor",
+    ] {
+        let mut routed = false;
+        service.submit_conversation(text.into(), Target::Ask, context, |_, _, _| routed = true);
+        assert!(routed, "{text}");
+    }
+    service.submit_conversation(
+        "Show mission context".into(),
+        Target::Ask,
+        context,
+        |_, _, _| panic!("local context"),
+    );
+    let text = service
+        .exchanges
+        .last()
+        .unwrap()
+        .answer
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert!(
+        text.contains("ships recorded") && text.contains("Held data") && text.contains("main fuel")
+    );
+    for text in [
+        "Create a mining mission for Tritium",
+        "Acquire 1,200 tonnes of Tritium and deliver it to my fleet carrier",
+    ] {
+        service.submit_conversation(text.into(), Target::Ask, context, |_, _, _| {
+            panic!("expected local draft")
+        });
+        let (offer, local) = service
+            .objective_offer(&model, std::time::Instant::now())
+            .unwrap();
+        assert!(local);
+        if text.starts_with("Acquire") {
+            assert_eq!(offer.draft.criterion, Criterion::Manual(1200));
+            assert!(offer.draft.title.contains("tritium to my fleet carrier"));
+            assert!(offer.draft.steps.iter().all(|s| !s.done));
+        } else {
+            let intent = crate::objectives::goal::IncomeIntent::from_draft(&offer.draft).unwrap();
+            assert_eq!(intent.commodity.as_deref(), Some("tritium"));
+            assert!(!intent.allows(crate::objectives::goal::IncomeDomain::Exobiology));
+        }
+        service.dismiss_objective_offer();
+    }
+    assert_eq!(memory.active, Some(1));
+    let order =
+        crate::objectives::goal::interpret("Acquire and deliver 200t of Tritium to Carrier A")
+            .unwrap();
+    assert_eq!(order.criterion, Criterion::Manual(200));
+    assert!(order.title.contains("Carrier A"));
+    assert!(crate::objectives::goal::interpret("Mine 0 t Tritium and deliver to Sol").is_err());
+    assert!(
+        crate::objectives::goal::interpret("Buy 10 t Gold and deliver to Sol or Achenar").is_err()
+    );
 }

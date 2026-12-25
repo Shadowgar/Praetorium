@@ -449,3 +449,43 @@ fn regional_income_redemption_schedules_a_fresh_attempt_and_retires_old_leads() 
     schedule.observe(Some(after), now + Duration::from_secs(124));
     assert_eq!(schedule.wait(now + Duration::from_secs(300)), None);
 }
+
+#[test]
+fn m301_personal_completion_zero_alias_and_partial_rates() {
+    use crate::objectives::{evidence::PersonalSurvey, valuation};
+    let (mut model, _, mut searches) = colonia_fixture(false);
+    let mut lead = searches.known.take().unwrap().leads.remove(0);
+    lead.species_names = vec!["Stratum Tectonicas".into(), "Bacterium Aurasus".into()];
+    lead.complete_species_list = true;
+    let game = model.active_mut().unwrap();
+    game.exploration
+        .system_mut(12347, &lead.system, Timestamp(4))
+        .body_mut(0, &lead.body);
+    game.exobio
+        .latest_analysis
+        .insert((12347, 0, "Stratum Tectonicas".into(), None), Timestamp(4));
+    let personal = PersonalSurvey::new(game);
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    assert_eq!(lead.species_names, ["Bacterium Aurasus"]);
+    let base = lead.remaining.unwrap();
+    assert!(base > 0 && lead.partly_collected);
+    // Reapplying a cached result cannot revive the full estimate.
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    let scenario = valuation::survey(&lead, Kind::Recorded, Some(20.), Some(60)).unwrap();
+    assert_eq!(scenario.activity, [15, 60]);
+    assert_eq!(
+        scenario.gross_hourly.unwrap()[0],
+        base * 60 / scenario.total[1]
+    );
+    lead.complete_species_list = false;
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    assert!(
+        valuation::survey(&lead, Kind::Recorded, Some(20.), None)
+            .unwrap()
+            .gross_hourly
+            .is_none()
+    );
+    game.exploration
+        .system_mut(12348, &lead.system, Timestamp(8));
+    assert!(!PersonalSurvey::new(game).remaining(Kind::Recorded, &mut lead));
+}

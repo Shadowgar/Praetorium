@@ -613,9 +613,9 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let _lock = crate::lock_instance(profile).unwrap();
     offline(profile, StorageAction::InitializeV3).unwrap();
     let mut journal = Journal::new(profile);
-    journal.write("F100", 1, json!({"event":"LoadGame","Commander":"Fixture Explorer","FID":"F100","Credits":1000}));
-    journal.write("F100", 1, json!({"event":"Died"}));
-    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    journal.write("F1", 1, json!({"event":"LoadGame","Commander":"Fixture","FID":"F1","Credits":1000}));
+    journal.write("F1", 1, json!({"event":"Died"}));
+    let scope = Scope { fid: "F1".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(
             &db, &scope, edit, Timestamp::parse(TIME).unwrap(),
@@ -626,8 +626,35 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let mut store = ProfileStore::open(&db).unwrap();
     let saved = update(&mut store, &journal, Some((0, Command::CreateActive(goal.clone()))));
     let id = saved.memory.active.unwrap();
+    assert_eq!(model.verified_fid(), Some(scope.fid.as_str()));
+    let verify = |memory: &crate::objectives::Memory, revision, expected: &str| {
+        use crate::assistant::{AssistantService, mission};
+        let mut assistant=AssistantService::default();
+        assistant.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let context=mission::Context {snapshot:Some((memory,revision)),model:&model,live:true,
+            plan:Some(fixture_input(memory,revision,&model,true)), searches:None};
+        let dashboard=crate::pages::dashboard::mission_state_for_test(model.active().unwrap(),memory);
+        assert_eq!(dashboard,expected);
+        let current=memory.current_mission(id);
+        assert_eq!(current.is_some(),expected!="Active");
+        for target in [mission::Target::Ask,mission::Target::Objectives(Some(id))] {
+            assistant.submit_conversation("Show mission progress".into(),target,context,|_,_,_|panic!("native"));
+            let exchange=assistant.exchanges.last().unwrap();
+            let answer=exchange.answer.as_ref().unwrap().as_ref().unwrap();
+            if let Some(view)=&current {
+                assert!(answer.contains(&view.status));
+                assert!(view.collection.as_ref().is_none_or(|c|answer.contains(c)));
+                assert_eq!(view.destination,choice.destination());
+            } else {
+                assert!(answer.contains("Mission history"));
+            }
+        }
+        assert_eq!(assistant.session_usage(),(0,0));
+    };
+    assert!(saved.memory.current_mission(id).is_none());
     let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
     assert_eq!(accepted.memory.missions[0].choice, choice);
+    verify(&accepted.memory,accepted.revision,"Accepted");
     drop(store);
 
     let raw: Vec<u8> = rusqlite::Connection::open(&db).unwrap().query_row(
@@ -639,9 +666,9 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
 
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
-    journal.write("F100", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
-    journal.write("F100", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
-    journal.write("F100", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
+    journal.write("F1", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
+    journal.write("F1", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
+    journal.write("F1", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
     let scope = choice.collection().unwrap();
     assert_eq!(scope.species.len(), 8);
     let species: Vec<_> = scope.species.iter().map(|name| nexus_data::exobio::species(name).unwrap()).collect();
@@ -650,23 +677,28 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let analysis_times = [1_016, 1_263, 1_543, 2_154, 2_985, 3_282, 3_588, 3_969];
     for (index, (species, end)) in species.iter().zip(analysis_times).enumerate() {
         if index == 4 {
-            journal.write("F100", 2, json!({"event":"Liftoff","timestamp":timestamp(2_250)}));
-            journal.write("F100", 2, json!({"event":"StartJump","JumpType":"Supercruise","timestamp":timestamp(2_448)}));
-            journal.write("F100", 2, json!({"event":"SupercruiseEntry","StarSystem":system,"SystemAddress":2,"timestamp":timestamp(2_453)}));
-            journal.write("F100", 2, json!({"event":"SupercruiseExit","StarSystem":system,"SystemAddress":2,"Body":body,"BodyID":7,"timestamp":timestamp(2_540)}));
-            journal.write("F100", 2, json!({"event":"Touchdown","Body":body,"BodyID":7,"timestamp":timestamp(2_640)}));
+            journal.write("F1", 2, json!({"event":"Liftoff","timestamp":timestamp(2_250)}));
+            journal.write("F1", 2, json!({"event":"StartJump","JumpType":"Supercruise","timestamp":timestamp(2_448)}));
+            journal.write("F1", 2, json!({"event":"SupercruiseEntry","StarSystem":system,"SystemAddress":2,"timestamp":timestamp(2_453)}));
+            journal.write("F1", 2, json!({"event":"SupercruiseExit","StarSystem":system,"SystemAddress":2,"Body":body,"BodyID":7,"timestamp":timestamp(2_540)}));
+            journal.write("F1", 2, json!({"event":"Touchdown","Body":body,"BodyID":7,"timestamp":timestamp(2_640)}));
         }
         for (kind, offset) in [("Log", end - 150), ("Sample", end - 65), ("Sample", end - 5), ("Analyse", end)] {
             let mut line = sample(kind, 7);
             line["Species"] = species.codex.into();
             line["timestamp"] = timestamp(offset).into();
-            journal.write("F100", 2, line);
+            journal.write("F1", 2, line);
         }
         let progress = update(&mut store, &journal, None);
         let plan = &progress.memory.missions[0];
         assert_eq!(plan.analyses().count(), index + 1);
         assert_eq!(progress.memory.has_current_mission(id), index < 7);
         if index == 0 {
+            drop(store);
+            store = ProfileStore::open(&db).unwrap();
+            let restored=update(&mut store,&journal,None);
+            assert_eq!(restored.memory.missions,progress.memory.missions);
+            verify(&restored.memory,restored.revision,"Executing");
             let view = progress.memory.mission_view(id).unwrap();
             assert_eq!(view.collection.as_deref(), Some("1 of 8 species analysed · 7 outstanding"));
             assert!(view.timeline.iter().any(|step| matches!(step.state, StepState::Completed)));
@@ -676,12 +708,13 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     let held = update(&mut store, &journal, None);
     assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held"));
     assert!(held.memory.awaiting_collection_redemption(id));
+    verify(&held.memory,held.revision,"Active");
     assert!(held.memory.mission_view(id).unwrap().reward_rows.iter()
         .any(|row| row.label == "Held biological data estimate" && row.value == "67,709,100 Cr"));
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
-    journal.write("F100", 2, json!({"event":"RefuelAll","Cost":416,"timestamp":timestamp(4_894)}));
+    journal.write("F1", 2, json!({"event":"RefuelAll","Cost":416,"timestamp":timestamp(4_894)}));
     let items: Vec<_> = species.iter().map(|species|
         json!({"Species":species.codex,"Value":species.value,"Bonus":0,"Variant":"$test_variant;"})
     ).collect();
@@ -689,8 +722,8 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
         "BioData":items,"timestamp":timestamp(5_017)});
     journal.write("F200", 2, sale.clone());
     assert!(update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join("\n").contains("held"));
-    journal.write("F100", 2, sale.clone());
-    journal.write("F100", 2, json!({"event":"MultiSellExplorationData","TotalEarnings":1_198_918,
+    journal.write("F1", 2, sale.clone());
+    journal.write("F1", 2, json!({"event":"MultiSellExplorationData","TotalEarnings":1_198_918,
         "Discovered":[{"SystemName":system,"NumBodies":1},{"SystemName":"Other fixture system","NumBodies":1}],
         "timestamp":timestamp(5_170)}));
     let settled = update(&mut store, &journal, None);
@@ -703,6 +736,7 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.basis.starts_with("Universal Cartographics journal")));
     assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed cartographic payout" && row.value == "Unknown"));
     assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "67,709,100 Cr"));
+    verify(&settled.memory,settled.revision,"Active");
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert!(!settled.memory.has_current_mission(id));
     assert!(!settled.memory.awaiting_collection_redemption(id));
@@ -1070,7 +1104,7 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     event(&mut model, arrived + 1, "Loadout",
         r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0}]}"#);
     model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrived + 1);
-    let goal = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
+    let goal = crate::objectives::goal::interpret("Create a mining mission for Platinum").unwrap();
     memory.objectives[0].draft = goal.clone();
     let gameplay = AssessmentEvidence::capture(&model, true);
     let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else { panic!("active fixture") };
@@ -1087,6 +1121,20 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     let choices = input.mission_choices(&plan);
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].activity, Activity::Mining);
+    let primary = plan.primary().unwrap();
+    assert_eq!(primary.id,choices[0].opportunity_id());
+    assert!(!primary.action.contains("Vista"));
+    {
+        use crate::assistant::{AssistantService, mission};
+        let mut assistant=AssistantService::default();
+        assistant.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let context=mission::Context{snapshot:Some((&memory,1)),model:&model,live:true,
+            plan:Some(input),searches:Some(&searches)};
+        assistant.submit_conversation("Make that a mission".into(),mission::Target::Ask,context,|_,_,_|panic!("native review"));
+        let answer=assistant.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+        assert!(answer.contains("Fixture A Ring") && answer.contains("Buyer Port") && answer.contains("Nothing has been accepted"),"{answer}");
+        assert!(!memory.has_current_mission(1));
+    }
     let choice = choices[0].clone();
     let steps = choice.preview_steps().collect::<Vec<_>>();
     let Provenance::Trade { route } = &choice.provenance else { panic!("mining route expected") };

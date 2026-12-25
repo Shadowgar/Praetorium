@@ -178,6 +178,23 @@ pub(super) fn parse(
         .map(str::to_ascii_lowercase)
         .collect();
     let has = |tokens: &[&str]| words.iter().any(|word| tokens.contains(&word.as_str()));
+    // A compound gameplay request can contain "my", "objective" or "this"
+    // without referring to saved memory. Keep private references local.
+    let private = words.iter().any(|word| id_prefix(word)) || has(&[
+        "memory", "notes", "note", "saved", "stored", "remember", "recall", "preferences",
+        "preference", "decision", "decisions", "previous", "prior", "earlier", "delete",
+        "forget", "history", "objectives", "named", "called", "former", "above",
+    ]);
+    let explicit = nexus_ai::budget::TaskClass::requests_proposal(body);
+    let domain = has(&["mining", "mine", "tritium", "deliver", "engineer", "engineers",
+        "engineering", "blueprint", "blueprints", "materials", "distributor", "exobiology", "exploration"]);
+    let independent = has(&["plan", "research", "mission", "upgrade", "unlock", "compare", "fit", "maximize"])
+        && !has(&["that", "those", "it", "them", "save", "edit", "change", "update", "replace"])
+        && (!after_memory || !has(&["this", "these", "other", "their", "its"])
+            && !words.iter().any(|word| ordinal(word).is_some()));
+    if !private && (crate::objectives::goal::work_order(body).is_some() || domain && (explicit || independent)) {
+        return None;
+    }
     let refers = has(&[
         "it", "its", "them", "their", "these", "those", "this", "that", "above", "former",
         "latter", "other", "earlier", "previous", "prior",

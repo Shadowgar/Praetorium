@@ -251,6 +251,31 @@ fn recovery02_conversational_income_directives() {
 }
 
 #[test]
+fn m301_compound_objective_reaches_proposal_tools_only_with_review() {
+    let (model, memory) = crate::objectives::plan::mapping_fixture();
+    let mut thread = Thread::new();
+    let question =
+        "Create an objective to engineer my distributor and find materials for this ship";
+    let requests = thread.submit(&model, &memory, 1, question, true);
+    assert_eq!(requests.len(), 2, "{}", thread.answer());
+    assert!(
+        requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == PROPOSE)
+    );
+    assert!(
+        requests[1]["messages"]
+            .to_string()
+            .contains("awaiting_commander_confirmation")
+    );
+    // This intentionally unrelated scripted reply can only produce an unapproved draft.
+    assert_eq!(memory.active, Some(1));
+    assert!(!memory.has_current_mission(1));
+}
+
+#[test]
 fn recovery02_non_income_provider_proposal() {
     let (model, fixture) = crate::objectives::plan::mapping_fixture();
     let mut memory = Memory::default();

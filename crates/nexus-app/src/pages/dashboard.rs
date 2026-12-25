@@ -1617,3 +1617,22 @@ pub(crate) fn ask_review(ui: &Ui, n: u8, board: &mut Board, draft: &mut String, 
         });
     }
 }
+
+#[cfg(test)]
+pub(crate) fn mission_state_for_test(
+    game: &GameState,
+    memory: &crate::objectives::Memory,
+) -> String {
+    let mission = memory.mission_view(memory.active.unwrap());
+    records::objective::View::new(
+        game,
+        Some(memory),
+        mission.as_ref(),
+        None,
+        None,
+        true,
+        Access::Editable,
+    )
+    .state()
+    .into()
+}

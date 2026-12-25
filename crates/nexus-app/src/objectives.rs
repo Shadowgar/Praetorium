@@ -1,10 +1,13 @@
 //! Commander objectives, bounded contextual memory and deterministic progress.
 mod ask;
 pub(crate) mod assessment;
+pub(crate) mod evidence;
 pub(crate) mod goal;
+mod goal_work;
 mod guidance;
 pub(crate) mod mission;
 pub(crate) mod opportunities;
+pub(crate) mod valuation;
 pub(crate) mod executive;
 pub(crate) mod plan;
 pub(crate) mod retrieval;

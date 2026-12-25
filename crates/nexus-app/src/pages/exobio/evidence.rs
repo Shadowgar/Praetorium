@@ -99,7 +99,10 @@ impl Lead {
     pub(crate) fn exclude_collected(&mut self, collected: impl Fn(&str) -> bool) -> bool {
         let original = self.species_names.len();
         self.species_names.retain(|name| !collected(name));
-        self.partly_collected = original != self.species_names.len();
+        self.partly_collected |= original != self.species_names.len();
+        if self.partly_collected {
+            self.remaining = None;
+        }
         self.species = self.species_names.join(", ");
         if self.complete_species_list && self.conditional.is_none() {
             self.remaining = self.species_names.iter().try_fold(0_u64, |sum, name| {

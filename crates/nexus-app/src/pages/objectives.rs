@@ -1635,7 +1635,7 @@ pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_comm
         ui.heading(&offer.draft.title);
         draft_details(ui, &offer.draft);
         if from_commander {
-            ui.label("Set this as your active income objective.");
+            ui.label("Save this objective and make it active. Mission acceptance is separate.");
         } else {
             ui.label("Accepting saves a running objective on this computer. To make it Ask’s focus, select Set active in Objectives.");
             ui.label("Rejecting records your decision on this computer.");
