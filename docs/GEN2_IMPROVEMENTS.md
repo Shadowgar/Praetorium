@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M3-03 | Mission economics and execution
+
+[Survey estimates and journal reconciliation](M3-03.md). Native and AI tools use the shared fuel estimate. The reviewed scenario accompanies the accepted plan. The journal distinguishes a target landing, species analysis, Vista redemption and unallocated cartographic receipts.
+
 ## M3-02 | Ship and engineering readiness
 
 [Evidence and limitations](M3-02.md). Ask and Objectives share a ship-specific distributor estimate, current stock, trader alternatives and recalculated progress. Requires explicit approval and manual sign-off.

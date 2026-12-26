@@ -4,7 +4,11 @@
 
 Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
 
-## M3-02 independent review pending (26 December 2026)
+## M3-03 independent review pending (26 December 2026)
+
+Owner accepted M3-02. [Survey income and redemption evidence](M3-03.md) covers ordinary Windows alpha.23 source f4d3d326313b97fd6c61753825fbe7be7ef9db27 on draft PR 69. Retain actual gameplay, hosted comparison and all open M1 and provider obligations. No M3 exit or release.
+
+## M3-02 history (26 December 2026)
 
 M3-01 passed independent scoped technical review. [Engineering readiness and focused evidence](M3-02.md) covers the current ordinary Windows alpha.22 source 08352cc1745af1b7563dd0a86568a7d90d463eeb on draft PR 69. Keep M1 gameplay and parity obligations, M2 access decisions and the 05B mission lifecycle open where applicable. No M3 exit or public release.
 
