@@ -973,6 +973,9 @@ fn show_objective(
     ui.add_space(12.0);
     egui::CollapsingHeader::new("Objective details").id_salt("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
         ui.strong(objective.draft.criterion.summary());
+        if active && let Some(report) = plan_input.and_then(|input| input.engineering(&objective.draft)) {
+            ui.label(report);
+        }
         if !objective.draft.constraints.trim().is_empty() {
             ui.strong("Conditions");
             ui.label(&objective.draft.constraints);

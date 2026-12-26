@@ -1976,6 +1976,8 @@ impl eframe::App for NexusApp {
                 crate::assistant::mission::Target::Ask
             };
             self.assistant.retire_stale_mission(conversation_context(&self.objectives, &model, live, &self.exo.search_evidence), target);
+            self.assistant.poll_traders(crate::objectives::assessment::AssessmentEvidence::capture(&model, live),
+                self.market.db.as_ref(), self.rt.handle(), ctx);
             self.assistant.poll();
         }
         self.sync.clear_revoked(&mut self.settings.accounts);

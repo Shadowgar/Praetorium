@@ -92,6 +92,10 @@ pub(crate) struct PlanInput<'a> {
 }
 
 impl<'a> PlanInput<'a> {
+    pub(crate) fn engineering(self, draft: &super::Draft) -> Option<String> {
+        crate::ai_tools::engineering::progress(draft, AssessmentEvidence::capture(self.model, self.live))
+    }
+
     pub(super) fn new(
         scope: &'a Scope,
         epoch: u64,

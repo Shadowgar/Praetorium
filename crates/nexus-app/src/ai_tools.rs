@@ -34,7 +34,7 @@ mod catalog;
 pub(crate) use catalog::coverage;
 mod cmdr;
 pub(crate) use cmdr::{fleet_order, whereabouts};
-mod engineering;
+pub(crate) mod engineering;
 
 pub struct NexusTools {
     pub model: Arc<RwLock<Model>>,
@@ -790,9 +790,9 @@ impl NexusTools {
             "stations": hits.iter().map(|h| json!({
                 "station": h.station.name, "system": h.station.system, "distance_ly": r1(h.distance_ly),
                 "arrival_distance_ls": h.station.dist_ls.map(|d| d.round()), "pad": h.station.max_pad.map(String::from),
-                "type": h.station.station_type,
+                "type": h.station.station_type, "pad_fits": engineering::pad_fits(me.pad, h.station.max_pad),
             })).collect::<Vec<_>>(),
-            "note": "Material trader and technology broker types are inferred from the station's economy.",
+            "note": "Material trader and technology broker types are inferred from the station's economy. Pad fit alone cannot confirm docking access or route.",
         }))
     }
 

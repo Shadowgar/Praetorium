@@ -1091,6 +1091,7 @@ impl GameState {
                 );
             }
             Event::EngineerCraft(c) => {
+                self.fleet.measurements.pending_craft = Some((ts, c.blueprint_name.clone(), c.level));
                 for i in &c.ingredients {
                     if self.inventory.materials.category_of(&i.name).is_some() {
                         self.inventory.materials.adjust(&i.name, None, -i.count, None);

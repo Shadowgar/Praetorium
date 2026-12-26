@@ -174,6 +174,7 @@ pub struct StoredModuleInfo {
 /// Explicit journal evidence for the current ship and session.
 #[derive(Debug, Clone, Default)]
 pub struct ShipMeasurements {
+    pub pending_craft: Option<(Timestamp, String, u32)>,
     pub since: Timestamp,
     pub fuel_capacity: Option<f64>,
     pub cargo_capacity: Option<u32>,
@@ -271,6 +272,9 @@ impl Fleet {
             return;
         }
         self.select_ship(Some(l.ship_id), ts);
+        if self.measurements.pending_craft.as_ref().is_some_and(|(at, _, _)| ts >= *at) {
+            self.measurements.pending_craft = None;
+        }
         // The typed Loadout supplies defaults for missing fields. Require explicit values for Dashboard evidence.
         let observed = serde_json::from_str::<serde_json::Value>(raw_line).unwrap_or_default();
         self.measurements.fuel_capacity = observed["FuelCapacity"]["Main"].as_f64().filter(|v| *v >= 0.0);

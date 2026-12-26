@@ -1,5 +1,13 @@
 # Praetorium — user guide
 
+## Planning a distributor upgrade
+
+With the ship selected in the game and the current journal connected, ask "Plan Charge Enhanced G5 plus Super Conduits for my power distributor and prepare a mission for approval." For a broad Type-11 mining engineering mission, this is one proposal for sustained recharge. Check capacity, power draw and your mining load before choosing it. A different existing modification needs a replacement decision.
+
+Read the fitted grade, remaining budget assumption, inventory allocation and deficits. The grade budget includes a full allowance for a partial grade. Treat swaps as mutually exclusive sequences. Review the suggested workshop, rank and trader family. Check service availability, permits, actual loaded range and fuel in game before travel. If the local database has no suitable station, use the service finder after refreshing coverage.
+
+Review the offer before activating it. The approved objective stores the ship and target. Open its details or ask for mission progress after a trade or craft. A craft can spend materials before the next Loadout confirms the new grade. Wait for that confirmation before spending again. Return to the approved ship after a switch. Confirm completion manually when the target is visible in Loadout.
+
 ## Checking an unfamiliar system
 
 Hover over **Game & Services** in the top bar on any workspace. The journal line identifies your session arrival or last recorded location, including body zero when reported. Extra lines show stored observations and any recorded identity conflict. The database lines can take up to 30 seconds to refresh. A Frontier name check appears only with an authorized, matching profile and a source time.

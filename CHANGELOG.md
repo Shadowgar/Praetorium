@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.22 | Engineering readiness
+
+- Ask can prepare a ship-bound distributor objective, check workshop access and compare material swaps against one balance. Review progress in Objectives after journal changes.
+- A fitted effect is counted once. Explicit from-scratch simulations still include it. Local trader suggestions show pad fit and data age.
+
 ### 0.1.0-alpha.21 | M3-01
 
 - Research and objective planning share personal survey exclusions and gross return scenarios. Show catalog totals separately from the value of remaining work.

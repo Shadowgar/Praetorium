@@ -104,6 +104,14 @@ impl AssistantService {
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(model))
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
+        if within_limit && verified && let Some((text, draft)) = crate::ai_tools::engineering::proposal(
+            question, AssessmentEvidence::capture(model, live),
+        ) {
+            self.record_native(question, text, Vec::new(), started);
+            self.traders = draft.as_ref().map(|_| super::traders::Lookup::Start);
+            self.objective_offer = draft.map(|draft| (crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+            return true;
+        }
         let fact = within_limit.then(|| classify(question)).flatten();
         let memory_intent = if fact == Some(Fact::Objective) {
             Some(memory::Intent::Active)

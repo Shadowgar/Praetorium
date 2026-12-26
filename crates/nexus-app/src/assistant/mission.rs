@@ -303,6 +303,12 @@ impl<'a> Context<'a> {
         let (memory, _) = self.snapshot?;
         let objective = memory.objective(id)?;
         let active = memory.active == Some(id);
+        if active && matches!(intent, Intent::Progress | Intent::Next | Intent::Context)
+            && let Some(report) = crate::ai_tools::engineering::progress(&objective.draft,
+                crate::objectives::assessment::AssessmentEvidence::capture(self.model, self.live))
+        {
+            return Some((report, Vec::new()));
+        }
         let mission = memory.mission_view(id);
         let running = memory.has_current_mission(id);
         let mut lines = Vec::new();

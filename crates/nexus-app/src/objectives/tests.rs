@@ -974,3 +974,22 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     memory.apply(Command::Delete(id), at).unwrap();
     assert_eq!(memory.proposals.len(), 1);
 }
+
+pub(crate) fn reopen_engineering(draft: Draft) -> Memory {
+    let fixture = Fixture::new("engineering-restart");
+    let owner = scope("F1", "primary");
+    let at = Timestamp(100);
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let previous = store.update(&owner, Some((0, Command::CreateActive(
+        super::tests::draft("Previous objective", Criterion::Manual(1))
+    ))), at, |_| Ok(false)).unwrap();
+    let old = previous.memory.active.unwrap();
+    store.update(&owner, Some((previous.revision, Command::CreateActive(draft))),
+        Timestamp(101), |_| Ok(false)).unwrap();
+    drop(store);
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let memory = store.update(&owner, None, Timestamp(102), |_| Ok(false)).unwrap().memory;
+    assert!(memory.objective(old).is_some());
+    assert_ne!(memory.active, Some(old));
+    memory
+}

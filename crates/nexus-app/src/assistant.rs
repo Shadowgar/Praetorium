@@ -13,6 +13,7 @@ use nexus_ai::provider::{ModelBudget, QUESTION_TIMEOUT};
 use nexus_model::Model;
 
 mod native;
+mod traders;
 pub(crate) mod mission;
 mod executive;
 #[cfg(test)]
@@ -180,6 +181,7 @@ pub struct AssistantService {
     pub(crate) sending_draft: bool,
     sending: Vec<Snapshot>,
     exchange_serial: u64,
+    traders: Option<traders::Lookup>,
     pub exchanges: Vec<Exchange>,
     pub status: Option<String>,
     pub model: Option<String>,
@@ -356,6 +358,7 @@ impl AssistantService {
     }
 
     pub fn clear(&mut self) {
+        self.traders = None;
         self.selections.clear();
         self.sending.clear();
         self.sending_draft = false;
@@ -375,6 +378,7 @@ impl AssistantService {
     }
 
     fn prepare_exchange(&mut self) {
+        self.traders = None;
         self.exchange_serial = self.exchange_serial.wrapping_add(1);
         self.collect_stopped_usage();
         self.native_memory = None;
