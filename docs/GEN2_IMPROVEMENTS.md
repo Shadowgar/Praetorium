@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M3-02 | Ship and engineering readiness
+
+[Evidence and limitations](M3-02.md). Ask and Objectives share a ship-specific distributor estimate, current stock, trader alternatives and recalculated progress. Requires explicit approval and manual sign-off.
+
 ## M3-01 | Shared Cognitive Core
 
 [Evidence and focused checks](M3-01.md). Shared survey exclusions and valuation, commander resources, Ask routing, bounded goal drafts and evidence-backed review. Uses the existing native mission tracker and store. No new account or reporting channel.
