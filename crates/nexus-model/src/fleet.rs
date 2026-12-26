@@ -174,6 +174,8 @@ pub struct StoredModuleInfo {
 /// Explicit journal evidence for the current ship and session.
 #[derive(Debug, Clone, Default)]
 pub struct ShipMeasurements {
+    /// Most recent paid fuel receipt for this ship, in credits and tonnes.
+    pub refuel: Option<(Timestamp, i64, f64)>,
     pub pending_craft: Option<(Timestamp, String, u32)>,
     pub since: Timestamp,
     pub fuel_capacity: Option<f64>,

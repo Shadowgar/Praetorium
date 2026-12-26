@@ -371,18 +371,16 @@ struct IncomeEconomics {
     rate: Option<[u64; 2]>,
     immediate: bool,
     minutes: Option<[u64; 2]>,
-    fuel_scenario: Option<([u64; 2], [i128; 2])>,
+    budget: Option<Budget>,
     // A reason to inspect an in-system detour before a departure, never a measured rate.
     cluster_review: bool,
     held_inventory: bool,
     redemption: Option<i64>,
 }
 
-fn after_fuel(base: u64, [fast, slow]: [u64; 2], [low, high]: [u64; 2]) -> Option<[i128; 2]> {
-    if fast == 0 || fast > slow || low > high { return None; }
-    let rate = |cost: u64, minutes: u64| (i128::from(base) - i128::from(cost)) * 60 / i128::from(minutes);
-    Some([rate(high, fast).min(rate(high, slow)), rate(low, fast).max(rate(low, slow))])
-}
+use crate::objectives::valuation::{Budget, Fuel, cost_line};
+#[cfg(test)]
+use crate::objectives::valuation::after_fuel;
 
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
     (group, std::cmp::Reverse(economics.rate.map(|[lower, _]| lower)), economics.travel.unwrap_or(u64::MAX))
@@ -400,6 +398,10 @@ impl Mission {
         (low <= high).then_some((basis, [low, high]))
     }
 
+    pub(crate) fn net_hourly(&self, id: &str) -> Option<[i128; 2]> {
+        self.income_economics.iter().find(|(key, _)| key == id)?.1.budget.map(|b| b.hourly)
+    }
+
     pub(crate) fn comparison_line(&self, offer: &Opportunity) -> String {
         let economics = self.income_economics.iter().find(|(key, _)| key == &offer.id).map(|(_, e)| e);
         let duration = economics.and_then(|e| e.minutes)
@@ -412,12 +414,9 @@ impl Mission {
         let rate = self.hourly(&offer.id).map_or_else(|| "rate unknown".into(), |(basis, [lo, hi])| {
             format!("{basis} {lo}-{hi} Cr/h before operating costs")
         });
-        let costs = match economics.and_then(|e| e.fuel_scenario) {
-            Some(([low, high], [lo, hi])) => format!(
-                "If fuel matches prior collections from here with the same species count ({low}-{high} Cr), {lo}-{hi} Cr/h after fuel. Other costs unknown."
-            ),
-            None => "Operating costs unknown.".into(),
-        };
+        let costs = if offer.activity == OpportunityActivity::Travel {
+            cost_line(economics.and_then(|e|e.budget))
+        } else { "Operating costs unknown.".into() };
         format!("{duration}, {rate}. {costs}")
     }
 
@@ -466,7 +465,19 @@ impl Mission {
         }
         if let Some(survey) = &self.survey {
             for lead in &survey.leads {
-                choices.extend(lead.choices());
+                let offer = lead.opportunity();
+                for mut choice in lead.choices() {
+                    // Retain the reviewed scenario with its original search provenance, including on restart.
+                    if choice.opportunity_id() == offer.id
+                        && let Provenance::Search { summary, .. } = &mut choice.provenance
+                        && let Some((_, economics)) = self.income_economics.iter().find(|(id, _)| id == &offer.id)
+                        && let Some([fast, slow]) = economics.minutes
+                    {
+                        let line = format!(" Scenario {fast}-{slow} min. {}", cost_line(economics.budget));
+                        if summary.len() + line.len() <= 1024 { summary.push_str(&line); }
+                    }
+                    choices.push(choice);
+                }
             }
         }
         if let Some(context) = &self.decision_context
@@ -868,21 +879,29 @@ impl Mission {
             offers.extend(local_bio);
         }
         if let Some(survey) = &self.survey {
-            let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+            let jump = evidence.mapping_ship().map(|ship| ship.max_jump_range);
+            let fuel = Fuel::capture(game);
+            let dss = evidence.mapping_ship().map(|ship| ship.modules.iter().any(|m|
+                m.on && m.item.eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")));
             let sampler_observed = game.exobio.latest_analysis.values().any(|at| evidence.current(*at));
             for lead in &survey.leads {
                 let mut offer = lead.opportunity();
                 if sampler_observed && lead.species_count() > 0 {
                     offer.requires = "The Genetic Sampler was used successfully this session. Check the route, suit and landing access".into();
                 }
+                if lead.species_count() > 0 {
+                    offer.requires.push_str(match dss {
+                        Some(true) => ". Enabled DSS observed",
+                        Some(false) => ". Fit or enable a DSS before mapping",
+                        None => ". Verify current DSS loadout",
+                    });
+                }
                 let observed = assessment.observed_collection_minutes(lead.species_count());
                 let scenario = lead.scenario(jump, observed);
                 let minutes = scenario.as_ref().map(|s| s.total);
-                let fuel_scenario = minutes.and_then(|time| {
-                    if lead.species_count() == 0 { return None; }
-                    let fuel = assessment.collection_fuel(lead.species_count(), &loc.system)?;
-                    Some((fuel, after_fuel(lead.estimate_before_costs()?, time, fuel)?))
-                });
+                let prior = (lead.species_count() > 0).then(|| assessment.collection_fuel(lead.species_count(), &loc.system)).flatten();
+                let budget = scenario.as_ref().and_then(|s| s.budget(lead.estimate_before_costs(), fuel, prior));
+                offer.evidence.push_str(&format!(" {}", cost_line(budget)));
                 let rate = scenario.and_then(|scenario| {
                     let [fast, slow] = scenario.total;
                     offer.evidence.push_str(&format!(" {}",scenario.assumptions()));
@@ -893,7 +912,7 @@ impl Mission {
                     scenario.gross_hourly
                 });
                 self.income_economics.push((offer.id.clone(), IncomeEconomics {
-                    travel: lead.travel_distance_bits(), rate, minutes, fuel_scenario, ..Default::default()
+                    travel: lead.travel_distance_bits(), rate, minutes, budget, ..Default::default()
                 }));
                 offers.push(offer);
             }
@@ -960,7 +979,7 @@ impl Mission {
     fn rank_income_offers(&self, offers: &mut [Opportunity]) {
         // Never compare sale receipts directly to margins after commodity purchases.
         let comparable_fuel = self.income_economics.iter().filter(|(_, e)| e.rate.is_some())
-            .all(|(_, e)| e.fuel_scenario.is_some());
+            .all(|(_, e)| e.budget.is_some());
         let mixed = offers.iter().filter_map(|o| self.hourly(&o.id).map(|r| r.0))
             .try_fold(None, |basis, next| match basis {
                 Some(previous) if previous != next => Err(()),
@@ -986,8 +1005,8 @@ impl Mission {
                 }
                 _ => (4, IncomeEconomics::default()),
             };
-            let adjusted = (comparable_fuel && !mixed).then_some(economics.fuel_scenario).flatten()
-                .map(|(_, [low, _])| low);
+            let adjusted = (comparable_fuel && !mixed).then_some(economics.budget).flatten()
+                .map(|budget| budget.hourly[0]);
             (group, std::cmp::Reverse(adjusted),
                 income_order(group, if mixed { IncomeEconomics { rate: None, ..economics } } else { economics }))
         });
@@ -1874,10 +1893,13 @@ fn recovery03_compares_cycle_rates_and_after_fuel_scenarios() {
     }
     mission.rank_income_offers(&mut offers);
     assert_eq!(offers[0].id, "bio");
-    mission.income_economics[0].1.fuel_scenario =
-        Some(([100; 2], after_fuel(1200, [60; 2], [100; 2]).unwrap()));
-    mission.income_economics[1].1.fuel_scenario =
-        Some(([300; 2], after_fuel(800, [30; 2], [300; 2]).unwrap()));
+    for (index, gross, cost) in [(0, 1200, 100), (1, 800, 300)] {
+        let e = &mut mission.income_economics[index].1;
+        let scenario = crate::objectives::valuation::Scenario {
+            total: e.minutes.unwrap(), travel: [0;2], activity: e.minutes.unwrap(), gross_hourly: e.rate,
+        };
+        e.budget = scenario.budget(Some(gross), None, Some([cost;2]));
+    }
     mission.rank_income_offers(&mut offers);
     assert_eq!(offers[0].id, "map");
 }

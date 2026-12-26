@@ -1088,7 +1088,8 @@ impl View<'_> {
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
                     ui.add_space(9.);
-                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),("Net income rate",UNKNOWN.into())]);
+                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),("Net income rate",plan.and_then(|p| p.net_hourly(&item.id))
+                        .map_or_else(|| UNKNOWN.into(), |[lo, hi]| format!("Estimated {lo} to {hi} Cr/h after fuel")))]);
                 }else if let Some((_,Some((_,title,detail))))=choices.get(state.candidate){
                     heading(ui,c,title);
                     note(ui,c,detail);

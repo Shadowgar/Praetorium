@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::objectives) enum Estimate {
     MappingAdded(u64),
+    SurveyMapping(u64),
     BodyBiology(u64),
     Species {
         name: String,
@@ -22,6 +23,7 @@ pub(in crate::objectives) enum Estimate {
 impl Estimate {
     pub(super) fn valid(&self, choice: &Choice) -> bool {
         match self {
+            Self::SurveyMapping(_) => choice.activity == Activity::Survey && matches!(choice.provenance, Provenance::Search { .. }),
             Self::MappingAdded(_) => choice.activity == Activity::Mapping,
             Self::BodyBiology(_) => matches!(choice.provenance, Provenance::Search { .. }),
             Self::Species {
@@ -44,6 +46,14 @@ enum ResultKind {
     UnverifiedMappingLoss,
     Lost,
     Redeemed { base: u64, bonus: u64 },
+}
+
+/// Even an explicit system list does not identify individual body proceeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CartographyReceipt {
+    System(u64),
+    Batch(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +95,10 @@ pub(in crate::objectives) struct Track {
     samples: Vec<SampleSettlement>,
     #[serde(default)]
     fuel: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) landed: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cartography: Option<CartographyReceipt>,
 }
 
 impl Track {
@@ -101,6 +115,8 @@ impl Track {
             organic: None,
             samples: Vec::new(),
             fuel: 0,
+            landed: None,
+            cartography: None,
         }
     }
 
@@ -117,6 +133,11 @@ impl Track {
 
     pub(super) fn valid(&self, plan: &Accepted) -> bool {
         self.estimate == plan.choice.estimate
+            && self.cartography.is_none_or(|receipt| {
+                let (CartographyReceipt::System(amount) | CartographyReceipt::Batch(amount)) = receipt;
+                amount > 0 && self.mapping.as_ref().is_some_and(|s| s.result == ResultKind::UnattributedSale)
+            })
+            && self.landed.is_none_or(|at| !at.is_zero() && plan.body_id().is_some() && plan.choice.activity == Activity::SurveyAndSample)
             && (!self.replaced || self.closed_at.is_some() && plan.state == Lifecycle::Abandoned)
             && (self.closed_at.is_none()
                 || matches!(plan.state, Lifecycle::Abandoned | Lifecycle::Retired))
@@ -157,6 +178,13 @@ impl Track {
     }
 
     pub fn observe(plan: &mut Accepted, event: &Observation) {
+        let landing = matches!(&event.event, Event::Touchdown(l)
+            if plan.choice.activity == Activity::SurveyAndSample
+            && plan.system_id() == Some(l.system_address) && event.system() == l.system_address
+            && plan.body_id() == Some(l.body_id) && plan.choice.target.named(&l.star_system, &l.body)
+            && l.on_station != Some(true) && l.on_planet != Some(false)
+            && l.taxi != Some(true) && l.multicrew != Some(true)
+            && l.player_controlled != Some(false) && !event.at.is_zero());
         let mapped = acquired(&plan.steps, Kind::Mapping).is_some();
         let sample = acquired(&plan.steps, Kind::Analyse);
         let scoped_collection = plan.choice.collection().is_some();
@@ -176,7 +204,11 @@ impl Track {
             }
             return;
         }
-        if scoped_collection && !track.gap && analyses.len() > track.samples.len()
+        if landing && !track.gap && plan.state == Lifecycle::Running {
+            track.landed.get_or_insert(event.at);
+        }
+        // Include outbound fuel before collection as well as the return to Vista.
+        if scoped_collection && !track.gap && (plan.state == Lifecycle::Running || analyses.len() > track.samples.len())
             && let Some(cost) = event.fuel_cost()
         {
             if let Some(fuel) = track.fuel.checked_add(cost) {
@@ -194,8 +226,29 @@ impl Track {
             no_spend: track.no_spend,
         };
         if mapped && track.mapping.is_none() && !track.gap && event.cartographic_sale {
-            // The sale amount covers a batch. Even a named system does not identify a body.
-            track.mapping = Some(settlement(ResultKind::UnattributedSale));
+            // Systems is explicit on SellExplorationData. MultiSell's Discovered
+            // list alone cannot identify every sold item or apportion the batch.
+            let target = &plan.choice.target.system;
+            let (relevant, receipt) = match &event.event {
+                Event::SellExplorationData(sale) => {
+                    let named = sale.systems.iter().any(|name| name.eq_ignore_ascii_case(target));
+                    let amount = u64::try_from(sale.total_earnings).ok().filter(|v| named && *v > 0);
+                    (named || sale.systems.is_empty(), amount.map(|n| {
+                        if sale.systems.len() == 1 { CartographyReceipt::System(n) }
+                        else { CartographyReceipt::Batch(n) }
+                    }))
+                }
+                Event::MultiSellExplorationData(sale) => {
+                    let named = sale.discovered.iter().any(|s| s.system_name.eq_ignore_ascii_case(target));
+                    let amount = u64::try_from(sale.total_earnings).ok().filter(|v| named && *v > 0);
+                    (named || sale.discovered.is_empty(), amount.map(CartographyReceipt::Batch))
+                }
+                _ => (true, None),
+            };
+            if relevant {
+                track.cartography = receipt;
+                track.mapping = Some(settlement(ResultKind::UnattributedSale));
+            }
         }
         if scoped_collection {
             if track.gap {
@@ -345,6 +398,9 @@ fn organic_sale(event: &Observation, sample: &super::Observed, unique: bool) -> 
 pub(in crate::objectives) fn estimate_line(estimate: Option<&Estimate>, accepted: bool) -> String {
     let prefix = if accepted { "Accepted estimate" } else { "Replacement estimate" };
     match estimate {
+        Some(Estimate::SurveyMapping(amount)) => format!(
+            "{prefix} - {} provider mapping estimate before fees", credits(*amount)
+        ),
         Some(Estimate::MappingAdded(amount)) => format!(
             "{prefix} · {} added mapping value",
             credits(*amount)
@@ -386,6 +442,13 @@ pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
         .and_then(nexus_data::exobio::species);
     let mut lines = Vec::new();
     lines.push(estimate_line(plan.choice.estimate.as_ref(), true));
+    if let Some(scan) = acquired(&plan.steps, Kind::Scan) {
+        lines.push(format!("Body scan confirmed {}. First discovery remains unverified.", scan.at.to_iso()));
+    }
+    if let Some(CartographyReceipt::System(receipt)) = track.and_then(|t| t.cartography) {
+        lines.push(format!("Universal Cartographics system receipt {} for {}. May include other bodies. Excluded from mission net and body estimate variance.",
+            credits(receipt), plan.choice.target.system));
+    }
     if plan.choice.collection().is_some() {
         lines.extend(collection_lines(plan));
     }
@@ -572,6 +635,17 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
         lines.push(format!("Biology reward · redeemed {} across {redeemed} species",
             gross.map_or_else(|| "unknown".into(), credits)));
     }
+    if let Some(scope) = plan.choice.collection()
+        && redeemed == scope.species.len() && plan.state == Lifecycle::Completed
+        && let Some(Estimate::BodyBiology(expected) | Estimate::Species { base: expected, .. }) = &track.estimate
+        && let Some(actual) = track.samples.iter().try_fold(0u64, |sum, record| match record.result {
+            ResultKind::Redeemed { base, .. } => sum.checked_add(base),
+            _ => None,
+        })
+    {
+        lines.push(format!("Vista base versus accepted estimate {:+} Cr. Bonuses excluded from variance.",
+            i128::from(actual) - i128::from(*expected)));
+    }
     if unknown > 0 || lost > 0 {
         lines.push(format!("Biology reward · {unknown} unknown · {lost} lost"));
     }
@@ -587,7 +661,7 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
         }
     }
     if latest.is_some() || track.fuel > 0 {
-        lines.push(format!("Fuel recorded while holding mission samples · {}", credits(track.fuel)));
+        lines.push(format!("Fuel purchases since approval · {}", credits(track.fuel)));
         let verified_net = latest.filter(|record| record.no_spend && !track.gap && held == 0 && unknown == 0)
             .zip(gross).map(|(_, gross)| i128::from(gross) - i128::from(track.fuel));
         lines.push(verified_net.map_or_else(
@@ -603,6 +677,13 @@ pub(super) fn reward_rows(plan: &Accepted) -> Vec<super::RewardRow> {
     let Some(track) = &plan.outcome else { return Vec::new() };
     let mut rows = Vec::new();
     if matches!(plan.choice.activity, Activity::Mapping | Activity::Survey | Activity::SurveyAndSample) {
+        if let Some(Estimate::SurveyMapping(value)) = plan.choice.estimate.as_ref() {
+            rows.push(RewardRow {
+                label: "Accepted cartographic estimate",
+                value: credits(*value),
+                basis: "Provider estimate before fees".into(),
+            });
+        }
         if let Some(Estimate::MappingAdded(value)) = plan.choice.estimate.as_ref() {
             rows.push(RewardRow {
                 label: "Accepted cartographic estimate",
@@ -612,6 +693,17 @@ pub(super) fn reward_rows(plan: &Accepted) -> Vec<super::RewardRow> {
         }
         let sale = track.mapping.as_ref().filter(|record| record.result == ResultKind::UnattributedSale);
         rows.push(observed_sale("Observed cartographic sale", "Universal Cartographics", sale.map(|record| record.at)));
+        if let Some(receipt) = track.cartography {
+            let (label, amount) = match receipt {
+                CartographyReceipt::System(n) => ("System receipt only", n),
+                CartographyReceipt::Batch(n) => ("Unallocated batch including target system", n),
+            };
+            rows.push(RewardRow {
+                label,
+                value: credits(amount),
+                basis: "Universal Cartographics. Includes unallocated proceeds, excluded from mission totals".into(),
+            });
+        }
         rows.push(RewardRow {
             label: "Objective-attributed cartographic payout",
             value: "Unknown".into(),

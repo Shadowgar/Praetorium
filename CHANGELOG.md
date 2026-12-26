@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.23 | Survey missions
+
+- Compare estimated travel, field work, gross credits, fuel and net hourly returns in survey proposals. A paid refuel and same-ship jump observations support a replacement cost scenario.
+- Track the first verified target touchdown separately from samples. Reconcile completed Vista collections against the accepted base estimate and keep system or batch cartographic receipts separate from body proceeds.
+
 ### 0.1.0-alpha.22 | Engineering readiness
 
 - Ask can prepare a ship-bound distributor objective, check workshop access and compare material swaps against one balance. Review progress in Objectives after journal changes.

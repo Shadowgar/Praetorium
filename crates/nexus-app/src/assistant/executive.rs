@@ -612,6 +612,7 @@ impl AssistantService {
             .is_some_and(|coordinates| coordinates.iter().all(|coordinate| coordinate.is_finite())));
         let (http, session, rt) = (self.http.clone(), self.session_usage.clone(), tools.rt.clone());
         let jump = model.active().map(crate::tours::jump_range).unwrap_or(20.0);
+        let fuel = model.active().and_then(crate::objectives::valuation::Fuel::capture);
         let observed_jump = model.active().and_then(|game| game.fleet.current()).map(|ship| ship.max_jump_range);
         let mining_equipment = model.active().and_then(MiningEquipment::observed);
         let flight_context = context.clone();
@@ -656,7 +657,7 @@ impl AssistantService {
             let follow_up = ranking_report.as_ref().zip(model_context.as_ref())
                 .map(|(report, context)| {
                     let host = DecisionEvidence::new(&tools, context, report, allow_frontier)
-                        .with_jump(observed_jump)
+                        .with_jump(observed_jump).with_fuel(fuel)
                         .with_mining_equipment(mining_equipment);
                     if let Some(request) = regional.as_ref() {
                         host.with_regional(&tools, request, jump)

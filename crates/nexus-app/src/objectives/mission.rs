@@ -311,6 +311,10 @@ impl Choice {
     }
 
     pub(crate) fn preview_steps(&self) -> impl Iterator<Item = String> {
+        let scenario = match &self.provenance {
+            Provenance::Search { summary, .. } if self.estimate.is_some() => Some(summary.clone()),
+            _ => None,
+        };
         self.tasks().iter().map(|task| {
             if let Provenance::Trade { route } = &self.provenance {
                 match task {
@@ -339,7 +343,7 @@ impl Choice {
             Activity::Survey | Activity::Mapping => Some("Redeem eligible mapping data at Universal Cartographics.".into()),
             Activity::SurveyAndSample => Some("Redeem eligible samples at Vista Genomics. Sell any mapping data at Universal Cartographics.".into()),
             _ => None,
-        })
+        }).chain(scenario)
     }
 
     fn tasks(&self) -> &'static [Task] {
@@ -901,6 +905,11 @@ impl Accepted {
             } else {
                 "Pending".into()
             };
+            if step.task == Task::Sample
+                && let Some(at) = self.outcome.as_ref().and_then(|track| track.landed)
+            {
+                lines.push(format!("Target touchdown confirmed {}", at.to_iso()));
+            }
             if step.task == Task::Sample && let Some(scope) = self.choice.collection() {
                 let completed = step.analyses().count();
                 lines.push(format!("Species analysed · {completed}/{} · {state}", scope.species.len()));

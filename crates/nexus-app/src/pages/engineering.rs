@@ -1255,6 +1255,22 @@ mod tests {
     use super::*;
     use nexus_model::commander::EngineerStatus;
 
+    #[test]
+    fn m303_odyssey_locker_is_independent_of_ship_trades() {
+        let mut gs = GameState::default();
+        let locker = &mut gs.inventory.ship_locker;
+        for (symbol, bucket) in [("powerregulator", &mut locker.items), ("graphene", &mut locker.components),
+                                 ("manufacturinginstructions", &mut locker.data), ("medkit", &mut locker.consumables)] {
+            bucket.insert(symbol.into(), nexus_model::inventory::LockerItem { name: symbol.into(), count: 3 });
+        }
+        let ship = crate::ai_tools::engineering::holdings(&gs);
+        for symbol in ["powerregulator", "graphene", "manufacturinginstructions", "medkit"] {
+            assert_eq!(locker_count(&gs.inventory.ship_locker, symbol), 3);
+            assert_eq!(inventory_map(&gs)[symbol], 3);
+            assert!(!ship.contains_key(symbol));
+        }
+    }
+
     /// A wishlist saved before each grade had its own rolls keeps its plan; a new item keeps its rolls and module count.
     #[test]
     fn wishlist_items_old_and_new() {

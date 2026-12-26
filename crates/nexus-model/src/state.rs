@@ -724,6 +724,9 @@ impl GameState {
                 self.observe_journal_dashboard_fuel(ctx, "Total");
             }
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
+                if self.aboard().is_some() && r.cost > 0 && r.amount.is_finite() && r.amount > 0.0 {
+                    self.fleet.measurements.refuel = Some((ts, r.cost, r.amount));
+                }
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
             }
             Event::ReservoirReplenished(r) if !self.location.in_passenger_ship() => {

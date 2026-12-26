@@ -162,7 +162,7 @@ fn arg_grade(a: &Value, k: &str) -> Option<u8> {
 }
 
 /// Ship materials only. Cargo and locker counts cannot fund trades.
-fn holdings(gs: &GameState) -> HashMap<String, i64> {
+pub(crate) fn holdings(gs: &GameState) -> HashMap<String, i64> {
     let mut inv: HashMap<String, i64> = HashMap::new();
     let m = &gs.inventory.materials;
     for cat in [MaterialCategory::Raw, MaterialCategory::Manufactured, MaterialCategory::Encoded] {

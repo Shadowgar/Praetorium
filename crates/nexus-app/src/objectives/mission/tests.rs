@@ -389,7 +389,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
 
 #[test]
 fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
-    for case in ["unique", "no inventory proof", "competing before acceptance", "competing after analysis",
+    for case in ["system receipt", "unique", "no inventory proof", "competing before acceptance", "competing after analysis",
         "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "later cartographic batch", "legacy checkpoint", "coverage gap",
         "unowned analysis before", "unowned sale before", "unowned death before",
         "unowned analysis after", "unowned sale after", "unowned death after"] {
@@ -495,6 +495,20 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
         let mut settled = update(&mut store, &journal, 2, None);
         let lines = settled.memory.mission_lines(id).unwrap().join("\n");
         match case {
+            "system receipt" => {
+                journal.write("F100", 2, json!({"event":"SellExplorationData","Systems":["Other"],"TotalEarnings":999}));
+                let other = update(&mut store, &journal, 2, None);
+                assert!(other.memory.pending_sale(id).unwrap().contains("Universal Cartographics"));
+                for _ in 0..2 {
+                    journal.write("F100", 2, json!({"event":"SellExplorationData","Systems":["Target"],"TotalEarnings":888}));
+                }
+                let sold = update(&mut store, &journal, 2, None);
+                let view = sold.memory.mission_view(id).unwrap();
+                assert_eq!(view.reward_rows.iter().filter(|r|r.value=="888 Cr").count(),1);
+                assert!(view.reward_rows.iter().any(|r|r.label=="Objective-attributed cartographic payout" && r.value=="Unknown"));
+                assert_eq!(view.settlement.net_rate.as_deref(),Some("300"));
+                continue;
+            }
             "unique" => {
                 assert!(lines.contains("redeemed 150 Cr (120 Cr base, 30 Cr bonus)"), "{lines}");
                 assert!(lines.contains("estimated base · +20 Cr"), "{lines}");
@@ -669,6 +683,12 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     journal.write("F1", 2, json!({"event":"FSDJump","SystemAddress":2,"StarSystem":system}));
     journal.write("F1", 2, json!({"event":"Scan","ScanType":"Detailed","SystemAddress":2,"StarSystem":system,"BodyID":7,"BodyName":body}));
     journal.write("F1", 2, json!({"event":"SAAScanComplete","SystemAddress":2,"BodyID":7,"BodyName":body}));
+    journal.write("F1", 2, json!({"event":"Touchdown","Body":body,"StarSystem":system,"BodyID":8,"SystemAddress":2}));
+    journal.write("F1", 2, json!({"event":"NavRouteClear"}));
+    journal.write("F1", 2, json!({"event":"RefuelPartial","Amount":2.0,"Cost":84}));
+    journal.write("F1", 2, json!({"event":"Loadout","Ship":"asp","ShipID":87}));
+    assert!(!update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join(" ").contains("Target touchdown"));
+    journal.write("F1", 2, json!({"event":"Touchdown","Body":body,"StarSystem":system,"BodyID":7,"SystemAddress":2}));
     let scope = choice.collection().unwrap();
     assert_eq!(scope.species.len(), 8);
     let species: Vec<_> = scope.species.iter().map(|name| nexus_data::exobio::species(name).unwrap()).collect();
@@ -714,6 +734,8 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
     assert_eq!(update(&mut store, &journal, None).memory.missions, held.memory.missions);
+    journal.write("F1", 2, json!({"event":"MultiSellExplorationData","TotalEarnings":600,
+        "Discovered":[{"SystemName":"Unrelated","NumBodies":1}],"timestamp":timestamp(4_890)}));
     journal.write("F1", 2, json!({"event":"RefuelAll","Cost":416,"timestamp":timestamp(4_894)}));
     let items: Vec<_> = species.iter().map(|species|
         json!({"Species":species.codex,"Value":species.value,"Bonus":0,"Variant":"$test_variant;"})
@@ -728,11 +750,13 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
         "timestamp":timestamp(5_170)}));
     let settled = update(&mut store, &journal, None);
     let lines = settled.memory.mission_lines(id).unwrap().join("\n");
+    assert!(lines.contains("Target touchdown confirmed") && lines.contains("Vista base versus accepted estimate"),"{lines}");
     assert!(lines.contains("redeemed 67,709,100 Cr across 8 species"), "{lines}");
-    assert!(lines.contains("holding mission samples · 416 Cr"), "{lines}");
+    assert!(lines.contains("Fuel purchases since approval · 500 Cr"), "{lines}");
     assert!(lines.contains("1 h 23 min 37 s"), "{lines}");
     assert!(lines.contains("Mapping reward · unknown attribution") && !lines.contains("1,198,918 Cr"), "{lines}");
     let view = settled.memory.mission_view(id).unwrap();
+    assert!(view.reward_rows.iter().any(|r| r.label.starts_with("Unallocated batch") && r.value == "1,198,918 Cr"));
     assert!(view.reward_rows.iter().any(|row| row.label == "Observed cartographic sale" && row.basis.starts_with("Universal Cartographics journal")));
     assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed cartographic payout" && row.value == "Unknown"));
     assert!(view.reward_rows.iter().any(|row| row.label == "Objective-attributed Vista payout" && row.value == "67,709,100 Cr"));
@@ -744,8 +768,8 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     assert!(settled.memory.pending_sale(id).is_none());
     assert!(held.memory.pending_sale(id).unwrap().contains("Vista Genomics"));
     let (fuel, seconds, rate) = outcome::settled_collection(&settled.memory.missions[0]).unwrap();
-    assert_eq!(fuel, 416);
-    assert_eq!(rate, (67_709_100 - 416) * 3600_i128 / i128::from(seconds));
+    assert_eq!(fuel, 500);
+    assert_eq!(rate, (67_709_100 - 500) * 3600_i128 / i128::from(seconds));
     assert_eq!(view.settlement.net_rate, Some(rate.to_string()), "{lines}");
     assert!(outcome::settled_collection(&held.memory.missions[0]).is_none());
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);

@@ -87,3 +87,139 @@ pub(crate) fn source(lead: &Lead, provenance: &str) -> String {
         .map_or_else(|| "unknown".into(), |t| t.to_iso());
     format!("{provenance}. Observation {stamp} ({age}).")
 }
+
+/// Paid replacement cost, not a prediction of a particular station's price.
+/// Both measurements belong to the selected hull in this login.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fuel {
+    per_jump: [u64; 2],
+    count: usize,
+}
+
+impl Fuel {
+    pub(crate) fn capture(game: &nexus_model::GameState) -> Option<Self> {
+        let ship = game.fleet.current()?;
+        let measurements = &game.fleet.measurements;
+        let (at, cost, tonnes) = measurements.refuel?;
+        let start = game.cmdr.last_login.max(measurements.since);
+        if start.is_zero()
+            || at < start
+            || at > game.last_event
+            || ship.loadout_ts < start
+            || !game.journal_login_in_session
+            || !tonnes.is_finite()
+            || tonnes <= 0.0
+            || cost <= 0
+        {
+            return None;
+        }
+        let price = cost as f64 / tonnes;
+        let mut bounds = [u64::MAX, 0];
+        let mut count = 0;
+        for flight in game
+            .history
+            .jumps
+            .iter()
+            .rev()
+            .take(64)
+            .filter(|j| {
+                j.ship == Some(ship.id)
+                    && !j.carrier
+                    && j.ts >= start
+                    && j.ts <= game.last_event
+                    && j.dist > 0.0
+                    && j.fuel_used.is_finite()
+                    && j.fuel_used > 0.0
+            })
+            .take(12)
+        {
+            let credits = flight.fuel_used * price;
+            if !credits.is_finite() || credits >= u64::MAX as f64 {
+                return None;
+            }
+            bounds[0] = bounds[0].min(credits.floor() as u64);
+            bounds[1] = bounds[1].max(credits.ceil() as u64);
+            count += 1;
+        }
+        (count > 0).then_some(Self {
+            per_jump: bounds,
+            count,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Budget {
+    pub fuel: [u64; 2],
+    pub net: [i128; 2],
+    pub hourly: [i128; 2],
+    observations: usize,
+}
+
+pub(crate) fn after_fuel(
+    base: u64,
+    [fast, slow]: [u64; 2],
+    [low, high]: [u64; 2],
+) -> Option<[i128; 2]> {
+    if fast == 0 || fast > slow || low > high {
+        return None;
+    }
+    let rate =
+        |cost: u64, minutes: u64| (i128::from(base) - i128::from(cost)) * 60 / i128::from(minutes);
+    Some([
+        rate(high, fast).min(rate(high, slow)),
+        rate(low, fast).max(rate(low, slow)),
+    ])
+}
+
+impl Scenario {
+    pub(crate) fn budget(
+        &self,
+        gross: Option<u64>,
+        fuel: Option<Fuel>,
+        prior: Option<[u64; 2]>,
+    ) -> Option<Budget> {
+        let gross = gross?;
+        // Four or six travel minutes per outbound hop include the return leg.
+        let (cost, observations) = if let Some(f) = fuel.filter(|_| self.travel[0] > 0) {
+            (
+                [
+                    f.per_jump[0].checked_mul(self.travel[0] / 2)?,
+                    f.per_jump[1].checked_mul(self.travel[1] / 3)?,
+                ],
+                f.count,
+            )
+        } else {
+            (prior?, 0)
+        };
+        Some(Budget {
+            fuel: cost,
+            net: [
+                i128::from(gross) - i128::from(cost[1]),
+                i128::from(gross) - i128::from(cost[0]),
+            ],
+            hourly: after_fuel(gross, self.total, cost)?,
+            observations,
+        })
+    }
+}
+
+pub(crate) fn cost_line(budget: Option<Budget>) -> String {
+    let Some(Budget {
+        fuel: [a, b],
+        net: [c, d],
+        hourly: [e, f],
+        observations,
+    }) = budget
+    else {
+        return "Fuel, net and net rate unknown. Need same-ship jump burn and paid refuel or comparable trip evidence.".into();
+    };
+    let basis = if observations == 0 {
+        "prior collections from this origin with the same species count".into()
+    } else {
+        format!("{observations} same-ship jumps at last paid price, no scooping")
+    };
+    format!(
+        "Estimated fuel {a}-{b} Cr ({basis}), net after fuel {c} to {d} Cr, {e} to {f} Cr/h. Other costs unknown."
+    )
+}

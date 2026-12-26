@@ -377,7 +377,10 @@ fn core09a_survey_ranks_remaining_value_and_keeps_unknown_incomparable() {
 fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions() {
     use crate::objectives::{goal::interpret, plan::fixture_input};
     let (mut model, mut memory, _) = colonia_fixture(false);
-    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":8.0,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:05Z","event":"FSDJump","SystemAddress":12345,"StarSystem":"Colonia","StarPos":[0,0,0],"FuelUsed":2.0,"JumpDist":7.0}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:08Z","event":"RefuelPartial","Amount":4.0,"Cost":200}"#);
+    let fuel = crate::objectives::valuation::Fuel::capture(model.active().unwrap()).unwrap();
     memory.objectives[0].draft = interpret("Maximize income within 10 ly. Only exploration.").unwrap();
     let mut ui = ExobioUi::default();
     ui.update_search_evidence(&model, AssessmentEvidence::capture(&model, true));
@@ -390,12 +393,20 @@ fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions
         }], ..Default::default()
     };
     let tour = Tour {
-        route: ScanRoute { systems: vec![make_system("Nearby", 7.0, 650_000), make_system("Distant", 11.0, 900_000)] },
+        route: ScanRoute { systems: vec![make_system("Nearby", 7.0, 650_000), make_system("Closer", 4.0, 630_000), make_system("Distant", 11.0, 900_000)] },
         web_url: String::new(), radius: 10, widened_from: None,
     };
     let cartography = mapping(&request, &tour);
     assert_eq!(cartography.kind, Kind::Cartography);
-    assert_eq!(cartography.leads.len(), 1);
+    assert_eq!(cartography.leads.len(), 2);
+    let target = cartography.leads.iter().find(|lead| lead.system == "Nearby").unwrap();
+    let scenario = crate::objectives::valuation::survey(target,Kind::Cartography,Some(8.),None).unwrap();
+    let budget = scenario.budget(Some(650_000), Some(fuel), None).unwrap();
+    assert_eq!(scenario.total, [14, 39]);
+    assert_eq!(budget.fuel, [200, 400]);
+    assert_eq!(budget.net, [649_600, 649_800]);
+    assert_eq!(budget.hourly, [649_600*60/39, 649_800*60/14]);
+    assert!(scenario.budget(Some(650_000),None,None).is_none());
     let mut evidence = SearchEvidence::default();
     let gameplay = AssessmentEvidence::capture(&model, true);
     use crate::objectives::assessment::{AssessmentResult, Selection, assess};
@@ -407,6 +418,10 @@ fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions
     let input = fixture_input(&memory, 1, &model, true).with_searches(&evidence);
     let proposal = input.generate(1).unwrap();
     let choices = input.mission_choices(&proposal);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(proposal.mission.as_ref().unwrap().net_hourly(&choices[1].opportunity_id()),Some(budget.hourly));
+    assert!(choices[0].destination().contains("Closer"), "{choices:?}");
+    assert!(choices.iter().all(|choice|choice.preview_steps().any(|line|line.contains("net after fuel"))));
     assert!(choices.iter().any(|choice| {
         let line = format!("{choice:?}");
         line.contains("Nearby A 1") && line.contains("Survey") && line.contains("650,000 Cr")

@@ -140,6 +140,7 @@ impl SurveyLead {
             },
             activity,
             estimate: match (self.kind, activity) {
+                (Kind::Cartography, Activity::Survey) => Some(Estimate::SurveyMapping(self.lead.base)),
                 (Kind::Predicted, Activity::SurveyAndSample) => Some(Estimate::Species {
                     name: self.lead.species.clone(),
                     base: self.lead.base,

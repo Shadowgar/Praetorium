@@ -28,6 +28,12 @@ After research, ask **What are the alternatives?** and **Review the recommended 
 - **Acquire 200 t of Tritium and deliver it to my fleet carrier** drafts a manual objective with acquisition and delivery steps. Record the cumulative delivered tonnes after checking the transfer. Carrying cargo, selling elsewhere and refueling a carrier are different activities.
 - When comparing survey work, check the full catalog estimate against the remaining species and the age of the observation. Gross hourly scenarios assume a round trip and redemption. First-logged credits stay conditional. The journal sale determines realized proceeds.
 
+### Comparing survey income
+
+Ask **What are the alternatives?** after requesting exploration and exobiology income. Compare travel, activity and redemption time. The fuel scenario prices the return trip using observed jump consumption and the last paid fuel price on that ship in this login. Scooping can reduce purchases. If those readings are unavailable, a comparable prior collection can supply a cost range. Missing costs leave net and net hourly income unknown. Check actual route, landing, suit, sampler and DSS readiness in game.
+
+Use **Show mission progress** to check the target scan, map, recorded touchdown and species still outstanding. A touchdown requires a matching journal event. Missing touchdown evidence does not erase an analysis. Check **Show mission rewards** again after sale. Compare Vista base credits with the reviewed estimate separately from bonuses. A system or batch receipt can include unrelated bodies and stays outside mission totals. The hourly result uses elapsed time from approval, including interruptions, and requires continuous cost and sale evidence.
+
 ## Following an income objective
 
 After a restart, an undocked journal location with a matching system, body ID and name can restore the local survey group. Approach, cruise exit, landing and liftoff also supply location evidence. Leaving the body clears that reference. Mapping records work on the scanned body. It does not establish your position or accept a different destination.

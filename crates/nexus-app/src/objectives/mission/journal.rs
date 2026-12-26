@@ -344,6 +344,8 @@ pub fn after(
             }
             "RefuelAll" | "RefuelPartial" if has_nonnegative_cost(&line) =>
                 Event::parse(name, &line).unwrap_or(Event::Other),
+            "Touchdown" if has_body_id(&line, "BodyID") => Event::parse(name, &line).unwrap_or(Event::Other),
+            "SellExplorationData" | "MultiSellExplorationData" => Event::parse(name, &line).unwrap_or(Event::Other),
             "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
             | "Docked" | "LoadGame" | "Loadout" | "SupercruiseEntry" | "SupercruiseExit" | "CollectCargo" | "EjectCargo" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
@@ -405,7 +407,7 @@ fn has_nonnegative_cost(line: &str) -> bool {
 fn credit_neutral(name: &str) -> bool {
     matches!(name,
         "Fileheader" | "Commander" | "LoadGame" | "Loadout" | "Shutdown"
-        | "Location" | "FSDJump" | "StartJump" | "FSDTarget" | "FuelScoop"
+        | "NavRoute" | "NavRouteClear" | "Location" | "FSDJump" | "StartJump" | "FSDTarget" | "FuelScoop"
         | "SupercruiseEntry" | "SupercruiseExit" | "DiscoveryScan" | "FSSDiscoveryScan"
         | "FSSAllBodiesFound" | "Scan" | "ScanBaryCentre" | "SAAScanComplete"
         | "SAASignalsFound" | "ApproachBody" | "LeaveBody" | "Touchdown" | "Liftoff"

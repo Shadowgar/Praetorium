@@ -75,6 +75,7 @@ pub(super) struct DecisionEvidence<'a> {
     candidates: RefCell<Vec<Opportunity>>,
     regional: Option<(&'a NexusTools, &'a Request, f64)>,
     jump: Option<f64>,
+    fuel: Option<valuation::Fuel>,
     mining_equipment: Option<MiningEquipment>,
     owned: RefCell<Vec<u64>>,
 }
@@ -94,12 +95,17 @@ pub(super) fn personalize(tools: &NexusTools, search: &mut Search) {
 
 impl<'a> DecisionEvidence<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, report: &'a Report, allow_frontier: bool) -> Self {
-        Self { tools, context, report, allow_frontier, candidates: RefCell::default(), regional: None, jump: None,
+        Self { tools, context, report, allow_frontier, candidates: RefCell::default(), regional: None, jump: None, fuel: None,
             mining_equipment: None, owned: RefCell::default() }
     }
 
     pub(super) fn with_regional(mut self, tools: &'a NexusTools, request: &'a Request, jump: f64) -> Self {
         self.regional = Some((tools, request, jump));
+        self
+    }
+
+    pub(super) fn with_fuel(mut self, fuel: Option<valuation::Fuel>) -> Self {
+        self.fuel = fuel;
         self
     }
 
@@ -255,9 +261,21 @@ impl<'a> DecisionEvidence<'a> {
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
             .filter(|(_, lead)| lead.distance.is_some()
                 && self.context.survey_available(&lead.system, &lead.body, !cartography)).collect::<Vec<_>>();
-        leads.sort_by_key(|(search, lead)| std::cmp::Reverse((
-            valuation::survey(lead,search.kind,self.jump,None).and_then(|s|s.gross_hourly).map(|r|r[0]),
-            valuation::remaining(lead,search.kind))));
+        // Compare like with like. A lead without a fuel basis cannot compete
+        // on gross against an alternative ranked after fuel.
+        let comparable = leads.iter().all(|(search, lead)| {
+            valuation::survey(lead, search.kind, self.jump, None)
+                .filter(|s| s.gross_hourly.is_some())
+                .is_none_or(|s| s.budget(valuation::remaining(lead,search.kind),self.fuel,None).is_some())
+        });
+        leads.sort_by_cached_key(|(search, lead)| {
+            let base = valuation::remaining(lead,search.kind);
+            let lower = valuation::survey(lead,search.kind,self.jump,None).and_then(|s| {
+                if comparable { s.budget(base,self.fuel,None).map(|b|b.hourly[0]) }
+                else { s.gross_hourly.map(|r|i128::from(r[0])) }
+            });
+            (std::cmp::Reverse(lower), lead.distance, std::cmp::Reverse(base))
+        });
         let mut seen = Vec::new();
         let rows = leads.into_iter().filter(|(_, lead)| {
             let key = (&lead.system, &lead.body);
@@ -277,7 +295,8 @@ impl<'a> DecisionEvidence<'a> {
                 }
                 let rate = scenario.gross_hourly.map_or_else(|| "gross rate unknown".into(),
                     |[lo,hi]| format!("{}-{} gross Cr/hour before operating costs",units(lo),units(hi)));
-                Some(format!("{fast}-{slow} min and {rate}. {}",scenario.assumptions()))
+                let costs = valuation::cost_line(scenario.budget(estimated,self.fuel,None));
+                Some(format!("{fast}-{slow} min and {rate}. {} {costs}",scenario.assumptions()))
             }).unwrap_or_else(|| "Full duration and hourly return are unverified.".into());
             Opportunity {
                 activity: Activity::Travel,
@@ -290,7 +309,7 @@ impl<'a> DecisionEvidence<'a> {
             }
         }).collect();
         Ok(json!({"candidates": self.register(rows),
-            "requires_verification": true, "expansion_issue": expansion_issue, "operating_costs": "Unverified; rates exclude fuel, refit, transfer and other costs."}))
+            "requires_verification": true, "expansion_issue": expansion_issue, "operating_costs": "Only after-fuel rates deduct estimated fuel. Refit, transfers and other costs remain unknown."}))
     }
 
     fn expanded_trade(&self, ship: Option<u64>) -> Result<Value, String> {
