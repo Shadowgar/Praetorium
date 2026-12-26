@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M3-01 | Shared Cognitive Core
+
+[Evidence and focused checks](M3-01.md). Shared survey exclusions and valuation, commander resources, Ask routing, bounded goal drafts and evidence-backed review. Uses the existing native mission tracker and store. No new account or reporting channel.
+
 ## M2-03 | Provider recovery
 
 [Qualification and recovery evidence](M2-03.md). Shared Ask and native provenance, provider cooldown and job identity checks, EDDN reconnect diagnostics and Frontier restoration safeguards. The transport fixes can be reviewed separately from local commander and consent rules. No upstream publication or provider activation.
