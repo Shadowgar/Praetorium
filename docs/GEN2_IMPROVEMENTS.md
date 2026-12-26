@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## M3-04 | Qualification only
+
+[Integrated gameplay gates](M3-04.md). Keep historical evidence, prior focused checks and live Alpha.23 evidence separate. Review ordinary inventory clearance and expense coverage before treating a matched journal sale as attributed net income.
+
 ## M3-03 | Mission economics and execution
 
 [Survey estimates and journal reconciliation](M3-03.md). Native and AI tools use the shared fuel estimate. The reviewed scenario accompanies the accepted plan. The journal distinguishes a target landing, species analysis, Vista redemption and unallocated cartographic receipts.
