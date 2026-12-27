@@ -85,6 +85,34 @@ pub(super) fn gameplay(question: &str) -> bool {
     ))
 }
 
+// Consume the entire request before using the local station search. Unsupported
+// conditions must not silently turn into a broader 50 ly recommendation.
+fn vista_radius(words: &[&str]) -> Option<f64> {
+    let mut radius = None;
+    let mut iter = words.iter().copied();
+    while let Some(word) = iter.next() {
+        match word {
+            "within" if radius.is_none() => {
+                let raw = iter.next()?;
+                let n = if let Some(n) = raw.strip_suffix("ly") {
+                    n
+                } else {
+                    if iter.next()? != "ly" { return None; }
+                    raw
+                }.parse::<f64>().ok()?;
+                if !(0.0..=50.0).contains(&n) { return None; }
+                radius = Some(n);
+            }
+            "where" | "can" | "should" | "could" | "i" | "my" | "the" | "a" | "to"
+            | "is" | "are" | "find" | "me" | "nearest" | "nearby" | "closest" | "sell"
+            | "redeem" | "biological" | "organic" | "exobiology" | "bio" | "data"
+            | "samples" | "vista" | "genomics" | "station" | "please" | "held" => (),
+            _ => return None,
+        }
+    }
+    Some(radius.unwrap_or(50.))
+}
+
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
     #[cfg(test)]
@@ -132,12 +160,16 @@ impl AssistantService {
             && (query.contains("vista genomics")
                 || has(&["biological", "organic", "exobiology", "bio"]) && has(&["data", "samples"]))
         {
+            let Some(radius) = vista_radius(&words) else {
+                self.record_native(question, format!("Please clarify “{question}”. I can check held samples and Vista stations within a radius of up to 50 ly. I cannot verify all the requested conditions."), Vec::new(), started);
+                return true;
+            };
             let options = crate::objectives::opportunities::vista_options(
-                AssessmentEvidence::capture(model, live).with_searches(searches));
+                AssessmentEvidence::capture(model, live).with_searches(searches), radius, has(&["nearest", "closest"]));
             let answer = if options.is_empty() {
-                "No verified pairing of held samples and nearby Vista services. Check Exobiology inventory and refresh station data in Navigation.".into()
+                format!("No verified pairing of held samples and Vista services within {radius} ly. Check Exobiology inventory and refresh station data in Navigation.")
             } else {
-                format!("Vista alternatives for held data within 50 ly. Verify access before departure.\n{}", options.join("\n"))
+                format!("Vista alternatives for held data within {radius} ly straight-line. Verify access before departure.\n{}", options.join("\n"))
             };
             self.record_native(question, answer, Vec::new(), started);
             return true;
@@ -145,7 +177,7 @@ impl AssistantService {
         if verified && within_limit && has(&["replan","recalculate","revise"]) && has(&["expedition","itinerary","objective","mission"]) {
             use crate::objectives::{assessment::{assess,AssessmentResult,Selection},plan::PlanInput};
             let evidence=AssessmentEvidence::capture(model,live).with_searches(searches);
-            let mut lines=vec!["Reassessment for review. The saved objective and accepted mission are unchanged.".to_owned()];
+            let mut lines=vec!["Reassessment for review. No objective or mission was changed.".to_owned()];
             if words.iter().any(|w|!matches!(*w,"replan"|"recalculate"|"revise"|"my"|"the"|"current"|"active"|"expedition"|"itinerary"|"objective"|"mission"|"please"|"now")) {
                 lines.push(format!("I cannot safely apply the extra conditions in “{question}”. Review the revised constraints before replacing the plan."));
             } else if let (Some((memory,_)),AssessmentResult::Assessed(check))=(snapshot,assess(snapshot,Selection::Active,evidence)){
@@ -552,6 +584,13 @@ pub(super) mod tests {
         let mut svc = AssistantService::default();
         svc.sync_scope(&settings, &model);
         let mut memory = Memory::default();
+        let replan = native_answer(&mut svc, &model, "Replan my active objective", Some(&memory));
+        assert!(replan.contains("No objective or mission was changed") && replan.contains("No verified active objective"));
+        let bounded = native_answer(&mut svc, &model, "Where can I sell my biological data within 7.5 ly?", Some(&memory));
+        assert!(bounded.contains("within 7.5 ly"));
+        for q in ["Nearest Vista Genomics within 80ly", "Sell my biological data within 10ly and 5 minutes", "Nearest Vista Genomics within 2ly within 3ly"] {
+            assert!(native_answer(&mut svc, &model, q, Some(&memory)).contains("Please clarify"));
+        }
         let question = "What is my active objective?";
         assert!(native_answer(&mut svc, &model, question, None).contains("can't verify"));
         assert!(native_answer(&mut svc, &model, question, Some(&memory)).contains("no active objective"));

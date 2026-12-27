@@ -692,6 +692,13 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     assert!(!a.memory.objectives[0].draft.steps.last().unwrap().done);
     game.fleet.current_mut().unwrap().loadout_json=Some(line);
     game.fleet.current_mut().unwrap().loadout_ts=Timestamp(24);
+    for quote in [0, 140_000_000] {
+        game.fleet.current_mut().unwrap().rebuy=quote;
+        let unverified=sync(&mut store,&game);
+        assert!(!unverified.memory.objectives[0].draft.steps.last().unwrap().done);
+    }
+    game.fleet.current_mut().unwrap().rebuy=4_000_000;
+    game.fleet.current_mut().unwrap().loadout_ts=Timestamp(25);
     let b=sync(&mut store,&game);
     assert!(b.memory.objectives[0].draft.steps.iter().all(|s|s.done),"{:?}",b.memory.objectives[0].draft.steps);
     assert_eq!(sync(&mut store,&game).revision,b.revision);

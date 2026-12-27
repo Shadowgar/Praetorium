@@ -331,13 +331,13 @@ pub(crate) fn needed_services(evidence: super::assessment::AssessmentEvidence<'_
     needed
 }
 
-pub(crate) fn vista_options(evidence: super::assessment::AssessmentEvidence<'_>) -> Vec<String> {
+pub(crate) fn vista_options(evidence: super::assessment::AssessmentEvidence<'_>, radius: f64, nearest: bool) -> Vec<String> {
     let (Some(game), Some(scope), Some(searches)) = (evidence.game(), evidence.search_scope(), evidence.searches) else {
         return Vec::new();
     };
     let loc = &game.location;
     let stations = searches.outlets.for_scope(Some(&scope), loc.system_address, loc.last_arrival);
-    redemption(game, stations, true, false, |_, _| true, Services::NONE)
+    ranked_outlets(game, stations, true, false, |_, _| true, Services::NONE, (radius, nearest))
         .into_iter().map(|outlet| format!("{} ({}).", outlet.offer.line(), outlet.offer.evidence)).collect()
 }
 
@@ -357,6 +357,18 @@ pub(super) fn redemption(
     cartography: bool,
     in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
     needed: Services,
+) -> Vec<Outlet> {
+    ranked_outlets(game, stations, biology, cartography, in_area, needed, (50., false))
+}
+
+fn ranked_outlets(
+    game: &GameState,
+    stations: &[StationInfo],
+    biology: bool,
+    cartography: bool,
+    in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
+    needed: Services,
+    (radius, nearest): (f64, bool),
 ) -> Vec<Outlet> {
     let loc = &game.location;
     let held = biological_records(game);
@@ -394,7 +406,7 @@ pub(super) fn redemption(
                 .zip(position)
                 .map(|(a, b)| nexus_model::location::distance(a, b))
         };
-        let Some(ly) = ly.filter(|d| d.is_finite() && *d <= 50.0) else {
+        let Some(ly) = ly.filter(|d| d.is_finite() && *d <= radius && *d <= 50.0) else {
             continue;
         };
         if !in_area(&st.system, position)
@@ -453,6 +465,8 @@ pub(super) fn redemption(
         let rank = (
             Reverse(refuel),
             Reverse(docked),
+            // Respect an explicit distance priority before retaining the top three.
+            nearest.then_some((ly.to_bits(), distance.map(f64::to_bits).unwrap_or(u64::MAX))),
             Reverse(count),
             pads.is_none(),
             Reverse(estimated),
@@ -747,6 +761,18 @@ mod tests {
         remote.system = "Nearby".into();
         remote.pos = Some([108.0, 0.0, 0.0]);
         remote.name = "Remote outlet".into();
+        let filtered = |rows: &[StationInfo], radius, nearest| ranked_outlets(
+            model.active().unwrap(), rows, true, false, |_, _| true, Services::NONE, (radius, nearest)
+        );
+        assert!(filtered(std::slice::from_ref(&remote), 7.99, true).is_empty());
+        assert_eq!(filtered(std::slice::from_ref(&remote), 8., true).len(), 1);
+        let mut rows = vec![remote.clone(); 4];
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.market_id += i as u64;
+            row.pos = Some([108. - i as f64, 0., 0.]);
+        }
+        rows[3].max_pad = None;
+        assert_eq!(filtered(&rows, 10., true)[0].distance, 5.);
         let candidates = redemption(
             model.active().unwrap(),
             std::slice::from_ref(&remote),

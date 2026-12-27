@@ -4,6 +4,8 @@
 
 Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
 
+The ordinary Alpha.25 installation corresponds to [63fd5af](https://github.com/Shadowgar/Praetorium/commit/63fd5af3cb49d6d989fa80e93d1a1b529cefb5a2). Subsequent source changes distinguish pending commander login, reuse Fleet slot names, refine capacity and rebuy checks, apply distance limits before ranking Vista outlets, and clarify local reassessment and reference text. The installed fitting reply can still quote a catalogue estimate for an unchanged owned ship. Use its journal rebuy in Fleet.
+
 Queue mutations and acknowledgements are partitioned by authorization. SQLite retains interrupted claims and ambiguous batch payloads. Local receipts distinguish individual results from batch evidence. The receipt file is a bounded display cache. Never replay a quarantined submission without reconciliation. Older deleted payloads cannot be recovered from a receipt.
 
 The local Codex, expedition planner and outfitting solver share evidence with Ask. Fitting proposals include specific modules, modifications, estimated material needs, budget and rebuy. Review of a later matching loadout still requires owner sign-off. Older clients cannot interpret new fitting orders. Preserve the profile before downgrading. Unsupported constraints, missing inventory anchors and stale telemetry must remain visible.

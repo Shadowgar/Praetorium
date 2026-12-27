@@ -862,14 +862,20 @@ impl NexusApp {
         }
         let model = self.core.model.read();
         let Some(gs) = model.active() else {
+            let session_started = !model.journal_session_start().is_zero();
             drop(model);
-            if self.page == Page::Logbook && !self.core.index.read().is_empty() {
+            let indexed = !self.core.index.read().is_empty();
+            if self.page == Page::Logbook && indexed {
                 self.workspace_heading(ui, "Logbook", "No current commander");
                 pages::logbook::show_without_commander(ui, &mut self.log, &self.core.index);
                 return;
             }
-            let hint = "Start Elite Dangerous: Praetorium picks everything up live. If the game runs on another computer, share its journal folder and pick it here.";
-            self.settings_or_journal_setup(ui, &status, Some((icon::USER, "No commander found", hint)));
+            let (title, hint) = if session_started && indexed {
+                ("Waiting for commander identity", "The latest journal has no active commander yet. Praetorium will update when the game records one. You can review earlier events in Logbook.")
+            } else {
+                ("No commander found", "Praetorium watches for a commander in your game journals. If the game runs on another computer, share its journal folder and pick it here.")
+            };
+            self.settings_or_journal_setup(ui, &status, Some((icon::USER, title, hint)));
             return;
         };
         #[cfg(debug_assertions)]

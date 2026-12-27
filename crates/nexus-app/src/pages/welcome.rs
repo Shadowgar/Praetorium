@@ -38,6 +38,7 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                             gs.cmdr.name, count(journal_files, "journal file"), count(gs.history.jumps.len(), "jump"),
                             count(gs.history.visited_count(), "system"), count(gs.fleet.ships.len(), "ship"))
                     }
+                    None if journal_files > 0 => "Journals found. Waiting for the game to identify the active commander.".into(),
                     None => "No commander found in the journal folder yet. Start the game and Praetorium picks everything up live.".to_string(),
                 };
                 ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap());

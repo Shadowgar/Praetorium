@@ -155,7 +155,7 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
         let source = match id {
             15 => "Elite journal",
             -1 => "Praetorium species table",
-            -2 => "Frontier Operations update",
+            -2 => "Frontier",
             _ => catalog()
                 .iter()
                 .find(|r| r.0 as i64 == id)
@@ -217,7 +217,7 @@ pub fn lookup(model: Option<&Model>, q: &str) -> Vec<String> {
                     .into_iter()
                     .map(|(title, text)| {
                         format!(
-                            "Bundled guide · {} · {title} · age unknown\\n{}",
+                            "Bundled guide · {} · {title} · age unknown\n{}",
                             env!("CARGO_PKG_VERSION"),
                             text.chars().take(480).collect::<String>()
                         )
@@ -232,7 +232,7 @@ fn restart_and_interrupted_ingestion() {
     let path = std::env::temp_dir().join(format!("praet-codex-{}.db", std::process::id()));
     let mut db = open(&path).unwrap();
     assert_eq!(catalog().len(), 60);
-    assert!(search(&db, "", "Nomad").unwrap()[0].contains("Frontier Operations"));
+    assert!(search(&db, "", "Nomad").unwrap()[0].contains("Frontier Operations 2026-07-01"));
     assert!(search(&db, "", "  ").unwrap().is_empty());
     assert!(!search(&db, "", "Tectonicas").unwrap().is_empty());
     let row = (

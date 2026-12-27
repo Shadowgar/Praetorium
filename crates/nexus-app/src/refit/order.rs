@@ -75,20 +75,25 @@ impl Order {
             parts,
             materials: fit::goal_materials(&best.plan),
             price: best.cost.ceil() as u64,
-            reserve: best.fig.rebuy().ceil() as u64,
+            reserve: best.reserve,
             ceiling: r.budget.map(|b| b.floor() as u64),
             nomad: r.lander,
             since: 0,
             evidence: 0,
         };
         let constraints = format!(
-            "{} · estimate {} Cr plus {} Cr rebuy · ceiling {}. Verify actual spend, stock and unlocks separately. Completion requires a later matching journal loadout.{}",
+            "{} · estimate {} Cr plus {} Cr rebuy ({}) · ceiling {}. Verify actual spend, stock and unlocks separately. Completion requires a later matching journal loadout.{}",
             ship.map_or_else(
                 || "Acquire a new hull".into(),
                 |id| format!("Owned ship #{id}")
             ),
             order.price,
             order.reserve,
+            if best.journal_reserve {
+                "journal"
+            } else {
+                "catalogue estimate"
+            },
             order
                 .ceiling
                 .map_or_else(|| "unspecified".into(), |v| format!("{v} Cr")),
@@ -290,6 +295,12 @@ impl Order {
                 && plan.bulkheads == self.bulkheads
                 && plan.bulkheads_engineering == self.armour_engineering
                 && self.parts.iter().all(exact)
+                // Do not certify a reserve from an absent quote or silently
+                // increase the approved combined budget after a refit.
+                && ship.rebuy > 0
+                && self.ceiling.is_none_or(|limit| {
+                    self.price.saturating_add(ship.rebuy as u64) <= limit
+                })
                 && game
                     .trade_capital()
                     .is_some_and(|c| c >= ship.rebuy && c as u64 >= self.reserve),

@@ -269,17 +269,7 @@ fn material_name(symbol: &str) -> String {
     nexus_data::materials::material(symbol)
         .map_or_else(|| symbol.to_string(), |m| m.name.to_string())
 }
-fn slot_name(slot: &str) -> String {
-    match slot {
-        "FrameShiftDrive" => "Drive".into(),
-        "MainEngines" => "Thrusters".into(),
-        _ => slot
-            .split('_')
-            .next()
-            .unwrap_or(slot)
-            .replace("Slot", "Slot "),
-    }
-}
+use nexus_data::outfitting::slot_display as slot_name;
 mod order;
 pub(crate) use order::{Order, PREFIX};
 fn score(f: &Figures, r: Role) -> f64 {
@@ -302,8 +292,21 @@ struct Candidate {
     plan: Plan,
     fig: Figures,
     cost: f64,
+    reserve: u64,
+    journal_reserve: bool,
 }
+#[cfg(test)]
 fn search(h: &Hull, base: &Plan, owned: bool, r: &Request) -> Vec<Candidate> {
+    search_with_rebuy(h, base, owned, None, r)
+}
+
+fn search_with_rebuy(
+    h: &Hull,
+    base: &Plan,
+    owned: bool,
+    recorded: Option<i64>,
+    r: &Request,
+) -> Vec<Candidate> {
     if !r.unresolved.is_empty() || pad(h.pad) > r.pad {
         return vec![];
     }
@@ -328,6 +331,9 @@ fn search(h: &Hull, base: &Plan, owned: bool, r: &Request) -> Vec<Candidate> {
             return vec![];
         }
     }
+    // A minimum is not a request to fill every slot. Compare the original
+    // capacity and each feasible expansion before applying budget and mass limits.
+    let mut layouts = vec![seed.clone()];
     if matches!(r.role, Role::Cargo | Role::Passenger) || r.cargo > 0. || r.seats > 0. {
         for slot in slots.iter().rev().filter(|s| s.name.starts_with("Slot")) {
             if seed.module_in(&slot.name).is_some() {
@@ -349,35 +355,38 @@ fn search(h: &Hull, base: &Plan, owned: bool, r: &Request) -> Vec<Candidate> {
                 })
             {
                 seed.set(&slot.name, Some(&m.symbol));
+                layouts.push(seed.clone());
             }
         }
     }
-    let mut plans = vec![seed.clone()];
+    let mut plans = layouts.clone();
     let core = if r.role == Role::Speed {
         "MainEngines"
     } else {
         "FrameShiftDrive"
     };
     if let Some(slot) = h.slot(core) {
-        for m in h.fits(slot) {
-            let mut plan = seed.clone();
-            if plan
-                .module_in(&slot.name)
-                .is_none_or(|old| old.item != m.symbol)
-            {
-                plan.set(&slot.name, Some(&m.symbol));
-            }
-            if r.engineer
-                && nexus_data::engineering::blueprint_for(&m.symbol, "FSD_LongRange").is_some()
-            {
-                if let Some(f) = plan.fitted.iter_mut().find(|f| f.slot == slot.name) {
-                    let mut goal = Goal::new("FSD_LongRange", 5);
-                    goal.experimental = f.experimental.clone();
-                    f.goal = Some(goal);
+        for layout in layouts {
+            for m in h.fits(slot) {
+                let mut plan = layout.clone();
+                if plan
+                    .module_in(&slot.name)
+                    .is_none_or(|old| old.item != m.symbol)
+                {
+                    plan.set(&slot.name, Some(&m.symbol));
                 }
-            }
-            if !plans.contains(&plan) {
-                plans.push(plan);
+                if r.engineer
+                    && nexus_data::engineering::blueprint_for(&m.symbol, "FSD_LongRange").is_some()
+                {
+                    if let Some(f) = plan.fitted.iter_mut().find(|f| f.slot == slot.name) {
+                        let mut goal = Goal::new("FSD_LongRange", 5);
+                        goal.experimental = f.experimental.clone();
+                        f.goal = Some(goal);
+                    }
+                }
+                if plan != layout {
+                    plans.push(plan);
+                }
             }
         }
     }
@@ -422,13 +431,19 @@ fn search(h: &Hull, base: &Plan, owned: bool, r: &Request) -> Vec<Candidate> {
         } else {
             f.total_cost()
         };
-        if !cost.is_finite() || r.budget.is_some_and(|b| cost.ceil() + f.rebuy().ceil() > b) {
+        // Discounts and insurance terms are not recoverable from catalogue prices.
+        // Only a completely unchanged owned loadout has a matching observed quote.
+        let observed = recorded.filter(|n| *n > 0 && owned && &plan == base);
+        let reserve = observed.map_or_else(|| f.rebuy().ceil() as u64, |n| n as u64);
+        if !cost.is_finite() || r.budget.is_some_and(|b| cost.ceil() + reserve as f64 > b) {
             continue;
         }
         out.push(Candidate {
             plan,
             fig: f,
             cost: cost.abs(),
+            reserve,
+            journal_reserve: observed.is_some(),
         });
     }
     out.sort_by(|a, b| {
@@ -521,7 +536,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
         rows.push("Engineering search covers G5 increased FSD range only. Other modifications, experimental effects and maximum overall performance are unverified.".into());
     }
     rows.push(format!("Required minimums · {:.1} t cargo · {:.0} seats · {:.1} ly max · {:.1} ly laden · {:.0} m/s. Ceiling including rebuy {}.",r.cargo,r.seats,r.range,r.laden,r.speed,r.budget.map_or_else(||"unspecified".into(),|b|format!("{b:.0} Cr"))));
-    let candidates = search(h, &base, loadout.is_some(), &r);
+    let candidates = search_with_rebuy(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r);
     for (i, c) in candidates.iter().take(3).enumerate() {
         let f = &c.fig;
         let changes = c
@@ -543,7 +558,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        rows.push(format!("{}. {} · {:.1}/{:.1} ly max/laden · {:.0} m/s · {:.0} t cargo · {:.0} passengers · {:.1}/{:.1} MW deployed · {:.1} t loaded · {:.0} Cr + {:.0} rebuy",i+1,if changes.is_empty(){"Keep baseline"}else{&changes},f.max_range,f.laden_range,f.speed,f.cargo,f.passengers,f.power_deployed,f.power_generated,f.full_payload_mass,c.cost,f.rebuy()));
+        rows.push(format!("{}. {} · {:.1}/{:.1} ly max/laden · {:.0} m/s · {:.0} t cargo · {:.0} passengers · {:.1}/{:.1} MW deployed · {:.1} t loaded · {:.0} Cr + {} Cr rebuy ({})",i+1,if changes.is_empty(){"Keep baseline"}else{&changes},f.max_range,f.laden_range,f.speed,f.cargo,f.passengers,f.power_deployed,f.power_generated,f.full_payload_mass,c.cost,c.reserve,if c.journal_reserve {"journal"}else{"catalogue estimate"}));
     }
     let Some(best) = candidates.first() else {
         rows.push("No verified fit in this search within the requested equipment, budget and physical limits.".into());
@@ -573,7 +588,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     }
     let funded = gs
         .trade_capital()
-        .is_some_and(|n| n as f64 >= best.cost + best.fig.rebuy());
+        .is_some_and(|n| n as f64 >= best.cost.ceil() + best.reserve as f64);
     rows.push(format!("Options ranked within the tested fits. Funds including rebuy {}. Verify availability, unlocks and transfer costs. No purchases performed.",if funded{"covered by recorded balance"}else{"insufficient or unknown"}));
     let has_change = best.plan != base || owned.is_none() || r.lander;
     let offer = (!missing_owned && funded && has_change && !(r.lander && r.budget.is_some()))
@@ -685,6 +700,57 @@ fn constraints_are_conjunctive_or_explicitly_unresolved() {
     assert!(!search(h, &Plan::stock(h), false, &r).is_empty());
     assert!(nomad_bay("int_fighterbaymk2_size5_class1"));
     assert!(!nomad_bay("int_buggybay_size4_class2"));
+}
+
+#[test]
+fn capacity_minimum_preserves_partial_fits_and_readable_slots() {
+    assert_eq!(slot_name("TinyHardpoint1"), "Utility 1");
+    assert_eq!(slot_name("PowerPlant"), "Power Plant");
+    assert_eq!(slot_name("Slot04_Size5"), "Optional 4 (size 5)");
+    let h = fit::hull("python").unwrap();
+    let r = parse("Build a Python for max jump range with at least 6 passengers").unwrap();
+    let options = search(h, &Plan::stock(h), false, &r);
+    assert!(options.iter().all(|c| c.fig.passengers >= 6.));
+    assert!(
+        options
+            .iter()
+            .any(|c| c.fig.passengers > options[0].fig.passengers)
+    );
+}
+
+#[test]
+fn recorded_rebuy_applies_only_to_unchanged_owned_equipment() {
+    let h = fit::hull("python").unwrap();
+    let base = Plan::stock(h);
+    let mut r = parse("Optimize my current ship for range").unwrap();
+    let options = search_with_rebuy(h, &base, true, Some(1200000), &r);
+    assert!(
+        options
+            .iter()
+            .any(|x| x.plan == base && x.journal_reserve && x.reserve == 1200000)
+    );
+    assert!(options.iter().any(|x| x.plan != base));
+    assert!(
+        options
+            .iter()
+            .filter(|x| x.plan != base)
+            .all(|x| !x.journal_reserve && x.reserve == x.fig.rebuy().ceil() as u64)
+    );
+    for (owned, quote) in [(false, Some(1200000)), (true, Some(0)), (true, None)] {
+        let fits = search_with_rebuy(h, &base, owned, quote, &r);
+        assert!(!fits.is_empty() && fits.iter().all(|x| !x.journal_reserve));
+    }
+    r.budget = Some(1200000.);
+    assert!(
+        search_with_rebuy(h, &base, true, Some(1200000), &r)
+            .iter()
+            .any(|x| x.plan == base)
+    );
+    assert!(
+        !search_with_rebuy(h, &base, true, Some(1200001), &r)
+            .iter()
+            .any(|x| x.plan == base)
+    );
 }
 
 #[cfg(test)]
