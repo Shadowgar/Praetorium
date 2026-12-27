@@ -1,5 +1,13 @@
 # Praetorium roadmap
 
+## Audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](AGENTS.md).
+
 ## PROD-RECOVERY-05R | 21 December 2026
 
 Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-L](docs/PROD-RECOVERY-05R-L.md) records owner authorization and private qualification for EDDN and EDAstro. EDSM and Inara excluded. Sharing remains off and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.

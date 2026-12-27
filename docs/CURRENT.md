@@ -1,5 +1,13 @@
 # Praetorium development checkpoint
 
+## Audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](../AGENTS.md).
+
 ## Single-user development alpha (22 December 2026)
 
 Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.

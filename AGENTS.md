@@ -1,5 +1,19 @@
 # Working on Praetorium
 
+## Permanent governance · 26 December 2026
+
+The owner defines functionality, priorities, scope and design, and accepts the product. Independent oversight must translate all requirements into comprehensive assignments and verify the actual implementation. Codex implements only authorized work and supplies accurate, reproducible evidence. The owner is never responsible for discovering omissions. Acceptance cannot replace independent source verification.
+
+Retain all 202 requirements, their original criteria, platform obligations, approved designs, working components and native Rust/egui architecture. No silent narrowing, omission, deferral or reinterpretation. Require complete implementation before milestone advancement. Only an explicit owner decision identifying the exact exception, affected IDs, remaining work and return gate permits a departure. Keep qualification separately open until demonstrated or explicitly dispositioned. A build, tests, screenshots, documentation or a milestone title cannot alone establish functionality.
+
+For each requirement record the original source and gate, ordinary entry point, actual consuming path, current revision, gaps, dependencies, independent verdict and separate qualification evidence. Classify as verified complete, complete pending qualification, partial, missing or defective, legitimately externally blocked, or unresolved. Preserve unknowns. Consolidate related corrections at their common cause.
+
+Use one ordinary Windows build and one normal commander profile. Preserve settings, credentials, objectives and history. Never condition normal functionality on development phase, build version or review mode. Keep provider permission, privacy, explicit user authorization, preferences, identity, authentication, data integrity and resource controls.
+
+At every handoff reconcile local changes, remote heads, ordinary build and last owner decision. Record exact evidence, omissions, outstanding gates, exceptions and next authorized action in the same session. The single owner-governed execution plan controls assignments. Public summaries and archived instructions cannot start work. This direction overrides conflicting older sequencing and completion claims.
+
+Read [the current checkpoint](docs/CURRENT.md) before work. Older task authorizations below are historical. Preserve the applicable design and engineering standards.
+
 ## Single-user development alpha (22 December 2026)
 
 Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.

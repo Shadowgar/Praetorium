@@ -1,5 +1,13 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
+## Audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](AGENTS.md).
+
 ## Application recovery · 21 December 2026
 
 The alpha.16 Dashboard is under active development in [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Phase 12 has scoped approval. Integrated visual and functional verification remains open. See the [Ask, shared shell and mission corrections](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). The prior [verification register](docs/design/unified-command-workspace/dashboard-r12/dual/ordinary/README.md) separates automated results from pending gameplay and accessibility checks. There is no new public release. The [roadmap](ROADMAP.md), [backlog](BACKLOG.md) and all 181 original requirements remain in effect.
