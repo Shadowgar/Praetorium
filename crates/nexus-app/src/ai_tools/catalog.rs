@@ -390,14 +390,20 @@ impl NexusTools {
                     region: None,
                     evidence: "Spansh".into(),
                 }),
-                Ok(Ok(None)) if self.caller == Caller::Ask => self
+                Ok(Ok(None)) | Ok(Err(_)) | Err(_) if self.caller == Caller::Ask => self
                     .run_online(SPANSH_TIMEOUT, edsm(name, None))
                     .unwrap_or(Answer::Unavailable("EDSM timeout".into())),
                 Ok(Ok(None)) => Answer::Missing,
                 _ => Answer::Unavailable("Spansh unavailable or ambiguous".into()),
             },
         );
-        if let Some((local, _)) = self.local_place(name)? {
+        if let Some((mut local, _)) = self.local_place(name)? {
+            if let Answer::Name(remote)=&answer {
+                let conflict=local.pos.zip(remote.pos).is_some_and(|(l,r)|(l[0]-r[0]).hypot(l[1]-r[1]).hypot(l[2]-r[2])>0.1);
+                if local.id64!=remote.id64 || conflict{
+                    local.evidence.push_str(" · catalog conflict, retaining local identity");
+                }
+            }
             return Ok(local);
         }
         match answer {

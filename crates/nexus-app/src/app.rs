@@ -221,6 +221,9 @@ impl NexusApp {
         // journals must not reach the services or the Pictures folder.
         let follow_game = !crate::launch::isolated() && ov.journal_dir.is_none() && shot.is_none();
         let live_run = !isolated && follow_game;
+        if owns_profile && follow_game && (live_run || crate::launch::offline()) {
+            crate::archive::start(&data_dir);
+        }
         let sync = if live_run { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
         let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &cc.egui_ctx) } else { crate::screenshots::ScreenshotService::disabled() };
         let mut market_ui = pages::market::MarketUi::new(settings.market.clone());
@@ -1359,8 +1362,7 @@ impl NexusApp {
             }
         }
         if let Some(pages::galaxy_map::MapAction::PlotTo(system)) = map_action {
-            self.nav.to = system;
-            self.nav.pick(pages::navigation::Planner::Exact);
+            self.nav.prepare_destination(&system);
             self.page = Page::Navigation;
         }
         match carrier_action {
@@ -1414,7 +1416,7 @@ impl NexusApp {
         } else {
             (None, None)
         };
-        let commander_ready = name.is_some();
+        let commander_ready = name.is_some() && self.objectives.ask_scope(&self.core.model.read()).is_some();
         let isolated = crate::launch::local_only();
         let status = pages::accounts::StatusView {
             receipts: crate::sync::UploadService::ALL.map(|s| self.sync.receipts(s, name.as_deref().unwrap_or(""), None)),
@@ -1422,7 +1424,7 @@ impl NexusApp {
             eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
             uplink: if commander_ready { self.sync.status() } else { Default::default() },
             commander_ready,
-            live_upload_source: commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
+            live_upload_source: !isolated && commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
             journal_version,
         };
         let frontier_preview = self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-frontier");
@@ -1433,7 +1435,14 @@ impl NexusApp {
             })
         }).inner;
         if changed {
-            self.settings_dirty = Some(Instant::now());
+            {
+                let model=self.core.model.read();
+                self.settings.accounts.bind_sharing(self.objectives.ask_scope(&model),true);
+            }
+            self.save_settings();
+            if self.settings_save_failed || self.settings_read_only {
+                self.settings.accounts.bind_sharing(None,false);
+            }
             self.sync.apply(&self.settings.accounts);
             if commander_ready {
                 self.market.set_listen(!isolated && self.settings.accounts.eddn_listen, self.rt.handle());
@@ -1921,6 +1930,7 @@ impl eframe::App for NexusApp {
             };
             let model = self.core.model.clone();
             let model = model.read();
+            crate::archive::tick(&model,source.as_deref());
             self.frontier.tick(&model, source.as_deref(), ctx, self.rt.handle());
             let epoch = self.objectives.scope_epoch();
             if let Some(delay) = self.objectives.tick(source.as_deref(), &self.core.model, &model, Instant::now()) {
@@ -1981,6 +1991,17 @@ impl eframe::App for NexusApp {
             self.assistant.poll();
         }
         self.sync.clear_revoked(&mut self.settings.accounts);
+        if !crate::launch::local_only() && !self.settings_save_failed && !self.settings_read_only {
+            let model=self.core.model.read();
+            let scope=self.objectives.ask_scope(&model);
+            let acc=&mut self.settings.accounts;
+            let previous=acc.upload_consent;
+            let grants=acc.active_grants.clone();
+            if !acc.sharing_grants.is_empty() || previous.contains(&true){
+                acc.bind_sharing(scope,false);
+                if previous!=acc.upload_consent || grants!=acc.active_grants {self.sync.apply(acc);}
+            }
+        }
         self.sync.tick(&self.core);
         self.watch_game();
         // While the game runs, a downloaded update waits for Praetorium to close (the banner says so).

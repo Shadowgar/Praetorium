@@ -71,6 +71,7 @@ fn example_tour() -> Tour {
 
 fn bonus_candidate() -> Candidate {
     Candidate {
+        address: None,
         system: "Fixture Bonus System".into(),
         system_pos: Some([10.0, 0.0, 0.0]),
         body: "Fixture Bonus System B 2".into(),
@@ -503,4 +504,29 @@ fn m301_personal_completion_zero_alias_and_partial_rates() {
     game.exploration
         .system_mut(12348, &lead.system, Timestamp(8));
     assert!(!PersonalSurvey::new(game).remaining(Kind::Recorded, &mut lead));
+}
+
+#[test]
+fn timed_biology_filters_before_approval_and_builds_navigation() {
+    use crate::objectives::{goal::interpret, plan::fixture_input};
+    let (mut model, mut memory, searches) = colonia_fixture(true);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":20.0,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    let request = &searches.bonus.as_ref().unwrap().request;
+    let game = model.active().unwrap();
+    let candidates = [bonus_candidate(), Candidate {
+        system: "Further".into(), body: "Further 1".into(), system_pos: Some([20.,0.,0.]),
+        distance_ly: 20., ..bonus_candidate()
+    }];
+    let trip = |limit| budget_tour(game, request, "Stratum Tectonicas", 50, Filters::default(), &candidates, limit, false);
+    assert!(trip(55).is_none());
+    assert_eq!(trip(60).unwrap().0.waypoints.len(), 1);
+    let (route, _) = trip(120).unwrap();
+    assert_eq!(route.waypoints.len(), 2);
+    assert_eq!(route.waypoints[0].value, Some(19_000_000));
+    for (minutes, fits) in [(30, false), (120, true)] {
+        memory.objectives[0].draft = interpret(&format!("Plan a {minutes}-minute exobiology expedition")).unwrap();
+        let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+        let plan = input.generate(1).unwrap();
+        assert_eq!(!input.mission_choices(&plan).is_empty(), fits);
+    }
 }

@@ -37,6 +37,19 @@ pub fn sections(changelog: &str) -> Vec<Section> {
     let mut gap = true;
     for line in changelog.lines() {
         let line = line.trim_end();
+        // Development builds use a version and title under Unreleased.
+        if let Some((version, title)) = line.strip_prefix("### ").and_then(|h| h.split_once(" | "))
+            && Version::parse(version).is_some()
+        {
+            out.extend(current.take());
+            current = Some(Section {
+                version: version.to_owned(),
+                date: String::new(),
+                blocks: vec![Block::Heading(title.trim().to_owned())],
+            });
+            gap = true;
+            continue;
+        }
         if let Some(head) = line.strip_prefix("## ") {
             out.extend(current.take());
             // `[0.8.1] - 2026-11-11`; "Unreleased" has no brackets and is skipped.

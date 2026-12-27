@@ -582,6 +582,9 @@ mod tests {
                         }
                         Err(e) => panic!("{e}"),
                     };
+                    // Windows may inherit nonblocking mode from the listener. Once accepted,
+                    // read the local fixture request with the finite timeout below.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     let mut reader = BufReader::new(&mut stream);
                     let mut line = String::new();

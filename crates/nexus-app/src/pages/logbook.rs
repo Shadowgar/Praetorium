@@ -180,7 +180,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             st.searched.clone_from(&needle);
             st.search_hits.last = None;
             let index = index.clone();
-            st.search_hits.run(ui.ctx(), move || Ok(full_text_search(&index, &needle)));
+            st.search_hits.run(ui.ctx(), move || full_text_search(&index, &needle));
         }
         if !st.search.is_empty() && ui.small_button("Clear").clicked() {
             st.search.clear();
@@ -277,29 +277,20 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
 }
 
 /// Scans every journal file for `needle` (lower-case) and returns matching entry indices.
-fn full_text_search(index: &Arc<RwLock<JournalIndex>>, needle: &str) -> Vec<usize> {
-    let (files, entries) = {
-        let idx = index.read();
-        (idx.files.clone(), idx.entries.clone())
+fn full_text_search(index:&Arc<RwLock<JournalIndex>>,needle:&str)->Result<Vec<usize>,String>{
+    let (mut reader,entries,generation)={
+        let idx=index.read();
+        (idx.line_reader(),idx.entries.clone(),idx.source_generation)
     };
-    let mut by_pos: rustc_hash::FxHashMap<(u32, u64), usize> = Default::default();
-    for (i, e) in entries.iter().enumerate() {
-        by_pos.insert((e.file, e.offset), i);
-    }
-    let mut hits = Vec::new();
-    for (fi, path) in files.iter().enumerate() {
-        let Ok(bytes) = std::fs::read(path) else { continue };
-        let mut pos = 0u64;
-        for bytes in bytes.split_inclusive(|&b| b == b'\n') {
-            if std::str::from_utf8(bytes).is_ok_and(|line| line.to_ascii_lowercase().contains(needle))
-                && let Some(&i) = by_pos.get(&(fi as u32, pos)) {
-                    hits.push(i);
-                }
-            pos += bytes.len() as u64;
+    let mut hits=Vec::new();
+    for (i,entry) in entries.iter().enumerate(){
+        if i%512==0 && index.read().source_generation!=generation {
+            return Err("Journal source changed.".into());
         }
+        let line=reader.read_line(entry).ok_or("Journal file changed or could not be read.")?;
+        if line.to_ascii_lowercase().contains(needle){hits.push(i);}
     }
-    hits.sort_unstable();
-    hits
+    Ok(hits)
 }
 
 // Direct reverse indexing on the common unfiltered path. Only filters
@@ -490,7 +481,7 @@ mod tests {
         }
         std::fs::write(&path, journal).unwrap();
         let index = Arc::new(RwLock::new(index));
-        let hits = full_text_search(&index, "marker");
+        let hits = full_text_search(&index, "marker").unwrap();
         assert_eq!(hits, [0, 1, 2]);
         let gs = GameState::default();
         let mut screen = Screen::new(1580.0, 580.0);

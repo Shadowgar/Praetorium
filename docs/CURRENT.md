@@ -1,6 +1,14 @@
 # Praetorium development checkpoint
 
-## Audit checkpoint · 26 December 2026
+## RECOVERY-01 · Alpha.24 development
+
+The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
+
+Draft PR #69 continues from application 7e09e13 through the published governance commit 9f348d6. Recovered the 17 interrupted edits and retained the ordinary Rust/egui client. Review the shared paths in sync/policy, nexus-uplink, objectives/mission, objectives/valuation, archive, refit and ai_tools. Accounts distinguishes opt-in, preferences, pause and provider restrictions. Old unscoped queues and interrupted sends cannot authorize replay. Inara application approval remains outstanding.
+
+The current scope supports selected expedition, Codex, engineer and fitting questions. General multi-constraint missions, complete provider coverage, full encyclopedia, comprehensive ship variants and acquisition tracking remain open. A synthetic receipt cannot prove external acceptance or downstream visibility. Review against every original criterion before further authorization.
+
+## Historical audit checkpoint · 26 December 2026
 
 The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
 

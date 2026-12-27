@@ -295,12 +295,19 @@ impl NavUi {
     /// Plots a route for the current ship from where it is to `system` at once: the exact plotter, or the neutron
     /// planner when the ship's loadout isn't known yet.
     pub fn route_ship_to(&mut self, system: &str) {
+        self.prepare_destination(system);
+        self.autoplot = Some(Planner::Exact);
+    }
+
+    /// Selecting a map result also invalidates an older result from the same planner.
+    /// Keep the active route until the replacement is confirmed.
+    pub(crate) fn prepare_destination(&mut self, system: &str) {
         self.retire_pending_plot();
         self.ship_to_carrier = false;
         self.pick(Planner::Exact);
         self.to = system.to_string();
         self.from.clone_from(&self.auto_from);
-        self.autoplot = Some(Planner::Exact);
+        self.route_revision = self.route_revision.wrapping_add(1);
     }
 
     fn route_ship_to_carrier(&mut self, system: &str) {
@@ -1525,6 +1532,12 @@ mod tests {
         st.from = "Sol".into();
         st.route_ship_to("Orrere");
         assert_eq!((st.planner, st.from.as_str(), st.to.as_str(), st.autoplot), (Planner::Exact, "Leesti", "Orrere", Some(Planner::Exact)));
+        let revision = st.route_revision;
+        st.prepare_destination("Sol");
+        assert_eq!(st.autoplot, None);
+        assert_ne!(st.route_revision, revision);
+        assert_eq!(st.to, "Sol");
+        st.route_ship_to("Orrere");
         follow(&mut st.carrier_from, &mut st.auto_carrier_from, "Orrere");
         st.route_carrier_to("Kruger 60");
         assert_eq!((st.planner, st.carrier_from.as_str(), st.carrier_to.as_str(), st.autoplot), (Planner::Carrier, "Orrere", "Kruger 60", Some(Planner::Carrier)));

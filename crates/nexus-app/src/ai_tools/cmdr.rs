@@ -491,6 +491,10 @@ impl NexusTools {
     }
 
     pub(super) fn fleet(&self, a: &Value) -> Result<Value, String> {
+        if let Some(q)=arg_str(a,"fit"){
+            let model=self.model_in_scope()?;
+            return crate::refit::answer(&q,&model).map(|r|json!({"assessment":r.0})).ok_or_else(||"Specify a hull or current ship and role".into());
+        }
         let all_modules = arg_bool(a, "all_modules").unwrap_or(false);
         let query = a.get("ship").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let now = Timestamp::now();

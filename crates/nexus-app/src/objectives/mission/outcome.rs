@@ -84,7 +84,7 @@ pub(in crate::objectives) struct Track {
     accepted_at: Timestamp,
     closed_at: Option<Timestamp>,
     pub replaced: bool,
-    // A verified empty inventory excludes specimens from before acceptance.
+    // A verified inventory excludes competing specimens from before acceptance.
     // Later competing analyses or incomplete coverage can defeat that proof.
     clean_biology: bool,
     no_spend: bool,
@@ -95,6 +95,8 @@ pub(in crate::objectives) struct Track {
     samples: Vec<SampleSettlement>,
     #[serde(default)]
     fuel: u64,
+    #[serde(default)]
+    services: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) landed: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +117,7 @@ impl Track {
             organic: None,
             samples: Vec::new(),
             fuel: 0,
+            services: 0,
             landed: None,
             cartography: None,
         }
@@ -192,9 +195,10 @@ impl Track {
         let Some(track) = plan.outcome.as_mut() else {
             return;
         };
+        use super::journal::Financial;
         if !event.scoped {
             if event.unowned {
-                if !event.credit_neutral || event.may_remove_organic_reward() {
+                if !matches!(event.financial, Financial::Neutral | Financial::Receipt) || event.may_remove_organic_reward() {
                     track.interrupt();
                 } else if event.may_add_organic_reward() {
                     // Another possible specimen defeats uniqueness. The
@@ -208,16 +212,17 @@ impl Track {
             track.landed.get_or_insert(event.at);
         }
         // Include outbound fuel before collection as well as the return to Vista.
-        if scoped_collection && !track.gap && (plan.state == Lifecycle::Running || analyses.len() > track.samples.len())
-            && let Some(cost) = event.fuel_cost()
+        if !track.gap && track.organic.is_none() && (plan.state == Lifecycle::Running || analyses.len() > track.samples.len())
+            && let Financial::Fuel(cost) | Financial::Service(cost) = event.financial
         {
-            if let Some(fuel) = track.fuel.checked_add(cost) {
-                track.fuel = fuel;
+            let account = if matches!(event.financial, Financial::Service(_)) { &mut track.services } else { &mut track.fuel };
+            if let Some(total) = account.checked_add(cost) {
+                *account = total;
             } else {
                 track.no_spend = false;
             }
         } else {
-            track.no_spend &= event.credit_neutral;
+            track.no_spend &= matches!(event.financial, Financial::Neutral | Financial::Receipt);
         }
         let settlement = |result| Settlement {
             at: event.at,
@@ -465,7 +470,8 @@ pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
         if let Some((fuel, seconds, rate)) = settled_collection(plan) {
             let duration = duration_text(Some(seconds));
             lines.push(format!("Acceptance through Vista sale in {duration}. Net after recorded expenses {rate} Cr/h."));
-            settlement.recorded_expenses = Some(format!("{fuel} Cr through Vista sale"));
+            let services = track.map_or(0, |t| t.services);
+            settlement.recorded_expenses = Some(format!("{fuel} Cr fuel + {services} Cr services through Vista sale"));
             settlement.work_time = Some(duration);
             settlement.net_rate = Some(rate.to_string());
         }
@@ -513,16 +519,16 @@ pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
     let covered_costs = organic.is_some_and(|record| {
         record.no_spend && matches!(record.result, ResultKind::Redeemed { .. })
     });
+    let expenses = track.and_then(|t|t.fuel.checked_add(t.services)).filter(|_|covered_costs);
     let verified_net = organic.zip(track).and_then(|(record, track)| {
-        let ambiguous_mapping_in_interval = mapping.is_some_and(|sale| {
-            sale.result == ResultKind::UnattributedSale
-                && sale.event.order() <= record.event.order()
-        });
-        (covered_costs && !ambiguous_mapping_in_interval).then_some((gross?, elapsed(track.accepted_at, record.at)?))
+        Some((i128::from(gross?)-i128::from(expenses?),elapsed(track.accepted_at, record.at)?))
     });
+    if mapping.is_some(){
+        lines.push("Vista only. UC receipts are excluded because mapping attribution is unverified.".into());
+    }
     let settlement = super::Settlement {
         work_time: work_elapsed.map(|s| duration_text(Some(s))),
-        recorded_expenses: covered_costs.then(|| "0 Cr recorded through Vista sale".into()),
+        recorded_expenses: expenses.map(|n|format!("{} recorded through Vista sale",credits(n))),
         net_rate: verified_net.filter(|(_, seconds)| *seconds > 0)
             .map(|(amount, seconds)| format!("{:.0}", amount as f64 * 3600.0 / seconds as f64)),
     };
@@ -530,7 +536,7 @@ pub(super) fn statement(plan: &Accepted) -> (Vec<String>, super::Settlement) {
         "Confirmed Vista receipts {} · Expenses {} · Net {} · Net Cr/h {}",
         gross.map_or_else(|| "unknown".into(), credits),
         settlement.recorded_expenses.as_deref().unwrap_or("unknown"),
-        verified_net.map_or_else(|| "unknown".into(), |(amount, _)| credits(amount)),
+        verified_net.map_or_else(|| "unknown".into(), |(amount, _)| format!("{}{}",if amount<0{"-"}else{""},credits(amount.unsigned_abs() as u64))),
         settlement.net_rate.as_deref().unwrap_or("unknown")
     ));
     if let Some((_, seconds)) = verified_net {
@@ -605,20 +611,19 @@ fn collection_summary<'a>(plan: &Accepted, track: &'a Track) -> CollectionSummar
 }
 
 /// Comparable observations require a complete chain from acceptance through
-/// itemized redemption. A partial sale or a batch cartographic sale in that
-/// interval cannot establish the net return for an expedition.
+/// itemized redemption. UC receipts are excluded from this Vista-only rate.
 pub(in crate::objectives) fn settled_collection(plan: &Accepted) -> Option<(u64, u64, i128)> {
     let count = plan.choice.collection()?.species.len();
     let track = plan.outcome.as_ref()?;
     let summary = collection_summary(plan, track);
     let sale = summary.latest?;
     if plan.state != Lifecycle::Completed || track.gap || summary.redeemed != count
-        || !sale.no_spend || track.mapping.as_ref().is_some_and(|m| m.event.order() <= Some(sale.event))
+        || !sale.no_spend
     {
         return None;
     }
     let seconds = elapsed(track.accepted_at, sale.at)?;
-    let net = i128::from(summary.gross?) - i128::from(track.fuel);
+    let net = i128::from(summary.gross?) - i128::from(track.fuel) - i128::from(track.services);
     (seconds > 0).then_some((track.fuel, seconds, net * 3600 / i128::from(seconds)))
 }
 
@@ -627,6 +632,9 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
     let mut lines = Vec::new();
     let CollectionSummary { held, held_base, unknown, lost, redeemed, gross, latest } =
         collection_summary(plan, track);
+    if !track.clean_biology && held > 0 {
+        lines.push("Earlier or competing inventory cannot be ruled out. A matching species alone cannot verify payment.".into());
+    }
     if held > 0 {
         lines.push(format!("Biology reward · held {held} · {} estimated base",
             held_base.map_or_else(|| "unknown".into(), credits)));
@@ -660,10 +668,21 @@ fn collection_lines(plan: &Accepted) -> Vec<String> {
                 duration_text(elapsed(start, sale.at))));
         }
     }
-    if latest.is_some() || track.fuel > 0 {
+    if let (Some(CartographyReceipt::System(uc)), Some(vista), Some(_)) = (track.cartography, gross, latest)
+        && let Some(receipts) = uc.checked_add(vista)
+    {
+        lines.push(format!("Vista plus target-system UC receipts {}. Includes possible other bodies. Expedition profit unverified.", credits(receipts)));
+    }
+    if latest.is_some() || track.fuel > 0 || track.services > 0 {
+        lines.push(format!("Other recorded services {}. Expedition profit unverified.", credits(track.services)));
+        if track.gap {
+            lines.push("Journal coverage gap. Expense coverage unknown.".into());
+        } else if !track.no_spend {
+            lines.push("Unresolved financial evidence. Additional expenses possible.".into());
+        }
         lines.push(format!("Fuel purchases since approval · {}", credits(track.fuel)));
         let verified_net = latest.filter(|record| record.no_spend && !track.gap && held == 0 && unknown == 0)
-            .zip(gross).map(|(_, gross)| i128::from(gross) - i128::from(track.fuel));
+            .zip(gross).map(|(_, gross)| i128::from(gross) - i128::from(track.fuel) - i128::from(track.services));
         lines.push(verified_net.map_or_else(
             || "Additional expenses and net proceeds · unknown".into(),
             |net| format!("Vista proceeds less recorded expenses · {net} Cr"),

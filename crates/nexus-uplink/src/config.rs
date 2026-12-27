@@ -62,6 +62,9 @@ fn redact(key: &str) -> &'static str {
 pub struct UplinkConfig {
     /// `"Elite Nexus"`.
     pub software_name: String,
+    /// Verified grant generations supplied by Accounts. Never restored from wire configuration.
+    #[serde(skip)]
+    pub grants: [String; 4],
     /// Truthful software version. Qualification is independent of the version string.
     #[serde(skip)]
     pub eddn_qualified: bool,
@@ -76,7 +79,7 @@ pub struct UplinkConfig {
     pub eddn_paused: bool,
     /// EDSM journal sync (None = off).
     pub edsm: Option<EdsmCredentials>,
-    /// The same pause for EDSM: nothing is sent, and what happens meanwhile is dropped (the queue too).
+    /// The same pause for EDSM: nothing is sent, and what happens meanwhile is dropped (pending work survives).
     pub edsm_paused: bool,
     /// Inara sync (None = off).
     pub inara: Option<InaraCredentials>,
@@ -93,6 +96,7 @@ pub struct UplinkConfig {
 impl Default for UplinkConfig {
     fn default() -> Self {
         UplinkConfig {
+            grants: Default::default(),
             software_name: DEFAULT_SOFTWARE_NAME.to_string(),
             software_version: env!("CARGO_PKG_VERSION").to_string(),
             eddn_qualified: false,

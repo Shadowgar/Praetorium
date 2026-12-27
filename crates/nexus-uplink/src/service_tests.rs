@@ -206,7 +206,7 @@ fn prior_run_queue_requires_new_source_authority() {
     let mut h = Harness::new(eddn_cfg(), offline);
     h.session();
     assert!(h.wait_for(|r| !r.is_empty()));
-    assert_eq!(h.uplink().status().eddn.queued, 1);
+    assert!(h.wait_for(|_| h.uplink().shared.eddn.queue.lock().uncertain == 1));
     h.restart(eddn_cfg(), RecordingTransport::simulated());
     h.uplink().flush();
     h.settle();
@@ -222,7 +222,7 @@ fn disabling_a_service_discards_its_queue() {
     let offline = RecordingTransport::new(|_| Err(TransportError("offline".into())));
     let mut h = Harness::new(eddn_cfg(), offline);
     h.session();
-    assert!(h.wait_for(|_| h.uplink().status().eddn.queued == 1));
+    assert!(h.wait_for(|_| h.uplink().shared.eddn.queue.lock().uncertain == 1));
     h.uplink().set_config(UplinkConfig::default());
     assert_eq!(h.uplink().status().eddn.queued, 0);
 }
@@ -233,7 +233,7 @@ fn source_retirement_clears_retries_and_rejects_late_observations() {
     let mut h = Harness::new(eddn_cfg(), offline);
     h.session();
     assert!(h.wait_for(|r| !r.is_empty()));
-    assert_eq!(h.uplink().status().eddn.queued, 1);
+    assert!(h.wait_for(|_| h.uplink().shared.eddn.queue.lock().uncertain == 1));
     let at = std::time::Instant::now();
     let old = live_event(&FSDJUMP.replace("Synuefe BR-L c24-23", "Retired fixture"), Timestamp::now());
     h.uplink().source_changed();
@@ -332,7 +332,7 @@ fn inara_key_replacement_cannot_reuse_the_retired_batch() {
     h.session();
     h.uplink().flush();
     assert!(h.wait_for(|r| r.iter().any(|q| q.url == inara::API_URL)));
-    assert!(h.uplink().status().inara.queued > 0);
+    assert!(h.wait_for(|_|h.uplink().shared.inara.queue.lock().uncertain>0));
     let replacement = UplinkConfig { inara: Some(InaraCredentials { api_key: "fixture-replacement".into() }), ..inara_cfg() };
     h.uplink().set_config(replacement);
     assert_eq!(h.uplink().status().inara.queued, 0);
@@ -560,7 +560,8 @@ fn credentials_are_bound_to_one_commander() {
     h.uplink().flush();
     h.settle();
     assert_eq!(h.transport.requests().iter().filter(|r| r.url == edsm::JOURNAL_URL).count(), posts_before);
-    assert!(h.uplink().status().edsm.last_error.unwrap_or_default().contains("Alt Account"));
+    let reason=h.uplink().status().edsm.last_error.unwrap_or_default();
+    assert!(reason.contains("mismatch")&&!reason.contains("Alt Account"));
 
     // Inara has no account name: the first commander seen is bound.
     let mut h = Harness::new(inara_cfg(), RecordingTransport::simulated());
@@ -579,12 +580,21 @@ fn credentials_are_bound_to_one_commander() {
 
 #[test]
 fn binding_rules() {
+    let dir = TempDir::new("bindings");
+    let path = Some(dir.0.as_path());
     let mut b = Bindings::default();
-    assert!(b.allow("inara:1".into(), "Alt", None).is_ok());
-    assert!(b.allow("inara:1".into(), "alt", None).is_ok());
-    assert_eq!(b.allow("inara:1".into(), "Other", None), Err("Alt".to_string()));
-    // Different credentials are bound separately.
-    assert!(b.allow("inara:2".into(), "Other", None).is_ok());
+    assert!(b.allow("inara:1".into(), "Alt", None).is_err());
+    assert!(b.map.is_empty());
+    assert!(b.allow("inara:1".into(), "Alt", path).is_ok());
+    let mut b = Bindings::load(path);
+    assert!(b.allow("inara:1".into(), "alt", path).is_ok());
+    assert_eq!(b.allow("inara:1".into(), "Other", path), Err("Alt".to_string()));
+    assert!(b.allow("inara:2".into(), "Other", path).is_ok());
+    let corrupt = dir.0.join("bindings.json");
+    std::fs::write(&corrupt, b"broken").unwrap();
+    let mut b = Bindings::load(path);
+    assert!(b.allow("inara:1".into(), "Other", path).is_err());
+    assert_eq!(std::fs::read(&corrupt).unwrap(), b"broken");
 }
 
 #[test]
@@ -751,8 +761,8 @@ fn inara_events(reqs: &[HttpRequest]) -> Vec<String> {
         .collect()
 }
 
-/// Paused as EDDN is: nothing goes out while paused (not even a key check or a list download), what was waiting is
-/// dropped, and what happened meanwhile isn't sent after resuming either.
+/// Paused as EDDN is: nothing goes out while paused (not even a key check or a list download), admitted work is
+/// retained, and what happened meanwhile isn't sent after resuming either.
 #[test]
 fn edsm_inara_and_edastro_pause_like_eddn() {
     let on = UplinkConfig { edsm: edsm_cfg().edsm, inara: inara_cfg().inara, edastro: true, ..UplinkConfig::default() };
@@ -851,9 +861,9 @@ fn profile_snapshot_uses_verified_replay_after_partial_live_session() {
     assert_eq!(body["header"]["commanderFrontierID"], "F1");
 }
 
-/// Pausing drops what was queued but not sent yet, as switching a service off does.
+/// Pausing preserves already admitted work.
 #[test]
-fn pausing_drops_the_queue() {
+fn pausing_preserves_the_queue() {
     let mut h = Harness::new(inara_cfg(), RecordingTransport::simulated());
     h.session();
     // The test timings gather Inara's events until a flush: they wait in the queue.
@@ -861,7 +871,7 @@ fn pausing_drops_the_queue() {
     h.uplink().set_config(UplinkConfig { inara_paused: true, ..inara_cfg() });
     h.uplink().flush();
     h.settle();
-    assert_eq!(h.uplink().status().inara.queued, 0);
+    assert!(h.uplink().status().inara.queued>0);
     assert!(inara_events(&h.transport.requests()).is_empty(), "nothing of it was sent");
 }
 
@@ -884,7 +894,7 @@ fn inara_check_rides_along_with_the_first_batch() {
     assert!(h.uplink().status().inara.checking, "a configured key is confirmed every run");
     h.session();
     h.uplink().flush();
-    let st = wait_status(&h, |s| s.account.is_some());
+    let st = wait_status(&h, |s| s.account.is_some() && s.sent>0);
     let account = st.account.clone().expect("account confirmed");
     assert_eq!(account.name, "Jameson");
     assert_eq!(account.url.as_deref(), Some("https://inara.cz/elite/cmdr/1/"));
@@ -954,7 +964,7 @@ fn inara_rejected_key_is_reported() {
     let h = Harness::new(UplinkConfig::default(), t);
     h.uplink().set_config(inara_cfg());
     let st = wait_status(&h, |s| s.paused.is_some());
-    assert!(st.paused.unwrap_or_default().contains("Invalid API key"));
+    assert!(st.paused.unwrap_or_default().contains("authorization refused"));
     assert!(st.account.is_none() && !st.checking);
 }
 
@@ -1053,7 +1063,7 @@ fn qualified_live_scan_receipts_are_scoped_and_deduplicated() {
     assert!(v["message"]["StarPos"].is_array());
     assert!(crate::eddn::tests::validate(Schema::Journal, v).is_empty());
     assert!(h.uplink().receipts("EDDN", "Other", None).is_empty());
-    let file = h.dir.0.join("uplink/eddn.jsonl.receipts");
+    let file = h.uplink().shared.eddn.ledger.lock().path.clone().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("Jameson") && !text.contains("Synuefe"));
     assert!(Ledger::open(Some(file)).lines("Jameson", Some(ts.0)).iter().any(|s| s.contains("gateway accepted")));
@@ -1112,7 +1122,8 @@ fn inara_correlates_profile_and_events_by_unique_id() {
 
 #[test]
 fn repeated_live_discovery_is_filtered_across_restart() {
-    let mut h = Harness::new(eddn_cfg(), RecordingTransport::simulated());
+    let mut cfg=eddn_cfg(); cfg.grants[0]="same-verified-authority".into();
+    let mut h = Harness::new(cfg.clone(), RecordingTransport::simulated());
     let ts = Timestamp::now();
     h.session();
     h.send_at(DISCOVERY, ts);
@@ -1121,7 +1132,7 @@ fn repeated_live_discovery_is_filtered_across_restart() {
         .any(|r| r.contains("FSSDiscoveryScan") && r.contains("gateway accepted"))));
     h.settle();
     assert_eq!(eddn_bodies(&h.transport.requests()).iter().filter(|v| v["message"]["event"]=="FSSDiscoveryScan").count(),1);
-    h.restart(eddn_cfg(),RecordingTransport::simulated());
+    h.restart(cfg,RecordingTransport::simulated());
     h.session();
     h.send_at(DISCOVERY, ts);
     h.send_at(DISCOVERY, Timestamp(ts.0+1));
@@ -1147,4 +1158,73 @@ fn edastro_does_not_attach_stale_system_to_remote_scan() {
     assert!(body[0].get("system").is_none());
     assert_eq!(body[1]["SystemAddress"],1234);
     assert!(h.uplink().receipts("EDAstro","Jameson",None).iter().any(|s|s.contains("accepted (200)")));
+}
+
+#[test]
+fn durable_live_work_survives_upgrade_reattach_and_pause_for_all_services(){
+    let mut cfg=UplinkConfig{edsm:edsm_cfg().edsm,inara:inara_cfg().inara,edastro:true,
+        grants:std::array::from_fn(|i|format!("verified-fixture-{i}")),..eddn_cfg()};
+    let dir=TempDir::new("durable");
+    let wire=RecordingTransport::simulated();
+    // Real processor, but the sender runtime has not been polled yet.
+    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut h=Harness{uplink:Some(Uplink::with_transport(cfg.clone(),&dir.0,rt.handle(),wire.clone())),rt,dir,transport:wire,tracker:ContextTracker::new()};
+    h.session();h.send(ORGANIC);h.uplink().flush();
+    let counts=|u:&Uplink|{let s=u.status();[s.eddn.queued,s.edsm.queued,s.inara.queued,s.edastro.queued]};
+    assert!(h.wait_for(|_|counts(h.uplink()).iter().all(|n|*n>0)));
+    h.settle();
+    let before=counts(h.uplink());
+    cfg.software_version="next".into();
+    cfg.eddn_paused=true;cfg.edsm_paused=true;cfg.inara_paused=true;cfg.edastro_paused=true;
+    h.restart(cfg.clone(),RecordingTransport::simulated());
+    for _ in 0..2{h.uplink().source_changed();assert_eq!(counts(h.uplink()),before);}
+    let mut other=cfg.clone();other.edsm.as_mut().unwrap().api_key="changed".into();
+    h.uplink().set_config(other);assert_eq!(counts(h.uplink()),[before[0],0,before[2],before[3]]);
+    h.uplink().set_config(cfg.clone());
+    assert_eq!(counts(h.uplink()),before);
+    h.rt.block_on(async{tokio::time::sleep(Duration::from_millis(100)).await});
+    assert!(h.transport.requests().is_empty());
+    cfg.eddn_paused=false;cfg.edsm_paused=false;cfg.inara_paused=false;cfg.edastro_paused=false;
+    h.uplink().set_config(cfg.clone());h.uplink().flush();
+    h.rt.block_on(async{for _ in 0..250{
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if counts(h.uplink())==[0;4]{break;}
+    }});
+    assert_eq!(counts(h.uplink()),[0;4]);
+    let reqs=h.transport.requests();
+    for url in [eddn::UPLOAD_URL,edsm::JOURNAL_URL,inara::API_URL,edastro::JOURNAL_URL]{
+        assert!(reqs.iter().any(|r|r.url==url),"{url}");
+    }
+    h.restart(cfg,RecordingTransport::simulated());
+    assert_eq!(counts(h.uplink()),[0;4]);
+}
+
+#[test]
+fn interrupted_posts_are_redacted_and_quarantined_across_all_lanes() {
+    let cfg = UplinkConfig {
+        edsm: edsm_cfg().edsm, inara: inara_cfg().inara, edastro: true,
+        grants: std::array::from_fn(|i| format!("verified-lane-{i}")), ..eddn_cfg()
+    };
+    let transport = RecordingTransport::new(|req| match req.method {
+        Method::Get => simulated_response(req),
+        Method::Post => Err(TransportError("Jameson\nsecret-fixture\rFID=F1".into())),
+    });
+    let mut h = Harness::new(cfg.clone(),transport);
+    h.session();
+    h.send(ORGANIC);
+    h.uplink().flush();
+    let quarantined = |u: &Uplink| {
+        let s = u.status();
+        [s.eddn,s.edsm,s.inara,s.edastro].iter().all(|lane| {
+            let error = lane.last_error.as_deref().unwrap_or("");
+            assert!(!error.contains("secret-fixture") && !error.contains("Jameson") && !error.contains('\n'));
+            error.contains("quarantined") && lane.queued == 0 && lane.sent == 0
+        })
+    };
+    assert!(h.wait_for(|_| quarantined(h.uplink())), "{:?}", h.uplink().status());
+    h.restart(cfg,RecordingTransport::simulated());
+    h.uplink().flush();
+    h.settle();
+    assert!(quarantined(h.uplink()));
+    assert!(!h.transport.requests().iter().any(|req|matches!(req.method,Method::Post)));
 }

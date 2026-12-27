@@ -170,7 +170,7 @@ impl SyncService {
             let report = s.reporting_status(acc, live, crate::launch::local_only(), t, version);
             if s == UploadService::Eddn {
                 lines.push(report.mode.discovery_answer().into());
-                lines.push("Incoming EDDN reception is separate from uploading your discoveries. An enabled preference does not establish authorization, session consent or delivery.".into());
+                lines.push("Incoming EDDN reception is separate from uploading your discoveries. An enabled preference does not establish authorization, scoped consent or delivery.".into());
             }
             if !report.restrictions.is_empty() {
                 lines.push(format!("{}: {}", s.name(), report.restrictions.join(" ")));
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn restored_services_require_fresh_independent_consent() {
         let mut acc: Accounts = serde_json::from_str(r#"{"eddn_upload":true,"edastro_enabled":true,"eddn_consent":true,"inara_profile_consent":true}"#).unwrap();
-        let authorization = |service| if service == UploadService::Eddn { Approval::Approved } else { Approval::OwnerHold };
+        let authorization = |service| if service == UploadService::Eddn { Approval::Approved } else { Approval::ProviderHold };
         assert!(!config_with(&acc, authorization).any_enabled());
         assert!(!acc.inara_profile_consent);
         *UploadService::Eddn.consent(&mut acc) = true;
@@ -328,6 +328,22 @@ mod tests {
         assert!(!cfg.edastro_enabled());
         let saved = serde_json::to_string(&acc).unwrap();
         assert!(!config_with(&serde_json::from_str(&saved).unwrap(), authorization).any_enabled());
+    }
+
+    #[test]
+    fn durable_grants_are_scoped_and_revocable(){
+        let mut a=Accounts{eddn_upload:true,..Default::default()};
+        a.upload_consent[0]=true;
+        a.bind_sharing(Some(("F","A")),true);
+        let mut b:Accounts=serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        for scope in [("G","A"),("F","B")]{b.bind_sharing(Some(scope),false);assert!(!config(&b).any_enabled());}
+        b.bind_sharing(Some(("F","A")),false);
+        assert!(config(&b).eddn_enabled());
+        assert_eq!(b.active_grants,a.active_grants);
+        b.upload_consent[0]=false;
+        b.bind_sharing(Some(("F","A")),true);
+        b.bind_sharing(Some(("F","A")),false);
+        assert!(!config(&b).any_enabled());
     }
 
     #[test]
@@ -362,7 +378,7 @@ mod tests {
             assert_eq!(report.primary, UploadState::Isolated);
             let reasons = report.restrictions.join(" ");
             assert!(reasons.contains("isolated") && reasons.contains("sharing is off") && reasons.contains("No consent"));
-            assert_eq!(reasons.contains("not qualified"), service != UploadService::Inara);
+            assert!(!reasons.contains("not qualified"));
             assert_eq!(reasons.contains("Inara must approve"), service == UploadService::Inara);
             assert_eq!(reasons.contains("API key missing"), matches!(service, UploadService::Edsm | UploadService::Inara));
             assert_eq!(reasons.contains("account name missing"), service == UploadService::Edsm);
@@ -408,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn production_gate_never_opens_upload_queues() {
+    fn preferences_do_not_enable_uploads() {
         let fixture = std::env::temp_dir().join(format!("gen2-gated-uplink-{}", std::process::id()));
         let core = Core::start(
             Some(fixture.join("journals")), || {}, None, Default::default(), Default::default(),
@@ -417,8 +433,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let acc = Accounts { eddn_upload: true, edastro_enabled: true, ..Default::default() };
         let sync = SyncService::start(&core, &acc, &fixture, rt.handle());
-        assert!(sync.uplink.is_none() && !sync.any_enabled());
-        assert!(!fixture.join("uplink").exists());
+        assert!(!sync.any_enabled());
     }
 
     #[test]
@@ -436,7 +451,7 @@ mod tests {
         let mut acc = Accounts { eddn_upload: true, ..Default::default() };
         *UploadService::Eddn.consent(&mut acc) = true;
         let wire = nexus_uplink::RecordingTransport::simulated();
-        let allow = |s| if s == UploadService::Eddn { Approval::Approved } else { Approval::OwnerHold };
+        let allow = |s| if s == UploadService::Eddn { Approval::Approved } else { Approval::ProviderHold };
         assert!(!SyncService::start_with(&core, &acc, true, allow, |_| panic!()).any_enabled());
         let sync = SyncService::start_with(&core, &acc, false, allow, |cfg| Uplink::with_transport(cfg, &dir, rt.handle(), wire.clone()));
         let u = sync.uplink.as_ref().unwrap();

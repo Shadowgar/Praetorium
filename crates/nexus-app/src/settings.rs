@@ -480,7 +480,11 @@ pub struct Accounts {
     pub inara_enabled: bool,
     #[serde(skip)]
     pub inara_profile_consent: bool,
-    /// Sharing consent must be granted again after restart or journal source replacement.
+    /// Digest of service, FID, journal source, sealed credential and sharing mode -> grant ID.
+    pub sharing_grants: std::collections::BTreeMap<String,String>,
+    #[serde(skip)]
+    pub active_grants: [String;4],
+    /// Runtime projection only. Legacy preference flags are never authority.
     #[serde(skip)]
     pub upload_consent: [bool; 4],
     pub inara_api_key: String,

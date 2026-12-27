@@ -2209,7 +2209,12 @@ impl NexusTools {
                 json!({ "title": title, "text": text })
             })
             .collect();
+        let personal=arg_bool(a,"discoveries").unwrap_or(false);
+        let model=if personal{Some(self.model_in_scope()?)}else{None};
         let mut out = json!({ "sections": sections });
+        let mut codex=crate::archive::lookup(model.as_deref(),&q);
+        while !codex.is_empty() && json_len(&out)+json_len(&json!(codex))+240>self.budget {codex.pop();cut=true;}
+        if !codex.is_empty(){out["codex"]=json!(codex);}
         if cut {
             out["note"] = json!("Long sections are cut to the lines about what was asked (… marks what was left out): ask a narrower question for more of one.");
         }
@@ -2634,8 +2639,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "knowledge",
         title: "Game mechanics and this guide",
-        description: "Searches the built-in knowledge base: game mechanics, money-making strategies, exobiology, mining, engineering, carriers, colonisation, useful websites, and how to use Praetorium.",
-        params: || schema(json!({ "query": { "type": "string" } }), &["query"]),
+        description: "Offline Codex, mechanics, professions and Praetorium help.",
+        params: || schema(json!({ "query": { "type": "string" },"discoveries":{"type":"boolean","description":"Include personal Codex observations for the current commander."} }), &["query"]),
         working: "Reading up…",
         noun: "knowledge base",
         read_only: true,
@@ -2647,10 +2652,11 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "fleet",
         title: "Your fleet",
-        description: "Every ship the commander owns: where it is (or that it's in transit and when it arrives), jump range, cargo, value, rebuy and its engineered modules (blueprint, grade, experimental effect). ship= picks one ship (name, ident or type); all_modules=true adds every module of that ship, or of the current ship. Modules are those of the last loadout the game reported for that ship.",
+        description: "Owned ships, location, transfers, jump range, cargo, rebuy, value, engineering and last recorded modules. Use fit for deterministic fitting comparisons.",
         params: || {
             schema(
                 json!({
+                    "fit": {"type":"string","description":"Natural-language ship fitting request to compare with owned loadouts."},
                     "ship": { "type": "string", "description": "Only this ship: its name, ident, type (e.g. Python) or id. Default: every ship." },
                     "all_modules": { "type": "boolean", "description": "Also list every module, not only the engineered ones: of the ship picked with ship, or of the current ship." }
                 }),
@@ -2955,7 +2961,9 @@ mod tests {
 
     /// A commander in Alpha flying an Anaconda with 100 t of gold aboard.
     pub(super) fn commander() -> Model {
-        let now = nexus_journal::Timestamp::now().to_iso();
+        commander_at(nexus_journal::Timestamp::now().to_iso())
+    }
+    fn commander_at(now:String)->Model{
         let lines = [
             format!(r#"{{ "timestamp":"{now}", "event":"Fileheader", "part":1, "language":"English/UK", "Odyssey":true, "gameversion":"4.4.1.1", "build":"r1 " }}"#),
             format!(r#"{{ "timestamp":"{now}", "event":"Commander", "FID":"F1", "Name":"Tester" }}"#),
@@ -3325,6 +3333,21 @@ mod tests {
 
     /// Every spec Ask's model is offered goes with every question, and again with each round of tool calls: they're
     /// kept in check (about four characters make a token).
+    #[test]
+    fn fitting_questions_share_the_native_solver(){
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut m=commander();
+        let hull=nexus_data::fitting::hull("anaconda").unwrap();
+        m.active_mut().unwrap().fleet.ships.get_mut(&1).unwrap().loadout_json=Some(nexus_data::fitting::Plan::stock(hull).to_loadout().to_string());
+        let tools=model_tools(m,&rt);
+        for text in ["Build me the highest engineered Caspian Explorer with max jump range and Nomad equipment","Take my current ship and optimize it.","Build a Python for cargo with a medium pad"]{
+            let (answer,_)=crate::refit::answer(text,&tools.model.read()).unwrap();
+            assert!(answer.contains("Baseline"),"{answer}");
+            if text.contains("Nomad"){assert!(answer.contains("Nomad lander"));}else{assert!(answer.contains("rebuy"),"{answer}");}
+            assert_eq!(tools.call("fleet",&json!({"fit":text})).unwrap()["assessment"],answer);
+        }
+    }
+
     #[test]
     fn ask_specs_stay_small() {
         let size = |t: &Tool| json_len(&json!({ "name": t.name, "description": t.description, "parameters": (t.params)() }));
@@ -4632,7 +4655,7 @@ mod tests {
     /// "Where did I mine Iridium?": the Rhino's mining locations, from the journal.
     #[test]
     fn mining_sites_answers_where_the_rhino_worked() {
-        let mut m = commander();
+        let mut m = commander_at("2026-10-20T09:59:00Z".into());
         let lines = [
             r#"{ "timestamp":"2026-10-20T10:03:00Z", "event":"Touchdown", "PlayerControlled":true, "StarSystem":"Alpha", "SystemAddress":1001, "Body":"Alpha 1", "BodyID":1, "OnStation":false, "OnPlanet":true, "Latitude":-12.5, "Longitude":44.1, "NearestDestination":"$SAA_Unknown_Signal:#type=$PlanetaryMiningLocation_Name;:#index=4;" }"#,
             r#"{ "timestamp":"2026-10-20T10:04:00Z", "event":"LaunchSRV", "SRVType":"mev_rhino", "Loadout":"default", "ID":53, "PlayerControlled":true }"#,
@@ -4681,8 +4704,8 @@ mod tests {
         let lines: Vec<String> = [rhino(4, 0, "iridium", "Xiridion"), rhino(5, 10, "quartzpyroxenite", "Quarzgestein XX"), rhino(6, 20, "lowtemperaturediamond", "Kaltdiamanten XX")].concat();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let t = TempDb::new("ai-mining-sites");
-        let with_db = NexusTools { db: Some(t.db().clone()), ..model_tools(with_lines(commander(), &lines), &rt) };
-        let without_db = model_tools(with_lines(commander(), &lines), &rt);
+        let with_db = NexusTools { db: Some(t.db().clone()), ..model_tools(with_lines(commander_at("2026-10-20T09:59:00Z".into()), &lines), &rt) };
+        let without_db = model_tools(with_lines(commander_at("2026-10-20T09:59:00Z".into()), &lines), &rt);
         let locations = |tools: &NexusTools, commodity: &str| -> Vec<Value> {
             let found = tools.call("mining_sites", &json!({ "commodity": commodity })).unwrap();
             found["sites"].as_array().unwrap().iter().map(|s| s["mining_location"].clone()).collect()

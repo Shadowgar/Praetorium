@@ -1025,17 +1025,17 @@ fn massacre_stack_end_to_end() {
     feed(&mut m, LOGIN);
     let accept = |id: u64, faction: &str, kills: u32, ts: &str| {
         format!(
-            r#"{{ "timestamp":"{ts}", "event":"MissionAccepted", "Faction":"{faction}", "Name":"Mission_MassacreWing", "LocalisedName":"Kill pirates", "MissionID":{id}, "Reward":10000000, "TargetFaction":"Pirates", "KillCount":{kills}, "Expiry":"2026-10-03T10:00:00Z", "Wing":true }}"#
+            r#"{{ "timestamp":"{ts}", "event":"MissionAccepted", "Faction":"{faction}", "Name":"Mission_MassacreWing", "LocalisedName":"Kill pirates", "MissionID":{id}, "Reward":10000000, "TargetFaction":"Pirates", "DestinationSystem":"Alpha", "KillCount":{kills}, "Expiry":"2026-10-03T10:00:00Z", "Wing":true }}"#
         )
     };
     let (a, b) = (accept(1, "A", 2, "2026-10-01T10:00:10Z"), accept(2, "B", 1, "2026-10-01T10:00:11Z"));
     feed(&mut m, &[&a, &b]);
     let bounty = r#"{ "timestamp":"2026-10-01T10:20:00Z", "event":"Bounty", "Rewards":[ { "Faction":"X", "Reward":1000 } ], "Target":"anaconda", "TotalReward":1000, "VictimFaction":"Pirates" }"#;
     let alerts = feed(&mut m, &[bounty]);
-    assert_eq!(alerts.iter().filter(|a| a.title.contains("Massacre mission complete")).count(), 1, "B's single kill done");
+    assert_eq!(alerts.iter().filter(|a| a.title.contains("Massacre target count reached")).count(), 1, "B's single kill done");
     let stacks = m.active().unwrap().missions.massacre_stacks();
     assert_eq!(stacks[0].kills_remaining, 1);
-    feed(&mut m, &[bounty]);
+    feed(&mut m, &[&bounty.replace("10:20:00","10:20:01")]);
     assert_eq!(m.active().unwrap().missions.massacre_stacks()[0].kills_remaining, 0);
 }
 
@@ -1202,7 +1202,10 @@ fn someone_elses_colonisation_ship_is_not_yours() {
     let gs = m.active().unwrap();
     assert!(gs.feed.iter().any(|f| f.text == "Undocked from Hind's Pride"));
     let col = &gs.colonisation;
-    assert_eq!(col.depots.len(), 1, "an unplaced snapshot isn't pinned on the station you're docked at");
+    // Retain the separate unplaced market observation, never inherit Beta Hub.
+    let unplaced=&col.depots[&3_956_000_001];
+    assert!(unplaced.station.is_none() && unplaced.system.is_empty() && unplaced.system_address==0);
+    assert_eq!(col.active_depots(soon).count(),0);
     let d = &col.depots[&HINDS_PRIDE];
     assert_eq!((d.station.as_deref(), d.system.as_str()), (Some("Hind's Pride"), "Hind"));
     assert_eq!(d.progress, 0.25);

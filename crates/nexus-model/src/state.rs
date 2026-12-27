@@ -500,7 +500,7 @@ impl GameState {
                 self.pending_star_class = None;
                 self.carrier.on_carrier_jump(a, ts);
                 self.squadron_carrier.on_carrier_jump(a, ts);
-                if ts > self.last_carrier_ride && ts >= self.location.last_arrival && a.docked != Some(false) && !a.star_system.is_empty() {
+                if ts > self.last_carrier_ride && ts >= self.location.last_arrival && ts >= self.session.start && a.docked != Some(false) && !a.star_system.is_empty() {
                     self.journal_arrival_in_session = true;
                     self.location.clear_body();
                     self.survey_reference = None;
@@ -1206,24 +1206,25 @@ impl GameState {
             }
             Event::MissionRedirected(r) => {
                 if let Some(m) = self.missions.on_redirected(r) {
-                    let text = format!("{} — return to {}", m.title, m.destination_station.clone().unwrap_or_else(|| m.faction.clone()));
+                    let text = format!("{} — check destination in game · {}", m.title,
+                        m.destination_station.as_deref().or(m.destination_system.as_deref()).unwrap_or("unknown"));
                     self.feed(ts, "MissionRedirected", text.clone());
                     alerts.push_with(|| {
-                        Alert::new(ts, AlertKind::Missions, Priority::Normal, "Mission objective complete").detail(text)
+                        Alert::new(ts, AlertKind::Missions, Priority::Normal, "Mission redirected").detail(text)
                     });
                 }
             }
             Event::Bounty(b) => {
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: b.total_reward.or(b.reward).unwrap_or(0), bond: false });
-                let done = self.missions.on_bounty(b);
+                let done = self.missions.on_bounty(b,if self.journal_arrival_in_session && !self.location.hyperspace {&self.location.system}else{""},ts);
                 for id in done {
                     if let Some(m) = self.missions.active.get(&id) {
                         let text = format!("{} for {}", m.title, m.faction);
                         alerts.push_with(|| {
-                            Alert::new(ts, AlertKind::Missions, Priority::High, "Massacre mission complete")
+                            Alert::new(ts, AlertKind::Missions, Priority::High, "Massacre target count reached · verify in game")
                                 .detail(text.clone())
-                                .speak("Massacre mission complete.")
+                                .speak("Massacre target count reached · verify in game.")
                         });
                     }
                 }
@@ -1695,7 +1696,7 @@ impl GameState {
 
     fn local_body(&self, address: u64, system: &str, ts: Timestamp) -> bool {
         address != 0 && address == self.location.system_address && !self.location.hyperspace
-            && ts >= self.location.last_arrival
+            && ts >= self.location.last_arrival && ts >= self.session.start
             && (system.is_empty() || system.eq_ignore_ascii_case(&self.location.system))
     }
 
@@ -2072,7 +2073,7 @@ impl Model {
     }
 
     fn switch_to(&mut self, fid: &str, name: &str) {
-        if fid.contains('\0') || fid.is_empty() && name.is_empty() {
+        if fid.contains('\0') || fid.trim()!=fid || fid.is_empty() && name.trim().is_empty() {
             self.begin_journal_session(self.session_start);
             return;
         }
@@ -2106,6 +2107,8 @@ impl Model {
             gs.cmdr.powerplay_observed = false;
             gs.cmdr.squadron = None;
             gs.cmdr.squadron_observed = false;
+            gs.exploration.codex.clear();
+            gs.missions=Default::default();
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
             gs.history.credit_observed_at = Timestamp::default();

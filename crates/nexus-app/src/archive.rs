@@ -1,0 +1,247 @@
+//! Local reference index and personal observations. No network or upload capability.
+use anyhow::{Result, ensure};
+use nexus_journal::Timestamp;
+use nexus_model::Model;
+use rusqlite::{Connection, params};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+static DB: OnceLock<PathBuf> = OnceLock::new();
+static ACTIVE: Mutex<Option<(u64, u64, String)>> = Mutex::new(None);
+
+pub fn catalog() -> &'static [(usize, String, String)] {
+    static SOURCES: OnceLock<Vec<(usize, String, String)>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        serde_json::from_str(include_str!("sources.json")).expect("bundled integration registry")
+    })
+}
+pub fn source(name: &str) -> Option<usize> {
+    catalog()
+        .iter()
+        .find(|r| r.1.eq_ignore_ascii_case(name))
+        .map(|r| r.0)
+}
+pub fn connection() -> Option<Connection> {
+    Connection::open(DB.get()?).ok()
+}
+pub(crate) fn open(path: &Path) -> Result<Connection> {
+    let mut db = Connection::open(path)?;
+    let rev: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(rev <= 1, "Newer local index");
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS facts(
+        owner TEXT NOT NULL,topic TEXT NOT NULL,source INTEGER NOT NULL,revision TEXT NOT NULL,
+        observed INTEGER NOT NULL,confidence TEXT NOT NULL,detail TEXT NOT NULL,
+        PRIMARY KEY(owner,topic,source));
+        CREATE TABLE IF NOT EXISTS balances(owner TEXT PRIMARY KEY, checkpoint BLOB NOT NULL);
+        PRAGMA user_version=1;",
+    )?;
+    for s in nexus_data::exobio::all_species() {
+        let detail = format!(
+            "{} · {} Cr base · {} m colony range · bonus unconfirmed",
+            s.name, s.value, s.colony_range_m
+        );
+        let digest = nexus_update::sha256_bytes(&[s.codex.as_bytes(), detail.as_bytes()]);
+        let rev = digest[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        tx.execute("INSERT INTO facts VALUES('',?,-1,?,?,'bundled reference',?)
+            ON CONFLICT(owner,topic,source) DO UPDATE SET detail=excluded.detail,revision=excluded.revision,observed=excluded.observed WHERE facts.revision<>excluded.revision",
+            params![s.name,rev,Timestamp::now().0,detail])?;
+    }
+    tx.commit()?;
+    Ok(db)
+}
+pub fn start(dir: &Path) {
+    let path = dir.join("knowledge.sqlite3");
+    if open(&path).is_ok() {
+        let _ = DB.set(path);
+    } else {
+        tracing::warn!("Local Codex unavailable. Using bundled data");
+    }
+}
+pub fn owner(fid: &str, source: &str) -> String {
+    nexus_update::sha256_bytes(&[fid.as_bytes(), b"\0", source.as_bytes()])
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+type Entry = (String, String, i64);
+fn ingest(db: &mut Connection, owner: &str, entries: &[Entry]) -> Result<()> {
+    ensure!(!owner.is_empty());
+    let tx = db.transaction()?;
+    for (topic, detail, at) in entries {
+        ensure!(!topic.trim().is_empty() && *at > 0);
+        tx.execute("INSERT INTO facts VALUES(?,?,15,'CodexEntry/v1',?,'journal observation',?)
+            ON CONFLICT(owner,topic,source) DO UPDATE SET observed=excluded.observed,detail=excluded.detail
+            WHERE excluded.observed>=facts.observed AND (excluded.detail<>facts.detail OR excluded.observed<>facts.observed)",
+            params![owner,topic,at,detail])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+pub fn tick(model: &Model, source: Option<&Path>) {
+    if DB.get().is_none() {
+        return;
+    }
+    let mut active = ACTIVE.lock().unwrap();
+    let Some(((fid, gs), dir)) = model.verified_fid().zip(model.active()).zip(source) else {
+        *active = None;
+        return;
+    };
+    let scope = (model.source_generation(), model.active_generation());
+    if active.as_ref().is_none_or(|a| (a.0, a.1) != scope) {
+        *active = Some((scope.0, scope.1, owner(fid, &dir.to_string_lossy())));
+    }
+    let key = active.as_ref().unwrap().2.clone();
+    let records = &gs.exploration.codex;
+    static PROGRESS: Mutex<Option<(u64, u64, usize)>> = Mutex::new(None);
+    let Ok(mut last) = PROGRESS.try_lock() else {
+        return;
+    };
+    let start = last
+        .filter(|v| (v.0, v.1) == scope && v.2 <= records.len())
+        .map_or(0, |v| v.2);
+    if start == records.len() {
+        return;
+    }
+    let end = (start + 128).min(records.len());
+    let rows: Vec<_> = records[start..end]
+        .iter()
+        .filter(|r| !r.name.is_empty() && !r.ts.is_zero())
+        .map(|r| {
+            (
+                format!("{} · {} · {:?} · {}", r.name, r.system, r.body_id, r.ts.0),
+                format!("{} in {} · {} · {}", r.name, r.system, r.region, r.category),
+                r.ts.0,
+            )
+        })
+        .collect();
+    *last = Some((scope.0, scope.1, end));
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    if BUSY.swap(true, Ordering::AcqRel) {
+        *last = Some((scope.0, scope.1, start));
+        return;
+    }
+    std::thread::spawn(move || {
+        if connection().is_none_or(|mut db| ingest(&mut db, &key, &rows).is_err()) {
+            *PROGRESS.lock().unwrap() = None;
+            tracing::warn!("Codex checkpoint unavailable");
+        }
+        BUSY.store(false, Ordering::Release);
+    });
+}
+fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
+    let mut stmt=db.prepare("SELECT topic,source,revision,observed,confidence,detail,
+       EXISTS(SELECT 1 FROM facts b WHERE b.topic=f.topic AND b.owner=f.owner AND b.source<>f.source AND b.detail<>f.detail)
+       FROM facts f WHERE owner IN ('',?1) AND (instr(lower(topic),?2)>0 OR instr(lower(detail),?2)>0)
+       ORDER BY owner DESC,observed DESC,topic LIMIT 8")?;
+    let rows = stmt.query_map(params![key, query.to_lowercase()], |r| {
+        let id = r.get::<_, i64>(1)?;
+        let source = match id {
+            15 => "Elite journal",
+            -1 => "Praetorium species table",
+            _ => "Other reference",
+        };
+        let age = Timestamp::now().0.saturating_sub(r.get(3)?);
+        let conflict = if r.get::<_, bool>(6)? {
+            " · conflicting sources"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{} · {source} {} · {} {} days ago · {}{conflict}",
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(2)?,
+            if id == 15 {
+                "observed"
+            } else {
+                "indexed (source age unknown)"
+            },
+            age / 86400,
+            r.get::<_, String>(4)?
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+pub fn lookup(model: Option<&Model>, q: &str) -> Vec<String> {
+    let key = model
+        .filter(|m| m.verified_fid().is_some())
+        .and_then(|m| {
+            ACTIVE
+                .lock()
+                .ok()?
+                .as_ref()
+                .filter(|v| (v.0, v.1) == (m.source_generation(), m.active_generation()))
+                .map(|v| v.2.clone())
+        })
+        .unwrap_or_default();
+    let mut rows = connection()
+        .and_then(|db| search(&db, &key, q).ok())
+        .unwrap_or_default();
+    if rows.is_empty() {
+        if let Some(s) = nexus_data::exobio::species(q) {
+            rows.push(format!(
+                "{} · {} Cr base · bundled fallback · source age unknown",
+                s.name, s.value
+            ));
+        } else if !q.is_empty() {
+            rows.extend(
+                nexus_ai::knowledge::search(q, 2)
+                    .into_iter()
+                    .map(|(title, text)| {
+                        format!(
+                            "Bundled guide · {} · {title} · age unknown\\n{}",
+                            env!("CARGO_PKG_VERSION"),
+                            text.chars().take(480).collect::<String>()
+                        )
+                    }),
+            );
+        }
+    }
+    rows
+}
+#[test]
+fn restart_and_interrupted_ingestion() {
+    let path = std::env::temp_dir().join(format!("praet-codex-{}.db", std::process::id()));
+    let mut db = open(&path).unwrap();
+    assert_eq!(catalog().len(), 60);
+    assert!(!search(&db, "", "Tectonicas").unwrap().is_empty());
+    let row = (
+        "alpha test".to_owned(),
+        "personal discovery".to_owned(),
+        123,
+    );
+    assert!(
+        ingest(
+            &mut db,
+            "A",
+            &[row.clone(), ("".into(), "invalid".into(), 1)]
+        )
+        .is_err()
+    );
+    assert!(search(&db, "A", "alpha test").unwrap().is_empty());
+    ingest(&mut db, "A", &[row.clone(), row]).unwrap();
+    drop(db);
+    let db = open(&path).unwrap();
+    assert_eq!(search(&db, "A", "alpha test").unwrap().len(), 1);
+    assert!(search(&db, "B", "alpha test").unwrap().is_empty());
+    db.execute(
+        "INSERT INTO facts VALUES('A','alpha test',2,'rev',124,'fixture','contradiction')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        search(&db, "A", "alpha test")
+            .unwrap()
+            .iter()
+            .all(|s| s.contains("conflicting sources"))
+    );
+    assert!(search(&db, "B", "alpha test").unwrap().is_empty());
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}

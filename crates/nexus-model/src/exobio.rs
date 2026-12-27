@@ -45,7 +45,7 @@ impl SampleInProgress {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BioRecord {
     pub ts: Timestamp,
     pub genus: String,

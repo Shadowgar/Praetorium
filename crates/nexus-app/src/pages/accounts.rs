@@ -40,13 +40,12 @@ pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) 
     match state {
         UploadState::Isolated => ("Isolated", pal::gray()),
         UploadState::Unavailable => ("No live session", pal::gray()),
-        UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
         UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
         UploadState::Disabled => ("Disabled", pal::gray()),
         UploadState::MissingCommander => ("Enter your EDSM commander name", pal::warn()),
         UploadState::MissingKey => ("Missing API key", pal::warn()),
         UploadState::UnreadableKey => ("API key unreadable. Replace or remove the stored key.", pal::bad()),
-        UploadState::AwaitingConsent => ("Awaiting your consent for this run", pal::warn()),
+        UploadState::AwaitingConsent => ("Awaiting your consent for this commander and source", pal::warn()),
         UploadState::Paused => ("Paused", pal::warn()),
         UploadState::Ready => ("Ready. Waiting for eligible live game activity.", pal::dim()),
         UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
@@ -86,6 +85,9 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }
         ui.push_id(service.name(),|ui|ui.collapsing("Transmission evidence",|ui|{
             footnote(ui,endpoint);
+            if let Some(id)=crate::archive::source(service.name()){
+                footnote(ui,&format!("Source {id} · {} · {mode} · {}",service.name(),if transport.last_success.is_some(){"receipt available"}else{"no confirmation this run"}));
+            }
             let rows=&status.receipts[service as usize];
             if rows.is_empty(){footnote(ui,"No retained evidence for this commander.");}
             for row in rows {footnote(ui,row);}
@@ -101,7 +103,7 @@ fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: 
         && status.live_upload_source
         && !crate::launch::local_only()
     {
-        g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
+        g.switch(consent, "Allow sharing for this commander and source", "Persists across restarts for this account and mode. Eligible live events only. Switching off revokes recovery of pending uploads.")
     } else {
         std::mem::take(consent)
     }
@@ -200,7 +202,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
             badge(ui, "Isolated test profile", pal::dim());
             footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }
-        footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
+        footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this commander and source.", secrets::KEPT));
         if cmdr_name.is_none() {
             footnote(ui, "You can save account names, keys and sharing preferences now.");
         }

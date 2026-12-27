@@ -365,8 +365,10 @@ pub(crate) fn progress(d: &Draft, ev: AssessmentEvidence<'_>) -> Option<String> 
 pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, Option<Draft>)> {
     let q = q.to_ascii_lowercase();
     let gs = ev.game()?;
-    if q.contains("mel brandon") && !q.contains("mission") {
-        let e = find_engineer("Mel Brandon").ok()?;
+    if ["do not", "don't", "ignore ", "cancel ", "never "].iter().any(|n|q.contains(n)){return None;}
+    let named=eng::engineers().iter().filter(|e|!e.name.is_empty() && q.contains(&e.name.to_ascii_lowercase())).collect::<Vec<_>>();
+    if named.len()==1 && !q.contains("mission") && !q.contains("blueprint") && !q.contains("materials") {
+        let e = named[0];
         let services = e
             .modules
             .iter()
@@ -376,7 +378,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
         let status = gs.cmdr.engineers.get(&e.id);
         return Some((
             format!(
-                "{} - ship engineer at {}, {}. {} {} {} Reputation - {}\n{}\nJournal access {}, rank {}. Invitation alone grants no access.\n{SOURCE}",
+                "{} - engineer at {}, {}. {} {} {} Reputation - {}\n{}\nJournal access {}, rank {}. Invitation alone grants no access.\n{SOURCE}",
                 e.name,
                 e.base,
                 e.system,
@@ -402,7 +404,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
             && q.contains("mission")
             && !q.contains("blueprint"))
     {
-        return None;
+        return blueprint_summary(&q, gs).map(|s|(s,None));
     }
     if type11
         && !gs
@@ -439,8 +441,43 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
     Some((text, draft))
 }
 
+/// Use the same inventory, graded recipes and workshop selection as the AI tool.
+fn blueprint_summary(q:&str,gs:&GameState)->Option<String>{
+    let terms=q.split(|c:char|!c.is_ascii_alphanumeric()).collect::<Vec<_>>();
+    let grades=terms.iter().filter_map(|t|t.strip_prefix('g')?.parse::<u8>().ok()).collect::<Vec<_>>();
+    if grades.is_empty() || !["engineer","materials","blueprint","upgrade"].iter().any(|w|q.contains(w)){return None;}
+    let mut recipes=eng::blueprints().iter().filter(|b|!b.name.is_empty() && q.contains(&b.name.to_ascii_lowercase()));
+    let bp=recipes.next()?;
+    if recipes.next().is_some() || grades.len()!=1 || !(bp.min_grade()..=bp.max_grade()).contains(&grades[0]){
+        return Some("Specify one blueprint, module type and supported target grade for this comparison.".into());
+    }
+    let mut lines=vec![format!("{} · {} G{} · material estimate for one module",bp.module,bp.name,grades[0])];
+    let args=json!({"grade":grades[0],"from_grade":1});
+    let plan=NexusTools::blueprint_plan(32000,gs,bp,&bp.module,None,&args).ok()?;
+    let mat=&gs.inventory.materials;
+    let fresh=!mat.updated.is_zero() && mat.updated>=gs.cmdr.last_login;
+    for row in plan["needed"].as_array()?{
+        let held=if fresh{format!("held {}",row["have"])}else{"held unknown".into()};
+        lines.push(format!("{} · need {} · {held}",row["name"].as_str()?,row["need"]));
+    }
+    for row in plan["engineers"].as_array()?{
+        lines.push(format!("{} · {} · {}",row["name"].as_str()?,row["system"].as_str()?,row["status"].as_str().unwrap_or("access unknown")));
+    }
+    lines.push("From grade one using estimated rolls. Experimental effects, installed progress, other constraints and travel are outside this estimate. No mission created.".into());
+    lines.push(SOURCE.into());
+    Some(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::blueprint_summary;
+    #[test]
+    fn native_blueprint_comparison_uses_the_shared_recipe(){
+        let result=blueprint_summary("materials for g4 increased fsd range",&nexus_model::GameState::default()).unwrap();
+        assert!(result.contains("held unknown") && result.contains("Felicity"),"{result}");
+        assert!(blueprint_summary("materials for g9 increased fsd range",&nexus_model::GameState::default()).unwrap().contains("supported"));
+    }
+
     use super::*;
     #[test]
     fn m302_cumulative_dec25_and_pad() {

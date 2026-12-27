@@ -674,7 +674,10 @@ impl Mission {
                         matching && if cartography { can_map && income.is_some() } else { biology }
                     })
                     .peekable();
-                mission.survey_notice = if !restrictions.conditions {
+                let limit = income.as_ref().and_then(|intent| intent.minutes);
+                let timed_biology = limit.is_some() && matches!(domain, Domain::Exobiology)
+                    && income.as_ref().is_some_and(|intent| intent.unresolved.is_empty());
+                mission.survey_notice = if !restrictions.conditions && !timed_biology {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
                 } else if matches!(region, Region::Unverified) {
                     Some("Confirm the area in your objective conditions using “within 50 ly of Colonia” with your chosen distance and system. The named system needs verified coordinates.")
@@ -698,6 +701,10 @@ impl Mission {
                             })
                         }),
                         loc.star_pos,
+                        evidence.mapping_ship().map(|ship| ship.max_jump_range),
+                        limit.map(u64::from),
+                        crate::objectives::valuation::Fuel::capture(game),
+                        |count| assessment.observed_collection_minutes(count),
                         |kind, lead| region.contains(&lead.system, lead.position())
                             && !completed.iter().any(|id| id.eq_ignore_ascii_case(
                                 &opportunities::survey_id(&lead.system, &lead.body, kind != Kind::Cartography)))
@@ -706,7 +713,9 @@ impl Mission {
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some(if widened {
+                    empty.then_some(if timed_biology {
+                        "No eligible trip fits the time limit at the slower pace. Check ship range and search coverage."
+                    } else if widened {
                         "The provider widened the search beyond the requested range. Run a search within the saved area."
                     } else {
                         "No usable survey destinations under the current evidence and restrictions."
@@ -759,7 +768,7 @@ impl Mission {
             .max();
         // A sale changes the tracked balance before a fresh absolute balance arrives.
         // Permit conditional expedition planning while retaining the verified-balance gate on mission steps.
-        if (!restrictions.conditions || (!restrictions.balance && sale.is_none())) && self.trades.is_empty() {
+        if ((!restrictions.conditions && self.survey.is_none()) || (!restrictions.balance && sale.is_none())) && self.trades.is_empty() {
             return;
         }
         let Some(scope) = evidence.search_scope() else {

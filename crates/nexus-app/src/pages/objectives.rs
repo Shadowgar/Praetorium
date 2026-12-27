@@ -495,7 +495,9 @@ pub fn show(
             TrackedMission {
                 title: mission.title.clone(),
                 status: if mission.details_unknown { "Journal snapshot · details unavailable" }
-                    else if mission.is_done() { "Turn-in pending" } else { "Active in game" },
+                    else if mission.redirected { "Redirected · check in game" }
+                    else if mission.target_reached() { "Target count reached · verify" }
+                    else { "Active in game" },
                 progress,
             }
         });

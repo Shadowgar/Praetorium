@@ -151,7 +151,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         // What Progress says, in its colour (None: the usual text colour); a redirected mission's is a badge.
         let progress = |m: &Mission| -> Option<(String, Option<Color32>)> {
             if m.redirected {
-                Some(("Complete — hand in".into(), None))
+                Some(("Redirected · verify".into(), None))
             } else if let Some(k) = m.kill_count {
                 Some((format!("{}/{} kills", m.kills.min(k), k), None))
             } else if m.cargo_total > 0 {
@@ -159,7 +159,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
             } else if let Some(c) = &m.commodity {
                 Some((format!("{} {c}", m.count.map_or_else(|| "Unknown quantity".into(), |n| n.to_string())), Some(pal::dim())))
             } else {
-                m.passenger_count.map(|p| (format!("{p} passengers"), Some(pal::dim())))
+                m.passenger_count.map(|p| (format!("{p} passengers · {}",m.passenger_risk()), Some(if m.passenger_wanted==Some(false){pal::dim()}else{pal::warn()})))
             }
         };
         // The dispatcher scrolls this entire page, including goods and history.
@@ -167,10 +167,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         let width = |t: &str| line_width(ui, t, body.clone()) + 6.0;
         let mut widths = [158.0_f32, 144.0, 88.0, 130.0, 140.0, 126.0];
         for m in &list {
+            if let Some((text,_))=progress(m){widths[1]=widths[1].max(width(&text));}
             widths[2] = widths[2].max(expires(m).map_or(0.0, |(t, _)| width(&t)));
             widths[5] = widths[5].max(width(&reward(m)));
         }
-        widths[1] = widths[1].max(crate::widgets::badge_size(ui, "Complete — hand in").x + 2.0);
+        widths[1] = widths[1].max(crate::widgets::badge_size(ui, "Redirected · verify").x + 2.0);
         let table = Comparison::new(ui, &["Mission", "Progress", "Expires", "Faction", "Destination", "Offered"], &widths);
         if !table.stacked {
             table.header(ui, |ui, i| th(ui, table.labels[i]));
@@ -192,11 +193,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     }
                 }
                 1 => match progress(m) {
-                    Some((t, _)) if m.redirected => { badge(ui, &t, pal::good()); }
+                    Some((t, _)) if m.redirected => { badge(ui, &t, pal::warn()); }
                     Some((t, color)) => {
                         ui.label(RichText::new(t).color(color.unwrap_or_else(pal::text)));
-                        if m.is_done() {
-                            ui.label(RichText::new("Objective complete").color(pal::good()));
+                        if m.target_reached() {
+                            ui.label(RichText::new("Target count reached · verify").color(pal::warn()));
                         }
                     }
                     None => { ui.label(RichText::new("—").color(pal::dim())); }
@@ -658,7 +659,7 @@ fn design_02b_04_mission_queue_and_history() {
         });
     };
     screen.settle(&mut draw);
-    for label in ["6 passengers", "expired", "1,234,567 Cr", "Complete — hand in", "Contract 20", "Clear", "95,231 Cr", "Record 03", "newest 40 of 42"] {
+    for label in ["6 passengers", "expired", "1,234,567 Cr", "Redirected · verify", "Contract 20", "Clear", "95,231 Cr", "Record 03", "newest 40 of 42"] {
         for _ in 0..65 {
             if screen.find(label).is_some() { break; }
             screen.scroll(240.0, 150.0, -182.0, &mut draw);
@@ -705,7 +706,7 @@ fn design_02b_04_issuers_and_sourcing() {
     let (mut state, mut prefs) = (MissionsUi::default(), MissionsPrefs::default());
     let mut screen = crate::interaction::Screen::new(1200.0, 620.0);
     screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
-    for label in ["6 / 14", "8/14 kills", "8/11 kills", "Objective complete", "wing", "Some offers are unknown"] {
+    for label in ["6 / 14", "8/14 kills", "8/11 kills", "Target count reached · verify", "wing", "Some offers are unknown"] {
         screen.rect(label);
     }
     gs.missions.active.clear();

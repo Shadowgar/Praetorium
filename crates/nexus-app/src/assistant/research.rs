@@ -184,7 +184,7 @@ impl<'a> DecisionEvidence<'a> {
                 .flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
                 .filter(|(_, lead)| self.context.survey_available(&lead.system, &lead.body, !mapping))
                 .filter_map(|(search, lead)| Some((search, lead, f64::from_bits(lead.distance?))))
-                .max_by_key(|(search, lead, _)| valuation::remaining(lead,search.kind));
+                .max_by_key(|(search, lead, _)| valuation::survey_rank(lead,search.kind,self.jump,self.fuel,None));
             let Some((search, lead, distance)) = pick else {
                 let status = self.report.regional_status.iter()
                     .find(|line| line.starts_with(domain.label()))
@@ -261,21 +261,8 @@ impl<'a> DecisionEvidence<'a> {
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
             .filter(|(_, lead)| lead.distance.is_some()
                 && self.context.survey_available(&lead.system, &lead.body, !cartography)).collect::<Vec<_>>();
-        // Compare like with like. A lead without a fuel basis cannot compete
-        // on gross against an alternative ranked after fuel.
-        let comparable = leads.iter().all(|(search, lead)| {
-            valuation::survey(lead, search.kind, self.jump, None)
-                .filter(|s| s.gross_hourly.is_some())
-                .is_none_or(|s| s.budget(valuation::remaining(lead,search.kind),self.fuel,None).is_some())
-        });
-        leads.sort_by_cached_key(|(search, lead)| {
-            let base = valuation::remaining(lead,search.kind);
-            let lower = valuation::survey(lead,search.kind,self.jump,None).and_then(|s| {
-                if comparable { s.budget(base,self.fuel,None).map(|b|b.hourly[0]) }
-                else { s.gross_hourly.map(|r|i128::from(r[0])) }
-            });
-            (std::cmp::Reverse(lower), lead.distance, std::cmp::Reverse(base))
-        });
+        leads.sort_by_cached_key(|(search,lead)|std::cmp::Reverse(
+            valuation::survey_rank(lead,search.kind,self.jump,self.fuel,None)));
         let mut seen = Vec::new();
         let rows = leads.into_iter().filter(|(_, lead)| {
             let key = (&lead.system, &lead.body);

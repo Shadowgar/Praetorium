@@ -35,6 +35,17 @@ pub(crate) fn remaining(lead: &Lead, kind: Kind) -> Option<u64> {
     }
 }
 
+/// Shared lower-bound economics. Compare supported net rates first and keep
+/// estimates without a burn record explicitly separate.
+pub(crate) fn survey_rank(lead:&Lead,kind:Kind,jump:Option<f64>,fuel:Option<Fuel>,observed:Option<u64>)
+    ->(Option<i128>,Option<u64>,Option<u64>,std::cmp::Reverse<Option<u64>>){
+    let scenario=survey(lead,kind,jump,observed);
+    let base=remaining(lead,kind);
+    let net=scenario.as_ref().and_then(|s|s.budget(base,fuel,None)).map(|b|b.hourly[0]);
+    let gross=scenario.and_then(|s|s.gross_hourly).map(|v|v[0]);
+    (net,gross,base,std::cmp::Reverse(lead.distance))
+}
+
 pub(crate) fn survey(
     lead: &Lead,
     kind: Kind,
@@ -42,20 +53,28 @@ pub(crate) fn survey(
     observed: Option<u64>,
 ) -> Option<Scenario> {
     let travel = travel_minutes(f64::from_bits(lead.distance?), jump?)?;
-    let activity = if kind == Kind::Cartography {
+    let activity = field_minutes(kind, lead.species_names().len(), observed);
+    scenario_for(travel, activity, remaining(lead, kind))
+}
+
+pub(crate) fn field_minutes(kind: Kind, count: usize, observed: Option<u64>) -> [u64; 2] {
+    if kind == Kind::Cartography {
         [5, 12]
     } else {
-        let extra = lead.species_names().len().saturating_sub(1) as u64;
+        let extra = count.saturating_sub(1) as u64;
         [
             15 + 4 * extra,
             (35 + 10 * extra).max(observed.unwrap_or_default()),
         ]
-    };
+    }
+}
+
+fn scenario_for(travel: [u64; 2], activity: [u64; 2], base: Option<u64>) -> Option<Scenario> {
     let total = [
         travel[0] + activity[0] + 5,
         activity[1].checked_add(travel[1] + 15)?,
     ];
-    let gross_hourly = remaining(lead, kind).and_then(|base| {
+    let gross_hourly = base.and_then(|base| {
         let rate = |minutes| u64::try_from(u128::from(base) * 60 / u128::from(minutes)).ok();
         Some([rate(total[1])?, rate(total[0])?])
     });
@@ -222,4 +241,57 @@ pub(crate) fn cost_line(budget: Option<Budget>) -> String {
     format!(
         "Estimated fuel {a}-{b} Cr ({basis}), net after fuel {c} to {d} Cr, {e} to {f} Cr/h. Other costs unknown."
     )
+}
+
+/// Incremental multi-body scenario. Replace the previous return leg on
+/// extension and count the outlet allowance once for the whole circuit.
+pub(crate) struct Circuit {
+    origin: [f64; 3],
+    pub here: [f64; 3],
+    outbound: [u64; 2],
+    pub base: u64,
+    pub scenario: Scenario,
+}
+
+impl Circuit {
+    pub fn new(origin: [f64; 3]) -> Self {
+        Self {
+            origin, here: origin, outbound: [0; 2], base: 0,
+            scenario: Scenario { travel: [0; 2], activity: [0; 2], total: [0; 2], gross_hourly: None },
+        }
+    }
+
+    pub fn extend(&self, point: [f64; 3], range: f64, activity: [u64; 2], base: u64, limit: Option<u64>) -> Option<Self> {
+        let leg = |[x,y,z]: [f64; 3]| {
+            travel_minutes((x-point[0]).hypot(y-point[1]).hypot(z-point[2]), range)
+        };
+        let outward = leg(self.here)?;
+        let back = leg(self.origin)?;
+        let mut outbound = self.outbound;
+        let mut scenario = Scenario { travel: [0; 2], activity: self.scenario.activity, total: [0; 2], gross_hourly: None };
+        for i in 0..2 {
+            outbound[i] = outbound[i].checked_add(outward[i] / 2)?;
+            scenario.travel[i] = outbound[i].checked_add(back[i] / 2)?;
+            scenario.activity[i] = scenario.activity[i].checked_add(activity[i])?;
+            scenario.total[i] = scenario.travel[i].checked_add(scenario.activity[i])?.checked_add([5,15][i])?;
+        }
+        if limit.is_some_and(|m| scenario.total[1] > m) { return None; }
+        Some(Self { origin: self.origin, here: point, outbound, base: self.base.checked_add(base)?, scenario })
+    }
+
+    pub fn rate(&self, fuel: Option<Fuel>) -> i128 {
+        self.scenario.budget(Some(self.base), fuel, None)
+            .map_or_else(|| i128::from(self.base) * 60 / i128::from(self.scenario.total[1].max(1)), |b| b.hourly[0])
+    }
+}
+
+#[test]
+fn circuit_includes_return_and_only_one_redemption() {
+    let start = Circuit::new([0.; 3]);
+    let stop = start.extend([10.,0.,0.], 20., [15,35], 1000, Some(56)).unwrap();
+    assert_eq!(stop.scenario.total, [24,56]);
+    let next = stop.extend([10.,0.,0.], 20., [15,35], 2000, Some(91)).unwrap();
+    assert_eq!(next.scenario.total, [39,91]);
+    assert_eq!(next.rate(None), 3000 * 60 / 91);
+    assert!(stop.extend([30.,0.,0.], 20., [15,35], 2000, Some(91)).is_none());
 }

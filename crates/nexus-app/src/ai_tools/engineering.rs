@@ -285,7 +285,7 @@ impl NexusTools {
             }
         };
         match (blueprint, module, engineer) {
-            (Some(bp), _, _) => self.blueprint_plan(gs, bp, module.unwrap_or(bp.module.as_str()), engineer, a),
+            (Some(bp), _, _) => Self::blueprint_plan(self.budget,gs, bp, module.unwrap_or(bp.module.as_str()), engineer, a),
             (None, Some(t), _) => Ok(self.module_overview(gs, t, engineer)),
             (None, None, Some(e)) => Ok(engineer_detail(gs, e)),
             (None, None, None) => Err("Give module (its blueprints and engineers), module and blueprint (what each grade takes, against what the commander holds) or engineer.".to_string()),
@@ -346,7 +346,7 @@ impl NexusTools {
 
     /// What rolling a blueprint from one grade to another takes, against what the commander holds; the trades that
     /// cover what's short; who offers the grade.
-    fn blueprint_plan(&self, gs: &GameState, bp: &'static Blueprint, t: &'static str, engineer: Option<&Engineer>, a: &Value) -> Result<Value, String> {
+    fn blueprint_plan(budget: usize, gs: &GameState, bp: &'static Blueprint, t: &'static str, engineer: Option<&Engineer>, a: &Value) -> Result<Value, String> {
         let (lo, hi) = (bp.min_grade(), bp.max_grade());
         let mut notes: Vec<String> = Vec::new();
         let asked_to = arg_grade(a, "grade");
@@ -493,7 +493,7 @@ impl NexusTools {
             strip_nulls(&mut v);
             v
         };
-        let (out, _) = fit(self.budget, CUT.len() + 1, |level| {
+        let (out, _) = fit(budget, CUT.len() + 1, |level| {
             let rolls_at: serde_json::Map<String, Value> = (from..=to).map(|g| (format!("G{g}"), json!(rolls[usize::from(g) - 1]))).collect();
             let mut out = json!({
                 "reference": readiness::SOURCE,

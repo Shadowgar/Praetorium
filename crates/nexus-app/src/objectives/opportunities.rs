@@ -331,6 +331,16 @@ pub(crate) fn needed_services(evidence: super::assessment::AssessmentEvidence<'_
     needed
 }
 
+pub(crate) fn vista_options(evidence: super::assessment::AssessmentEvidence<'_>) -> Vec<String> {
+    let (Some(game), Some(scope), Some(searches)) = (evidence.game(), evidence.search_scope(), evidence.searches) else {
+        return Vec::new();
+    };
+    let loc = &game.location;
+    let stations = searches.outlets.for_scope(Some(&scope), loc.system_address, loc.last_arrival);
+    redemption(game, stations, true, false, |_, _| true, Services::NONE)
+        .into_iter().map(|outlet| format!("{} ({}).", outlet.offer.line(), outlet.offer.evidence)).collect()
+}
+
 pub(super) struct Outlet {
     pub offer: Opportunity,
     pub estimated: Option<i64>,

@@ -795,6 +795,10 @@ impl Accepted {
 
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![self.headline()];
+        if self.choice.activity==Activity::SurveyAndSample {
+            let target=self.choice.collection().map_or(1,|c|c.species.len());
+            lines.push(format!("Accepted scope · {} of {target} analyses on this target. Other discoveries and sales are tracked separately.",self.analyses().count()));
+        }
         if let Provenance::Trade { route } = &self.choice.provenance {
             lines.push(route.instructions());
             lines.extend(self.commercial_receipts(route));

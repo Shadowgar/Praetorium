@@ -37,6 +37,9 @@ pub(crate) fn work_order(text: &str) -> Option<Draft> {
     }
     let original = request(text);
     let line = original.to_ascii_lowercase();
+    if let Some(draft) = biological_order(&line) {
+        return Some(draft);
+    }
     if matches!(
         line.as_str(),
         "create a mining mission"
@@ -166,4 +169,54 @@ fn mining(text: &str, item: Option<&str>) -> Draft {
         criterion: Criterion::OngoingIncome,
         ..Default::default()
     }
+}
+
+fn biological_order(line: &str) -> Option<Draft> {
+    let line = line.replace("two-hour", "2-hour").replace("one-hour", "1-hour");
+    let mut constraints = String::from("Only exobiology");
+    if let Some(duration) = line.strip_prefix("plan a ")
+        .and_then(|s| s.strip_suffix(" exobiology expedition"))
+    {
+        let time = duration.strip_prefix("profitable ").unwrap_or(duration);
+        let (number, unit) = time.split_once('-')?;
+        let n = number.parse::<u32>().ok().filter(|n| *n > 0)?;
+        let minutes = match unit {
+            "hour" => n.checked_mul(60)?,
+            "minute" => n,
+            _ => return None,
+        };
+        constraints.push_str(&format!(". Within {minutes} minutes"));
+    } else if !matches!(line.as_str(),
+        "find the most profitable exobiology opportunities near me"
+        | "find biological systems i have not completed"
+        | "compare nearby biological opportunities"
+        | "compare nearby exobiology opportunities"
+        | "plan an exobiology expedition"
+        | "maximize my credits per hour through exobiology"
+        | "maximise my credits per hour through exobiology"
+        | "find high-value biological species within my ship's practical travel range"
+        | "find high-value biological species within my ship?s practical travel range"
+    ) {
+        return None;
+    }
+    Some(Draft {
+        title: "Compare remaining biological opportunities".into(),
+        description: "Maximize credits per hour through exobiology".into(),
+        constraints,
+        criterion: Criterion::OngoingIncome,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn biological_order_keeps_budget_and_domain() {
+    use super::goal::{IncomeDomain, IncomeIntent};
+    let draft = work_order("Plan a profitable two-hour exobiology expedition.").unwrap();
+    draft.validate().unwrap();
+    let intent = IncomeIntent::from_draft(&draft).unwrap();
+    assert!(intent.allows(IncomeDomain::Exobiology));
+    assert!(!intent.allows(IncomeDomain::Mining));
+    assert!(intent.unresolved.is_empty());
+    assert_eq!(intent.minutes, Some(120));
+    assert!(work_order("Don't plan a profitable two-hour exobiology expedition").is_none());
 }

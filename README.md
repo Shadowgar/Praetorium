@@ -1,6 +1,10 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## Audit checkpoint · 26 December 2026
+## RECOVERY-01 · Alpha.24 development
+
+Alpha.24 adds local Codex lookup, fitting comparisons, expedition estimates and persistent sharing choices. In Accounts, authorize each eligible service for the active commander and journal source. A preference alone never starts sharing. Use --offline for startup with the usual profile and background services off. See the [development checkpoint](docs/CURRENT.md). This is development work on draft PR #69. Milestone and release decisions remain open.
+
+## Historical audit checkpoint · 26 December 2026
 
 The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
 

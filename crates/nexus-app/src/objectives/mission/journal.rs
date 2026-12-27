@@ -9,15 +9,41 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const BATCH: usize = 128;
-const CLEARANCE_BATCHES: usize = 32;
 pub const MAX_LINE: u32 = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Financial {
+    Neutral,
+    Receipt,
+    Fuel(u64),
+    Service(u64),
+    Unresolved,
+}
+
+impl Financial {
+    fn classify(name: &str, line: &str, event: &Event, itemized: bool) -> Self {
+        match event {
+            Event::SellOrganicData(_) if itemized => Self::Receipt,
+            Event::SellExplorationData(s) if s.total_earnings > 0 => Self::Receipt,
+            Event::MultiSellExplorationData(s) if s.total_earnings > 0 => Self::Receipt,
+            Event::RefuelAll(f) | Event::RefuelPartial(f) => {
+                serde_json::from_str::<serde_json::Value>(line).ok()
+                    .and_then(|row| row["Cost"].as_u64())
+                    .filter(|amount| u64::try_from(f.cost) == Ok(*amount))
+                    .map_or(Self::Unresolved, Self::Fuel)
+            }
+            _ if credit_neutral(name) => Self::Neutral,
+            _ => service_cost(name, line).map_or(Self::Unresolved, Self::Service),
+        }
+    }
+}
 
 pub struct Observation {
     pub cursor: Cursor,
     pub scoped: bool,
     pub at: Timestamp,
     pub event: Event,
-    pub credit_neutral: bool,
+    pub financial: Financial,
     pub unowned: bool,
     pub organic_sale: bool,
     pub itemized_sale: bool,
@@ -37,13 +63,6 @@ impl Observation {
 
     pub fn may_remove_organic_reward(&self) -> bool {
         self.organic_sale || matches!(self.event, Event::Died(_))
-    }
-
-    pub fn fuel_cost(&self) -> Option<u64> {
-        match &self.event {
-            Event::RefuelAll(fuel) | Event::RefuelPartial(fuel) => u64::try_from(fuel.cost).ok(),
-            _ => None,
-        }
     }
 
     pub fn organic(&self) -> bool {
@@ -377,7 +396,7 @@ pub fn after(
                 || matches!(name, "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout" | "CollectCargo" | "EjectCargo"
                    | "SupercruiseEntry" | "SupercruiseExit")
                    && matches!(event, Event::Other),
-            credit_neutral: credit_neutral(name),
+            financial: Financial::classify(name, &line, &event, itemized_sale),
             at: Timestamp(entry.ts),
             event,
             system: entry.system_address,
@@ -404,16 +423,35 @@ fn has_nonnegative_cost(line: &str) -> bool {
 
 // A debit without a link to this mission makes cost coverage unknown. Use only
 // journal events that describe observations or free actions for zero coverage.
+fn service_cost(name: &str, line: &str) -> Option<u64> {
+    if !matches!(name, "Repair" | "RepairAll" | "RestockVehicle" | "BuyAmmo" | "ShipyardTransfer") {
+        return None;
+    }
+    let row: serde_json::Value = serde_json::from_str(line).ok()?;
+    row[if name == "ShipyardTransfer" { "TransferPrice" } else { "Cost" }].as_u64()
+}
+
+// Only explicitly recognized free actions and observations belong here.
 fn credit_neutral(name: &str) -> bool {
     matches!(name,
-        "Fileheader" | "Commander" | "LoadGame" | "Loadout" | "Shutdown"
+        "Music" | "ReceiveText" | "SendText" | "FSSBodySignals" | "FSSSignalDiscovered"
+        | "Friends" | "SquadronStartup" | "Progress" | "Rank" | "Reputation" | "Statistics"
+        | "EngineerProgress" | "Powerplay" | "Materials" | "Cargo" | "Missions" | "Passengers"
+        | "LoadoutEquipModule" | "LoadoutRemoveModule" | "ShipLocker" | "Backpack" | "SuitLoadout"
+        | "SwitchSuitLoadout" | "StoredModules" | "StoredShips" | "Market" | "Outfitting" | "Shipyard"
+        | "ApproachSettlement" | "NavBeaconScan" | "ReservoirReplenished" | "HeatWarning"
+        | "HeatDamage" | "HullDamage" | "ShieldState" | "UnderAttack" | "ShipTargeted"
+        | "SRVHandbrake" | "LaunchSRV" | "DockSRV" | "VehicleSwitch" | "SurfaceSignalsFound"
+        | "MaterialCollected" | "MaterialDiscovered" | "MaterialDiscarded" | "Screenshot"
+        | "Scanned" | "JetConeBoost" | "DockingCancelled" | "DockingDenied" | "DockingTimeout"
+        | "Continued" | "NewCommander" | "Fileheader" | "Commander" | "LoadGame" | "Loadout" | "Shutdown"
         | "NavRoute" | "NavRouteClear" | "Location" | "FSDJump" | "StartJump" | "FSDTarget" | "FuelScoop"
         | "SupercruiseEntry" | "SupercruiseExit" | "DiscoveryScan" | "FSSDiscoveryScan"
         | "FSSAllBodiesFound" | "Scan" | "ScanBaryCentre" | "SAAScanComplete"
         | "SAASignalsFound" | "ApproachBody" | "LeaveBody" | "Touchdown" | "Liftoff"
         | "Embark" | "Disembark" | "ScanOrganic" | "CodexEntry" | "Died"
         | "DockingRequested" | "DockingGranted" | "Docked" | "Undocked"
-        | "SellOrganicData" | "SellExplorationData" | "MultiSellExplorationData"
+        | "ShipyardSwap"
     )
 }
 
@@ -428,16 +466,49 @@ fn sale_has_required_fields(line: &str) -> bool {
     })
 }
 
-/// Prove an empty inventory from a verified death and the contiguous records
-/// that follow in the same game session. A new login can hide an unobserved trip.
+/// Reconstruct from the durable commander journal. Each session transition
+/// must pass the same identity, shutdown, header and byte checks as execution.
+#[cfg(test)]
 pub(in crate::objectives) fn empty_biology(
+    shared: &RwLock<JournalIndex>, source: &Path, generation: u64, fid: &str, activation: &Cursor,
+) -> bool {
+    inventory_clear_for(shared, source, generation, fid, activation, None)
+}
+
+#[derive(serde::Serialize,serde::Deserialize)]
+struct Balance {
+    cursor: Cursor,
+    held: Vec<nexus_model::exobio::BioRecord>,
+    last_sale: Option<Timestamp>,
+}
+
+pub(in crate::objectives) fn inventory_clear_for(
     shared: &RwLock<JournalIndex>,
     source: &Path,
     generation: u64,
     fid: &str,
     activation: &Cursor,
+    collection: Option<&super::Collection>,
 ) -> bool {
-    let marker = (|| {
+    inventory_with_store(shared, source, generation, fid, activation, collection, crate::archive::connection())
+}
+
+pub(super) fn inventory_with_store(
+    shared: &RwLock<JournalIndex>,
+    source: &Path,
+    generation: u64,
+    fid: &str,
+    activation: &Cursor,
+    collection: Option<&super::Collection>,
+    db: Option<rusqlite::Connection>,
+) -> bool {
+    let owner=crate::archive::owner(fid,&source.to_string_lossy());
+    let saved=db.as_ref().and_then(|db|db.query_row(
+        "SELECT checkpoint FROM balances WHERE owner=?",[&owner],|r|r.get::<_,Vec<u8>>(0)).ok())
+        .and_then(|bytes|serde_json::from_slice::<Balance>(&bytes).ok())
+        .filter(|b|b.cursor.valid() && b.cursor.order()<=activation.order() &&
+            (b.cursor==*activation || after(shared,source,generation,fid,&b.cursor).is_some()));
+    let marker = || {
         let index = shared.read();
         if index.source_generation != generation {
             return None;
@@ -447,28 +518,46 @@ pub(in crate::objectives) fn empty_biology(
         if path != source.join(&activation.segment) || latest.offset != activation.offset {
             return None;
         }
-        let (started, _) = parse_journal_file_name(&activation.segment)?;
-        let marker = *index.entries.iter().rev().take(BATCH * CLEARANCE_BATCHES)
-            .take_while(|entry| {
-                index.files.get(entry.file as usize)
-                    .and_then(|file| file.file_name()?.to_str())
-                    .and_then(parse_journal_file_name)
-                    .is_some_and(|(session, _)| session == started)
-            })
-            .find(|entry| index.belongs_to(entry, fid) && index.name(entry.name) == "Died")?;
+        let marker = *index.entries.iter().rev()
+            .find(|entry| index.belongs_to(entry, fid)
+                && matches!(index.name(entry.name), "Died" | "NewCommander"))?;
         let marker_path = index.files.get(marker.file as usize)?.clone();
         Some((marker, marker_path, index.file_identity(marker.file)?.bytes(), index.line_reader()))
-    })();
-    let Some((marker, path, identity, mut reader)) = marker else { return false };
-    let anchor = entry_line(&mut reader, &marker).and_then(|line| {
-        VerifiedSegment::open(path, identity)?.cursor(&marker, &line)
-    });
-    let Some(mut cursor) = anchor else { return false };
-    let mut inventory = nexus_model::exobio::ExoBio::default();
-    let mut last_sale = None;
-    for _ in 0..CLEARANCE_BATCHES {
+    };
+    let mut inventory=nexus_model::exobio::ExoBio::default();
+    let mut last_sale=None;
+    let mut cursor=if let Some(saved)=saved {
+        inventory.unsold=saved.held;
+        last_sale=saved.last_sale;
+        saved.cursor
+    }else{
+        let Some((marker,path,identity,mut reader))=marker() else{return false};
+        let anchor=entry_line(&mut reader,&marker).and_then(|line|{
+            let (_,name)=nexus_journal::raw::scan_line(&line)?;
+            match Event::parse(name,&line).ok()?{
+                Event::Died(_)=>{}
+                Event::NewCommander(c) if c.fid==fid && !c.name.is_empty()=>{}
+                _=>return None,
+            }
+            VerifiedSegment::open(path,identity)?.cursor(&marker,&line)
+        });
+        let Some(anchor)=anchor else{return false};anchor
+    };
+    let clear = |inventory: &nexus_model::exobio::ExoBio| {
+        inventory.unsold.iter().all(|sample| collection.is_some_and(|scope| {
+            scope.species.iter().all(|name| !super::Collection::matches(name, &sample.species_symbol))
+        }))
+    };
+    loop {
         if cursor == *activation {
-            return inventory.unsold.is_empty();
+            let proven=clear(&inventory);
+            if let Some(db)=&db {
+                let snapshot=Balance{cursor,held:inventory.unsold,last_sale};
+                let Ok(payload)=serde_json::to_vec(&snapshot) else{return false};
+                if db.execute("INSERT INTO balances VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET checkpoint=excluded.checkpoint",
+                    rusqlite::params![owner,payload]).is_err(){return false;}
+            }
+            return proven;
         }
         let Some(batch) = after(shared, source, generation, fid, &cursor) else { return false };
         for event in batch.events {
@@ -478,7 +567,9 @@ pub(in crate::objectives) fn empty_biology(
             if event.unowned && (event.may_add_organic_reward() || event.may_remove_organic_reward()) {
                 return false;
             }
-            if event.scoped && event.organic_sale {
+            if event.scoped && matches!(event.event,Event::Died(_)){
+                inventory.on_death();last_sale=None;
+            }else if event.scoped && event.organic_sale {
                 let Event::SellOrganicData(sale) = &event.event else { return false };
                 if !event.itemized_sale || last_sale.is_some_and(|at| at >= event.at)
                     || !inventory_sale_matches(&inventory, sale)
@@ -494,18 +585,18 @@ pub(in crate::objectives) fn empty_biology(
                 {
                     return false;
                 }
-                inventory.on_scan_organic(scan, event.at, None, "", "", false);
+                if !inventory.unsold.iter().any(|s|s.ts==event.at && s.system_address==scan.system_address
+                    && s.body_id==scan.body && s.species_symbol==scan.species && s.variant_symbol==scan.variant){
+                    inventory.on_scan_organic(scan, event.at, None, "", "", false);
+                }
             }
             cursor = event.cursor;
             if cursor == *activation {
-                return inventory.unsold.is_empty();
+                break;
             }
         }
-        if !batch.more {
-            return false;
-        }
+        if !batch.more && cursor != *activation {return false;}
     }
-    false
 }
 
 fn inventory_sale_matches(
@@ -525,4 +616,12 @@ fn inventory_sale_matches(
         samples.swap_remove(index);
     }
     true
+}
+
+#[test]
+fn financial_evidence_is_explicit() {
+    assert!(!credit_neutral("UnexpectedFutureEvent"));
+    assert!(!credit_neutral("MarketBuy"));
+    assert_eq!(service_cost("Repair", r#"{"Cost":-1}"#), None);
+    assert_eq!(service_cost("Repair", r#"{"Cost":45}"#), Some(45));
 }

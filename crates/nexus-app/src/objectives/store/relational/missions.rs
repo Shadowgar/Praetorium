@@ -36,8 +36,8 @@ impl Context<'_> {
 
     pub fn outcome(&self, scope: &Scope, plan: &Accepted, at: Timestamp) -> Track {
         let empty_biology = plan.choice.activity == Activity::SurveyAndSample
-            && journal::empty_biology(
-                self.index, Path::new(&scope.source), self.generation, &scope.fid, &plan.activation,
+            && journal::inventory_clear_for(
+                self.index, Path::new(&scope.source), self.generation, &scope.fid, &plan.activation, plan.choice.collection(),
             );
         Track::new(&plan.choice, at, empty_biology)
     }

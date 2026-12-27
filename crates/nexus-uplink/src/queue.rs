@@ -1,44 +1,9 @@
-//! Persistent FIFO queues: one append-only JSON-lines log per service in `data_dir\uplink\`.
-//!
-//! Every push/update/remove appends one small record, so a crash loses at most the record being
-//! written. Logs are compacted when dead records outnumber live ones. A new uplink session
-//! starts with no prior-run authorization. If the file cannot be written the queue keeps working in memory.
+//! Per-grant local spool. A committed claim precedes transport. Interrupted
+//! claims remain quarantined until an individual outcome is established.
+use rusqlite::{Connection, params};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{collections::VecDeque, path::PathBuf};
 
-use serde::de::DeserializeOwned;
-use serde::Serialize;
-#[cfg(test)]
-use serde::Deserialize;
-use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
-#[cfg(test)]
-use {std::io::{BufRead, BufReader}, std::path::Path};
-
-#[derive(Deserialize)]
-#[serde(tag = "op")]
-#[cfg(test)]
-enum Record<T> {
-    #[serde(rename = "add")]
-    Add { id: u64, item: T },
-    #[serde(rename = "upd")]
-    Update { id: u64, item: T },
-    #[serde(rename = "del")]
-    Del { id: u64 },
-}
-
-#[derive(Serialize)]
-#[serde(tag = "op")]
-enum RecordRef<'a, T> {
-    #[serde(rename = "add")]
-    Add { id: u64, item: &'a T },
-    #[serde(rename = "upd")]
-    Update { id: u64, item: &'a T },
-    #[serde(rename = "del")]
-    Del { id: u64 },
-}
-
-/// A queued item with its stable id.
 #[derive(Debug, Clone)]
 pub(crate) struct Entry<T> {
     pub id: u64,
@@ -46,224 +11,217 @@ pub(crate) struct Entry<T> {
 }
 
 pub(crate) struct DiskQueue<T> {
-    path: Option<PathBuf>,
+    path: PathBuf,
+    db: Option<Connection>,
     items: VecDeque<Entry<T>>,
-    next_id: u64,
-    log: Option<BufWriter<File>>,
-    dead_records: usize,
     max_items: usize,
+    pub degraded: bool,
+    pub uncertain: usize,
+    pub retry_at: i64,
 }
-
 impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
-    /// In-memory only (tests, unwritable data dir).
-    pub fn memory(max_items: usize) -> Self {
-        DiskQueue { path: None, items: VecDeque::new(), next_id: 1, log: None, dead_records: 0, max_items: max_items.max(1) }
-    }
-
-    /// Opens a new consent session. No source identity is yet verified after process restart.
-    pub fn open_new_session(path: PathBuf, max_items: usize) -> Self {
-        let mut q = Self::memory(max_items);
-        q.path = Some(path);
-        q.compact();
-        q
-    }
-
-    /// Replay helper used to check the physical log format.
-    #[cfg(test)]
     pub fn open(path: PathBuf, max_items: usize) -> Self {
-        let mut q = Self::memory(max_items);
-        if let Some(dir) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            tracing::warn!(dir = %dir.display(), %e, "uplink: cannot create queue directory, queue is memory-only");
-            return q;
-        }
-        q.load(&path);
-        q.path = Some(path);
-        q.compact();
+        let mut q = Self::detached(path, max_items);
+        q.recover();
         q
     }
-
-    #[cfg(test)]
-    fn load(&mut self, path: &Path) {
-        let Ok(file) = File::open(path) else { return };
-        let mut bad = 0usize;
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else { break };
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Record<T>>(&line) {
-                Ok(Record::Add { id, item }) => {
-                    self.next_id = self.next_id.max(id + 1);
-                    self.items.push_back(Entry { id, item });
+    pub fn detached(path: PathBuf, max_items: usize) -> Self {
+        Self {
+            path,
+            db: None,
+            items: VecDeque::new(),
+            max_items,
+            degraded: false,
+            uncertain: 0,
+            retry_at: 0,
+        }
+    }
+    fn load(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(self.path.parent().unwrap())?;
+        let db = Connection::open(&self.path)?;
+        db.execute_batch("PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, claimed INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, token TEXT UNIQUE);
+      CREATE TABLE IF NOT EXISTS final(token TEXT PRIMARY KEY, recorded INTEGER NOT NULL);
+      DELETE FROM final WHERE recorded < unixepoch()-90*86400;
+      CREATE TABLE IF NOT EXISTS throttle(id INTEGER PRIMARY KEY,deadline INTEGER);
+      INSERT OR IGNORE INTO throttle VALUES(1,0);")?;
+        let mut items = VecDeque::new();
+        let mut uncertain = 0;
+        {
+            let mut stmt = db.prepare("SELECT id,payload,claimed FROM pending ORDER BY id")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let item = serde_json::from_str(&row.get::<_, String>(1)?);
+                match (row.get::<_, i64>(2)?, item) {
+                    (0, Ok(item)) => items.push_back(Entry {
+                        id: row.get::<_, i64>(0)? as u64,
+                        item,
+                    }),
+                    _ => uncertain += 1,
                 }
-                Ok(Record::Update { id, item }) => {
-                    if let Some(e) = self.items.iter_mut().find(|e| e.id == id) {
-                        e.item = item;
-                    }
-                }
-                Ok(Record::Del { id }) => self.items.retain(|e| e.id != id),
-                Err(_) => bad += 1,
             }
         }
-        if bad > 0 {
-            tracing::warn!(file = %path.display(), bad, "uplink: skipped unreadable queue records");
-        }
-        while self.items.len() > self.max_items {
-            self.items.pop_front();
-        }
+        self.retry_at =
+            db.query_row("SELECT deadline FROM throttle WHERE id=1", [], |r| r.get(0))?;
+        self.db = Some(db);
+        self.items = items;
+        self.uncertain = uncertain;
+        Ok(())
     }
-
-    /// Rewrites the log with only the live items.
-    fn compact(&mut self) {
-        let Some(path) = self.path.clone() else { return };
-        self.log = None; // close before replacing the file (Windows)
-        static NEXT_COMPACTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let serial = NEXT_COMPACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), serial));
-        let mut created = false;
-        let written = (|| -> std::io::Result<()> {
-            let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            created = true;
-            let mut w = BufWriter::new(file);
-            for e in &self.items {
-                serde_json::to_writer(&mut w, &RecordRef::Add { id: e.id, item: &e.item })?;
-                w.write_all(b"\n")?;
-            }
-            w.flush()?;
-            w.get_ref().sync_all()?;
-            drop(w);
-            std::fs::rename(&tmp, &path)
-        })();
-        if let Err(e) = written {
-            tracing::warn!(file = %path.display(), %e, "uplink: cannot write queue file, queue is memory-only");
-            if created { let _ = std::fs::remove_file(&tmp); }
-            self.path = None;
-            return;
+    pub fn recover(&mut self) -> bool {
+        if self.degraded || self.db.is_none() {
+            self.degraded = self.load().is_err();
         }
-        self.dead_records = 0;
-        match OpenOptions::new().append(true).open(&path) {
-            Ok(f) => self.log = Some(BufWriter::new(f)),
-            Err(e) => {
-                tracing::warn!(file = %path.display(), %e, "uplink: cannot open queue file, queue is memory-only");
-                self.path = None;
-            }
-        }
+        !self.degraded
     }
-
-    fn append(&mut self, rec: RecordRef<'_, T>) {
-        if self.log.is_none() {
-            return;
+    fn commit(&mut self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<()>) -> bool {
+        if self.degraded || self.db.is_none() {
+            return false;
         }
-        match serde_json::to_string(&rec) {
-            Ok(line) => self.append_line(&line),
-            Err(e) => tracing::warn!(%e, "uplink: cannot serialise queue record"),
-        }
+        self.degraded = f(self.db.as_mut().unwrap()).is_err();
+        !self.degraded
     }
-
-    fn append_line(&mut self, line: &str) {
-        let Some(w) = self.log.as_mut() else { return };
-        let res = w.write_all(line.as_bytes()).and_then(|_| w.write_all(b"\n")).and_then(|_| w.flush());
-        if let Err(e) = res {
-            tracing::warn!(%e, "uplink: queue write failed, queue is memory-only from now on");
-            self.log = None;
-            self.path = None;
-        }
-    }
-
-    fn maybe_compact(&mut self) {
-        if self.path.is_some() && self.dead_records > 64 && self.dead_records > self.items.len() * 2 {
-            self.compact();
-        }
-    }
-
     pub fn len(&self) -> usize {
         self.items.len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-
     pub fn iter(&self) -> impl Iterator<Item = &Entry<T>> {
         self.items.iter()
     }
-
     pub fn front(&self) -> Option<&Entry<T>> {
         self.items.front()
     }
-
-    /// Appends an item; returns how many old items were evicted to respect the size limit.
-    pub fn push(&mut self, item: T) -> usize {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.append(RecordRef::Add { id, item: &item });
-        self.items.push_back(Entry { id, item });
-        let mut evicted = 0;
-        while self.items.len() > self.max_items {
-            if let Some(old) = self.items.pop_front() {
-                self.append(RecordRef::Del { id: old.id });
-                self.dead_records += 2;
-                evicted += 1;
-            }
-        }
-        self.maybe_compact();
-        evicted
+    #[cfg(test)]
+    pub fn push(&mut self, item: T) -> bool {
+        self.admit(item, None)
     }
-
+    pub fn known(&mut self, token: &str) -> bool {
+        if !self.recover() {
+            return false;
+        }
+        self.db.as_ref().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending WHERE token=?1 UNION ALL SELECT 1 FROM final WHERE token=?1)",
+            [token], |row|row.get(0)).unwrap_or_else(|_|{self.degraded=true; false})
+    }
+    pub fn exhausted(&mut self, ids: &[u64], limit: u32) -> Vec<u64> {
+        let mut exhausted = vec![];
+        self.commit(|db| {
+            let mut stmt = db.prepare("SELECT attempts FROM pending WHERE id=?")?;
+            for &id in ids {
+                if stmt.query_row([id as i64], |row| row.get::<_, u32>(0))? >= limit {
+                    exhausted.push(id);
+                }
+            }
+            Ok(())
+        });
+        exhausted
+    }
+    pub fn admit(&mut self, item: T, token: Option<&str>) -> bool {
+        if !self.recover() || self.len() + self.uncertain >= self.max_items {
+            return false;
+        }
+        let Ok(data) = serde_json::to_string(&item) else {
+            return false;
+        };
+        if !self.commit(|db| {
+            db.execute(
+                "INSERT INTO pending(payload,token) VALUES(?,?)",
+                params![data, token],
+            )
+            .map(|_| ())
+        }) {
+            return false;
+        }
+        self.items.push_back(Entry {
+            id: self.db.as_ref().unwrap().last_insert_rowid() as u64,
+            item,
+        });
+        true
+    }
+    pub fn cancel_claims(&mut self) {
+        if self.db.as_ref().is_some_and(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending WHERE claimed=1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(true)
+        }) {
+            self.degraded = true;
+            self.recover();
+        }
+    }
+    pub fn claim(&mut self, ids: &[u64]) -> bool {
+        self.commit(|db| {
+            let tx = db.transaction()?;
+            for id in ids {
+                if tx.execute(
+                    "UPDATE pending SET claimed=1,attempts=attempts+1 WHERE id=? AND claimed=0",
+                    [*id as i64],
+                )? != 1
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            }
+            tx.commit()
+        })
+    }
+    pub fn retry(&mut self, ids: &[u64], deadline: i64) {
+        if self.commit(|db| {
+            let tx = db.transaction()?;
+            tx.execute("UPDATE throttle SET deadline=? WHERE id=1", [deadline])?;
+            for id in ids {
+                tx.execute("UPDATE pending SET claimed=0 WHERE id=?", [*id as i64])?;
+            }
+            tx.commit()
+        }) {
+            self.retry_at = deadline;
+        }
+    }
+    pub fn quarantine(&mut self, ids: &[u64]) {
+        let n = self.len();
+        self.items.retain(|e| !ids.contains(&e.id));
+        self.uncertain += n - self.len();
+    }
     pub fn remove(&mut self, id: u64) -> Option<T> {
         let pos = self.items.iter().position(|e| e.id == id)?;
-        let e = self.items.remove(pos)?;
-        self.append(RecordRef::Del { id });
-        self.dead_records += 2;
-        self.maybe_compact();
-        Some(e.item)
+        if !self.commit(|db| {
+            let tx=db.transaction()?;
+            tx.execute("INSERT OR IGNORE INTO final SELECT token,unixepoch() FROM pending WHERE id=? AND claimed=1 AND token IS NOT NULL",[id as i64])?;
+            tx.execute("DELETE FROM pending WHERE id=?", [id as i64])?;
+            tx.commit()
+        }) {
+            return None;
+        }
+        self.items.remove(pos).map(|e| e.item)
     }
-
     pub fn update(&mut self, id: u64, f: impl FnOnce(&mut T)) {
-        let Some(pos) = self.items.iter().position(|e| e.id == id) else { return };
-        f(&mut self.items[pos].item);
-        if self.log.is_some() {
-            match serde_json::to_string(&RecordRef::Update { id, item: &self.items[pos].item }) {
-                Ok(line) => self.append_line(&line),
-                Err(e) => tracing::warn!(%e, "uplink: cannot serialise queue record"),
-            }
+        if let Some(e) = self.items.iter_mut().find(|e| e.id == id) {
+            f(&mut e.item);
+            let Ok(data) = serde_json::to_string(&e.item) else {
+                self.degraded = true;
+                return;
+            };
+            self.commit(|db| {
+                db.execute(
+                    "UPDATE pending SET payload=? WHERE id=?",
+                    params![data, id as i64],
+                )
+                .map(|_| ())
+            });
         }
-        self.dead_records += 1;
-        self.maybe_compact();
     }
-
-    /// Keeps only items for which `keep` returns true; returns the removed items.
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) -> Vec<T> {
-        let mut removed = Vec::new();
-        let mut kept = VecDeque::with_capacity(self.items.len());
-        let items = std::mem::take(&mut self.items);
-        for e in items {
-            if keep(&e.item) {
-                kept.push_back(e);
-            } else {
-                removed.push(e);
-            }
-        }
-        self.items = kept;
-        for e in &removed {
-            self.append(RecordRef::Del { id: e.id });
-            self.dead_records += 2;
-        }
-        self.maybe_compact();
-        removed.into_iter().map(|e| e.item).collect()
-    }
-
-    pub fn clear(&mut self) -> usize {
-        let n = self.items.len();
-        self.items.clear();
-        self.dead_records += n * 2;
-        self.compact();
-        n
+        let ids = self
+            .iter()
+            .filter(|e| !keep(&e.item))
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        ids.into_iter().filter_map(|id| self.remove(id)).collect()
     }
 }
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -310,26 +268,59 @@ pub(crate) mod tests {
         let q: DiskQueue<String> = DiskQueue::open(path.clone(), 100);
         let items: Vec<_> = q.iter().map(|e| e.item.clone()).collect();
         assert_eq!(items, vec!["a".to_string(), "c!".to_string()]);
-        // compacted on open: exactly one record per live item
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.lines().count(), 2);
+
+        assert_eq!(q.len(), 2);
     }
 
     #[test]
-    fn bounded_and_tolerates_garbage() {
-        let dir = TempDir::new("queue2");
-        let path = dir.0.join("q.jsonl");
-        std::fs::write(&path, "garbage\n{\"op\":\"add\",\"id\":7,\"item\":\"x\"}\n").unwrap();
-        let mut q: DiskQueue<String> = DiskQueue::open(path, 2);
-        assert_eq!(q.len(), 1);
-        q.push("y".into());
-        assert_eq!(q.push("z".into()), 1);
-        let items: Vec<_> = q.iter().map(|e| e.item.clone()).collect();
-        assert_eq!(items, vec!["y".to_string(), "z".to_string()]);
-        assert!(q.iter().all(|e| e.id > 7));
-        let removed = q.retain(|s| s != "y");
-        assert_eq!(removed, vec!["y".to_string()]);
-        assert_eq!(q.clear(), 1);
+    fn storage_pressure_and_finality_survive_reopen() {
+        let dir = TempDir::new("final");
+        let path = dir.0.join("q.db");
+        let mut q = DiskQueue::<String>::open(path.clone(), 3);
+        q.db.as_ref()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=ON;")
+            .unwrap();
+        assert!(!q.admit("event".into(), Some("a")));
+        assert!(q.degraded && q.is_empty());
+        assert!(q.recover());
+        let db = q.db.as_ref().unwrap();
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.execute_batch(&format!("PRAGMA max_page_count={pages};"))
+            .unwrap();
+        assert!(!q.admit("x".repeat(100000), Some("a")));
+        assert!(q.degraded && !q.known("a"));
+        assert!(q.admit("event".into(), Some("a")));
+        let id = q.front().unwrap().id;
+        assert!(q.claim(&[id]));
+        q.retry(&[id], 100);
+        drop(q);
+        let mut q = DiskQueue::<String>::open(path.clone(), 3);
+        assert_eq!(q.retry_at, 100);
+        assert!(q.claim(&[id]));
+        assert_eq!(q.exhausted(&[id], 2), vec![id]);
+        assert!(q.remove(id).is_some());
+        drop(q);
+        let mut q = DiskQueue::<String>::open(path, 3);
+        assert!(q.known("a") && q.is_empty());
+    }
+
+    #[test]
+    fn admission_and_claim_are_transactional() {
+        let dir = TempDir::new("fault");
+        let path = dir.0.join("archive").join("q.db");
+        std::fs::write(dir.0.join("archive"), "blocked").unwrap();
+        let mut q = DiskQueue::<String>::open(path.clone(), 1);
+        assert!(!q.push("lost".into()));
+        assert!(q.degraded);
+        std::fs::remove_file(dir.0.join("archive")).unwrap();
+        assert!(q.push("first".into()));
+        assert!(!q.push("second".into()));
+        let id = q.front().unwrap().id;
+        assert!(q.claim(&[id]));
+        drop(q);
+        let q = DiskQueue::<String>::open(path, 1);
         assert!(q.is_empty());
+        assert_eq!(q.uncertain, 1);
     }
 }

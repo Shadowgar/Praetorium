@@ -704,3 +704,76 @@ pub(super) const BONUS_LIMIT: usize = MAX_LEADS;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::{colonia_fixture, colonia_income_searches};
+
+pub(super) fn budget_tour(
+    game: &GameState, request: &Request, species: &str, radius: u32, filters: Filters,
+    candidates: &[Candidate], minutes: u64, boxel_sweep: bool,
+) -> Option<(super::PlannedRoute, String)> {
+    use crate::objectives::{evidence::PersonalSurvey, valuation::{Circuit, Fuel, cost_line, field_minutes}};
+    let ship = game.fleet.current()?;
+    if game.location.hyperspace || ship.loadout_ts < game.cmdr.last_login { return None; }
+    let mut trip = Circuit::new(game.location.star_pos?);
+    let personal = PersonalSurvey::new(game);
+    let search = predicted(request, species, radius, filters, candidates);
+    let mut pending = search.leads.into_iter().filter_map(|mut lead| {
+        if !personal.remaining(Kind::Predicted, &mut lead) { return None; }
+        let mut matches = candidates.iter().filter(|c| c.system == lead.system && c.body == lead.body);
+        let candidate = matches.next()?;
+        if matches.next().is_some() { return None; }
+        Some((candidate, lead.position()?))
+    }).collect::<Vec<_>>();
+    let work = field_minutes(Kind::Predicted, 1, None);
+    let mut coverage = String::new();
+    if boxel_sweep {
+        // Only returned systems with a position consistent with the address.
+        // The high system-number bits do not establish the size of a population.
+        let mut groups = std::collections::BTreeMap::new();
+        for (candidate, pos) in &pending {
+            let Some(address) = candidate.address else { continue };
+            if !nexus_uplink::geo::star_pos_matches_address(address, *pos) { continue; }
+            let visited = game.history.visited.contains_key(&address) || address == game.location.system_address;
+            let scanned = game.exploration.systems.get(&address).is_some_and(|s| s.bodies.values().any(|b| b.has_scan));
+            let entry = groups.entry(boxel(address)).or_insert_with(std::collections::BTreeMap::new);
+            entry.insert(address, (visited, scanned, *pos));
+        }
+        let (key, systems) = groups.iter().filter_map(|(key, systems)| {
+            let nearest = systems.values().filter(|(v,s,_)| !v && !s)
+                .filter_map(|(_,_,pos)| trip.extend(*pos, ship.max_jump_range, work, 1, Some(minutes)))
+                .map(|route| route.scenario.total[1]).min()?;
+            Some((key, systems, nearest))
+        }).min_by_key(|(_, systems, nearest)| (*nearest, std::cmp::Reverse(systems.values().filter(|(v,s,_)| !v && !s).count())))
+          .map(|(k,s,_)| (k,s))?;
+        let visited = systems.values().filter(|(v,_,_)| *v).count();
+        let scanned = systems.values().filter(|(_,s,_)| *s).count();
+        coverage = format!("Boxel {key:x}, mass code {}. {} candidate systems, {visited} visited, {scanned} scanned. Counts can overlap. Barren and undiscovered totals unknown. ",
+            char::from(b'a' + (key & 7) as u8), systems.len());
+        pending.retain(|(c, pos)| c.address.and_then(|id| systems.get(&id))
+            .is_some_and(|(v,s,p)| !v && !s && p == pos));
+    }
+    let mut chosen = Vec::new();
+    while chosen.len() < super::TOUR_PLANETS {
+        let Some((index, next, _)) = pending.iter().enumerate().filter_map(|(index, (c, pos))| {
+            let next = trip.extend(*pos, ship.max_jump_range, work, c.value_base.try_into().ok()?, Some(minutes))?;
+            Some((index, next, nexus_model::location::distance(trip.here, *pos)))
+        }).min_by(|a,b| a.2.total_cmp(&b.2)) else { break };
+        chosen.push(pending.remove(index).0);
+        trip = next;
+    }
+    if chosen.is_empty() { return None; }
+    let [fast, slow] = trip.scenario.total;
+    let costs = cost_line(trip.scenario.budget(Some(trip.base), Fuel::capture(game), None));
+    let description = format!("{coverage}Nearest first, {} predicted bodies. {fast}-{slow} min with return to origin and sale. {} Cr base if found, {} gross Cr/h at slow pace. {costs} Check fuel, landing and Vista access. Return leg estimated only.",
+        chosen.len(), trip.base, trip.rate(None));
+    Some((super::bonus_tour(game, species, &chosen), description))
+}
+
+fn boxel(address: u64) -> u64 {
+    let mass_code = address & 7;
+    address & ((1_u64 << (44 - 3 * mass_code)) - 1)
+}
+
+#[test]
+fn boxel_uses_address_without_system_number() {
+    assert_eq!(boxel(6_406_446_944_978), boxel(6_681_324_851_922));
+    assert_ne!(boxel(6_406_446_944_978), boxel(10_477_373_803));
+}

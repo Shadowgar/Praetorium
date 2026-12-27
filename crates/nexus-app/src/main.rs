@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai_tools;
+mod archive;
+mod refit;
 mod alert_history;
 mod app;
 mod assistant;

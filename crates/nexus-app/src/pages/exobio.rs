@@ -85,6 +85,10 @@ pub struct ExobioUi {
     target: usize,
     radius: u32,
     filters: Filters,
+    trip_limit: u64,
+    timed: Option<(Request, Timestamp, Filters, u64, Option<(PlannedRoute, String)>)>,
+    off_plane: bool,
+    boxel_sweep: bool,
     /// Rows of the bonus hunt shown.
     shown: usize,
     job: Slot<Result<(Vec<Candidate>, Stats), String>>,
@@ -133,6 +137,10 @@ impl Default for ExobioUi {
             target,
             radius: 500,
             filters: Filters::default(),
+            trip_limit: 120,
+            timed: None,
+            off_plane: false,
+            boxel_sweep: false,
             shown: ROWS,
             job: Slot::default(),
             searched: None,
@@ -301,7 +309,19 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                 ui.add_space(8.0);
                 bonus_filters(ui, &mut st.filters, list);
                 ui.add_space(8.0);
-                let shown: Vec<&Candidate> = list.iter().filter(|c| st.filters.keep(c)).collect();
+                let mut shown: Vec<&Candidate> = list.iter().filter(|c| st.filters.keep(c)).collect();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Trip budget");
+                    widgets::segmented(ui, &mut st.trip_limit, &[(60, "1 h"), (120, "2 h"), (180, "3 h"), (240, "4 h")]);
+                    if ui.checkbox(&mut st.boxel_sweep, "Timed tour in one boxel, skip visited systems").changed() {
+                        st.timed = None;
+                    }
+                    ui.checkbox(&mut st.off_plane, "Higher above or below the plane first")
+                        .on_hover_text("Geometry only. Traffic and first-logged eligibility are unknown.");
+                });
+                if st.off_plane {
+                    shown.sort_by_key(|c| std::cmp::Reverse(c.system_pos.map(|p| p[1].abs().to_bits())));
+                }
                 if shown.is_empty() {
                     let hint = if list.is_empty() {
                         "No candidates came back from the available records and search limits. Try a wider radius, another starting system or a different species."
@@ -322,6 +342,29 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                     }
                 });
                 ui.add_space(6.0);
+                if let Some(request) = st.bonus_request.as_ref().filter(|r| r.fresh(std::time::Instant::now())) {
+                    if st.timed.as_ref().is_none_or(|(last, at, filters, limit, _)|
+                        last != request || *at != gs.last_event || *filters != st.filters || *limit != st.trip_limit)
+                    {
+                        let plan = evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, st.boxel_sweep);
+                        st.timed = Some((request.clone(), gs.last_event, st.filters, st.trip_limit, plan));
+                    }
+                    if let Some((route, description)) = st.timed.as_ref().and_then(|cache| cache.4.as_ref()) {
+                        footnote(ui, description);
+                        if widgets::button(ui, "Follow timed tour in Navigation").clicked() {
+                            if let Some((current, _)) = evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, st.boxel_sweep)
+                                && current.summary == route.summary && current.waypoints.iter().map(|p| (&p.system, &p.note))
+                                    .eq(route.waypoints.iter().map(|p| (&p.system, &p.note)))
+                            {
+                                action = Some(ExoAction::Follow(current));
+                            } else {
+                                st.timed = None;
+                            }
+                        }
+                    } else {
+                        footnote(ui, "No timed tour fits verified positions, current ship range, remaining species and budget.");
+                    }
+                }
                 candidates_table(ui, &shown[..shown.len().min(st.shown)], &mut action);
                 if shown.len() > st.shown {
                     ui.add_space(6.0);
@@ -459,6 +502,7 @@ fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAct
 /// A tour through the best candidates, nearest first.
 fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRoute {
     let total: i64 = list.iter().map(|c| c.value_first_logged).sum();
+    let base: i64 = list.iter().map(|c| c.value_base).sum();
     let stops = list
         .iter()
         .map(|c| tours::Stop {
@@ -470,10 +514,10 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
                 c.chance * 100.0,
                 c.evidence.label()
             ),
-            value: c.value_first_logged.max(0) as u64,
+            value: c.value_base.max(0) as u64,
         })
         .collect();
-    let summary = format!("{} planets · {species} · up to {} if first logged", list.len(), short_credits(total));
+    let summary = format!("{} planets · {species} · {} base if collected, {} if first logged", list.len(), short_credits(base), short_credits(total));
     tours::tour_through("Bonus hunt", summary, gs.location.star_pos, tours::jump_range(gs), stops)
 }
 

@@ -46,9 +46,14 @@ impl Journal {
     }
 
     fn index(&self, generation: u64) -> RwLock<JournalIndex> {
-        let events = nexus_journal::reader::read_journal_file(&self.path, 0).unwrap();
         let mut index = JournalIndex::default();
         index.source_generation = generation;
+        self.append_index(&mut index, generation);
+        RwLock::new(index)
+    }
+
+    fn append_index(&self, index: &mut JournalIndex, generation: u64) {
+        let events = nexus_journal::reader::read_journal_file(&self.path, 0).unwrap();
         let file = index.bind_file(
             self.path.clone(),
             events.checkpoint.as_ref().unwrap().identity,
@@ -74,7 +79,6 @@ impl Journal {
                 chain,
             );
         }
-        RwLock::new(index)
     }
 }
 
@@ -389,7 +393,7 @@ fn core0307_replacement_requires_a_current_boundary_and_retains_evidence() {
 
 #[test]
 fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
-    for case in ["system receipt", "unique", "no inventory proof", "competing before acceptance", "competing after analysis",
+    for case in ["system receipt", "unique", "music", "unknown spend", "missing cost", "multiple costs", "no inventory proof", "competing before acceptance", "competing after analysis",
         "unlisted", "missing bonus", "duplicate sale rows", "expense", "death", "cartographic batch", "later cartographic batch", "legacy checkpoint", "coverage gap",
         "unowned analysis before", "unowned sale before", "unowned death before",
         "unowned analysis after", "unowned sale after", "unowned death after"] {
@@ -484,6 +488,13 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
             "unlisted" => sale["BioData"] = json!([]),
             "missing bonus" => { sale["BioData"][0].as_object_mut().unwrap().remove("Bonus"); }
             "duplicate sale rows" => sale["BioData"] = json!([item.clone(), item]),
+            "music" => journal.write("F100", 2, json!({"event":"Music","MusicTrack":"Docking"})),
+            "unknown spend" => journal.write("F100", 2, json!({"event":"UnrecognizedPurchase","Cost":12})),
+            "missing cost" => journal.write("F100", 2, json!({"event":"RefuelAll"})),
+            "multiple costs" => {
+                journal.write("F100", 2, json!({"event":"RepairAll","Cost":10}));
+                journal.write("F100", 2, json!({"event":"BuyAmmo","Cost":15}));
+            }
             "expense" => journal.write("F100", 2, json!({"event":"RefuelAll","Cost":25})),
             "death" => journal.write("F100", 2, json!({"event":"Died"})),
             "cartographic batch" => journal.write("F100", 2, json!({
@@ -540,10 +551,15 @@ fn core0609_reconciles_only_covered_mission_rewards_and_keeps_goal_semantics() {
                 assert!(history.contains("Net 150 Cr · Net Cr/h 300"), "{history}");
                 settled = after_sale;
             }
-            "expense" | "cartographic batch" => {
+            "unknown spend" | "missing cost" => {
                 assert!(lines.contains("redeemed 150 Cr"), "{lines}");
-                assert!(lines.contains("Net Cr/h unknown") && !lines.contains("999 Cr"), "{lines}");
                 assert!(settled.memory.mission_view(id).unwrap().settlement.net_rate.is_none());
+            }
+            "music" | "multiple costs" | "expense" | "cartographic batch" => {
+                assert!(lines.contains("redeemed 150 Cr"), "{lines}");
+                assert!(!lines.contains("999 Cr"),"{lines}");
+                assert_eq!(settled.memory.mission_view(id).unwrap().settlement.net_rate.as_deref(),
+                    Some(if matches!(case, "expense" | "multiple costs") {"250"} else {"300"}),"{lines}");
             }
             "death" => {
                 assert!(lines.contains("Biology reward · lost") && lines.contains("Confirmed Vista receipts 0 Cr"), "{lines}");
@@ -878,6 +894,10 @@ fn live_format_vista_sale_preserves_inventory_attribution_boundary() {
         assert!(held.memory.awaiting_collection_redemption(id), "{case}");
         assert!(held.memory.mission_lines(id).unwrap().join("\n").contains("held 8 · 56,136,200 Cr"));
         assert_eq!(model.active().unwrap().exobio.unsold.len(), if competing { 9 } else { 8 });
+        for name in ["Music", "ReceiveText", "FSSBodySignals"] {
+            journal.write("F100", 2, json!({"event":name,"timestamp":timestamp(5_260)}));
+        }
+        journal.write("F100", 2, json!({"event":"RepairAll","Cost":300,"timestamp":timestamp(5_261)}));
         journal.write("F100", 2, json!({"event":"MultiSellExplorationData","BaseValue":647_560,
             "Bonus":0,"TotalEarnings":647_560,"Discovered":[{"SystemName":"Target","NumBodies":1},
             {"SystemName":"Other fixture system","NumBodies":1}],"timestamp":timestamp(5_268)}));
@@ -889,6 +909,10 @@ fn live_format_vista_sale_preserves_inventory_attribution_boundary() {
         assert!(lines.contains(expected), "{case}: {lines}");
         assert!(lines.contains("51 min 21 s") && lines.contains("Mapping reward · unknown attribution"), "{lines}");
         assert!(!lines.contains("647,560 Cr"), "{lines}");
+        if clearance && !competing {
+            let (_, seconds, rate) = outcome::settled_collection(&settled.memory.missions[0]).unwrap();
+            assert_eq!(rate, (56_136_200 - 300) * 3600_i128 / i128::from(seconds));
+        }
         assert!(!settled.memory.awaiting_collection_redemption(id), "{case}");
         drop(store);
         let mut store = ProfileStore::open(&db).unwrap();
@@ -1420,4 +1444,40 @@ fn check_cluster_transition(transition: Option<&str>) {
     assert!(model.active().unwrap().survey_reference.is_none());
     assert!(model.active().unwrap().location.body_id.is_none());
     assert_eq!(before, memory);
+}
+
+#[test]
+fn inventory_history_across_sessions_requires_a_clean_handoff() {
+    for clean in [true, false] {
+        let fixture = Fixture::new(if clean { "clean-handoff" } else { "gap-handoff" });
+        let mut first = Journal::new(fixture.db().parent().unwrap());
+        first.write("F100", 1, json!({"event":"NewCommander","FID":"F100","Name":"Fixture"}));
+        first.write("F100", 2, sample("Analyse", 7));
+        first.write("F100", 2, json!({"event":if clean { "Shutdown" } else { "Music" }}));
+        let mut second = Journal {
+            path: first.path.with_file_name("Journal.2026-12-03T180000.01.log"),
+            observations: Vec::new(),
+        };
+        let time = "2026-12-03T18:00:00Z";
+        second.write("", 0, json!({"event":"Fileheader","part":1,"timestamp":time}));
+        second.write("F100", 2, json!({"event":"LoadGame","FID":"F100","timestamp":time}));
+        second.write("F100", 2, json!({"event":"ShipyardSwap","timestamp":time}));
+        let proof = |journal: &Journal| {
+            let index = first.index(1);
+            journal.append_index(&mut index.write(), 1);
+            let source = journal.path.parent().unwrap();
+            let cut = journal::boundary(&index, source, 1, "F100").unwrap();
+            let store = source.join("biology.db");
+            let db = crate::archive::open(&store).unwrap();
+            let verified = journal::inventory_with_store(&index,source,1,"F100",&cut,None,Some(db));
+            let db = crate::archive::open(&store).unwrap();
+            assert!(!journal::inventory_with_store(&index,source,1,"F200",&cut,None,Some(db)));
+            verified
+        };
+        assert!(!proof(&second));
+        second.write("F100", 2, json!({"event":"SellOrganicData","MarketID":1,"timestamp":time,"BioData":[
+            {"Species":"$test_species;","Variant":"$test_variant;","Value":100,"Bonus":0}
+        ]}));
+        assert_eq!(proof(&second), clean);
+    }
 }

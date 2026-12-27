@@ -493,6 +493,13 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
             let context = index.as_deref().map(|index| MissionContext {
                 index, generation: binding.source_generation, more: &mut more,
             });
+            // Checkpoint a validated balance on the ordinary worker, independently of
+            // mission acceptance. Missing opening evidence never means an empty hold.
+            if let Some(context)=&context && !store.read_only() && crate::archive::connection().is_some()
+                && let Ok(cut)=context.boundary(&binding.scope) {
+                super::mission::journal::inventory_clear_for(context.index,Path::new(&binding.scope.source),
+                    context.generation,&binding.scope.fid,&cut,None);
+            }
             let guard_commit = || {
                 let current = model.read();
                 if retired.load(Ordering::Acquire) || !binding.matches(&current) {

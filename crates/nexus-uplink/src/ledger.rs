@@ -50,7 +50,7 @@ impl Key {
 }
 pub(crate) trait Evidence {
     fn key(&self) -> Key;
-    fn deduplicate(&self) -> bool { false }
+    fn deduplicate(&self) -> bool { true }
 }
 impl Evidence for EddnItem {
     fn deduplicate(&self) -> bool { true }
@@ -70,7 +70,7 @@ impl Evidence for EddnItem {
     }
 }
 impl Evidence for EdsmItem {
-    fn deduplicate(&self) -> bool { self.event == "Scan" }
+
     fn key(&self) -> Key {
         Key::new(
             &self.cmdr,
@@ -104,7 +104,7 @@ struct Receipt {
     code: Option<u16>,
 }
 pub(crate) struct Ledger {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     rows: VecDeque<Receipt>,
     pub degraded: bool,
     count: usize,
@@ -146,7 +146,7 @@ impl Ledger {
         }
     }
     pub fn acknowledged(&self, key: &Key) -> bool {
-        self.rows.iter().rev().any(|r| &r.key == key && matches!(r.state.as_str(), "gateway accepted" | "accepted"))
+        self.rows.iter().rev().any(|r| &r.key == key && matches!(r.state.as_str(), "gateway accepted" | "accepted" | "rejected" | "rejected batch" | "outcome unknown" | "batch accepted / individual unknown"))
     }
 
     pub fn record(&mut self, key: Key, state: &'static str, code: Option<u16>) {
@@ -159,11 +159,10 @@ impl Ledger {
         if self.rows.len() > LIMIT {
             self.rows.pop_front();
         }
-        if !self.degraded
-            && let Some(p) = &self.path
+        if let Some(p) = &self.path
         {
             let save = || -> std::io::Result<()> {
-                if self.count >= LIMIT * 2 {
+                if self.degraded || self.count >= LIMIT * 2 {
                     let tmp = p.with_extension("new");
                     let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
                     for row in &self.rows {
@@ -171,6 +170,7 @@ impl Ledger {
                         writeln!(f)?;
                     }
                     f.flush()?;
+                    f.get_ref().sync_all()?;
                     drop(f);
                     std::fs::rename(tmp, p)?;
                 } else if let Some(last) = self.rows.back() {
@@ -179,12 +179,14 @@ impl Ledger {
                         .append(true)
                         .open(p)?;
                     writeln!(f, "{}", serde_json::to_string(last)?)?;
+                    f.sync_all()?;
                 }
                 Ok(())
             };
             if save().is_err() {
                 self.degraded = true;
-            } else if self.count >= LIMIT * 2 {
+            } else if self.degraded || self.count >= LIMIT * 2 {
+                self.degraded=false;
                 self.count = self.rows.len();
             } else {
                 self.count += 1;

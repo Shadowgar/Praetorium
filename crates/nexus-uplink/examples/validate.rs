@@ -214,7 +214,7 @@ fn main() -> ExitCode {
     let mut inara = InaraMapper::new();
     let mut dry = DryRun::default();
     let discard: HashSet<String> = edsm::DEFAULT_DISCARD.iter().map(|s| s.to_string()).collect();
-    let accepting: HashSet<String> = edastro::DEFAULT_ACCEPTING.iter().map(|s| s.to_string()).collect();
+
 
     for f in &files {
         let bytes = match std::fs::read(&f.path) {
@@ -252,7 +252,7 @@ fn main() -> ExitCode {
                 } else {
                     dry.edsm(&edsm::with_transient_fields(&ev, &ctx));
                 }
-                if accepting.contains(&name) && edastro::filter_event(&name, &ev).is_some() {
+                if edastro::filter_event(&name, &ev).is_some() {
                     *dry.edastro.entry(name.clone()).or_default() += 1;
                 }
             }
@@ -561,7 +561,7 @@ impl DryRun {
             "  EDSM    : {} events would be sent ({} filtered by the bundled discard list); {} without all six transient fields",
             self.edsm_events, self.edsm_discarded, self.edsm_missing_transient
         );
-        println!("  EDAstro : {}", if self.edastro.is_empty() { "nothing accepted".to_string() } else { format!("{:?}", self.edastro) });
+        println!("  EDAstro local filter only (server list unverified) : {}", if self.edastro.is_empty() { "no local matches".to_string() } else { format!("{:?}", self.edastro) });
         println!("  Inara   : {} events, {} with missing required properties", self.inara.values().sum::<u64>(), self.inara_failures.len());
         for (name, n) in &self.inara {
             println!("      {n:>6}  {name}");

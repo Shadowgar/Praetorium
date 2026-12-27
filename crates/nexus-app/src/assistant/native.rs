@@ -104,6 +104,18 @@ impl AssistantService {
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(model))
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
+        if verified && within_limit {
+            if let Some(query)=question.trim().to_lowercase().strip_prefix("codex "){
+                let rows=crate::archive::lookup(Some(model),query.trim_matches(['?',' ']));
+                self.record_native(question,if rows.is_empty(){"No matching local evidence.".into()}else{rows.join("\n")},Vec::new(),started);
+                return true;
+            }
+            if let Some((text,draft))=crate::refit::answer(question,model){
+                self.record_native(question,text,Vec::new(),started);
+                self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
+                return true;
+            }
+        }
         if within_limit && verified && let Some((text, draft)) = crate::ai_tools::engineering::proposal(
             question, AssessmentEvidence::capture(model, live),
         ) {
@@ -112,7 +124,28 @@ impl AssistantService {
             self.objective_offer = draft.map(|draft| (crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
             return true;
         }
-        let fact = within_limit.then(|| classify(question)).flatten();
+        let query = question.trim().trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        let has = |options: &[&str]| words.iter().any(|w| options.contains(w));
+        let positive = within_limit && !has(&["no", "not", "don't", "never", "cancel", "without"]);
+        if verified && positive && has(&["sell", "redeem", "nearby", "nearest", "where", "closest"])
+            && (query.contains("vista genomics")
+                || has(&["biological", "organic", "exobiology", "bio"]) && has(&["data", "samples"]))
+        {
+            let options = crate::objectives::opportunities::vista_options(
+                AssessmentEvidence::capture(model, live).with_searches(searches));
+            let answer = if options.is_empty() {
+                "No verified pairing of held samples and nearby Vista services. Check Exobiology inventory and refresh station data in Navigation.".into()
+            } else {
+                format!("Vista alternatives for held data within 50 ly. Verify access before departure.\n{}", options.join("\n"))
+            };
+            self.record_native(question, answer, Vec::new(), started);
+            return true;
+        }
+        let fact = if positive && has(&["replan", "recalculate", "revise"])
+            && has(&["expedition", "itinerary", "objective"]) {
+            Some(Fact::Objective)
+        } else { within_limit.then(|| classify(question)).flatten() };
         let memory_intent = if fact == Some(Fact::Objective) {
             Some(memory::Intent::Active)
         } else if fact.is_none() && within_limit {

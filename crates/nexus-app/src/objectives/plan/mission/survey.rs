@@ -1,4 +1,4 @@
-use super::{Action, Completion, Fact, MAX_SHOWN, PlanStep, nondominated};
+use super::{Action, Completion, Fact, MAX_SHOWN, PlanStep};
 use crate::pages::exobio::evidence::{Kind, Lead, Search};
 use crate::objectives::mission::{Activity, Choice, Collection, Provenance, Target, outcome::Estimate};
 
@@ -7,6 +7,7 @@ pub(super) struct Survey {
     pub(super) leads: Vec<SurveyLead>,
     omitted: usize,
     limited: bool,
+    itinerary: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,12 +25,17 @@ impl Survey {
     pub(super) fn compare<'a>(
         searches: impl Iterator<Item = &'a Search>,
         current: Option<[f64; 3]>,
+        jump: Option<f64>,
+        limit: Option<u64>,
+        fuel: Option<crate::objectives::valuation::Fuel>,
+        observed: impl Fn(usize) -> Option<u64>,
         eligible: impl Fn(Kind, &mut Lead) -> bool,
     ) -> Self {
         let mut options = Self {
             leads: Vec::new(),
             omitted: 0,
             limited: false,
+            itinerary: None,
         };
         let mut frontiers = Vec::new();
         for search in searches {
@@ -50,69 +56,70 @@ impl Survey {
                 .filter(|group| group.iter().all(|lead| *lead == group[0]))
                 .filter_map(|group| {
                     let mut lead = group[0].clone();
-                    eligible(search.kind, &mut lead).then_some(lead)
+                    if !eligible(search.kind, &mut lead) { return None; }
+                    if let Some(limit) = limit {
+                        let scenario = crate::objectives::valuation::survey(&lead, search.kind, jump,
+                            observed(lead.species_names().len()))?;
+                        if scenario.total[1] > limit { return None; }
+                    }
+                    Some(lead)
                 })
                 .collect();
-            let mut frontier = nondominated(&leads, |other, lead| {
-                Some([
-                    other.remaining?.cmp(&lead.remaining?),
-                    lead.distance?.cmp(&other.distance?),
-                ])
-            });
-            // Put options with both measurements first for display; keep ties in body order.
-            frontier.sort_by_key(|&index| {
-                let lead = &leads[index];
-                (
-                    lead.remaining.is_none(),
-                    std::cmp::Reverse(lead.remaining),
-                    lead.distance,
-                    index,
-                )
-            });
-            options.omitted += leads.len() - frontier.len();
-            frontiers.push(
-                frontier
-                    .into_iter()
-                    .map(move |index| (search, leads[index].clone())),
-            );
+            // Without verified jump performance no hourly comparison is supported.
+            // Preserve the existing distance/value frontier and incomparable unknowns.
+            if jump.is_none(){
+                let keep=super::nondominated(&leads,|a,b|Some([a.remaining?.cmp(&b.remaining?),b.distance?.cmp(&a.distance?)]));
+                options.omitted+=leads.len()-keep.len();
+                frontiers.extend(keep.into_iter().map(|i|(search,leads[i].clone())));
+            }else{
+                frontiers.extend(leads.into_iter().map(|lead|(search,lead)));
+            }
         }
-        // Give each search a turn. Recorded and predicted values have different evidence bases.
-        loop {
-            let mut any = false;
-            for frontier in &mut frontiers {
-                let Some((search, lead)) = frontier.next() else {
-                    continue;
-                };
-                any = true;
-                if options.leads.len() == MAX_SHOWN
-                    || options.leads.iter().any(|option| {
-                        option.lead.system == lead.system && option.lead.body == lead.body
-                    })
-                {
-                    options.omitted += 1;
-                } else {
-                    options.leads.push(SurveyLead {
-                        lead: lead.clone(),
-                        kind: search.kind,
-                        provenance: search.provenance(),
-                        origin: search.origin().to_owned(),
-                        radius: search.radius,
-                        requested_radius: search.asked,
-                        requested_at: search.requested_at(),
-                    });
-                }
+        // Compare all searches on the same basis before imposing the display limit.
+        // A missing cost is never ranked as a known zero expense.
+        frontiers.sort_by_cached_key(|(search,lead)|{
+            let score=crate::objectives::valuation::survey_rank(lead,search.kind,jump,fuel,observed(lead.species_names().len()));
+            (std::cmp::Reverse(score),
+             search.kind==Kind::Predicted,std::cmp::Reverse(search.requested_at()),lead.system.clone(),lead.body.clone())
+        });
+        for (search,lead) in frontiers{
+            if options.leads.len()>=MAX_SHOWN || options.leads.iter().any(|o|o.lead.system==lead.system && o.lead.body==lead.body){
+                options.omitted+=1;
+                continue;
             }
-            if !any {
-                break;
-            }
+            options.leads.push(SurveyLead{lead,kind:search.kind,provenance:search.provenance(),
+                origin:search.origin().to_owned(),radius:search.radius,requested_radius:search.asked,requested_at:search.requested_at()});
+        }
+        if let (Some(origin), Some(range)) = (current, jump) {
+            options.itinerary = options.circuit(origin, range, limit, fuel, observed);
         }
         options
     }
 
+    fn circuit(&self, origin: [f64; 3], range: f64, limit: Option<u64>,
+        fuel: Option<crate::objectives::valuation::Fuel>, observed: impl Fn(usize) -> Option<u64>) -> Option<String> {
+        use crate::objectives::valuation::{Circuit, cost_line};
+        let mut trip = Circuit::new(origin);
+        let mut stops = Vec::new();
+        let mut pending: Vec<_> = self.leads.iter().filter(|l| l.kind != Kind::Cartography && l.species_count() > 0).collect();
+        while let Some((index, next)) = pending.iter().enumerate().filter_map(|(i, l)| {
+            let activity = l.scenario(Some(range), observed(l.species_count()))?.activity;
+            let proposal = trip.extend(l.lead.position()?, range, activity, l.estimate_before_costs()?, limit)?;
+            Some((i, proposal))
+        }).max_by_key(|(_, next)| next.rate(fuel)) {
+            let lead = pending.remove(index);
+            stops.push(format!("{} ({})", lead.lead.body, if lead.kind == Kind::Predicted { "prediction" } else { "record" }));
+            trip = next;
+        }
+        if stops.len() < 2 { return None; }
+        let [quick, slow] = trip.scenario.total;
+        let costs = cost_line(trip.scenario.budget(Some(trip.base), fuel, None));
+        Some(format!("Suggested sequence {} then return to origin for a possible Vista sale. {quick}-{slow} min including field work and redemption, {} Cr base if collected, {} Cr/h before expenses at slow pace. {costs} Verify outlet and route. Approve each body separately.",
+            stops.join(" -> "), trip.base, trip.rate(None)))
+    }
+
     pub(super) fn lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.leads
-            .iter()
-            .map(SurveyLead::text)
+        self.itinerary.iter().cloned().chain(self.leads.iter().map(SurveyLead::text))
             .chain((self.omitted > 0 || self.limited).then(|| {
                 format!(
                     "{} other survey results omitted.{}",
@@ -194,7 +201,7 @@ impl SurveyLead {
         let basis = match self.kind {
             Kind::Cartography => "Provider mapping estimate before fees",
             Kind::Recorded => "Community record",
-            Kind::Predicted => "Prediction",
+            Kind::Predicted => "Prediction, zero if absent",
         };
         crate::objectives::opportunities::Opportunity {
             activity: crate::objectives::opportunities::Activity::Travel,
@@ -288,7 +295,7 @@ impl SurveyLead {
         }
         format!(
             "{} · Survey candidate
-{species} ? {} · Full catalog base estimate {} Cr{conditional}{remaining} · {distance}
+{species} - {} · Full catalog base estimate {} Cr{conditional}{remaining} · {distance}
 {}
 {} · {time}
 {}",
@@ -300,4 +307,21 @@ impl SurveyLead {
             self.action(),
         )
     }
+}
+
+#[test]
+fn compare_across_searches_before_display_limit() {
+    use crate::pages::exobio::evidence::{colonia_fixture,colonia_income_searches};
+    let (model,_,_)=colonia_fixture(false);
+    let mut first=colonia_income_searches(&model,None).pop().unwrap();
+    let mut fourth=first.clone();
+    fourth.leads=vec![first.leads[1].clone()];
+    fourth.leads[0].remaining=Some(19_000_000);
+    let name=fourth.leads[0].body.clone();
+    first.leads=first.leads[60..63].to_vec();
+    for lead in &mut first.leads {lead.remaining=Some(20_000_000);}
+    let result=Survey::compare([&first,&fourth,&fourth].into_iter(),Some([0.;3]),Some(4.),None,None,|_|None,|_,_|true);
+    assert_eq!(result.leads.len(),3);
+    assert_eq!(result.leads[0].lead.body,name);
+    assert_eq!(result.omitted,2);
 }

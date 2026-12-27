@@ -1,11 +1,10 @@
-//! Application approval and session consent for each independent upload service.
+//! Application approval and scoped sharing grants for each independent upload service.
 
 use super::{Accounts, EdsmCredentials, InaraCredentials, UplinkConfig, secrets};
 use nexus_uplink::{ServiceStatus, UplinkStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Approval {
-    OwnerHold,
     ProviderHold,
     Approved,
 }
@@ -22,7 +21,6 @@ pub(crate) enum UploadService {
 pub(crate) enum UploadState {
     Isolated,
     Unavailable,
-    AwaitingOwnerApproval,
     AwaitingApplicationApproval,
     Disabled,
     MissingCommander,
@@ -71,9 +69,35 @@ impl OutboundMode {
     }
 }
 
-// Per-release authorization, never read from preferences or the runtime environment.
-fn qualified(token: Option<&str>) -> bool {
-    !cfg!(debug_assertions) && token == Some(concat!("qualified-", env!("CARGO_PKG_VERSION")))
+impl Accounts {
+    fn sharing_key(&self,service:UploadService,fid:&str,source:&str)->String {
+        use sha2::{Sha256,Digest};
+        let scope=match service {
+            UploadService::Eddn=>self.eddn_test_mode.to_string(),
+            UploadService::Edastro=>String::new(),
+            UploadService::Edsm=>serde_json::to_string(&(&self.edsm_commander,&self.edsm_journal_commander,&self.edsm_api_key)).unwrap(),
+            UploadService::Inara=>self.inara_api_key.clone(),
+        };
+        Sha256::digest(serde_json::to_vec(&("live-v1",service.name(),fid,source,scope)).unwrap()).iter().map(|b|format!("{b:02x}")).collect()
+    }
+    pub fn bind_sharing(&mut self,scope:Option<(&str,&str)>,edited:bool){
+        for service in UploadService::ALL{
+            let i=service as usize;
+            let key=scope.filter(|(f,s)|!f.is_empty()&&!s.is_empty()).map(|(f,s)|self.sharing_key(service,f,s));
+            if edited && let Some(key)=&key {
+                // A key, mode or account edit must not resurrect the earlier grant on a later switch back.
+                if !self.active_grants[i].is_empty() && self.sharing_grants.get(key)!=Some(&self.active_grants[i]){
+                    self.sharing_grants.retain(|_,grant|grant!=&self.active_grants[i]);
+                    self.upload_consent[i]=false;
+                }
+                if self.upload_consent[i] && service.preferred(self) && service.approval()==Approval::Approved{
+                    self.sharing_grants.entry(key.clone()).or_insert_with(||format!("{}-{}",key,std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+                }else{self.sharing_grants.remove(key);}
+            }
+            self.active_grants[i]=key.and_then(|k|self.sharing_grants.get(&k)).cloned().unwrap_or_default();
+            self.upload_consent[i]=!self.active_grants[i].is_empty() && service.preferred(self);
+        }
+    }
 }
 
 impl UploadService {
@@ -108,15 +132,10 @@ impl UploadService {
     }
 
     pub(crate) fn approval(self) -> Approval {
-        // Each service requires its own activation decision. Preferences cannot alter this policy.
+        if crate::archive::source(self.name()).is_none(){return Approval::ProviderHold;}
         match self {
-            Self::Eddn if qualified(option_env!("PRAETORIUM_EDDN_APPROVAL")) => Approval::Approved,
-            Self::Edsm if qualified(option_env!("PRAETORIUM_EDSM_APPROVAL")) => Approval::Approved,
-            Self::Edastro if qualified(option_env!("PRAETORIUM_EDASTRO_APPROVAL")) => Approval::Approved,
-            Self::Eddn => Approval::OwnerHold,
-            Self::Edsm => Approval::OwnerHold,
-            Self::Inara => Approval::ProviderHold,
-            Self::Edastro => Approval::OwnerHold,
+            Self::Inara=>Approval::ProviderHold,
+            _=>Approval::Approved,
         }
     }
 
@@ -175,7 +194,6 @@ impl UploadService {
             (!live).then_some((Unavailable, "No live commander session."))
         };
         let qualification = match approval {
-            Approval::OwnerHold => Some((AwaitingOwnerApproval, "This build is not qualified for production reporting.")),
             Approval::ProviderHold => Some((AwaitingApplicationApproval, "Inara must approve Praetorium before it can upload.")),
             Approval::Approved => None,
         };
@@ -192,7 +210,7 @@ impl UploadService {
             secrets::CredentialStatus::Unreadable => Some((UnreadableKey, "Stored API key unreadable.")),
             secrets::CredentialStatus::Readable(_) => None,
         });
-        let consent = (!acc.upload_consent[self as usize]).then_some((AwaitingConsent, "No consent for this session."));
+        let consent = (!acc.upload_consent[self as usize]).then_some((AwaitingConsent, "No consent for this commander and source."));
         let paused = match self {
             Self::Eddn => acc.eddn_paused,
             Self::Edsm => acc.edsm_paused,
@@ -280,6 +298,7 @@ pub(super) fn config_with(
     let inara_profile_consent =
         inara.as_ref().is_some_and(|c| !c.api_key.trim().is_empty()) && acc.inara_profile_consent;
     UplinkConfig {
+        grants: acc.active_grants.clone(),
         software_name: crate::identity::NAME.to_owned(),
         software_version: env!("CARGO_PKG_VERSION").to_owned(),
         eddn: allowed(UploadService::Eddn),

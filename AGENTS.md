@@ -1,5 +1,9 @@
 # Working on Praetorium
 
+## RECOVERY-01 · Alpha.24 development
+
+The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
+
 ## Permanent governance · 26 December 2026
 
 The owner defines functionality, priorities, scope and design, and accepts the product. Independent oversight must translate all requirements into comprehensive assignments and verify the actual implementation. Codex implements only authorized work and supplies accurate, reproducible evidence. The owner is never responsible for discovering omissions. Acceptance cannot replace independent source verification.

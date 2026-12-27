@@ -4,6 +4,15 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.24 | Reporting, commander evidence and expeditions
+
+- Authorize live sharing once per commander, journal source, account and mode in Accounts. Uncertain deliveries are held for review. Inara still requires provider approval.
+- Use --offline for local startup with the usual profile. Search journal text in Logbook and ask for Codex entries or fitting comparisons.
+- Check target location and expiry before counting kills. Distinguish unknown passenger risk.
+
+- Check earlier contiguous commander journals for competing samples. Separate Vista proceeds, system receipts, fuel and supported service expenses.
+- Compare biological trips with time and cost scenarios. First-logged rewards remain conditional.
+
 ### 0.1.0-alpha.23 | Survey missions
 
 - Compare estimated travel, field work, gross credits, fuel and net hourly returns in survey proposals. A paid refuel and same-ship jump observations support a replacement cost scenario.

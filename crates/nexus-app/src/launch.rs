@@ -5,6 +5,7 @@ use std::process::Command;
 pub const GPU_RESET: &str = "--gpu-reset";
 pub const DATA_HOME: &str = "PRAETORIUM_HOME";
 
+static OFFLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static ISOLATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -18,6 +19,7 @@ pub fn initialize(args: &[OsString]) -> bool {
         }
         let _ = TRACE.set(true);
     }
+    let _ = OFFLINE.set(args.iter().any(|arg| arg == "--offline"));
     let isolated = is_isolated(args);
     let _ = ISOLATED.set(isolated);
     isolated
@@ -33,7 +35,11 @@ pub fn tracing_cockpit() -> bool {
 
 /// A live diagnostic run follows the ordinary game source while keeping services off.
 pub fn local_only() -> bool {
-    isolated() || tracing_cockpit()
+    isolated() || tracing_cockpit() || offline()
+}
+
+pub fn offline() -> bool {
+    OFFLINE.get().copied().unwrap_or(false)
 }
 
 fn is_isolated(args: &[OsString]) -> bool {
@@ -114,7 +120,7 @@ mod tests {
 
     #[test]
     fn fixture_switches_preserve_isolation_under_recovery() {
-        assert!(!is_isolated(&[OsString::from("--mute")]));
+        assert!(!is_isolated(&[OsString::from("--mute"), OsString::from("--offline")]));
         for fixture in ["--journal-dir", "--screenshot", "--isolated"] {
             let args = recovery_arguments(&[OsString::from(fixture)]);
             assert!(is_isolated(&args), "{fixture}");

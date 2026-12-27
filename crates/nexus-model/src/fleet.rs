@@ -253,9 +253,13 @@ impl Fleet {
         }
         // Logged in aboard it.
         self.left_at = None;
-        self.current_ship_id = Some(id);
+        self.select_ship(Some(id),ts);
         self.measurements.fuel_own_cockpit = true;
         let s = self.ships.entry(id).or_insert_with(|| Ship::new(id, ship));
+        if !s.ship_type.eq_ignore_ascii_case(ship) {
+            // A reused slot cannot inherit a former hull's modules or measurements.
+            *s=Ship::new(id,ship);
+        }
         if let Some(n) = &l.ship_name {
             s.name = n.trim().to_string();
         }
@@ -273,6 +277,7 @@ impl Fleet {
         if lower.contains("suit") || lower.contains("taxi") || lower.is_empty() {
             return;
         }
+        if ts<self.measurements.since || self.ships.get(&l.ship_id).is_some_and(|s|ts<s.loadout_ts){return;}
         self.select_ship(Some(l.ship_id), ts);
         if self.measurements.pending_craft.as_ref().is_some_and(|(at, _, _)| ts >= *at) {
             self.measurements.pending_craft = None;
@@ -370,7 +375,9 @@ impl Fleet {
         if let Some(id) = s.store_ship_id {
             self.store_ship_at(id, here, ts);
         }
-        self.ships.entry(s.ship_id).or_insert_with(|| Ship::new(s.ship_id, &s.ship_type));
+        let selected=self.ships.entry(s.ship_id).or_insert_with(||Ship::new(s.ship_id,&s.ship_type));
+        if !selected.ship_type.eq_ignore_ascii_case(&s.ship_type){*selected=Ship::new(s.ship_id,&s.ship_type);}
+        selected.location=ShipLocation::default();
         self.select_ship(Some(s.ship_id), ts);
     }
 
