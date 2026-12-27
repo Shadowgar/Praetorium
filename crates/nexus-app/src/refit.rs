@@ -286,6 +286,15 @@ fn module_name(item: &str) -> String {
         .map(|m| m.display_name())
         .unwrap_or_else(|| "Unknown module".into())
 }
+fn component(slot: &str, item: &str) -> String {
+    let label = slot_name(slot);
+    let name = module_name(item);
+    if name.to_lowercase().contains(&label.to_lowercase()) {
+        name
+    } else {
+        format!("{label} · {name}")
+    }
+}
 fn material_name(symbol: &str) -> String {
     nexus_data::materials::material(symbol)
         .map_or_else(|| symbol.to_string(), |m| m.name.to_string())
@@ -418,6 +427,88 @@ fn search_with_rebuy(
             }
         }
     }
+    // Branch from each core fit. Retain the unmodified alternative, including
+    // any installed engineering. Only replace a distributor for a boost request.
+    if r.boost > 0. || matches!(r.role, Role::Boost) {
+        if let Some(slot) = h.slot("PowerDistributor") {
+            let options = h.fits(slot);
+            for i in 0..plans.len() {
+                for part in options.iter().filter(|p| {
+                    p.class == slot.size && matches!(p.rating, 'A' | 'D') && !p.pre_engineered
+                }) {
+                    let mut candidate = plans[i].clone();
+                    if candidate
+                        .module_in(&slot.name)
+                        .is_none_or(|m| m.item != part.symbol)
+                    {
+                        candidate.set(&slot.name, Some(&part.symbol));
+                        plans.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    if r.shield > 0. {
+        for i in 0..plans.len() {
+            let plan = &plans[i];
+            let shield = plan.fitted.iter().find(|p| {
+                fit::module(&p.item).is_some_and(|m| matches!(m.grp.as_str(), "sg" | "bsg" | "psg"))
+            });
+            let slot = if let Some(p) = shield {
+                h.slot(&p.slot)
+            } else {
+                slots.iter().rev().copied().find(|s| {
+                    s.name.starts_with("Slot")
+                        && plan.module_in(&s.name).is_none()
+                        && h.fits(s).iter().any(|m| m.grp == "sg")
+                })
+            };
+            let Some(slot) = slot else { continue };
+            for part in h.fits(slot).into_iter().filter(|p| {
+                p.grp == "sg"
+                    && p.class == slot.size
+                    && matches!(p.rating, 'A' | 'D')
+                    && !p.pre_engineered
+            }) {
+                let mut candidate = plans[i].clone();
+                if candidate
+                    .module_in(&slot.name)
+                    .is_none_or(|m| m.item != part.symbol)
+                {
+                    candidate.set(&slot.name, Some(&part.symbol));
+                    plans.push(candidate);
+                }
+            }
+        }
+    }
+    if r.engineer {
+        for i in 0..plans.len() {
+            let Some(drive) = plans[i]
+                .module_in("FrameShiftDrive")
+                .filter(|m| m.goal.is_some())
+            else {
+                continue;
+            };
+            let effects = nexus_data::engineering::experimentals_for(&drive.item);
+            for effect in effects {
+                if !matches!(effect.name.as_str(), "Mass Manager" | "Deep Charge") {
+                    continue;
+                }
+                let mut variant = plans[i].clone();
+                if let Some(goal) = variant
+                    .fitted
+                    .iter_mut()
+                    .find(|m| m.slot == "FrameShiftDrive")
+                    .and_then(|m| m.goal.as_mut())
+                {
+                    if goal.experimental.as_ref() != Some(&effect.symbol) {
+                        goal.experimental = Some(effect.symbol.clone());
+                        plans.push(variant);
+                    }
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for plan in plans {
         let Some(f) = fit::figures(&plan) else {
@@ -525,7 +616,10 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
         .and_then(|v| serde_json::from_str(v).ok())
         .and_then(|v| Plan::from_loadout(&v))
         .filter(|p| p.hull == h.symbol);
-    if r.current && (loadout.is_none() || current.is_none_or(|s| s.loadout_ts < gs.cmdr.last_login))
+    if r.current
+        && (gs.awaiting_loadout
+            || loadout.is_none()
+            || current.is_none_or(|s| s.loadout_ts < gs.cmdr.last_login))
     {
         return Some(("Current loadout unverified. Open Outfitting in game to refresh equipment before refitting.".into(),None));
     }
@@ -563,7 +657,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
         }
     }
     if r.engineer {
-        rows.push("Engineering search covers G5 increased FSD range only. Other modifications, experimental effects and maximum overall performance are unverified.".into());
+        rows.push("Engineering search compares G5 increased FSD range with compatible Mass Manager and Deep Charge alternatives. Verify engineer access before acquisition.".into());
     }
     rows.push(format!("Required minimums · {:.1} t cargo · {:.0} seats · {:.1} ly max · {:.1} ly laden · {:.0} m/s. Ceiling including rebuy {}.",r.cargo,r.seats,r.range,r.laden,r.speed,r.budget.map_or_else(||"unspecified".into(),|b|format!("{b:.0} Cr"))));
     rows.push(format!("Projection only · minimum boost {:.0} m/s · shield {:.0} MJ. Confirm installed modules in Fleet.",r.boost,r.shield));
@@ -586,14 +680,19 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
             .filter(|m| base.module_in(&m.slot) != Some(*m))
             .map(|m| {
                 format!(
-                    "{} {}{}",
-                    slot_name(&m.slot),
-                    module_name(&m.item),
-                    if m.goal.is_some() {
-                        " G5 increased range"
-                    } else {
-                        ""
-                    }
+                    "{}{}",
+                    component(&m.slot, &m.item),
+                    m.goal
+                        .as_ref()
+                        .map(|g| format!(
+                            " G5 increased range{}",
+                            g.experimental
+                                .as_deref()
+                                .and_then(nexus_data::engineering::experimental)
+                                .map(|e| format!(" + {}", e.name))
+                                .unwrap_or_default()
+                        ))
+                        .unwrap_or_default()
                 )
             })
             .collect::<Vec<_>>()
@@ -611,10 +710,41 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
             && let Some(m) = fit::module(&part.item)
         {
             rows.push(format!(
-                "Source {} for {} · catalogue {:.0} Cr. Check Fleet → Where to buy for stock.",
-                module_name(&part.item),
-                slot_name(&part.slot),
+                "Source {} · catalogue {:.0} Cr. Check Fleet → Where to buy for stock.",
+                component(&part.slot, &part.item),
                 m.cost
+            ));
+        }
+    }
+    let f = &best.fig;
+    rows.push(format!("Projected distributor · ENG {:.1} MJ / {:.1} MJ per boost · WEP {:.1} MJ · plant heat {:.1}/s deployed · weapons {:.1}/s · hull heat capacity {:.1}.",f.engines_capacity,f.boost_energy,f.wep.capacity,f.heat.plant_deployed,f.heat.weapons,f.heat.capacity));
+    for part in &best.plan.fitted {
+        if let Some(g) = &part.goal
+            && let Some(b) = nexus_data::engineering::blueprint_for(&part.item, &g.blueprint)
+        {
+            let providers = b
+                .engineers_for_grade(g.grade)
+                .map(|p| {
+                    let eligible = gs.cmdr.unlocked_engineers().any(|e| {
+                        e.name.eq_ignore_ascii_case(&p.engineer)
+                            && e.rank.is_some_and(|rank| rank >= u32::from(g.grade))
+                    });
+                    format!(
+                        "{} ({})",
+                        p.engineer,
+                        if eligible {
+                            "rank recorded"
+                        } else {
+                            "check unlock and rank"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.push(format!(
+                "{} G{} · {}",
+                b.name,
+                g.grade,
+                providers.join(", ")
             ));
         }
     }
@@ -622,7 +752,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     let mat = &gs.inventory.materials;
     if !materials.is_empty() {
         rows.push(format!(
-            "Engineering · {} · engineer access unverified",
+            "Engineering · {} · confirm workshop access",
             materials
                 .iter()
                 .map(
@@ -667,6 +797,12 @@ fn structured_requests_and_limits() {
     .unwrap();
     let h = fit::hull("explorer_nx").unwrap();
     assert!(r.engineer && r.lander);
+    assert_eq!(
+        component("FrameShiftDrive", "int_hyperdrive_size5_class5")
+            .matches("Frame Shift Drive")
+            .count(),
+        1
+    );
     let plans = search(h, &Plan::stock(h), false, &r);
     assert!(
         !plans.is_empty(),
@@ -762,6 +898,10 @@ fn boost_and_shield_limits_are_physical_constraints() {
     let r = parse("Build a Python for maximum boost speed with 1 MJ shields").unwrap();
     let fits = search(h, &Plan::stock(h), false, &r);
     assert!(!fits.is_empty() && fits[0].fig.boost_available);
+    assert!(
+        fits.iter().any(|p| p.plan.module_in("PowerDistributor")
+            != Plan::stock(h).module_in("PowerDistributor"))
+    );
     assert!(fits.windows(2).all(|p| p[0].fig.boost >= p[1].fig.boost));
     for q in [
         "Build a Python for maximum boost with 999999 MJ shields",

@@ -727,6 +727,15 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
     game.purchased_hulls[0].1=12;
     assert!(sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fitting_changed=Timestamp(25);
+    game.awaiting_loadout=true;
+    game.history.credit_observed_at=Timestamp(26);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.awaiting_loadout=false;
+    game.history.credit_observed_at=Timestamp(25);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.history.credit_observed_at=Timestamp(26);
+    assert!(sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
     game.fitting_changed=Timestamp(26);
     assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
 }

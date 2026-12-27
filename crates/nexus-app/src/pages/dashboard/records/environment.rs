@@ -927,7 +927,7 @@ impl View<'_> {
             11.
         };
         let title_w = widgets::line_width(ui, &title, bold(font)) + title.len() as f32 * 0.36 + 25.;
-        let label = if width - title_w >= 124. {
+        let label = if width - title_w >= widgets::line_width(ui, "Environment details", FontId::proportional(10.)) + 21. {
             "Environment details"
         } else {
             "Details"

@@ -1,6 +1,12 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.26 development
+## RECOVERY-01 · Alpha.27 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.26](https://github.com/Shadowgar/Praetorium/commit/44ed6908eed4fdba059f4f5650436255780209e3). All 202 original requirements, design and functional inventories, qualification gates and STR-14 remain in force. Recovery and M1 are open. No merge, public release or advancement.
+
+Ask “Compare mining and trading by net credits per hour within 2 hours” to inspect recorded single-activity cash flow. Add “and propose a mission” to review an income objective before choosing a current mission separately. Check installed equipment in Fleet. Search local references with “Codex Python”. Accounts & Sync can inspect readable inactive partitions for the verified commander. Local closure discards the selected held payload permanently after confirmation and leaves delivery unknown.
+
+## Historical RECOVERY-01 · Alpha.26 development
 
 This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
 
@@ -34,7 +40,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.26` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.27` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 

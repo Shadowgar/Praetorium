@@ -24,6 +24,7 @@ pub struct StatusView {
 
 #[derive(Default)]
 pub struct AccountsUi {
+    archives: Option<(String,u64,Vec<nexus_uplink::HeldReport>)>,
     review: Option<nexus_uplink::HeldReport>,
     review_result: Option<&'static str>,
     edsm_key_input: String,
@@ -396,11 +397,21 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
 
 impl AccountsUi {
     pub fn quarantine(&mut self, ui: &mut Ui, owner: Option<&str>, service: Option<&nexus_uplink::Uplink>) {
-        let Some((owner,service))=owner.zip(service) else {self.review=None;self.review_result=None;return};
+        let Some((owner,service))=owner.zip(service) else {self.archives=None;self.review=None;self.review_result=None;return};
         ui.collapsing("Quarantined reports", |ui| {
-            let rows=service.held_reports(owner);
+            let mut rows=service.held_reports(owner);
+            let epoch=service.review_epoch();
+            if self.archives.as_ref().is_some_and(|(who,e,_)|who!=owner||*e!=epoch){self.archives=None;}
+            if ui.button("Inspect inactive reporting partitions").clicked(){
+                self.review=None;
+                self.archives=Some((owner.to_owned(),epoch,service.archived_reports(owner)));
+            }
+            if let Some((_,_,old))=&self.archives {
+                ui.label("Including readable held records from inactive accounts. No consent is restored. Unattributed or inaccessible records stay isolated.");
+                rows.extend(old.iter().cloned());
+            }
             if self.review.as_ref().is_some_and(|r|!rows.contains(r)){self.review=None;}
-            ui.label("Current commander and attached accounts only. Compare the event reference with provider records before closing. No action here sends data.");
+            ui.label("Current commander only. Compare the event reference with provider records before closing. No action here sends data.");
             if let Some(msg)=self.review_result {ui.label(msg);}
             if rows.is_empty(){ui.label("No held submissions available for review.");}
             for row in rows {
@@ -409,6 +420,7 @@ impl AccountsUi {
                 if self.review.as_ref()==Some(&row){
                     ui.label("Closing permanently discards this queued payload. The local receipt remains. Delivery stays unverified.");
                     if ui.button("Confirm closure without sending").clicked(){
+                        self.archives=None;
                         self.review_result=Some(if service.retire_report(owner,&row){"Closed locally. No data sent."}else{"Closure failed. Check service status and refresh."});
                         self.review=None;
                     }

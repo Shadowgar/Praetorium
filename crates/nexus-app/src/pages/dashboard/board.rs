@@ -222,7 +222,7 @@ fn split(r: Rect, frac: f32, horizontal: bool, gap: f32) -> (Rect, Rect) {
 fn watch_bounds(bounds: Rect, tight: bool) -> Rect {
     let mut watch = bounds;
     let session = bounds.width() >= 900. && bounds.height() >= 617.;
-    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 92. };
+    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 94. };
     watch
 }
 
@@ -565,7 +565,8 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
 }
 
 fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
-    ui.heading("Dashboard guide");
+    ui.label(RichText::new("Dashboard guide").font(bold(19.)));
+    ui.add_space(4.);
     ui.label(
         "Ctrl+K   Find workspace     Alt+D   Dashboard content     Alt+H   Help     Esc   Close",
     );
@@ -581,6 +582,9 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
         ("Neutron boost", "A stellar jet can extend FSD range temporarily. A route marker cannot confirm a successful boost.", Page::Navigation),
         ("Biological signals / genetic diversity", "Signals suggest life. Samples must match the species and meet its separation requirement.", Page::Exobiology),
         ("First footfall", "Landing on foot first differs from first biological discovery. A bonus estimate is unpaid until redemption.", Page::Exobiology),
+        ("Rebuy / reserve", "Rebuy is the last recorded insurance amount. A projected fit uses a catalogue estimate. Leave a reserve after purchases.", Page::Fleet),
+        ("Journal / retained evidence", "A recorded loadout describes installed modules at the time of observation. Refresh it after outfitting.", Page::Logbook),
+        ("Quarantined reports", "Inspect uncertain delivery in Accounts & sync. Local closure permanently discards the payload without sending it.", Page::Accounts),
         ("Net proceeds", "Subtract acquisition and other costs from sales. Check demand before valuing a full load.", Page::Market),
         ("Refinery / limpets", "A refinery processes fragments into commodities. Limpets are expendable drones. Check free cargo space.", Page::Mining),
         ("Silent running / heat", "Silent running changes heat dissipation and signature. Missing heat readings do not mean zero heat.", Page::Fleet),
@@ -1254,6 +1258,7 @@ pub(crate) fn render(
                 }
                 if section == Section::Display {
                     ui.horizontal(|ui| {
+                        ui.set_min_height(36.);
                         ui.label(RichText::new("Dashboard preferences").font(bold(19.)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let dismiss = ui.button("Close");
@@ -1403,6 +1408,7 @@ pub(crate) fn render(
                                 ("Activity intelligence", mode.label(), Section::ActivityView),
                                 ("Operational Watch", label.as_str(), Section::Watch),
                             ];
+                            context_spacing(ui);
                             let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                             for row in records.chunks(columns) {
                                 ui.columns(columns, |cols| {
@@ -1454,6 +1460,7 @@ pub(crate) fn render(
                                 }
                             });
                             ui.add_space(8.);
+                            ui.spacing_mut().item_spacing.x=12.;
                             ui.columns(2, |cols| {
                                 cols[0].strong("VoiceAttack");
                                 cols[0].label("VoiceAttack handles its own commands. This composer does not capture audio or send commands.");
@@ -1664,6 +1671,11 @@ mod tests {
     fn dashboard_composition_tracks_viewport_and_restores_columns() {
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1220., 786.));
         let make = |draft, chat, tight| layout(bounds, draft, chat, Survey, true, 245., 225., tight, tight);
+        let travel=layout(bounds,62.,false,Travel,true,245.,225.,false,false);
+        let center=travel.tiles.iter().find(|p|p.0==Section::Route).unwrap().1;
+        assert!(center.contains(egui::pos2(bounds.center().x,center.center().y)));
+        assert_eq!(watch_bounds(bounds,false).height()-36.,58.);
+        assert_eq!(watch_bounds(bounds,true).height()-34.,52.);
         let idle = make(62., false, false);
         let multiline = make(117., false, false);
         assert_eq!(idle.tiles.len(), multiline.tiles.len());

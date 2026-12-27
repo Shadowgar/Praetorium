@@ -132,6 +132,7 @@ impl Order {
     }
     pub(crate) fn still_applicable(&self, game: &GameState) -> bool {
         if self.since != 0
+            || game.awaiting_loadout
             || game.fitting_changed
                 > game
                     .fleet
@@ -160,9 +161,8 @@ impl Order {
         let mut labels = vec!["Board the intended ship and refresh its loadout".into()];
         for part in self.parts.iter().filter(|m| m.changed) {
             labels.push(format!(
-                "Acquire and fit {} · {}",
-                module_name(&part.item),
-                slot_name(&part.slot)
+                "Acquire and fit {}",
+                component(&part.slot,&part.item)
             ));
         }
         if !self.materials.is_empty() {
@@ -185,9 +185,8 @@ impl Order {
             .iter()
             .map(|p| {
                 format!(
-                    "{} · {}{}{} · P{}{}",
-                    slot_name(&p.slot),
-                    module_name(&p.item),
+                    "{}{}{} · P{}{}",
+                    component(&p.slot,&p.item),
                     p.blueprint
                         .as_ref()
                         .map_or_else(String::new, |(b, g)| format!(
@@ -256,7 +255,7 @@ impl Order {
         };
         if ship.ship_type != self.hull
             || self.ship.is_some_and(|id| id != ship.id)
-            || game.fitting_changed > ship.loadout_ts
+            || game.awaiting_loadout || game.fitting_changed > ship.loadout_ts
             || ship.loadout_ts.0 <= self.since
             || ship.loadout_ts.0 < self.evidence
             || ship.loadout_ts < game.cmdr.last_login
@@ -359,7 +358,7 @@ impl Order {
             self.hatch == Some((plan.hatch,plan.hatch_priority))
                 && self.parts.len() == plan.fitted.len()
                 && game.history.credit_observed_at.0 > self.since
-                && game.history.credit_observed_at >= game.fitting_changed
+                && (game.fitting_changed.is_zero() || game.history.credit_observed_at > game.fitting_changed)
                 && spend.is_some()
                 && plan.bulkheads == self.bulkheads
                 && plan.bulkheads_engineering == self.armour_engineering

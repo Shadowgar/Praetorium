@@ -360,8 +360,9 @@ impl Overlay {
             }
             None => self.island(gs, src, prefs.keep_minimal, live, t),
         };
-        // Shown only while the game or Praetorium is in front (unless kept visible), and while there's something to say.
-        let in_front = prefs.always_visible || prefs.vr || self.demo.is_some() || self.in_front != Some(false);
+        // Keep the locked cockpit island off the desktop controls, including
+        // the first docked frame. Preserve explicit visibility and editing.
+        let in_front = self.demo.is_some() || desktop_visible(prefs,self.in_front,ctx.input(|i|i.focused),view.moment);
         let gone = view.size == Size::Gone;
         let view = if in_front { view } else { IslandView::default() };
         // See-through off, the window is the island's own: sized for this view before it shows (with nothing to show it
@@ -652,4 +653,25 @@ mod tests {
         assert_eq!((p.anchor, p.scale, p.see_through), (Anchor::Right, 1.5, false));
         assert_eq!(serde_json::from_str::<OverlayPrefs>("{}").expect("empty"), OverlayPrefs::default());
     }
+}
+
+fn desktop_visible(prefs:&OverlayPrefs, front:Option<bool>, focused:bool, moment:Option<super::Moment>) -> bool {
+    // A locked arrival summary duplicates the main client's docked information.
+    // Keep the user's always-visible choice for gameplay, other apps and alerts.
+    if prefs.vr { return true; }
+    if prefs.locked && focused && matches!(moment,Some(super::Moment::Docked)) { return false; }
+    prefs.always_visible || front!=Some(false)
+}
+
+#[test]
+fn docked_card_yields_to_client_even_when_pinned() {
+    use super::Moment;
+    let mut p=OverlayPrefs::default();
+    p.locked=true;
+    p.always_visible=true;
+    assert!(!desktop_visible(&p,None,true,Some(Moment::Docked)));
+    assert!(desktop_visible(&p,None,true,Some(Moment::Alert)));
+    assert!(desktop_visible(&p,Some(false),false,Some(Moment::Docked)));
+    p.locked=false;
+    assert!(desktop_visible(&p,Some(true),true,Some(Moment::Docked)));
 }

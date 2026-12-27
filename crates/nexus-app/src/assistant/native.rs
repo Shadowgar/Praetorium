@@ -133,6 +133,11 @@ impl AssistantService {
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
         if verified && within_limit {
+            if let Some((text,draft))=model.active().and_then(|game|crate::objectives::comparison::answer(question,game)){
+                self.record_native(question,text,Vec::new(),started);
+                self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
+                return true;
+            }
             if let Some(query)=question.trim().to_lowercase().strip_prefix("codex "){
                 let rows=crate::archive::lookup(Some(model),query.trim_matches(['?',' ']));
                 self.record_native(question,if rows.is_empty(){"No matching local evidence.".into()}else{rows.join("\n")},Vec::new(),started);
@@ -523,6 +528,32 @@ pub(super) mod tests {
         assert!(usage.provider.is_none() && usage.rounds.is_empty());
         assert!(!svc.busy());
         exchange.answer.as_ref().unwrap().as_ref().unwrap().clone()
+    }
+
+    #[test]
+    fn comparison_respects_duration_exclusions_and_explicit_review() {
+        let model=model_with_evidence(Some(1_000_000),true);
+        let mut svc=AssistantService::default();
+        svc.sync_scope(&AiSettings::default(),&model);
+        let read=native_answer(&mut svc,&model,"Compare mining and trading by net credits per hour within 2 hours",None);
+        assert!(read.contains("Mining") && read.contains("Market") && !read.contains("Combat"),"{read}");
+        assert!(svc.objective_offer.is_none());
+        let proposed=native_answer(&mut svc,&model,"Compare income without combat within 90 minutes and propose a mission",None);
+        assert!(!proposed.contains("Combat →") && proposed.contains("approve a mission"),"{proposed}");
+        assert!(svc.objective_offer.as_ref().unwrap().0.draft.constraints.contains("90 minutes"));
+        let blocked=native_answer(&mut svc,&model,"Compare trading with 400 tonnes and propose a mission",None);
+        assert!(blocked.contains("Clarify") && svc.objective_offer.is_none());
+    }
+
+    #[test]
+    fn same_second_equipment_change_requires_a_following_loadout() {
+        let mut model=model_with_evidence(None,true);
+        let load=r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"python","ShipID":12,"Modules":[]}"#;
+        replay_line(&mut model,load);
+        replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:02:00Z","event":"ModuleBuy","ShipID":12,"BuyPrice":500}"#);
+        assert!(model.active().unwrap().awaiting_loadout);
+        replay_line(&mut model,load);
+        assert!(!model.active().unwrap().awaiting_loadout);
     }
 
     #[test]

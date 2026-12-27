@@ -621,11 +621,26 @@ impl Uplink {
         rows.extend(s.edastro.queue.lock().held("EDAstro",epoch,owner));
         rows
     }
+    pub fn archived_reports(&self,owner:&str)->Vec<crate::HeldReport>{
+        let s=&self.shared;
+        let _authority=s.config.read();
+        let epoch=s.epoch.load(Ordering::Relaxed);
+        let mut rows=s.eddn.queue.lock().archives("EDDN",epoch,owner);
+        rows.extend(s.edsm.queue.lock().archives("EDSM",epoch,owner));
+        rows.extend(s.inara.queue.lock().archives("Inara",epoch,owner));
+        rows.extend(s.edastro.queue.lock().archives("EDAstro",epoch,owner));
+        rows
+    }
+    pub fn review_epoch(&self)->u64 { self.shared.epoch.load(Ordering::Relaxed) }
     pub fn retire_report(&self,owner:&str,row:&crate::HeldReport)->bool{
         let s=&self.shared;
         let _authority=s.config.read();
         let epoch=s.epoch.load(Ordering::Relaxed);
-        macro_rules! close { ($lane:ident)=>{s.$lane.queue.lock().retire(row,epoch,owner,&mut s.$lane.ledger.lock())} }
+        macro_rules! close { ($lane:ident)=>{{
+            let mut queue=s.$lane.queue.lock();
+            if row.archived {queue.close_archive(row,epoch,owner)}
+            else {queue.retire(row,epoch,owner,&mut s.$lane.ledger.lock())}
+        }} }
         match row.service {"EDDN"=>close!(eddn),"EDSM"=>close!(edsm),"Inara"=>close!(inara),"EDAstro"=>close!(edastro),_=>false}
     }
 

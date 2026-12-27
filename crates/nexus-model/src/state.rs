@@ -101,6 +101,8 @@ pub struct GameState {
     /// cannot establish that an approved ceiling was respected.
     pub fitting_expenses: Vec<(Timestamp, Option<u64>, Option<u64>)>,
     pub fitting_changed: Timestamp,
+    /// An accepted Loadout must follow the mutation in journal order, even on a timestamp tie.
+    pub awaiting_loadout: bool,
     pub fitting_purchase: Option<(Timestamp,String,Option<u64>)>,
     pub purchased_hulls: Vec<(Timestamp,u64,Option<u64>)>,
     pub bgs: Bgs,
@@ -290,6 +292,7 @@ impl GameState {
         let old_ship = self.fleet.current_ship_id;
         if matches!(ctx.name, "ModuleBuy"|"ModuleSell"|"ModuleStore"|"ModuleSwap"|"ModuleRetrieve"|"EngineerCraft"|"EngineerLegacyConvert"|"ShipyardSwap"|"ShipyardNew"|"ModuleBuyAndStore"|"MassModuleStore"|"ShipyardBuy") {
             self.fitting_changed = self.fitting_changed.max(ts);
+            self.awaiting_loadout = true;
         }
         let expense = match event {
             Event::ShipyardBuy(b) => {
@@ -839,7 +842,13 @@ impl GameState {
             Event::BookTaxi(t) | Event::BookDropship(t) => self.money(ts, LedgerCategory::Taxi, -t.cost, "Transport"),
 
             // ---------------------------------------------------------------- ships
-            Event::Loadout(l) if !self.location.in_passenger_ship() => self.fleet.on_loadout(l, ctx.line, ts),
+            Event::Loadout(l) if !self.location.in_passenger_ship() => {
+                self.fleet.on_loadout(l, ctx.line, ts);
+                if ts >= self.fitting_changed && self.fleet.current().is_some_and(|s|
+                    s.id == l.ship_id && s.loadout_ts == ts && s.loadout_json.as_deref() == Some(ctx.line)) {
+                    self.awaiting_loadout = false;
+                }
+            }
             Event::ShipyardBuy(b) => {
                 // Named before the ship sold in part exchange leaves the fleet.
                 self.name_ships();
@@ -988,7 +997,12 @@ impl GameState {
                 if !self.objective_facts.first_organic_sale(s, ts) {
                     return;
                 }
+                let before = self.exobio.sales.len();
                 let total = self.exobio.on_sell(s, ts);
+                if self.exobio.sales.len() == before && !s.bio_data.is_empty() {
+                    self.feed(ts,"SellOrganicData","Invalid biological sale amounts. Proceeds and remaining inventory unverified.".to_owned());
+                    return;
+                }
                 if !s.bio_data.is_empty() {
                     self.objective_facts.organic_proceeds = self.objective_facts.organic_proceeds.saturating_add(total);
                     self.objective_facts.organic_sale_at = self.objective_facts.organic_sale_at.max(ts);
@@ -2170,6 +2184,7 @@ impl Model {
             gs.purchased_hulls.clear();
             gs.fitting_purchase=None;
             gs.fitting_changed=Timestamp::default();
+            gs.awaiting_loadout=false;
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
             gs.history.credit_observed_at = Timestamp::default();

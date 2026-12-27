@@ -611,12 +611,18 @@ fn inventory_sale_matches(
 ) -> bool {
     let mut samples = inventory.unsold.iter().collect::<Vec<_>>();
     let mut proceeds = inventory.sold_total;
-    for row in &sale.bio_data {
+    // Resolve explicit variants first. A species-only remainder is
+    // unambiguous when the receipt consumes every remaining variant.
+    let mut rows = sale.bio_data.iter().collect::<Vec<_>>();
+    rows.sort_by_key(|row| row.variant.is_none());
+    for (i, row) in rows.iter().enumerate() {
         if row.value<0 || row.bonus<0 || row.species.is_empty() { return false; }
         // A partial species-only sale cannot identify which variant remains.
         if row.variant.is_none() {
             let mut eligible=samples.iter().filter(|s|s.species_symbol==row.species);
-            if let Some(first)=eligible.next() && eligible.any(|s|s.variant_symbol!=first.variant_symbol) {
+            if let Some(first)=eligible.next() && eligible.any(|s|s.variant_symbol!=first.variant_symbol)
+                && samples.iter().filter(|s|s.species_symbol==row.species).count()
+                    !=rows[i..].iter().filter(|r|r.species==row.species).count() {
                 return false;
             }
         }

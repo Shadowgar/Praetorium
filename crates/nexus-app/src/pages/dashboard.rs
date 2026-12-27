@@ -665,6 +665,12 @@ pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, 
     });
 }
 
+pub(super) fn context_spacing(ui:&mut Ui) {
+    let gap=if ui.ctx().content_rect().width()<=1280. {7.} else {10.};
+    ui.spacing_mut().item_spacing=egui::Vec2::splat(gap);
+    ui.add_space(10.);
+}
+
 pub(super) fn context_heading(ui: &mut Ui) {
     ui.label(RichText::new("Context for your next message").font(crate::theme::bold(19.)));
     ui.label("Attach records to your next draft. Selected copies stay local and keep their journal time.");

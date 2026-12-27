@@ -516,7 +516,7 @@ impl View<'_> {
             pos2(x, y + 14.),
             w - tw - 6.,
             &o.draft.title,
-            bold(if small { 13. } else { 16. }),
+            bold([17.,16.,15.,14.].into_iter().find(|size|!small && widgets::line_width(ui,&o.draft.title,bold(*size))<=w-tw-6.).unwrap_or(13.)),
             c.text,
         );
         let full = remaining >= 215.;

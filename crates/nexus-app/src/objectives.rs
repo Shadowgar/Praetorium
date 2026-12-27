@@ -4,6 +4,7 @@ pub(crate) mod assessment;
 pub(crate) mod evidence;
 pub(crate) mod goal;
 mod goal_work;
+pub(crate) mod comparison;
 mod guidance;
 pub(crate) mod mission;
 pub(crate) mod opportunities;

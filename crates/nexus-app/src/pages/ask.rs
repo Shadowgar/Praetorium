@@ -88,6 +88,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     if cfg.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
                     }
+                    super::dashboard::context_spacing(ui);
                     let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                     for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(columns) {
                         ui.columns(columns, |cols| {
@@ -455,9 +456,20 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
     ui.painter().hline(top.x_range(), ui.cursor().top() - 4., egui::Stroke::new(1., colors.border));
     if st.voice_info {
         let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
-            ui.strong("Voice options");
-            ui.label("Dictation is unavailable. The microphone is not listening.");
-            ui.label("Spoken alerts and VoiceAttack commands are separate from voice input.");
+            ui.set_width((ui.ctx().content_rect().width()-56.).clamp(240.,640.));
+            ui.label(RichText::new("Voice options").font(crate::theme::bold(19.)));
+            ui.spacing_mut().item_spacing=egui::vec2(12.,10.);
+            ui.columns(if ui.available_width()>=480.{2}else{1},|cols|{
+                for (i,(title,body)) in [("Voice input","Dictation is unavailable. The microphone is not listening."),
+                    ("Spoken alerts","Manage speech output in Settings. VoiceAttack handles its own commands.")].into_iter().enumerate(){
+                    let index=i%cols.len();
+                    egui::Frame::new().fill(colors.secondary).stroke(egui::Stroke::new(1.,colors.control)).inner_margin(10).corner_radius(6).show(&mut cols[index],|ui|{
+                        ui.set_width(ui.available_width());
+                        ui.strong(title);
+                        ui.label(body);
+                    });
+                }
+            });
             if ui.button("Close").clicked() { st.voice_info = false; }
         });
         if voice.should_close() { st.voice_info = false; }

@@ -20,7 +20,8 @@ pub(crate) struct Decision {
 #[derive(Clone, PartialEq, Eq)]
 pub struct HeldReport {
     pub(crate) service: &'static str,
-    epoch: u64,
+    pub(crate) epoch: u64,
+    pub(crate) archived: bool,
     id: i64,
     token: String,
     partition: PathBuf,
@@ -326,6 +327,7 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             );
             Ok(Some(HeldReport {
                 service,
+                archived: false,
                 epoch,
                 id,
                 token,
@@ -339,6 +341,96 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             .flatten()
             .filter(|r| !self.items.iter().any(|e| e.id == r.id as u64))
             .collect()
+    }
+
+    // Explicit local review of inactive partitions. Never open these via
+    // load/recover, deserialize payloads or make them available to a sender.
+    fn archive_paths(&self) -> Vec<PathBuf> {
+        let Some(parent) = self.path.parent().and_then(|p| p.parent()) else {
+            return vec![];
+        };
+        let Some(file) = self.path.file_name() else {
+            return vec![];
+        };
+        let Ok(entries) = parent.read_dir() else {
+            return vec![];
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let bound = name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit());
+                let old = name
+                    .strip_prefix("unbound-")
+                    .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+                if !(old || bound) || !entry.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                let path = entry.path().join(file);
+                (path != self.path
+                    && path.symlink_metadata().ok()?.is_file()
+                    && path
+                        .canonicalize()
+                        .ok()?
+                        .starts_with(parent.canonicalize().ok()?))
+                .then_some(path)
+            })
+            .collect()
+    }
+
+    fn archived_queue(path: PathBuf, write: bool) -> Option<Self> {
+        use rusqlite::OpenFlags;
+        let flags = if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let db = Connection::open_with_flags(&path, flags).ok()?;
+        db.busy_timeout(std::time::Duration::ZERO).ok()?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+            .ok()?;
+        let mut queue = Self::detached(path, 0);
+        queue.db = Some(db);
+        queue.uncertain = 1;
+        Some(queue)
+    }
+
+    fn archived_rows(&self, service: &'static str, epoch: u64, owner: &str) -> Vec<HeldReport> {
+        self.held(service, epoch, owner)
+            .into_iter()
+            .map(|mut row| {
+                row.archived = true;
+                row.summary = format!("Inactive partition · {}", row.summary);
+                row
+            })
+            .collect()
+    }
+
+    pub(crate) fn archives(
+        &self,
+        service: &'static str,
+        epoch: u64,
+        owner: &str,
+    ) -> Vec<HeldReport> {
+        self.archive_paths()
+            .into_iter()
+            .filter_map(|p| Self::archived_queue(p, false))
+            .flat_map(|q| q.archived_rows(service, epoch, owner))
+            .collect()
+    }
+
+    pub(crate) fn close_archive(&self, row: &HeldReport, epoch: u64, owner: &str) -> bool {
+        if !row.archived || row.epoch != epoch || !self.archive_paths().contains(&row.partition) {
+            return false;
+        }
+        let Some(mut old) = Self::archived_queue(row.partition.clone(), true) else {
+            return false;
+        };
+        if !old.archived_rows(row.service, epoch, owner).contains(row) {
+            return false;
+        }
+        // Durable receipt only in its original database. Never touch a current receipt cache.
+        old.retire(row, epoch, owner, &mut crate::ledger::Ledger::open(None))
     }
 
     pub fn retire(

@@ -441,6 +441,7 @@ impl NexusTools {
         };
         let mut entries: Vec<&nexus_model::history::LedgerEntry> = gs.history.ledger.iter().rev().filter(|e| e.ts >= since).collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.ts));
+        let comparison=crate::objectives::comparison::recorded(gs,since.0,&Default::default());
         let total = entries.len();
         let transfers = entries.iter().any(|e| e.category == LedgerCategory::Transfer);
         let totals: Vec<Value> = gs.history.totals_since(since).into_iter().map(|(c, income, expense)| json!({ "category": c.label(), "income": income, "expense": expense })).collect();
@@ -482,6 +483,9 @@ impl NexusTools {
                 "transactions_total": total, "transactions": tx, "totals": totals,
             });
             strip_nulls(&mut out);
+            if level==0 && comparison.iter().any(|s|s.contains("Cr/h")){
+                out["income_comparison"]=json!({"basis":crate::objectives::comparison::BASIS,"rows":comparison});
+            }
             if !notes.is_empty() {
                 out["notes"] = json!(notes);
             }

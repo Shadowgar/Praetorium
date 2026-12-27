@@ -4,6 +4,15 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.27 | Local evidence and cockpit controls
+
+* Keep the locked overlay clear of the focused application. Show complete words in Codex results.
+* Search ships, modules, engineering, materials, commodities and resource records in the local index.
+* Check journal order on equipment changes and reject invalid biological sale amounts.
+* Review inactive reporting partitions locally without restoring consent.
+* Compare recorded net credits per hour and review constrained income objectives.
+* Evaluate distributor and shield alternatives and compatible FSD experimental effects.
+
 ### 0.1.0-alpha.26 | Local quarantine review and outfitting evidence
 
 * Inspect held submissions and close them locally after confirmation, with no retransmission.

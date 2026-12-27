@@ -202,8 +202,16 @@ impl ExoBio {
             }
             return 0;
         }
-        let total: i64 = s.bio_data.iter().map(|b| b.value + b.bonus).sum();
-        for sold in &s.bio_data {
+        let Some((total, cumulative)) = s.bio_data.iter().try_fold(0i64, |sum, b| {
+            if b.value < 0 || b.bonus < 0 { return None; }
+            sum.checked_add(b.value)?.checked_add(b.bonus)
+        }).and_then(|sum| Some((sum, self.sold_total.checked_add(sum)?))) else {
+            if !self.before_clear(ts) { self.unlisted_sales.push(ts); }
+            return 0;
+        };
+        let mut rows = s.bio_data.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|row| row.variant.as_deref().is_none_or(str::is_empty));
+        for sold in rows {
             match (matching(&self.unsold, sold, ts), matching(&self.cleared_unsold, sold, ts)) {
                 (Some((i, visible)), Some((_, hidden))) if visible < hidden => { self.unsold.remove(i); }
                 (_, Some((i, _))) => { self.cleared_unsold.remove(i); }
@@ -211,7 +219,7 @@ impl ExoBio {
                 (None, None) => {}
             }
         }
-        self.sold_total += total;
+        self.sold_total = cumulative;
         self.sales.push((ts, total));
         total
     }
@@ -359,6 +367,18 @@ mod tests {
         assert_eq!(bio.on_sell(&ev::SellOrganicData::default(), Timestamp(31)), 0);
         assert_eq!(bio.sales, [(Timestamp(30), TECTONICAS * 5)]);
         assert_eq!(bio.doubtful_sales().collect::<Vec<_>>(), [Timestamp(31)]);
+    }
+
+    #[test]
+    fn invalid_receipts_cannot_remove_samples_or_inflate_proceeds() {
+        for amount in [-1, i64::MAX] {
+            let mut bio = ExoBio { unsold: vec![tectonicas(2, 10, false)], ..Default::default() };
+            let mut sold = sale(true, true);
+            sold.bio_data[0].value = amount;
+            assert_eq!(bio.on_sell(&sold, Timestamp(30)), 0);
+            assert_eq!(bodies(&bio), [2]);
+            assert_eq!(bio.doubtful_sales().count(), 1);
+        }
     }
 
     #[test]

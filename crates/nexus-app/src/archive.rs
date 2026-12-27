@@ -36,6 +36,14 @@ pub(crate) fn open(path: &Path) -> Result<Connection> {
         observed INTEGER NOT NULL,confidence TEXT NOT NULL,detail TEXT NOT NULL,
         PRIMARY KEY(owner,topic,source));
         CREATE TABLE IF NOT EXISTS balances(owner TEXT PRIMARY KEY, checkpoint BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS reference_history(
+          topic TEXT,source INTEGER,revision TEXT,observed INTEGER,confidence TEXT,detail TEXT,retired INTEGER);
+        CREATE TRIGGER IF NOT EXISTS reference_changed BEFORE UPDATE ON facts
+          WHEN OLD.owner='' AND OLD.source<0 AND (NEW.revision<>OLD.revision OR NEW.detail<>OLD.detail)
+          BEGIN INSERT INTO reference_history VALUES(OLD.topic,OLD.source,OLD.revision,OLD.observed,OLD.confidence,OLD.detail,unixepoch()); END;
+        CREATE TRIGGER IF NOT EXISTS reference_retired BEFORE DELETE ON facts
+          WHEN OLD.owner='' AND OLD.source<0
+          BEGIN INSERT INTO reference_history VALUES(OLD.topic,OLD.source,OLD.revision,OLD.observed,OLD.confidence,OLD.detail,unixepoch()); END;
         PRAGMA user_version=1;",
     )?;
     // Compatibility is independent of ownership and local stock.
@@ -75,9 +83,139 @@ pub(crate) fn open(path: &Path) -> Result<Connection> {
             ON CONFLICT(owner,topic,source) DO UPDATE SET detail=excluded.detail,revision=excluded.revision,observed=excluded.observed WHERE facts.revision<>excluded.revision",
             params![s.name,rev,Timestamp::now().0,detail])?;
     }
+    reconcile_catalogue(&tx)?;
     tx.commit()?;
     Ok(db)
 }
+fn reconcile_catalogue(tx: &Connection) -> Result<()> {
+    use nexus_data::{commodities, engineering, fitting, materials};
+    tx.execute_batch(
+        "CREATE TEMP TABLE active_reference(source INTEGER,topic TEXT,PRIMARY KEY(source,topic))",
+    )?;
+    let mut mark = tx.prepare("INSERT INTO active_reference VALUES(?,?)")?;
+    let mut upsert=tx.prepare("INSERT INTO facts VALUES('',?,?,?,?, 'bundled catalogue, game version and availability unverified',?)
+        ON CONFLICT(owner,topic,source) DO UPDATE SET detail=excluded.detail,revision=excluded.revision,observed=excluded.observed,confidence=excluded.confidence
+        WHERE facts.revision<>excluded.revision OR facts.detail<>excluded.detail OR facts.confidence<>excluded.confidence")?;
+    let now = Timestamp::now().0;
+    let mut records = std::collections::BTreeMap::new();
+    let mut add = |id: i64, title: String, detail: String| -> Result<()> {
+        records
+            .entry((id, title))
+            .or_insert_with(std::collections::BTreeSet::new)
+            .insert(detail);
+        Ok(())
+    };
+    for h in fitting::hulls() {
+        add(
+            -4,
+            format!("{} · {}", h.name, h.symbol),
+            format!(
+                "{} · {} pad · {:.0} t hull · {:.0} Cr stock · Mk II vessel hangar support {}",
+                h.manufacturer, h.pad, h.hull_mass, h.retail_cost, h.vessel_hangars_mk2
+            ),
+        )?;
+    }
+    for m in fitting::modules() {
+        add(
+            -5,
+            format!("{} · {}", m.display_name(), m.symbol),
+            format!(
+                "Class {}{} · {:.2} t · {:.2} MW draw · {:.0} Cr list price",
+                m.class, m.rating, m.mass, m.power, m.cost
+            ),
+        )?;
+    }
+    for m in materials::all() {
+        add(
+            -6,
+            format!("{} · {}", m.name, m.symbol),
+            format!(
+                "{:?} · {} · grade {} · material trader eligible {}",
+                m.kind, m.category, m.grade, m.tradeable
+            ),
+        )?;
+    }
+    for b in engineering::blueprints() {
+        let providers = b
+            .engineers
+            .iter()
+            .map(|e| format!("{} G{}", e.engineer, e.max_grade))
+            .collect::<Vec<_>>()
+            .join(", ");
+        add(
+            -7,
+            format!(
+                "{} · {} · {} · {}",
+                b.name,
+                b.module,
+                b.symbol,
+                b.merc_module.as_deref().unwrap_or("standard")
+            ),
+            format!(
+                "{} grades · engineers {} · verify access and recipes in Engineering",
+                b.grades.len(),
+                providers
+            ),
+        )?;
+    }
+    for c in commodities::all() {
+        add(
+            -8,
+            format!("{} · {} · {}", c.name, c.symbol, c.id),
+            format!(
+                "{} · rare {} · check live quotes in Market",
+                c.category, c.rare
+            ),
+        )?;
+    }
+    for (id, name, kind) in catalog() {
+        add(
+            -9,
+            format!("{name} · resource {id}"),
+            format!("{kind} · reference only · check service access in Accounts & Sync"),
+        )?;
+    }
+    for ((id, title), variants) in records {
+        let detail = if variants.len() > 1 {
+            format!(
+                "Conflicting catalogue entries · {}",
+                variants.into_iter().collect::<Vec<_>>().join(" / ")
+            )
+        } else {
+            variants.into_iter().next().unwrap()
+        };
+        let hash = nexus_update::sha256_bytes(&[title.as_bytes(), b"\0", detail.as_bytes()]);
+        let rev = hash[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        mark.execute(params![id, title])?;
+        upsert.execute(params![title, id, rev, now, detail])?;
+    }
+    tx.execute_batch("DELETE FROM facts WHERE owner='' AND source BETWEEN -9 AND -4 AND (source,topic) NOT IN (SELECT source,topic FROM active_reference);
+        DROP TABLE active_reference;")?;
+    Ok(())
+}
+
+fn excerpt(text: &str, limit: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(limit) else {
+        return text.to_owned();
+    };
+    let prefix = &text[..end];
+    let cut = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .filter(|n| *n > prefix.len() / 2 && text[*n + 1..].starts_with(char::is_whitespace))
+        .map(|n| n + 1)
+        .or_else(|| prefix.rfind(char::is_whitespace))
+        .or_else(|| text.find(char::is_whitespace))
+        .unwrap_or(text.len());
+    if cut == text.len() {
+        text.to_owned()
+    } else {
+        format!("{} …", text[..cut].trim_end())
+    }
+}
+
 pub fn start(dir: &Path) {
     let path = dir.join("knowledge.sqlite3");
     if open(&path).is_ok() {
@@ -93,7 +231,17 @@ pub fn owner(fid: &str, source: &str) -> String {
         .collect()
 }
 type Entry = (String, String, i64);
+#[cfg(test)]
 fn ingest(db: &mut Connection, owner: &str, entries: &[Entry]) -> Result<()> {
+    store_entries(db, owner, entries, &[])
+}
+
+fn store_entries(
+    db: &mut Connection,
+    owner: &str,
+    entries: &[Entry],
+    local: &[Entry],
+) -> Result<()> {
     ensure!(!owner.is_empty());
     let tx = db.transaction()?;
     for (topic, detail, at) in entries {
@@ -103,8 +251,63 @@ fn ingest(db: &mut Connection, owner: &str, entries: &[Entry]) -> Result<()> {
             WHERE excluded.observed>=facts.observed AND (excluded.detail<>facts.detail OR excluded.observed<>facts.observed)",
             params![owner,topic,at,detail])?;
     }
+    for (topic, detail, at) in local {
+        ensure!(!topic.trim().is_empty() && *at > 0);
+        tx.execute("INSERT INTO facts VALUES(?,?,-10,'Location/v1',?,'local observation, current access unverified',?)
+            ON CONFLICT(owner,topic,source) DO UPDATE SET observed=excluded.observed,detail=excluded.detail
+            WHERE excluded.observed>facts.observed",params![owner,topic,at,detail])?;
+    }
     tx.commit()?;
     Ok(())
+}
+fn local_records(game: &nexus_model::GameState) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let l = &game.location;
+    if l.system_address == 0
+        || l.system.trim().is_empty()
+        || l.info.updated.is_zero()
+        || l.info.updated < game.cmdr.last_login
+    {
+        return entries;
+    }
+    for f in &l.info.factions {
+        if !f.name.is_empty() {
+            entries.push((
+                format!("Faction · {} · {}", l.system_address, f.name),
+                format!(
+                    "Faction {} in {} · {} · {} · {}",
+                    f.name, l.system, f.allegiance, f.government, f.state
+                ),
+                l.info.updated.0,
+            ));
+        }
+    }
+    if let Some(station) = l.station.as_ref().filter(|s| {
+        l.docked
+            && s.market_id != 0
+            && s.system_address == l.system_address
+            && !s.services.is_empty()
+    }) {
+        let at = game
+            .history
+            .docks
+            .last()
+            .filter(|d| {
+                d.market_id == station.market_id && d.system == l.system && d.ts >= l.info.updated
+            })
+            .map_or(l.info.updated, |d| d.ts);
+        entries.push((
+            format!("Services · {} · {}", l.system_address, station.market_id),
+            format!(
+                "Services at {} in {} · {}",
+                station.display_name(),
+                l.system,
+                station.services.join(", ")
+            ),
+            at.0,
+        ));
+    }
+    entries
 }
 pub fn tick(model: &Model, source: Option<&Path>) {
     if DB.get().is_none() {
@@ -121,16 +324,27 @@ pub fn tick(model: &Model, source: Option<&Path>) {
     }
     let key = active.as_ref().unwrap().2.clone();
     let records = &gs.exploration.codex;
-    static PROGRESS: Mutex<Option<(u64, u64, usize)>> = Mutex::new(None);
+    static PROGRESS: Mutex<Option<(u64, u64, usize, (i64, u64, usize))>> = Mutex::new(None);
     let Ok(mut last) = PROGRESS.try_lock() else {
         return;
     };
     let start = last
         .filter(|v| (v.0, v.1) == scope && v.2 <= records.len())
         .map_or(0, |v| v.2);
-    if start == records.len() {
+    let stamp = (
+        gs.location.info.updated.0,
+        gs.location.system_address,
+        gs.history.docks.len(),
+    );
+    let changed = last.is_none_or(|v| (v.0, v.1) != scope || v.3 != stamp);
+    if start == records.len() && !changed {
         return;
     }
+    let local = if changed {
+        local_records(gs)
+    } else {
+        Vec::new()
+    };
     let end = (start + 128).min(records.len());
     let rows: Vec<_> = records[start..end]
         .iter()
@@ -143,15 +357,15 @@ pub fn tick(model: &Model, source: Option<&Path>) {
             )
         })
         .collect();
-    *last = Some((scope.0, scope.1, end));
+
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering;
     if BUSY.swap(true, Ordering::AcqRel) {
-        *last = Some((scope.0, scope.1, start));
         return;
     }
+    *last = Some((scope.0, scope.1, end, stamp));
     std::thread::spawn(move || {
-        if connection().is_none_or(|mut db| ingest(&mut db, &key, &rows).is_err()) {
+        if connection().is_none_or(|mut db| store_entries(&mut db, &key, &rows, &local).is_err()) {
             *PROGRESS.lock().unwrap() = None;
             tracing::warn!("Codex checkpoint unavailable");
         }
@@ -166,14 +380,20 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
     let mut stmt=db.prepare("SELECT topic,source,revision,observed,confidence,detail,
        EXISTS(SELECT 1 FROM facts b WHERE b.topic=f.topic AND b.owner=f.owner AND b.source<>f.source AND b.detail<>f.detail)
        FROM facts f WHERE owner IN ('',?1) AND (instr(lower(topic),?2)>0 OR instr(lower(detail),?2)>0)
-       ORDER BY (source=-3), (owner=''),observed DESC,topic LIMIT 8")?;
+       ORDER BY (owner=''),(source=-2) DESC,(lower(topic)=?2) DESC,(instr(lower(topic),?2)=1) DESC,
+        (source BETWEEN -9 AND -4), (source=-3),observed DESC,topic LIMIT 8")?;
     let rows = stmt.query_map(params![key, query.to_lowercase()], |r| {
         let id = r.get::<_, i64>(1)?;
         let source = match id {
-            15 => "Elite journal",
+            15 | -10 => "Elite journal",
             -1 => "Praetorium species table",
             -2 => "Frontier",
             -3 => "Praetorium guide",
+            -4 | -5 => "Praetorium fitting data",
+            -6 => "Materials reference",
+            -7 => "Blueprint reference",
+            -8 => "Commodity reference",
+            -9 => "Integration registry",
             _ => catalog()
                 .iter()
                 .find(|r| r.0 as i64 == id)
@@ -184,7 +404,7 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
             "future timestamp · age unverified".to_string()
         } else {
             let what = match id {
-                15 => "observed",
+                15 | -10 => "observed",
                 -2 => "published",
                 _ => "indexed (source age unknown)",
             };
@@ -201,14 +421,14 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
                 .lines()
                 .position(|line| line.to_lowercase().contains(&query.to_lowercase()))
                 .unwrap_or_default();
-            let excerpt = detail.lines().skip(start).collect::<Vec<_>>().join("\n");
-            format!(
-                "{} · {}",
-                r.get::<_, String>(0)?,
-                excerpt.chars().take(420).collect::<String>()
-            )
+            let selected = detail.lines().skip(start).collect::<Vec<_>>().join("\n");
+            format!("{} · {}", r.get::<_, String>(0)?, excerpt(&selected, 420))
         } else {
-            detail
+            if (-9..=-4).contains(&id) {
+                format!("{} · {detail}", r.get::<_, String>(0)?)
+            } else {
+                detail
+            }
         };
         Ok(format!(
             "{} · {source} {} · {freshness} · {}{conflict}",
@@ -252,7 +472,7 @@ pub fn lookup(model: Option<&Model>, q: &str) -> Vec<String> {
                         format!(
                             "Bundled guide · {} · {title} · age unknown\n{}",
                             env!("CARGO_PKG_VERSION"),
-                            text.chars().take(480).collect::<String>()
+                            excerpt(&text, 480)
                         )
                     }),
             );
@@ -265,6 +485,34 @@ fn restart_and_interrupted_ingestion() {
     let path = std::env::temp_dir().join(format!("praet-codex-{}.db", std::process::id()));
     let mut db = open(&path).unwrap();
     assert_eq!(catalog().len(), 60);
+    let mut game = nexus_model::GameState::default();
+    game.location.system = "Test star".into();
+    game.location.system_address = 999;
+    game.location.info.updated = Timestamp(42);
+    game.location.info.factions.push(Default::default());
+    game.location.info.factions[0].name = "Test faction".into();
+    store_entries(&mut db, "A", &[], &local_records(&game)).unwrap();
+    assert!(search(&db, "A", "Test faction").unwrap()[0].contains("Test star"));
+    assert!(search(&db, "B", "Test faction").unwrap().is_empty());
+    assert!(search(&db, "", "Test faction").unwrap().is_empty());
+    assert_eq!(excerpt("Alpha βeta gamma", 8), "Alpha …");
+    assert_eq!(
+        db.query_row(
+            "SELECT count(distinct source) FROM facts WHERE source BETWEEN -9 AND -4",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        6
+    );
+    assert!(
+        search(&db, "", "Python")
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("stock"))
+    );
+    db.execute("UPDATE facts SET detail='broken' WHERE source=-4", [])
+        .unwrap();
     let count = |db: &Connection| {
         db.query_row("SELECT count(*) FROM facts WHERE source=-3", [], |r| {
             r.get::<_, i64>(0)
@@ -314,6 +562,15 @@ fn restart_and_interrupted_ingestion() {
         )
         .unwrap(),
         0
+    );
+    assert!(
+        db.query_row(
+            "SELECT count(*) FROM reference_history WHERE detail='broken'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap()
+            > 0
     );
     assert_eq!(search(&db, "A", "alpha test").unwrap().len(), 1);
     assert!(search(&db, "B", "alpha test").unwrap().is_empty());
