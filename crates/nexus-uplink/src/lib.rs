@@ -36,3 +36,5 @@ pub use context::{ContextTracker, UploadContext};
 pub use service::Uplink;
 pub use status::{Account, ServiceStatus, UplinkStatus};
 pub use transport::{HttpRequest, HttpResponse, Method, RecordingTransport, ReqwestTransport, Transport, TransportError};
+
+pub use queue::HeldReport;

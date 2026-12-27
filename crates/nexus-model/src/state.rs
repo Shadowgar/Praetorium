@@ -97,6 +97,12 @@ pub struct GameState {
     pub squadron_carrier: Carrier,
     pub colonisation: Colonisation,
     pub history: History,
+    /// Gross fitting expenses and the last equipment mutation. A missing cost
+    /// cannot establish that an approved ceiling was respected.
+    pub fitting_expenses: Vec<(Timestamp, Option<u64>, Option<u64>)>,
+    pub fitting_changed: Timestamp,
+    pub fitting_purchase: Option<(Timestamp,String,Option<u64>)>,
+    pub purchased_hulls: Vec<(Timestamp,u64,Option<u64>)>,
     pub bgs: Bgs,
     pub session: Session,
     pub nav_route: Vec<RouteHop>,
@@ -282,6 +288,30 @@ impl GameState {
             _ => false,
         } { return; }
         let old_ship = self.fleet.current_ship_id;
+        if matches!(ctx.name, "ModuleBuy"|"ModuleSell"|"ModuleStore"|"ModuleSwap"|"ModuleRetrieve"|"EngineerCraft"|"EngineerLegacyConvert"|"ShipyardSwap"|"ShipyardNew"|"ModuleBuyAndStore"|"MassModuleStore"|"ShipyardBuy") {
+            self.fitting_changed = self.fitting_changed.max(ts);
+        }
+        let expense = match event {
+            Event::ShipyardBuy(b) => {
+                let price=serde_json::from_str::<serde_json::Value>(ctx.line).ok().and_then(|v|v["ShipPrice"].as_u64());
+                self.fitting_purchase=Some((ts,b.ship_type.to_ascii_lowercase(),price));
+                None
+            }
+            Event::ShipyardNew(n) => {
+                if let Some((at,hull,price))=self.fitting_purchase.take()
+                    && hull.eq_ignore_ascii_case(&n.ship_type) && (0..=600).contains(&ts.0.saturating_sub(at.0)) {
+                    self.purchased_hulls.push((at,n.new_ship_id,price));
+                }
+                None
+            }
+            Event::LoadGame(_) | Event::ShipyardSwap(_) => { self.fitting_purchase=None; None }
+            Event::ModuleBuy(m) | Event::ModuleBuyAndStore(m) => Some((m.ship_id.or(old_ship),m.buy_price)),
+            Event::ModuleRetrieve(m) | Event::ModuleStore(m) => Some((m.ship_id.or(old_ship),m.cost)),
+            _ => None,
+        };
+        if let Some((id,cost))=expense {
+            self.fitting_expenses.push((ts,id,cost.and_then(|n| u64::try_from(n).ok())));
+        }
         self.last_event = ts;
         self.events_applied += 1;
         // A session's time runs to each of its lines (not to a new game's first lines: the last session may have ended in
@@ -2136,6 +2166,10 @@ impl Model {
             gs.cmdr.squadron_observed = false;
             gs.exploration.codex.clear();
             gs.missions=Default::default();
+            gs.fitting_expenses.clear();
+            gs.purchased_hulls.clear();
+            gs.fitting_purchase=None;
+            gs.fitting_changed=Timestamp::default();
             gs.history.ledger.clear();
             gs.history.credit_samples.clear();
             gs.history.credit_observed_at = Timestamp::default();
@@ -2290,6 +2324,24 @@ mod dashboard_fuel_tests {
     fn journal(model: &mut Model, ts: i64, name: &str, line: &str) {
         let event = Event::parse(name, line).unwrap();
         model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn hull_receipt_requires_matching_purchase_and_explicit_price() {
+        let mut game=GameState::default();
+        let mut apply=|at,name:&str,line:&str| {
+            let event=Event::parse(name,line).unwrap();
+            game.apply(&EventCtx{ts:Timestamp(at),name,line,live:false},&event,&mut Alerts::disabled());
+        };
+        apply(1,"ShipyardBuy",r#"{"ShipType":"python","ShipPrice":42000}"#);
+        apply(2,"ShipyardNew",r#"{"ShipType":"anaconda","NewShipID":1}"#);
+        apply(3,"ShipyardBuy",r#"{"ShipType":"python"}"#);
+        apply(4,"ShipyardNew",r#"{"ShipType":"python","NewShipID":2}"#);
+        apply(5,"ShipyardBuy",r#"{"ShipType":"python","ShipPrice":42000}"#);
+        apply(6,"ShipyardNew",r#"{"ShipType":"python","NewShipID":3}"#);
+        apply(7,"ModuleBuy",r#"{"ShipID":3,"BuyPrice":123}"#);
+        assert_eq!(game.purchased_hulls,vec![(Timestamp(3),2,None),(Timestamp(5),3,Some(42000))]);
+        assert_eq!(game.fitting_expenses,vec![(Timestamp(7),Some(3),Some(123))]);
     }
 
     fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {

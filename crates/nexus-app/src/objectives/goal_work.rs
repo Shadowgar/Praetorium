@@ -175,23 +175,31 @@ fn mining(text: &str, item: Option<&str>) -> Draft {
 fn biological_order(line: &str) -> Option<Draft> {
     let line = line.replace("two-hour", "2-hour").replace("one-hour", "1-hour");
     let mut constraints = String::from("Only exobiology");
-    let compound=line.split_once(" within ").or_else(||line.split_once(" in "));
+    let compound=line.split_once(" in ").into_iter().chain(line.split_once(" within ")).min_by_key(|(g,_)|g.len());
     if let Some((goal,tail))=compound && matches!(goal,
         "plan an exobiology expedition"|"plan a profitable exobiology expedition"|
         "compare nearby biological opportunities"|"maximize exobiology earnings"|"maximise exobiology earnings"|
         "compare exobiology opportunities"|"find profitable biological systems") {
-        let words=tail.split_whitespace().collect::<Vec<_>>();
-        let [n,unit,rest @ ..]=words.as_slice() else{return None};
-        let value=match *n {"one"=>1,"two"=>2,"three"=>3,n=>n.parse::<u32>().ok().filter(|n|*n>0)?};
-        let minutes=match *unit {"hour"|"hours"=>value.checked_mul(60)?,"minute"|"minutes"=>value,_=>return None};
-        constraints.push_str(&format!(". Within {minutes} minutes"));
-        if !rest.is_empty(){
-            let radius=match rest {
-                ["within",n,"ly"]|["and","within",n,"ly"]|["within",n,"ly","of","me"]=>n.parse::<u32>().ok().filter(|n|*n>0)?,
+        let mut words=tail.split_whitespace().peekable();
+        let (mut minutes,mut radius)=(None,None);
+        while let Some(n)=words.next(){
+            let value=match n {"one"=>1,"two"=>2,"three"=>3,n=>n.parse::<u32>().ok().filter(|n|*n>0)?};
+            match words.next()? {
+                "hour"|"hours" if minutes.is_none()=>minutes=Some(value.checked_mul(60)?),
+                "minute"|"minutes" if minutes.is_none()=>minutes=Some(value),
+                "ly" if radius.is_none()=>{
+                    radius=Some(value);
+                    if words.peek()==Some(&"of"){words.next();if words.next()!=Some("me"){return None;}}
+                }
                 _=>return None,
-            };
-            constraints.push_str(&format!(". Within {radius} ly of my current system"));
+            }
+            if words.peek().is_none(){break;}
+            if words.peek()==Some(&"and"){words.next();}
+            if !matches!(words.next(),Some("within"|"in")) || words.peek().is_none(){return None;}
         }
+        if minutes.is_none() && radius.is_none(){return None;}
+        if let Some(m)=minutes{constraints.push_str(&format!(". Within {m} minutes"));}
+        if let Some(r)=radius{constraints.push_str(&format!(". Within {r} ly of my current system"));}
     } else if let Some(duration) = line.strip_prefix("plan a ")
         .and_then(|s| s.strip_suffix(" exobiology expedition"))
     {
@@ -238,6 +246,9 @@ fn biological_order_keeps_budget_and_domain() {
     assert_eq!(intent.minutes, Some(120));
     let compound=work_order("Plan an exobiology expedition within 90 minutes and within 35 ly").unwrap();
     let intent=IncomeIntent::from_draft(&compound).unwrap();
+    let reverse=work_order("Plan an exobiology expedition within 35 ly of me and in 90 minutes").unwrap();
+    assert_eq!(reverse.constraints,compound.constraints);
+    assert!(work_order("Plan an exobiology expedition within 10 ly and within 25 ly").is_none());
     assert_eq!(intent.minutes,Some(90));
     assert_eq!(intent.radius,Some((35,None)));
     assert!(intent.unresolved.is_empty(),"{:?}",intent.unresolved);

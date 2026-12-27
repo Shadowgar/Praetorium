@@ -27,6 +27,10 @@ pub(crate) struct Order {
     reserve: u64,
     ceiling: Option<u64>,
     nomad: bool,
+    #[serde(default)]
+    hatch: Option<(bool, u8)>,
+    #[serde(default)]
+    new_hull: bool,
     pub since: i64,
     evidence: i64,
 }
@@ -78,11 +82,13 @@ impl Order {
             reserve: best.reserve,
             ceiling: r.budget.map(|b| b.floor() as u64),
             nomad: r.lander,
+            hatch: Some((best.plan.hatch, best.plan.hatch_priority)),
+            new_hull: ship.is_none(),
             since: 0,
             evidence: 0,
         };
         let constraints = format!(
-            "{} · estimate {} Cr plus {} Cr rebuy ({}) · ceiling {}. Verify actual spend, stock and unlocks separately. Completion requires a later matching journal loadout.{}",
+            "{} · estimate {} Cr plus {} Cr rebuy ({}) · ceiling {}. Verify stock and unlocks. Completion checks gross recorded purchases and a refreshed balance. Completion requires a later matching journal loadout.{}",
             ship.map_or_else(
                 || "Acquire a new hull".into(),
                 |id| format!("Owned ship #{id}")
@@ -126,6 +132,12 @@ impl Order {
     }
     pub(crate) fn still_applicable(&self, game: &GameState) -> bool {
         if self.since != 0
+            || game.fitting_changed
+                > game
+                    .fleet
+                    .current()
+                    .map(|s| s.loadout_ts)
+                    .unwrap_or_default()
             || game
                 .trade_capital()
                 .is_none_or(|c| c < 0 || (c as u64) < self.price.saturating_add(self.reserve))
@@ -192,6 +204,9 @@ impl Order {
                 )
             })
             .collect::<Vec<_>>();
+        if self.hatch.is_none() {
+            lines.push("Earlier fitting order lacks hatch settings. Request a new comparison before completing.".into());
+        }
         if !self.materials.is_empty() {
             lines.push(format!(
                 "Materials (estimated) · {}",
@@ -222,31 +237,81 @@ impl Order {
             && self.labels().len() == d.steps.len()
             && matches!(d.criterion, crate::objectives::Criterion::Manual(1))
     }
+    pub(crate) fn confirmed(&self, steps: &[Step], game: &GameState) -> bool {
+        let mut current = self.clone();
+        let mut check = steps.to_vec();
+        current.observe(&mut check, game);
+        self.evidence > self.since && current == *self && check.iter().all(|s| s.done)
+    }
     pub(crate) fn observe(&mut self, steps: &mut [Step], game: &GameState) -> bool {
+        let invalidate = |steps: &mut [Step]| {
+            let changed = steps.iter().any(|s| s.done);
+            for step in steps {
+                step.done = false;
+            }
+            changed
+        };
         let Some(ship) = game.fleet.current() else {
-            return false;
+            return invalidate(steps);
         };
         if ship.ship_type != self.hull
             || self.ship.is_some_and(|id| id != ship.id)
+            || game.fitting_changed > ship.loadout_ts
             || ship.loadout_ts.0 <= self.since
             || ship.loadout_ts.0 < self.evidence
             || ship.loadout_ts < game.cmdr.last_login
             || self.ship.is_none()
                 && (ship.acquired.0 <= self.since || ship.acquired > ship.loadout_ts)
         {
-            return false;
+            return invalidate(steps);
         }
-        let Some(plan) = ship
+        let Some(raw) = ship
             .loadout_json
             .as_ref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .and_then(|v| Plan::from_loadout(&v))
+            .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         else {
-            return false;
+            return invalidate(steps);
+        };
+        let mut slots = std::collections::HashSet::new();
+        if raw["ShipID"].as_u64() != Some(ship.id)
+            || raw["Rebuy"].as_i64() != Some(ship.rebuy)
+            || raw["Modules"].as_array().is_none_or(|ms| {
+                ms.iter().any(|m| {
+                    m["Slot"]
+                        .as_str()
+                        .is_none_or(|n| !slots.insert(n.to_ascii_lowercase()))
+                        || m["Item"].as_str().is_none()
+                        || !m["On"].is_boolean()
+                        || m["Priority"].as_u64().is_none_or(|n| n > 4)
+                })
+            })
+        {
+            return invalidate(steps);
+        }
+        let Some(plan) = Plan::from_loadout(&raw) else {
+            return invalidate(steps);
         };
         if plan.hull != self.hull || steps.len() != self.labels().len() {
-            return false;
+            return invalidate(steps);
         }
+        let hull_cost = if self.new_hull {
+            game.purchased_hulls
+                .iter()
+                .rev()
+                .find(|(at, id, _)| *id == ship.id && at.0 > self.since && *at <= ship.acquired)
+                .and_then(|x| x.2)
+        } else {
+            Some(0)
+        };
+        let spend = hull_cost.and_then(|price| {
+            game.fitting_expenses
+                .iter()
+                .filter(|(at, id, _)| at.0 > self.since && id.is_none_or(|id| id == ship.id))
+                .try_fold(price, |sum, (_, id, cost)| {
+                    (*id)?;
+                    sum.checked_add((*cost)?)
+                })
+        });
         let equipped = |part: &Part| plan.module_in(&part.slot).filter(|m| m.item == part.item);
         let exact = |p: &Part| {
             equipped(p).is_some_and(|m| {
@@ -291,7 +356,11 @@ impl Order {
             );
         }
         flags.push(
-            self.parts.len() == plan.fitted.len()
+            self.hatch == Some((plan.hatch,plan.hatch_priority))
+                && self.parts.len() == plan.fitted.len()
+                && game.history.credit_observed_at.0 > self.since
+                && game.history.credit_observed_at >= game.fitting_changed
+                && spend.is_some()
                 && plan.bulkheads == self.bulkheads
                 && plan.bulkheads_engineering == self.armour_engineering
                 && self.parts.iter().all(exact)
@@ -299,7 +368,7 @@ impl Order {
                 // increase the approved combined budget after a refit.
                 && ship.rebuy > 0
                 && self.ceiling.is_none_or(|limit| {
-                    self.price.saturating_add(ship.rebuy as u64) <= limit
+                    self.price.max(spend.unwrap_or_default()).saturating_add(ship.rebuy as u64) <= limit
                 })
                 && game
                     .trade_capital()

@@ -611,7 +611,24 @@ impl Uplink {
         self.shared.config.read().clone()
     }
 
-    /// Per-service counters.
+    pub fn held_reports(&self, owner:&str)->Vec<crate::HeldReport>{
+        let s=&self.shared;
+        let _authority=s.config.read();
+        let epoch=s.epoch.load(Ordering::Relaxed);
+        let mut rows=s.eddn.queue.lock().held("EDDN",epoch,owner);
+        rows.extend(s.edsm.queue.lock().held("EDSM",epoch,owner));
+        rows.extend(s.inara.queue.lock().held("Inara",epoch,owner));
+        rows.extend(s.edastro.queue.lock().held("EDAstro",epoch,owner));
+        rows
+    }
+    pub fn retire_report(&self,owner:&str,row:&crate::HeldReport)->bool{
+        let s=&self.shared;
+        let _authority=s.config.read();
+        let epoch=s.epoch.load(Ordering::Relaxed);
+        macro_rules! close { ($lane:ident)=>{s.$lane.queue.lock().retire(row,epoch,owner,&mut s.$lane.ledger.lock())} }
+        match row.service {"EDDN"=>close!(eddn),"EDSM"=>close!(edsm),"Inara"=>close!(inara),"EDAstro"=>close!(edastro),_=>false}
+    }
+
     pub fn receipts(&self, service: &str, commander: &str, at: Option<i64>) -> Vec<String> {
         let _authority=self.shared.config.read();
         let ledger = match service {

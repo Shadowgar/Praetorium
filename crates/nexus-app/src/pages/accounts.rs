@@ -24,6 +24,8 @@ pub struct StatusView {
 
 #[derive(Default)]
 pub struct AccountsUi {
+    review: Option<nexus_uplink::HeldReport>,
+    review_result: Option<&'static str>,
     edsm_key_input: String,
     inara_key_input: String,
     edsm_key_error: Option<&'static str>,
@@ -390,4 +392,29 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     });
     changed
+}
+
+impl AccountsUi {
+    pub fn quarantine(&mut self, ui: &mut Ui, owner: Option<&str>, service: Option<&nexus_uplink::Uplink>) {
+        let Some((owner,service))=owner.zip(service) else {self.review=None;self.review_result=None;return};
+        ui.collapsing("Quarantined reports", |ui| {
+            let rows=service.held_reports(owner);
+            if self.review.as_ref().is_some_and(|r|!rows.contains(r)){self.review=None;}
+            ui.label("Current commander and attached accounts only. Compare the event reference with provider records before closing. No action here sends data.");
+            if let Some(msg)=self.review_result {ui.label(msg);}
+            if rows.is_empty(){ui.label("No held submissions available for review.");}
+            for row in rows {
+                ui.separator();
+                ui.label(&row.summary);
+                if self.review.as_ref()==Some(&row){
+                    ui.label("Closing permanently discards this queued payload. The local receipt remains. Delivery stays unverified.");
+                    if ui.button("Confirm closure without sending").clicked(){
+                        self.review_result=Some(if service.retire_report(owner,&row){"Closed locally. No data sent."}else{"Closure failed. Check service status and refresh."});
+                        self.review=None;
+                    }
+                    if ui.button("Keep quarantined").clicked(){self.review=None;}
+                } else if ui.button("Review closure").clicked(){self.review=Some(row);self.review_result=None;}
+            }
+        });
+    }
 }

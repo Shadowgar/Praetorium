@@ -1278,16 +1278,28 @@ fn ambiguous_batches_keep_payloads_across_restart_and_revocation() {
     let batch=h.uplink().shared.edastro.queue.lock().database().query_row(
         "SELECT count(DISTINCT batch),max(size),sum(position) FROM submissions",[], |r| Ok((r.get::<_,u32>(0)?,r.get::<_,u32>(1)?,r.get::<_,u32>(2)?))).unwrap();
     assert_eq!(batch,(1,2,1));
+    let rows=h.uplink().held_reports("Jameson");
+    assert_eq!(rows.len(),(before[0]+before[1]) as usize);
+    assert!(h.uplink().held_reports("Other").is_empty());
+    assert!(!h.uplink().retire_report("Other",&rows[0]));
     let mut revoked=cfg.clone();
     revoked.grants=std::array::from_fn(|i|format!("new-grant-{i}"));
     revoked.edsm.as_mut().unwrap().commander_name="Different".into();
     h.uplink().set_config(revoked);
     assert_eq!(held(),[0,0]);
-    h.restart(cfg,RecordingTransport::simulated());
+    assert!(!h.uplink().retire_report("Jameson",&rows[0]));
+    h.restart(cfg.clone(),RecordingTransport::simulated());
     h.uplink().flush();
     h.settle();
     assert_eq!(count(h.uplink().shared.edsm.queue.lock().database()),before[0]);
     assert_eq!(count(h.uplink().shared.edastro.queue.lock().database()),before[1]);
+    let current=h.uplink().held_reports("Jameson");
+    assert!(h.uplink().retire_report("Jameson",&current[0]));
+    assert!(!h.uplink().retire_report("Jameson",&current[0]));
+    h.restart(cfg,RecordingTransport::simulated());
+    assert_eq!(h.uplink().held_reports("Jameson").len(),current.len()-1);
+    assert!(h.uplink().receipts(current[0].service,"Jameson",None).join(" ").contains("closed locally"));
+    h.uplink().flush();h.settle();
     assert!(h.transport.requests().is_empty());
 }
 

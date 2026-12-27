@@ -140,6 +140,7 @@ impl SyncService {
         }
     }
 
+    pub fn reporting(&self) -> Option<&Uplink> { self.uplink.as_deref() }
     pub fn receipts(&self, service: UploadService, owner: &str, at: Option<i64>) -> Vec<String> {
         self.uplink.as_ref().map(|u| u.receipts(service.name(), owner, at)).unwrap_or_default()
     }

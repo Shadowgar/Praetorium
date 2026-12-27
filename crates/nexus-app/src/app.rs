@@ -919,6 +919,12 @@ impl NexusApp {
             }
         }
         let page = self.page;
+        let entered = ui.ctx().data_mut(|data| {
+            let key=egui::Id::new("last-workspace-scroll");
+            let prior=data.get_temp::<u8>(key);
+            data.insert_temp(key,page as u8);
+            prior!=Some(page as u8)
+        });
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
         let mut map_action = None;
@@ -1317,6 +1323,7 @@ impl NexusApp {
         };
         if scroll {
             let area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
+            let area=if entered && matches!(page,Page::Hud|Page::Carrier) {area.vertical_scroll_offset(0.)}else{area};
             area.show(ui, |ui| body(ui));
         } else {
             body(ui);
@@ -1442,6 +1449,7 @@ impl NexusApp {
         let frontier_preview = self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-frontier");
         self.workspace_heading(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            self.accounts.quarantine(ui, name.as_deref().filter(|_|commander_ready), self.sync.reporting());
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
                 self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle(), frontier_preview);
             })

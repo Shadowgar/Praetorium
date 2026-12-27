@@ -666,6 +666,10 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     let (fixture,mut store)=database("outfitting");
     let owner=primary();
     let (draft,line)=crate::refit::fixture_order();
+    let mut raw:serde_json::Value=serde_json::from_str(&line).unwrap();
+    raw["ShipID"]=12.into();
+    raw["Rebuy"]=4_000_000.into();
+    let line=raw.to_string();
     let accepted=store.update(&owner,Some((0,Command::CreateActive(draft))),Timestamp(20),|_|Ok(false)).unwrap();
     let id=accepted.memory.active.unwrap();
     assert!(store.update(&owner,Some((1,Command::SetStepDone(id,0,true))),Timestamp(21),|_|Ok(false)).is_err());
@@ -685,6 +689,8 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     let sync=|store:&mut RelationalStore,game:&GameState|store.update(&owner,None,Timestamp(30),|memory|Ok(memory.observe(Timestamp(30),game))).unwrap();
     assert_eq!(sync(&mut store,&game).revision,1,"No acquisition evidence");
     game.fleet.current_mut().unwrap().acquired=Timestamp(21);
+    game.history.credit_observed_at=Timestamp(25);
+    game.purchased_hulls.push((Timestamp(21),12,Some(60_000_000)));
     let mut partial:serde_json::Value=serde_json::from_str(&line).unwrap();
     partial["Modules"].as_array_mut().unwrap().retain(|m|!m["Slot"].as_str().unwrap().starts_with("Slot"));
     game.fleet.current_mut().unwrap().loadout_json=Some(partial.to_string());
@@ -694,10 +700,19 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     game.fleet.current_mut().unwrap().loadout_ts=Timestamp(24);
     for quote in [0, 140_000_000] {
         game.fleet.current_mut().unwrap().rebuy=quote;
+        raw["Rebuy"]=quote.into();
+        game.fleet.current_mut().unwrap().loadout_json=Some(raw.to_string());
         let unverified=sync(&mut store,&game);
         assert!(!unverified.memory.objectives[0].draft.steps.last().unwrap().done);
     }
+    raw["Rebuy"]=4_000_000.into();
+    game.fleet.current_mut().unwrap().loadout_json=Some(raw.to_string());
     game.fleet.current_mut().unwrap().rebuy=4_000_000;
+    for amount in [None,Some(100_000_000)] {
+        game.fitting_expenses.push((Timestamp(23),Some(12),amount));
+        assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+        game.fitting_expenses.pop();
+    }
     game.fleet.current_mut().unwrap().loadout_ts=Timestamp(25);
     let b=sync(&mut store,&game);
     assert!(b.memory.objectives[0].draft.steps.iter().all(|s|s.done),"{:?}",b.memory.objectives[0].draft.steps);
@@ -705,4 +720,13 @@ fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
     drop(store);
     let mut store=RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
     assert_eq!(read(&mut store,&owner).memory,b.memory);
+    game.fleet.current_ship_id=Some(99);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fleet.current_ship_id=Some(12);
+    game.purchased_hulls[0].1=99;
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.purchased_hulls[0].1=12;
+    assert!(sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fitting_changed=Timestamp(26);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
 }

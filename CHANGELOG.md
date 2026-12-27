@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.26 | Local quarantine review and outfitting evidence
+
+* Inspect held submissions and close them locally after confirmation, with no retransmission.
+* Apply the Alpha.25 source corrections to rebuy, capacity, slot labels, login and constrained Vista lookup.
+* Recheck equipment, ship, purchase, power and balance evidence. Compare boost performance with shield requirements.
+* Preserve radius and time in either order for supported expeditions. Refresh bundled Codex sections transactionally and retain owner scope.
+
 ### 0.1.0-alpha.25 | Reporting custody and journal-backed fitting
 
 - Protect queue changes across account switches. Preserve uncertain submissions, batch membership and receipt outcomes across restart.

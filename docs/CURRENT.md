@@ -1,6 +1,14 @@
 # Praetorium development checkpoint
 
-## RECOVERY-01 · Alpha.25 development · 27 December 2026
+## RECOVERY-01 · Alpha.26 development
+
+This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
+
+Use Accounts & Sync → Quarantined reports for the current commander and attached accounts. Check the event and batch reference against provider evidence. Keep an uncertain submission on disk or explicitly confirm local closure. Closing deletes the queued payload, keeps a local receipt and does not retry or assert acceptance. Offline runs do not attach reporting queues.
+
+Ask supports shield minimums in MJ and a maximum boost speed priority. Check projected figures and sourcing in Fleet. Review equipment and reserve before accepting an objective. An older order without hatch evidence needs a fresh comparison. The local Codex indexes the bundled guides and personal journal observations. A publication or indexing date alone cannot establish current stock, unlocks or compatibility.
+
+## Historical RECOVERY-01 · Alpha.25 development · 27 December 2026
 
 Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
 

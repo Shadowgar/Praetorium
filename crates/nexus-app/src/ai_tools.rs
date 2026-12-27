@@ -2199,7 +2199,7 @@ impl NexusTools {
         let q = arg_str(a, "query").ok_or("query is required")?;
         let hits = nexus_ai::knowledge::search(&q, 4);
         // Each section gets an equal share of the caller's length; a longer one is cut to what was asked about.
-        let share = self.budget.saturating_sub(1_000) / hits.len().max(1);
+        let share = self.budget.saturating_sub(1_800) / hits.len().max(1);
         let mut cut = false;
         let sections: Vec<Value> = hits
             .into_iter()

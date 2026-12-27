@@ -26,6 +26,10 @@ pub(crate) struct Key {
     id: u64,
 }
 impl Key {
+    pub(crate) fn summary(&self, owner: &str) -> Option<String> {
+        if owner.is_empty() || self.owner != fingerprint(&[owner]) { return None; }
+        Some(format!("{} · {}{} · reference {}", Timestamp(self.at).to_iso(), self.event, if self.test {" TEST"} else {""}, self.id))
+    }
     pub fn new(owner: &str, at: Timestamp, v: &Value, test: bool) -> Self {
         let event = v["event"].as_str().unwrap_or("Unknown");
         let event = if event.len() <= 64

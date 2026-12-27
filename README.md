@@ -1,6 +1,14 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.25 development
+## RECOVERY-01 · Alpha.26 development
+
+This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
+
+Use Accounts & Sync → Quarantined reports for the current commander and attached accounts. Check the event and batch reference against provider evidence. Keep an uncertain submission on disk or explicitly confirm local closure. Closing deletes the queued payload, keeps a local receipt and does not retry or assert acceptance. Offline runs do not attach reporting queues.
+
+Ask supports shield minimums in MJ and a maximum boost speed priority. Check projected figures and sourcing in Fleet. Review equipment and reserve before accepting an objective. An older order without hatch evidence needs a fresh comparison. The local Codex indexes the bundled guides and personal journal observations. A publication or indexing date alone cannot establish current stock, unlocks or compatibility.
+
+## Historical RECOVERY-01 · Alpha.25 development
 
 Use `--offline` with the usual profile to follow local journals, inspect bindings, preview HUD colours and ask supported questions without network services. Accounts keeps sharing permissions separate from service preferences. Unknown deliveries stay on disk for reconciliation. Inara requires provider approval.
 
@@ -26,7 +34,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.16` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.26` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 

@@ -381,6 +381,12 @@ impl ObjectiveService {
             if model.active().is_none_or(|game|!order.still_applicable(game)) {return false;}
             recovery_observation=Some((model.events_applied, AssessmentEvidence::capture(model,true).aboard_mapping_ship()));
         }
+        if let Command::SetStatus(id,Status::Completed)=&command
+            && let Some(obj)=self.snapshot.as_ref().and_then(|s|s.memory.objectives.iter().find(|o|o.id==*id))
+            && let Some(order)=&obj.draft.fitting {
+            if self.more_journal || model.active().is_none_or(|g| !order.confirmed(&obj.draft.steps,g)){return false;}
+            recovery_observation=Some((model.events_applied, AssessmentEvidence::capture(model,true).aboard_mapping_ship()));
+        }
         if let Command::ReplaceMission(id, plan, choice) = &command {
             let offered = self.recovery.as_ref().is_some_and(|recovery| {
                 recovery.objective == *id && recovery.plan == *plan && recovery.choices.contains(choice)

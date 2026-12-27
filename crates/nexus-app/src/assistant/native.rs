@@ -192,6 +192,7 @@ impl AssistantService {
                 }else if let Some(mission)=PlanInput::mission_for(&check,evidence) {
                     lines.extend(mission.ranked_opportunities().into_iter().take(3).map(|o|o.line()));
                     if lines.len()==2 {lines.push("No ranked option has sufficient evidence yet.".into());}
+                    else {lines.push("Open Dashboard → Compare candidates to inspect costs and travel assumptions. Choose a candidate there for approval. Estimates exclude unverified costs.".into());}
                 } else { lines.push("Current evidence does not support a new route or earnings comparison.".into()); }
             } else { lines.push("No verified active objective is available.".into()); }
             self.record_native(question,lines.join("\n"),Vec::new(),started);

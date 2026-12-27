@@ -17,6 +17,16 @@ pub(crate) struct Decision {
     pub hold: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeldReport {
+    pub(crate) service: &'static str,
+    epoch: u64,
+    id: i64,
+    token: String,
+    partition: PathBuf,
+    pub summary: String,
+}
+
 pub(crate) struct DiskQueue<T> {
     path: PathBuf,
     db: Option<Connection>,
@@ -281,6 +291,106 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             .retain(|e| !decisions.iter().any(|d| d.id == e.id));
         self.uncertain += decisions.iter().filter(|d| d.hold).count();
         true
+    }
+    pub fn held(&self, service: &'static str, epoch: u64, owner: &str) -> Vec<HeldReport> {
+        if self.uncertain == 0 || self.degraded {
+            return vec![];
+        }
+        let Some(db) = &self.db else { return vec![] };
+        let Ok(mut stmt) = db.prepare("SELECT p.id,p.token,coalesce(d.state,'interrupted submission'),
+            coalesce(s.batch,'legacy'),coalesce(s.position+1,1),coalesce(s.size,1),coalesce(s.attempted,0),d.code
+            FROM pending p LEFT JOIN decisions d USING(id) LEFT JOIN submissions s USING(id)
+            WHERE p.claimed IN (1,2) ORDER BY p.id") else {return vec![]};
+        let Ok(rows) = stmt.query_map([], |r| {
+            let id = r.get::<_, i64>(0)?;
+            let token = r.get::<_, String>(1)?;
+            let Some(title) = serde_json::from_str::<crate::ledger::Key>(&token)
+                .ok()
+                .and_then(|k| k.summary(owner))
+            else {
+                return Ok(None);
+            };
+            let code = r
+                .get::<_, Option<u16>>(7)?
+                .map_or(String::new(), |n| format!(" ({n})"));
+            let summary = format!(
+                "{service} · {title} · {}{code} · batch {} · {}/{} · attempted {}",
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                match r.get::<_, i64>(6)? {
+                    0 => "unknown".into(),
+                    t => nexus_journal::Timestamp(t).to_iso(),
+                }
+            );
+            Ok(Some(HeldReport {
+                service,
+                epoch,
+                id,
+                token,
+                partition: self.path.clone(),
+                summary,
+            }))
+        }) else {
+            return vec![];
+        };
+        rows.filter_map(Result::ok)
+            .flatten()
+            .filter(|r| !self.items.iter().any(|e| e.id == r.id as u64))
+            .collect()
+    }
+
+    pub fn retire(
+        &mut self,
+        row: &HeldReport,
+        epoch: u64,
+        owner: &str,
+        ledger: &mut crate::ledger::Ledger,
+    ) -> bool {
+        if row.epoch != epoch
+            || row.partition != self.path
+            || self.degraded
+            || self.items.iter().any(|e| e.id == row.id as u64)
+        {
+            return false;
+        }
+        let Ok(key) = serde_json::from_str::<crate::ledger::Key>(&row.token) else {
+            return false;
+        };
+        if key.summary(owner).is_none() {
+            return false;
+        }
+        const CLOSED: &str = "closed locally / delivery unverified";
+        let Some(db) = self.db.as_mut() else {
+            return false;
+        };
+        let result = (|| -> rusqlite::Result<bool> {
+            let tx = db.transaction()?;
+            if tx.execute(
+                "DELETE FROM pending WHERE id=? AND token=? AND claimed IN (1,2)",
+                params![row.id, row.token],
+            )? != 1
+            {
+                return Ok(false);
+            }
+            tx.execute("INSERT INTO final VALUES(?,unixepoch())", [&row.token])?;
+            tx.execute("INSERT INTO decisions VALUES(?,?,?,NULL,unixepoch()) ON CONFLICT(id) DO UPDATE SET state=excluded.state, recorded=excluded.recorded",params![row.id,row.token,CLOSED])?;
+            tx.commit()?;
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => {
+                self.uncertain = self.uncertain.saturating_sub(1);
+                ledger.record(key, CLOSED, None);
+                true
+            }
+            Ok(false) => false,
+            Err(_) => {
+                self.degraded = true;
+                false
+            }
+        }
     }
     pub fn restore_receipts(&mut self, ledger: &mut crate::ledger::Ledger) {
         if self.db.is_none() {

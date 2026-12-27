@@ -612,6 +612,14 @@ fn inventory_sale_matches(
     let mut samples = inventory.unsold.iter().collect::<Vec<_>>();
     let mut proceeds = inventory.sold_total;
     for row in &sale.bio_data {
+        if row.value<0 || row.bonus<0 || row.species.is_empty() { return false; }
+        // A partial species-only sale cannot identify which variant remains.
+        if row.variant.is_none() {
+            let mut eligible=samples.iter().filter(|s|s.species_symbol==row.species);
+            if let Some(first)=eligible.next() && eligible.any(|s|s.variant_symbol!=first.variant_symbol) {
+                return false;
+            }
+        }
         let Some(total) = proceeds.checked_add(row.value).and_then(|value| value.checked_add(row.bonus))
             else { return false };
         proceeds = total;

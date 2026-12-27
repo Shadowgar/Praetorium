@@ -44,6 +44,23 @@ pub(crate) fn open(path: &Path) -> Result<Connection> {
         WHERE excluded.revision<>facts.revision OR excluded.detail<>facts.detail",
         params!["Nomad vessel hangar","Operations 2026-07-01",1782864000i64,
         "Nomad (lander01) · deploy from a compatible Mk I or Mk II vessel hangar. Check hull and slot restrictions. Vehicle stock, unlocks and installed craft are separate evidence."])?;
+    // Reconcile only this client-owned source. Leave personal and provider facts untouched.
+    tx.execute_batch("CREATE TEMP TABLE active_guides(topic TEXT PRIMARY KEY)")?;
+    for (ordinal, (title, body)) in nexus_ai::knowledge::sections().enumerate() {
+        let topic = format!("{title} · section {}", ordinal + 1);
+        let digest = nexus_update::sha256_bytes(&[title.as_bytes(), body.as_bytes()]);
+        let revision = digest[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        tx.execute("INSERT INTO active_guides VALUES(?)", [&topic])?;
+        tx.execute("INSERT INTO facts VALUES('',?,-3,?,?,'bundled guidance, game version unverified',?)
+          ON CONFLICT(owner,topic,source) DO UPDATE SET detail=excluded.detail,revision=excluded.revision,observed=excluded.observed
+          WHERE facts.revision<>excluded.revision OR facts.detail<>excluded.detail",
+          params![topic,revision,Timestamp::now().0,body])?;
+    }
+    tx.execute_batch("DELETE FROM facts WHERE owner='' AND source=-3 AND topic NOT IN (SELECT topic FROM active_guides);
+        DROP TABLE active_guides;")?;
     for s in nexus_data::exobio::all_species() {
         let detail = format!(
             "{} · {} Cr base · {} m colony range · bonus unconfirmed",
@@ -149,13 +166,14 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
     let mut stmt=db.prepare("SELECT topic,source,revision,observed,confidence,detail,
        EXISTS(SELECT 1 FROM facts b WHERE b.topic=f.topic AND b.owner=f.owner AND b.source<>f.source AND b.detail<>f.detail)
        FROM facts f WHERE owner IN ('',?1) AND (instr(lower(topic),?2)>0 OR instr(lower(detail),?2)>0)
-       ORDER BY (owner='') DESC,observed DESC,topic LIMIT 8")?;
+       ORDER BY (source=-3), (owner=''),observed DESC,topic LIMIT 8")?;
     let rows = stmt.query_map(params![key, query.to_lowercase()], |r| {
         let id = r.get::<_, i64>(1)?;
         let source = match id {
             15 => "Elite journal",
             -1 => "Praetorium species table",
             -2 => "Frontier",
+            -3 => "Praetorium guide",
             _ => catalog()
                 .iter()
                 .find(|r| r.0 as i64 == id)
@@ -177,9 +195,24 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
         } else {
             ""
         };
+        let detail = r.get::<_, String>(5)?;
+        let text = if id == -3 {
+            let start = detail
+                .lines()
+                .position(|line| line.to_lowercase().contains(&query.to_lowercase()))
+                .unwrap_or_default();
+            let excerpt = detail.lines().skip(start).collect::<Vec<_>>().join("\n");
+            format!(
+                "{} · {}",
+                r.get::<_, String>(0)?,
+                excerpt.chars().take(420).collect::<String>()
+            )
+        } else {
+            detail
+        };
         Ok(format!(
             "{} · {source} {} · {freshness} · {}{conflict}",
-            r.get::<_, String>(5)?,
+            text,
             r.get::<_, String>(2)?,
             r.get::<_, String>(4)?
         ))
@@ -232,6 +265,26 @@ fn restart_and_interrupted_ingestion() {
     let path = std::env::temp_dir().join(format!("praet-codex-{}.db", std::process::id()));
     let mut db = open(&path).unwrap();
     assert_eq!(catalog().len(), 60);
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM facts WHERE source=-3", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(&db), nexus_ai::knowledge::section_count() as i64);
+    assert!(
+        search(&db, "", "engineering")
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("Praetorium guide"))
+    );
+    db.execute(
+        "INSERT INTO facts VALUES('','obsolete',-3,'old',1,'old','old')",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE facts SET detail='damaged' WHERE source=-3", [])
+        .unwrap();
     assert!(search(&db, "", "Nomad").unwrap()[0].contains("Frontier Operations 2026-07-01"));
     assert!(search(&db, "", "  ").unwrap().is_empty());
     assert!(!search(&db, "", "Tectonicas").unwrap().is_empty());
@@ -252,6 +305,16 @@ fn restart_and_interrupted_ingestion() {
     ingest(&mut db, "A", &[row.clone(), row]).unwrap();
     drop(db);
     let db = open(&path).unwrap();
+    assert_eq!(count(&db), nexus_ai::knowledge::section_count() as i64);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM facts WHERE source=-3 AND detail='damaged'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
     assert_eq!(search(&db, "A", "alpha test").unwrap().len(), 1);
     assert!(search(&db, "B", "alpha test").unwrap().is_empty());
     let mut db = db;

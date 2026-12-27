@@ -7,6 +7,7 @@ enum Role {
     Range,
     Cargo,
     Passenger,
+    Boost,
     Speed,
 }
 struct Request {
@@ -20,6 +21,8 @@ struct Request {
     range: f64,
     laden: f64,
     speed: f64,
+    shield: f64,
+    boost: f64,
     engineer: bool,
     plain: bool,
     lander: bool,
@@ -65,7 +68,10 @@ fn parse(text: &str) -> Option<Request> {
             line = line.replace(&name, " ");
         }
     }
-    let role = if line.contains("passenger") {
+    line = line.replace("boost speed", "boost");
+    let role = if line.contains("boost") {
+        Role::Boost
+    } else if line.contains("passenger") {
         Role::Passenger
     } else if ["cargo", "haul", "trad", "tonne", " tons"]
         .iter()
@@ -83,6 +89,7 @@ fn parse(text: &str) -> Option<Request> {
     for (name, goal) in [
         ("range", Role::Range),
         ("jump range", Role::Range),
+        ("boost", Role::Boost),
         ("speed", Role::Speed),
         ("cargo", Role::Cargo),
         ("passengers", Role::Passenger),
@@ -110,6 +117,8 @@ fn parse(text: &str) -> Option<Request> {
         range: 0.,
         laden: 0.,
         speed: 0.,
+        shield: 0.,
+        boost: 0.,
         engineer: false,
         plain: false,
         lander: false,
@@ -199,6 +208,10 @@ fn parse(text: &str) -> Option<Request> {
                     r.laden = r.laden.max(n)
                 }
                 "ly" => r.range = r.range.max(n),
+                "mj" => r.shield = r.shield.max(n),
+                "m/s" if prev == "boost" || tokens.get(i) == Some(&"boost") => {
+                    r.boost = r.boost.max(n)
+                }
                 "m/s" => r.speed = r.speed.max(n),
                 _ => r.unresolved.push(format!("{n} {unit}")),
             }
@@ -213,10 +226,17 @@ fn parse(text: &str) -> Option<Request> {
             | "budget" | "of" | "at" | "least" | "minimum" | "min" | "max" | "maximum"
             | "highest" | "jump" | "range" | "laden" | "exploration" | "explorer" | "passenger"
             | "passengers" | "cargo" | "hauling" | "trading" | "trader" | "hauler" | "haul"
-            | "speed" | "racing" => (),
+            | "speed" | "boost" | "shield" | "shields" | "strength" | "racing" => (),
             "equipment" | "lander" if prev == "nomad" => (),
             _ => r.unresolved.push(w.into()),
         }
+    }
+    if (line.contains("shield") || line.contains("strength")) && r.shield == 0. {
+        r.unresolved
+            .push("specify minimum shield strength in MJ".into());
+    }
+    if line.contains("boost") && r.role != Role::Boost && r.boost == 0. {
+        r.unresolved.push("specify minimum boost in m/s".into());
     }
     if r.plain && r.engineer {
         r.unresolved.push("conflicting engineering requests".into());
@@ -249,6 +269,7 @@ fn parse(text: &str) -> Option<Request> {
     r.minimum = match r.role {
         Role::Passenger => r.seats.max(1.),
         Role::Cargo => r.cargo.max(1.),
+        Role::Boost => r.boost.max(1.),
         Role::Speed => r.speed,
         Role::Range => r.range,
     };
@@ -277,6 +298,13 @@ fn score(f: &Figures, r: Role) -> f64 {
         Role::Range => f.max_range,
         Role::Cargo => f.cargo,
         Role::Passenger => f.passengers,
+        Role::Boost => {
+            if f.boost_available {
+                f.boost
+            } else {
+                0.
+            }
+        }
         Role::Speed => f.speed,
     }
 }
@@ -360,7 +388,7 @@ fn search_with_rebuy(
         }
     }
     let mut plans = layouts.clone();
-    let core = if r.role == Role::Speed {
+    let core = if matches!(r.role, Role::Speed | Role::Boost) {
         "MainEngines"
     } else {
         "FrameShiftDrive"
@@ -405,6 +433,8 @@ fn search_with_rebuy(
             || f.passengers < r.seats
             || f.laden_range < r.laden
             || f.max_range < r.range
+            || score(&f, Role::Boost) < r.boost
+            || f.shield.as_ref().map_or(0., |s| s.strength) < r.shield
             || f.speed < r.speed
             || r.plain
                 && (plan.bulkheads_engineering.is_some()
@@ -536,9 +566,19 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
         rows.push("Engineering search covers G5 increased FSD range only. Other modifications, experimental effects and maximum overall performance are unverified.".into());
     }
     rows.push(format!("Required minimums · {:.1} t cargo · {:.0} seats · {:.1} ly max · {:.1} ly laden · {:.0} m/s. Ceiling including rebuy {}.",r.cargo,r.seats,r.range,r.laden,r.speed,r.budget.map_or_else(||"unspecified".into(),|b|format!("{b:.0} Cr"))));
+    rows.push(format!("Projection only · minimum boost {:.0} m/s · shield {:.0} MJ. Confirm installed modules in Fleet.",r.boost,r.shield));
     let candidates = search_with_rebuy(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r);
     for (i, c) in candidates.iter().take(3).enumerate() {
         let f = &c.fig;
+        rows.push(format!(
+            "Projected boost {} · shields {:.0} MJ",
+            if f.boost_available {
+                format!("{:.0} m/s", f.boost)
+            } else {
+                "unavailable".into()
+            },
+            f.shield.as_ref().map_or(0., |s| s.strength)
+        ));
         let changes = c
             .plan
             .fitted
@@ -564,6 +604,20 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
         rows.push("No verified fit in this search within the requested equipment, budget and physical limits.".into());
         return Some((rows.join("\n"), None));
     };
+    for part in &best.plan.fitted {
+        if base
+            .module_in(&part.slot)
+            .is_none_or(|old| old.item != part.item)
+            && let Some(m) = fit::module(&part.item)
+        {
+            rows.push(format!(
+                "Source {} for {} · catalogue {:.0} Cr. Check Fleet → Where to buy for stock.",
+                module_name(&part.item),
+                slot_name(&part.slot),
+                m.cost
+            ));
+        }
+    }
     let materials = fit::goal_materials(&best.plan);
     let mat = &gs.inventory.materials;
     if !materials.is_empty() {
@@ -700,6 +754,21 @@ fn constraints_are_conjunctive_or_explicitly_unresolved() {
     assert!(!search(h, &Plan::stock(h), false, &r).is_empty());
     assert!(nomad_bay("int_fighterbaymk2_size5_class1"));
     assert!(!nomad_bay("int_buggybay_size4_class2"));
+}
+
+#[test]
+fn boost_and_shield_limits_are_physical_constraints() {
+    let h = fit::hull("python").unwrap();
+    let r = parse("Build a Python for maximum boost speed with 1 MJ shields").unwrap();
+    let fits = search(h, &Plan::stock(h), false, &r);
+    assert!(!fits.is_empty() && fits[0].fig.boost_available);
+    assert!(fits.windows(2).all(|p| p[0].fig.boost >= p[1].fig.boost));
+    for q in [
+        "Build a Python for maximum boost with 999999 MJ shields",
+        "Build a Python for maximum range with 5000 m/s boost",
+    ] {
+        assert!(search(h, &Plan::stock(h), false, &parse(q).unwrap()).is_empty());
+    }
 }
 
 #[test]
