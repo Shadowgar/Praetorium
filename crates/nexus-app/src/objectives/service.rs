@@ -375,6 +375,12 @@ impl ObjectiveService {
             None => return false,
         };
         let mut recovery_observation = None;
+        if let Command::CreateActive(draft) | Command::Create(draft)
+            | Command::DecideProposal { draft, accept: true } = &command
+            && let Some(order)=&draft.fitting {
+            if model.active().is_none_or(|game|!order.still_applicable(game)) {return false;}
+            recovery_observation=Some((model.events_applied, AssessmentEvidence::capture(model,true).aboard_mapping_ship()));
+        }
         if let Command::ReplaceMission(id, plan, choice) = &command {
             let offered = self.recovery.as_ref().is_some_and(|recovery| {
                 recovery.objective == *id && recovery.plan == *plan && recovery.choices.contains(choice)

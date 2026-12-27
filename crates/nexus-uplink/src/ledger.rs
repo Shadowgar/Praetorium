@@ -50,10 +50,14 @@ impl Key {
 }
 pub(crate) trait Evidence {
     fn key(&self) -> Key;
-    fn deduplicate(&self) -> bool { true }
+    fn deduplicate(&self) -> bool {
+        true
+    }
 }
 impl Evidence for EddnItem {
-    fn deduplicate(&self) -> bool { true }
+    fn deduplicate(&self) -> bool {
+        true
+    }
     fn key(&self) -> Key {
         let v: Value = serde_json::from_str(&self.json).unwrap_or_default();
         let mut key = Key::new(
@@ -70,7 +74,6 @@ impl Evidence for EddnItem {
     }
 }
 impl Evidence for EdsmItem {
-
     fn key(&self) -> Key {
         Key::new(
             &self.cmdr,
@@ -81,7 +84,9 @@ impl Evidence for EdsmItem {
     }
 }
 impl Evidence for EdastroItem {
-    fn deduplicate(&self) -> bool { true }
+    fn deduplicate(&self) -> bool {
+        true
+    }
     fn key(&self) -> Key {
         Key::new(&self.cmdr, self.event_time, &self.event, false)
     }
@@ -145,8 +150,42 @@ impl Ledger {
             count,
         }
     }
+    // SQLite is authoritative. The old bounded file is a compatible display cache.
+    pub fn restore(&mut self, key: Key, state: String, code: Option<u16>, recorded: i64) {
+        if self
+            .rows
+            .iter()
+            .any(|r| r.key == key && r.state == state && r.code == code)
+        {
+            return;
+        }
+        let pos = self.rows.partition_point(|r| r.recorded <= recorded);
+        self.rows.insert(
+            pos,
+            Receipt {
+                key,
+                state,
+                code,
+                recorded,
+            },
+        );
+        if self.rows.len() > LIMIT {
+            self.rows.pop_front();
+        }
+    }
     pub fn acknowledged(&self, key: &Key) -> bool {
-        self.rows.iter().rev().any(|r| &r.key == key && matches!(r.state.as_str(), "gateway accepted" | "accepted" | "rejected" | "rejected batch" | "outcome unknown" | "batch accepted / individual unknown"))
+        self.rows.iter().rev().any(|r| {
+            &r.key == key
+                && matches!(
+                    r.state.as_str(),
+                    "gateway accepted"
+                        | "accepted"
+                        | "rejected"
+                        | "rejected batch"
+                        | "outcome unknown"
+                        | "batch accepted / individual unknown"
+                )
+        })
     }
 
     pub fn record(&mut self, key: Key, state: &'static str, code: Option<u16>) {
@@ -159,8 +198,7 @@ impl Ledger {
         if self.rows.len() > LIMIT {
             self.rows.pop_front();
         }
-        if let Some(p) = &self.path
-        {
+        if let Some(p) = &self.path {
             let save = || -> std::io::Result<()> {
                 if self.degraded || self.count >= LIMIT * 2 {
                     let tmp = p.with_extension("new");
@@ -186,7 +224,7 @@ impl Ledger {
             if save().is_err() {
                 self.degraded = true;
             } else if self.degraded || self.count >= LIMIT * 2 {
-                self.degraded=false;
+                self.degraded = false;
                 self.count = self.rows.len();
             } else {
                 self.count += 1;

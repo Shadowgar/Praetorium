@@ -283,7 +283,7 @@ pub(super) fn intelligence(
                 "{} held records · {}",
                 gs.exobio.unsold.len(),
                 gs.objective_sample_estimate()
-                    .map_or("sale uncertain".into(), |n| format!("est. {}", credits(n)))
+                    .map_or("estimate unverified".into(), |n| format!("est. {}", credits(n)))
             ));
             for r in gs.exobio.unsold.iter().rev() {
                 rows.push(format!(

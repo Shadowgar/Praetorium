@@ -142,10 +142,30 @@ impl AssistantService {
             self.record_native(question, answer, Vec::new(), started);
             return true;
         }
-        let fact = if positive && has(&["replan", "recalculate", "revise"])
-            && has(&["expedition", "itinerary", "objective"]) {
-            Some(Fact::Objective)
-        } else { within_limit.then(|| classify(question)).flatten() };
+        if verified && within_limit && has(&["replan","recalculate","revise"]) && has(&["expedition","itinerary","objective","mission"]) {
+            use crate::objectives::{assessment::{assess,AssessmentResult,Selection},plan::PlanInput};
+            let evidence=AssessmentEvidence::capture(model,live).with_searches(searches);
+            let mut lines=vec!["Reassessment for review. The saved objective and accepted mission are unchanged.".to_owned()];
+            if words.iter().any(|w|!matches!(*w,"replan"|"recalculate"|"revise"|"my"|"the"|"current"|"active"|"expedition"|"itinerary"|"objective"|"mission"|"please"|"now")) {
+                lines.push(format!("I cannot safely apply the extra conditions in “{question}”. Review the revised constraints before replacing the plan."));
+            } else if let (Some((memory,_)),AssessmentResult::Assessed(check))=(snapshot,assess(snapshot,Selection::Active,evidence)){
+                let id=check.objective.id;
+                lines.push(check.objective.draft.title.clone());
+                if let Some(order)=&check.objective.draft.fitting {
+                    lines.push(order.requirements());
+                }else if let Some(recovery)=memory.mission_recovery(id) {
+                    lines.extend(recovery.lines());
+                }else if memory.has_current_mission(id){
+                    lines.push("No verified replacement for the accepted mission. Check its progress in Objectives.".into());
+                }else if let Some(mission)=PlanInput::mission_for(&check,evidence) {
+                    lines.extend(mission.ranked_opportunities().into_iter().take(3).map(|o|o.line()));
+                    if lines.len()==2 {lines.push("No ranked option has sufficient evidence yet.".into());}
+                } else { lines.push("Current evidence does not support a new route or earnings comparison.".into()); }
+            } else { lines.push("No verified active objective is available.".into()); }
+            self.record_native(question,lines.join("\n"),Vec::new(),started);
+            return true;
+        }
+        let fact = within_limit.then(||classify(question)).flatten();
         let memory_intent = if fact == Some(Fact::Objective) {
             Some(memory::Intent::Active)
         } else if fact.is_none() && within_limit {

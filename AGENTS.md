@@ -1,6 +1,10 @@
 # Working on Praetorium
 
-## RECOVERY-01 · Alpha.24 development
+## RECOVERY-01 · Alpha.25 development · 27 December 2026
+
+Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
+
+## Historical RECOVERY-01 · Alpha.24 development
 
 The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
 

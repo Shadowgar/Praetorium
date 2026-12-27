@@ -83,7 +83,7 @@ impl Survey {
              search.kind==Kind::Predicted,std::cmp::Reverse(search.requested_at()),lead.system.clone(),lead.body.clone())
         });
         for (search,lead) in frontiers{
-            if options.leads.len()>=MAX_SHOWN || options.leads.iter().any(|o|o.lead.system==lead.system && o.lead.body==lead.body){
+            if options.leads.iter().any(|o|o.lead.system==lead.system && o.lead.body==lead.body){
                 options.omitted+=1;
                 continue;
             }
@@ -93,6 +93,8 @@ impl Survey {
         if let (Some(origin), Some(range)) = (current, jump) {
             options.itinerary = options.circuit(origin, range, limit, fuel, observed);
         }
+        options.omitted+=options.leads.len().saturating_sub(MAX_SHOWN);
+        options.leads.truncate(MAX_SHOWN);
         options
     }
 
@@ -102,7 +104,9 @@ impl Survey {
         let mut trip = Circuit::new(origin);
         let mut stops = Vec::new();
         let mut pending: Vec<_> = self.leads.iter().filter(|l| l.kind != Kind::Cartography && l.species_count() > 0).collect();
-        while let Some((index, next)) = pending.iter().enumerate().filter_map(|(i, l)| {
+        // Every feasible extension participates, even if its single-body
+        // estimate missed the display cut. Keep the suggested circuit short.
+        while stops.len()<MAX_SHOWN && let Some((index, next)) = pending.iter().enumerate().filter_map(|(i, l)| {
             let activity = l.scenario(Some(range), observed(l.species_count()))?.activity;
             let proposal = trip.extend(l.lead.position()?, range, activity, l.estimate_before_costs()?, limit)?;
             Some((i, proposal))

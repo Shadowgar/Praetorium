@@ -38,6 +38,12 @@ pub(crate) fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS balances(owner TEXT PRIMARY KEY, checkpoint BLOB NOT NULL);
         PRAGMA user_version=1;",
     )?;
+    // Compatibility is independent of ownership and local stock.
+    tx.execute("INSERT INTO facts VALUES('',?,-2,?,?,'published compatibility',?)
+        ON CONFLICT(owner,topic,source) DO UPDATE SET detail=excluded.detail,revision=excluded.revision,observed=excluded.observed
+        WHERE excluded.revision<>facts.revision OR excluded.detail<>facts.detail",
+        params!["Nomad vessel hangar","Operations 2026-07-01",1782864000i64,
+        "Nomad (lander01) · deploy from a compatible Mk I or Mk II vessel hangar. Check hull and slot restrictions. Vehicle stock, unlocks and installed craft are separate evidence."])?;
     for s in nexus_data::exobio::all_species() {
         let detail = format!(
             "{} · {} Cr base · {} m colony range · bonus unconfirmed",
@@ -136,39 +142,55 @@ pub fn tick(model: &Model, source: Option<&Path>) {
     });
 }
 fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(vec![]);
+    }
     let mut stmt=db.prepare("SELECT topic,source,revision,observed,confidence,detail,
        EXISTS(SELECT 1 FROM facts b WHERE b.topic=f.topic AND b.owner=f.owner AND b.source<>f.source AND b.detail<>f.detail)
        FROM facts f WHERE owner IN ('',?1) AND (instr(lower(topic),?2)>0 OR instr(lower(detail),?2)>0)
-       ORDER BY owner DESC,observed DESC,topic LIMIT 8")?;
+       ORDER BY (owner='') DESC,observed DESC,topic LIMIT 8")?;
     let rows = stmt.query_map(params![key, query.to_lowercase()], |r| {
         let id = r.get::<_, i64>(1)?;
         let source = match id {
             15 => "Elite journal",
             -1 => "Praetorium species table",
-            _ => "Other reference",
+            -2 => "Frontier Operations update",
+            _ => catalog()
+                .iter()
+                .find(|r| r.0 as i64 == id)
+                .map_or("Other reference", |r| r.1.as_str()),
         };
         let age = Timestamp::now().0.saturating_sub(r.get(3)?);
+        let freshness = if age < 0 {
+            "future timestamp · age unverified".to_string()
+        } else {
+            let what = match id {
+                15 => "observed",
+                -2 => "published",
+                _ => "indexed (source age unknown)",
+            };
+            format!("{what} {} days ago", age / 86400)
+        };
         let conflict = if r.get::<_, bool>(6)? {
             " · conflicting sources"
         } else {
             ""
         };
         Ok(format!(
-            "{} · {source} {} · {} {} days ago · {}{conflict}",
+            "{} · {source} {} · {freshness} · {}{conflict}",
             r.get::<_, String>(5)?,
             r.get::<_, String>(2)?,
-            if id == 15 {
-                "observed"
-            } else {
-                "indexed (source age unknown)"
-            },
-            age / 86400,
             r.get::<_, String>(4)?
         ))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 pub fn lookup(model: Option<&Model>, q: &str) -> Vec<String> {
+    let q = q.trim();
+    if q.is_empty() {
+        return vec![];
+    }
     let key = model
         .filter(|m| m.verified_fid().is_some())
         .and_then(|m| {
@@ -210,6 +232,8 @@ fn restart_and_interrupted_ingestion() {
     let path = std::env::temp_dir().join(format!("praet-codex-{}.db", std::process::id()));
     let mut db = open(&path).unwrap();
     assert_eq!(catalog().len(), 60);
+    assert!(search(&db, "", "Nomad").unwrap()[0].contains("Frontier Operations"));
+    assert!(search(&db, "", "  ").unwrap().is_empty());
     assert!(!search(&db, "", "Tectonicas").unwrap().is_empty());
     let row = (
         "alpha test".to_owned(),
@@ -230,6 +254,15 @@ fn restart_and_interrupted_ingestion() {
     let db = open(&path).unwrap();
     assert_eq!(search(&db, "A", "alpha test").unwrap().len(), 1);
     assert!(search(&db, "B", "alpha test").unwrap().is_empty());
+    let mut db = db;
+    ingest(
+        &mut db,
+        "A",
+        &[("alpha test".into(), "new observation".into(), 125)],
+    )
+    .unwrap();
+    ingest(&mut db, "A", &[("alpha test".into(), "older".into(), 123)]).unwrap();
+    assert!(search(&db, "A", "alpha test").unwrap()[0].contains("new observation"));
     db.execute(
         "INSERT INTO facts VALUES('A','alpha test',2,'rev',124,'fixture','contradiction')",
         [],

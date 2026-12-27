@@ -46,7 +46,7 @@ impl EddnReception {
     pub fn label(self) -> &'static str {
         match self {
             Self::Disabled => "EDDN reception is switched off in Accounts & sync.",
-            Self::Isolated => "EDDN reception is unavailable in isolated mode.",
+            Self::Isolated => "EDDN reception is unavailable in local-only mode.",
             Self::DatabaseUnavailable => "EDDN reception is unavailable because the galaxy database couldn't be opened.",
             Self::SubscriberUnavailable => "The EDDN subscriber is inactive.",
             Self::Connecting => "Connecting to the EDDN feed...",
@@ -635,7 +635,7 @@ impl MarketService {
 /// 64 chunks buffered), so a 4.5 GB dump never sits in memory or on disk.
 fn http_reader(url: &str, rt: &tokio::runtime::Handle) -> Result<(BodyReader, Option<u64>), String> {
     if crate::launch::local_only() {
-        return Err("Network downloads are unavailable in an isolated run.".into());
+        return Err("Network downloads are unavailable in local-only mode.".into());
     }
     let (meta_tx, meta_rx) = tokio::sync::oneshot::channel::<Result<Option<u64>, String>>();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(64);

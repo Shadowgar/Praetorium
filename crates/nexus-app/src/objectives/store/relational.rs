@@ -362,10 +362,16 @@ fn read_draft(
             }
         }
     };
+    let raw:String=row.get("constraints")?;
+    let (constraints,fitting)=if let Some(data)=raw.strip_prefix(crate::refit::PREFIX) {
+        let (label,order):(String,crate::refit::Order)=serde_json::from_str(data).map_err(|_|Error::DamagedScope)?;
+        (label,Some(order))
+    } else {(raw,None)};
     Ok(Draft {
+        fitting,
         title: row.get("title")?,
         description: row.get("description")?,
-        constraints: row.get("constraints")?,
+        constraints,
         criterion,
         steps,
     }.from_storage())
@@ -506,6 +512,12 @@ fn write_draft(
     draft: &Draft,
     owner: DraftOwner<'_>,
 ) -> Result<(), rusqlite::Error> {
+    // Save the typed contract together with the human-facing conditions and
+    // progress in the same scope transaction. Legacy untagged rows stay intact.
+    let conditions=if let Some(order)=&draft.fitting {
+        Some(format!("{}{}",crate::refit::PREFIX,serde_json::to_string(&(&draft.constraints,order))
+            .map_err(|e|rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?))
+    } else {None};
     let compatible = draft.compatibility_form();
     let draft = compatible.as_ref();
     let (criterion, target_number, target_system) = match &draft.criterion {
@@ -542,7 +554,7 @@ fn write_draft(
             author, status, confirmed, estimate, progress_source, observed_at, at, accepted_objective_id
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
     )?.execute(params![
-        scope_id, id, kind, position as i64, draft.title, draft.description, draft.constraints, criterion,
+        scope_id, id, kind, position as i64, draft.title, draft.description, conditions.as_ref().unwrap_or(&draft.constraints), criterion,
         target_number, target_system, author, status, progress.confirmed, progress.estimate,
         progress.source, progress.observed_at, at, accepted,
     ])?;

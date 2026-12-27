@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.25 | Reporting custody and journal-backed fitting
+
+- Protect queue changes across account switches. Preserve uncertain submissions, batch membership and receipt outcomes across restart.
+- Review supported outfitting proposals against later ship, equipment, engineering and reserve evidence. Ask for clarification on conflicting targets.
+- Combine time and distance limits in supported expeditions. Check scoped sample balances and keep unverified estimates separate from sale proceeds.
+- Show journal arrival-class evidence separately from scans. Retain read-only binding inspection and HUD preview in ordinary offline sessions.
+
 ### 0.1.0-alpha.24 | Reporting, commander evidence and expeditions
 
 - Authorize live sharing once per commander, journal source, account and mode in Accounts. Uncertain deliveries are held for review. Inara still requires provider approval.

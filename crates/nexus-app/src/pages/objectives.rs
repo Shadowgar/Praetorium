@@ -270,6 +270,15 @@ impl Editor {
             self.error = None;
             return None;
         }
+        if self.draft.fitting.is_some() {
+            ui.heading(&self.draft.title);
+            ui.label(&self.draft.description);
+            ui.label(&self.draft.constraints);
+            if let Some(order)=&self.draft.fitting {ui.collapsing("Full loadout and materials",|ui|ui.label(order.requirements()));}
+            for step in &self.draft.steps {ui.label(format!("• {}",step.text));}
+            ui.small("Changes require a fresh comparison. No purchases are automated.");
+            if self.id.is_some() {return None;}
+        } else {
         ui.label("What do you want to achieve?");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.title)
@@ -316,6 +325,7 @@ impl Editor {
                 ui.label("Praetorium keeps these as reminders for you to review.");
             });
         ui.collapsing("Checklist (optional)", |ui| self.checklist(ui));
+        }
 
         if let Some(error) = &self.error {
             ui.colored_label(crate::theme::pal::warn(), error);
@@ -906,6 +916,7 @@ fn show_objective(
                 }
             }
             if editable && objective.status == Status::Running
+                && objective.draft.fitting.is_none()
                 && matches!(objective.draft.criterion, Criterion::Manual(_))
                 && matches!(assessment, AssessmentResult::Assessed(_))
             {
@@ -974,7 +985,9 @@ fn show_objective(
     }
     ui.add_space(12.0);
     egui::CollapsingHeader::new("Objective details").id_salt("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
-        ui.strong(objective.draft.criterion.summary());
+        if objective.draft.fitting.is_some() {
+            ui.strong(format!("{} of {} fitting checks verified",objective.draft.steps.iter().filter(|s|s.done).count(),objective.draft.steps.len()));
+        }else{ui.strong(objective.draft.criterion.summary());}
         if active && let Some(report) = plan_input.and_then(|input| input.engineering(&objective.draft)) {
             ui.label(report);
         }
@@ -1009,7 +1022,8 @@ fn show_objective(
             "Progress evidence"
         };
         widgets::evidence_details(ui, evidence_title, |ui| {
-            ui.label(objective.draft.criterion.measurement());
+            if objective.draft.fitting.is_some(){ui.label("Refresh Outfitting on the intended ship to verify changes.");}
+            else {ui.label(objective.draft.criterion.measurement());}
             if let Some(refresh) = refresh {
                 ui.label(refresh);
             }
@@ -1293,6 +1307,7 @@ fn copy_destination(ui: &mut Ui, system: &str) {
 }
 
 fn show_checklist(ui: &mut Ui, objective: &Objective, editable: bool) -> Option<Command> {
+    if let Some(order)=&objective.draft.fitting {ui.collapsing("Approved loadout and materials",|ui|ui.label(order.requirements()));}
     let current = (objective.status == Status::Running)
         .then(|| objective.draft.steps.iter().position(|step| !step.done)).flatten();
     for (index, step) in objective.draft.steps.iter().enumerate() {
@@ -1305,8 +1320,8 @@ fn show_checklist(ui: &mut Ui, objective: &Objective, editable: bool) -> Option<
         if ui
             .push_id(index, |ui| {
                 ui.horizontal_top(|ui| {
-                    let response = ui.add_enabled(editable, egui::Checkbox::new(&mut done, label));
-                    let status = if step.done { "Commander confirmed" }
+                    let response = ui.add_enabled(editable && objective.draft.fitting.is_none(), egui::Checkbox::new(&mut done, label));
+                    let status = if step.done && objective.draft.fitting.is_some() {"Journal verified"} else if step.done { "Commander confirmed" }
                         else if current == Some(index) { "Current" } else { "Pending" };
                     widgets::footnote(ui, status);
                     response
@@ -1446,8 +1461,15 @@ pub(super) fn fact_label(fact: Fact) -> &'static str {
 }
 
 fn draft_details(ui: &mut Ui, draft: &Draft) {
-    ui.label(draft.criterion.summary());
-    ui.label(draft.criterion.measurement());
+    if let Some(order)=&draft.fitting {
+        ui.label("Progress requires later ship, equipment and loadout evidence from the journal.");
+        ui.collapsing("Required equipment and engineering",|ui|{
+            egui::ScrollArea::vertical().max_height(160.).show(ui,|ui|ui.label(order.requirements()));
+        });
+    } else {
+        ui.label(draft.criterion.summary());
+        ui.label(draft.criterion.measurement());
+    }
     if !draft.description.trim().is_empty() {
         ui.strong("Purpose");
         ui.label(&draft.description);

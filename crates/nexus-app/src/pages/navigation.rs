@@ -635,7 +635,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
 
 fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypoint>, isolated: bool) -> bool {
     if isolated {
-        ui.label("Next-system clipboard actions are unavailable in isolated mode.");
+        ui.label("Next-system clipboard actions are unavailable in local-only mode.");
         return false;
     }
     let changed = toggle(ui, preference, "Copy the next system to the clipboard after every jump").changed();
@@ -650,7 +650,7 @@ fn next_system_clipboard(ui: &mut Ui, preference: &mut bool, next: Option<&Waypo
 pub(super) fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32) {
     let label = RichText::new(system).color(color);
     if crate::launch::local_only() {
-        ui.label(label).on_hover_text("Clipboard copying is unavailable in isolated mode.");
+        ui.label(label).on_hover_text("Clipboard copying is unavailable in local-only mode.");
     } else if ui.link(label).on_hover_text("Click to copy").clicked() {
         ui.ctx().copy_text(system.to_string());
     }
@@ -1495,7 +1495,7 @@ mod tests {
             });
             isolated.textures_delta.clear();
             let nodes = isolated.platform_output.accesskit_update.unwrap().nodes;
-            assert!(nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()).is_some_and(|s| s.contains("unavailable in isolated mode"))));
+            assert!(nodes.iter().any(|(_, n)| n.label().or_else(|| n.value()).is_some_and(|s| s.contains("unavailable in local-only mode"))));
             assert!(!nodes.iter().any(|(_, n)| n.label().is_some_and(|s| s.contains("Copy Sol"))));
             assert!(isolated.platform_output.commands.is_empty());
             assert_eq!(preference, saved);

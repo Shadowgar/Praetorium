@@ -334,6 +334,7 @@ impl AskMemory {
                 Criterion::Destination(place) => Criterion::Destination(place.trim().into()),
                 criterion => criterion,
             },
+            fitting: None,
             steps: Vec::new(),
         };
         draft.validate()?;

@@ -326,6 +326,8 @@ pub(crate) fn assess<'a>(
         (Status::Paused, _) => NextStep::Paused,
         (Status::Completed, _) => NextStep::Completed,
         (_, _) if matches!(criterion, Criterion::OngoingIncome) => NextStep::ResearchIncome,
+        (_, _) if objective.draft.fitting.is_some()=>objective.draft.steps.iter().find(|s|!s.done)
+            .map_or(NextStep::TargetMet,|s|NextStep::Checklist(&s.text)),
         (_, None) if matches!(criterion, Criterion::Manual(_)) => NextStep::RecordProgress,
         (_, None) => NextStep::VerifyEvidence,
         (_, Some(progress))
@@ -366,6 +368,7 @@ pub(crate) fn assess<'a>(
 
 impl Assessment<'_> {
     pub(crate) fn progress_text(&self) -> String {
+        if self.objective.draft.fitting.is_some() {return self.checklist_summary().unwrap_or_default();}
         let criterion = &self.objective.draft.criterion;
         if matches!(criterion, Criterion::OngoingIncome) {
             return "Ongoing income goal. Accepted missions track their own proceeds.".into();
@@ -513,7 +516,8 @@ impl Assessment<'_> {
         let steps = &self.objective.draft.steps;
         (!steps.is_empty()).then(|| {
             let done = steps.iter().filter(|step| step.done).count();
-            format!("Checklist · {done} of {} marked done by you.", steps.len())
+            if self.objective.draft.fitting.is_some(){format!("Outfitting · {done} of {} checks verified by journal.",steps.len())}
+            else {format!("Checklist · {done} of {} marked done by you.", steps.len())}
         })
     }
 }

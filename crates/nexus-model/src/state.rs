@@ -130,6 +130,9 @@ pub struct GameState {
     depot_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
+    pending_star_address: Option<u64>,
+    /// StartJump class paired with a matching FSDJump. Never a primary-body scan.
+    arrival_classes: BTreeMap<u64,(String,String,Timestamp)>,
     jump_started: Timestamp,
     last_carrier_ride: Timestamp,
     passenger_death: bool,
@@ -141,10 +144,13 @@ impl GameState {
         (!self.objective_facts.inherited_samples).then_some(self.exobio.unsold.as_slice())
     }
 
+    /// Estimate of listed samples only. An empty projection cannot prove a
+    /// zero balance across missing journals, partial sales or a manual clear.
     pub fn objective_sample_estimate(&self) -> Option<i64> {
         self.objective_sample_records()
             .filter(|_| self.exobio.doubtful_sales().next().is_none())
             .map(|_| self.exobio.unsold_value())
+            .filter(|value| *value > 0)
     }
 
     pub fn apply_header(&mut self, h: &ev::Fileheader) {
@@ -191,6 +197,11 @@ impl GameState {
     /// Available trade capital once an absolute commander balance has been observed.
     pub fn trade_capital(&self) -> Option<i64> {
         self.history.credit_samples.last().map(|_| self.cmdr.credits.max(0))
+    }
+
+    pub fn recorded_arrival_class(&self) -> Option<&str> {
+        let (name,class,_)=self.arrival_classes.get(&self.location.system_address)?;
+        (name.eq_ignore_ascii_case(&self.location.system) && !class.is_empty()).then_some(class)
     }
 
     /// The game is running: it hasn't closed (`Shutdown`), nor ended without one (`game_gone`).
@@ -485,7 +496,15 @@ impl GameState {
                 }
                 let pop = if a.population > 0 { format!(", pop {}", compact_credits(a.population as i64)) } else { String::new() };
                 self.feed(ts, "FSDJump", format!("Jumped {:.2} ly to {}{}", dist, a.star_system, pop));
-                let star = self.pending_star_class.as_ref().filter(|(s, _)| *s == a.star_system).map(|(_, c)| nexus_data::exploration::star_description(c));
+                let matched=self.pending_star_class.as_ref().filter(|(name,class)|
+                    name.eq_ignore_ascii_case(&a.star_system) && !class.is_empty() &&
+                    self.pending_star_address.is_none_or(|id|id==a.system_address)
+                    && ts>=self.jump_started && ts.0.saturating_sub(self.jump_started.0)<=600);
+                if let Some((name,class))=matched && a.system_address!=0 && self.pending_star_address==Some(a.system_address)
+                    && self.arrival_classes.get(&a.system_address).is_none_or(|(_,_,at)|*at<ts) {
+                    self.arrival_classes.insert(a.system_address,(name.clone(),class.clone(),ts));
+                }
+                let star=matched.map(|(_, c)| nexus_data::exploration::star_description(c));
                 alerts.push_with(|| {
                     Alert::new(ts, AlertKind::Navigation, Priority::Low, format!("Arrived in {}", a.star_system))
                         .detail(format!("{}{}", star.clone().unwrap_or_default(), if a.population > 0 { format!(" · population {}", compact_credits(a.population as i64)) } else { " · uninhabited".into() }))
@@ -532,6 +551,7 @@ impl GameState {
                 self.survey_reference = None;
                 self.location.hyperspace = true;
                 self.jump_started = ts;
+                self.pending_star_address = s.system_address;
                 self.pending_star_class = (!system.is_empty()).then(|| (system.to_owned(), class.to_owned()));
                 if !duplicate && !system.is_empty() && !class.is_empty() {
                     self.star_class_alert(ts, system, class, alerts);
@@ -694,6 +714,13 @@ impl GameState {
             }
             Event::CrewMemberJoins(_) if self.location.crew_role != CrewRole::Guest => {
                 self.location.crew_role = CrewRole::Host;
+            }
+            Event::LaunchVessel(v) if v.vessel_type.as_deref()==Some("lander01")
+                && v.player_controlled==Some(true) && self.location.crew_role!=CrewRole::Guest => {
+                if let Some(ship)=self.fleet.current_mut() && ship.loadout_ts>=self.cmdr.last_login
+                    && ts>=ship.loadout_ts && !ship.loadout_ts.is_zero(){
+                    ship.nomad_launch=ts;
+                }
             }
             Event::LaunchSRV(v) => {
                 self.location.in_srv = true;
@@ -2278,6 +2305,22 @@ mod dashboard_fuel_tests {
         (evidence.fuel, evidence.fuel_current)
     }
 
+    #[test]
+    fn arrival_class_requires_matched_jump_and_scoped_system(){
+        let mut model=Model::default();
+        let arrival=r#"{"StarSystem":"System","SystemAddress":42}"#;
+        journal(&mut model,10,"LoadGame",r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model,11,"StartJump",r#"{"StarSystem":"System","SystemAddress":41,"StarClass":"N","JumpType":"Hyperspace"}"#);
+        journal(&mut model,12,"FSDJump",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),None);
+        journal(&mut model,13,"StartJump",r#"{"StarSystem":"System","SystemAddress":42,"StarClass":"F","JumpType":"Hyperspace"}"#);
+        journal(&mut model,14,"FSDJump",arrival);
+        journal(&mut model,15,"Location",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),Some("F"));
+        journal(&mut model,16,"LoadGame",r#"{"Commander":"B","FID":"F2","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model,17,"Location",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),None);
+    }
     #[test]
     fn dashboard_fuel_does_not_import_unverified_vehicle_status() {
         let mut model = Model::default();

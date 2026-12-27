@@ -1,6 +1,12 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.24 development
+## RECOVERY-01 · Alpha.25 development
+
+Use `--offline` with the usual profile to follow local journals, inspect bindings, preview HUD colours and ask supported questions without network services. Accounts keeps sharing permissions separate from service preferences. Unknown deliveries stay on disk for reconciliation. Inara requires provider approval.
+
+Ask can compare selected fits with a journal loadout and prepare equipment requirements for review in Objectives. Approval is explicit. Check quoted costs, vehicle stock, unlocks and actual purchases in game. See the [development checkpoint](docs/CURRENT.md) for limits.
+
+## Historical RECOVERY-01 · Alpha.24 development
 
 Alpha.24 adds local Codex lookup, fitting comparisons, expedition estimates and persistent sharing choices. In Accounts, authorize each eligible service for the active commander and journal source. A preference alone never starts sharing. Use --offline for startup with the usual profile and background services off. See the [development checkpoint](docs/CURRENT.md). This is development work on draft PR #69. Milestone and release decisions remain open.
 

@@ -3400,7 +3400,7 @@ fn status_bar(ui: &mut Ui, rect: egui::Rect, svc: &mut MarketService) -> bool {
             text(&mut bar, line, pal::dim());
         }
         None if crate::launch::local_only() => {
-            badge(&mut bar, "Isolated", pal::gray());
+            badge(&mut bar, "Local only", pal::gray());
             text(&mut bar, crate::market::EddnReception::Isolated.label().into(), pal::dim());
         }
         None => {

@@ -153,7 +153,7 @@ fn main() -> eframe::Result {
     // nothing but MCP on stdout. The running app does the work.
     if launch_args.iter().any(|a| a == "--mcp") {
         if launch::local_only() {
-            eprintln!("MCP is unavailable in an isolated run.");
+            eprintln!("MCP is unavailable in local-only mode.");
             std::process::exit(2);
         }
         std::process::exit(mcp::stdio::run());

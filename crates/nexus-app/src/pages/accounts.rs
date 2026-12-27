@@ -38,7 +38,7 @@ fn has_status(s: &ServiceStatus) -> bool {
 
 pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
     match state {
-        UploadState::Isolated => ("Isolated", pal::gray()),
+        UploadState::Isolated => ("Local only", pal::gray()),
         UploadState::Unavailable => ("No live session", pal::gray()),
         UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
         UploadState::Disabled => ("Disabled", pal::gray()),
@@ -175,7 +175,7 @@ fn key_row(g: &mut Group, stored: &mut String, input: &mut String, error: &mut O
 fn link_row(g: &mut Group, text: &str, url: &str) {
     g.content(|ui| {
         if crate::launch::local_only() {
-            footnote(ui, &format!("{text} — external links are disabled in isolated mode."));
+            footnote(ui, &format!("{text} — external links are disabled in local-only mode."));
         } else {
             ui.hyperlink_to(format!("{text} {}", icon::ARROW_SQUARE_OUT), url);
         }
@@ -198,7 +198,10 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     }, |ui| {
         widgets::card(ui, "Profile and sharing", |ui| {
-        if crate::launch::local_only() {
+        if crate::launch::offline() && !crate::launch::isolated() {
+            badge(ui, "Local only · ordinary profile", pal::dim());
+            footnote(ui, "The local journal remains available. Service traffic and external links are disabled for this run. Settings are saved to your usual profile.");
+        } else if crate::launch::local_only() {
             badge(ui, "Isolated test profile", pal::dim());
             footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }

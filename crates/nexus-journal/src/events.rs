@@ -760,6 +760,8 @@ pub struct CrewSession {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct VehicleEvent {
+    #[serde(rename = "VesselType")]
+    pub vessel_type: Option<String>,
     #[serde(rename = "Loadout")]
     pub loadout: Option<String>,
     #[serde(rename = "ID")]
@@ -3022,6 +3024,7 @@ journal_events! {
     LaunchSRV => VehicleEvent,
     DockSRV => VehicleEvent,
     SRVDestroyed => VehicleEvent,
+    LaunchVessel => VehicleEvent,
     LaunchFighter => VehicleEvent,
     DockFighter => VehicleEvent,
     FighterDestroyed => VehicleEvent,

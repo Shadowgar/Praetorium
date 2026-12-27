@@ -377,7 +377,7 @@ mod tests {
             let report = service.reporting_status(&acc, false, true, &Default::default(), None);
             assert_eq!(report.primary, UploadState::Isolated);
             let reasons = report.restrictions.join(" ");
-            assert!(reasons.contains("isolated") && reasons.contains("sharing is off") && reasons.contains("No consent"));
+            assert!(reasons.contains("local-only") && !reasons.contains("isolated") && reasons.contains("sharing is off") && reasons.contains("No consent"));
             assert!(!reasons.contains("not qualified"));
             assert_eq!(reasons.contains("Inara must approve"), service == UploadService::Inara);
             assert_eq!(reasons.contains("API key missing"), matches!(service, UploadService::Edsm | UploadService::Inara));

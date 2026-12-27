@@ -172,7 +172,10 @@ fn nothing_scanned(ui: &mut Ui, gs: &GameState, sys: Option<&SystemScan>, st: &m
     let (title, hint) = if populated {
         (
             format!("{name} is populated"),
-            "Every body here was discovered long ago, so scanning pays very little. Explorers earn in unpopulated space: Find valuable bodies plans a tour there.".to_string(),
+            match sys.and_then(|s| s.fss_body_count).filter(|n| *n > 0) {
+                Some(n) => format!("Discovery scan recorded {n} bodies. Open the FSS to resolve individual bodies and their discovery flags."),
+                None => "No individual body scans recorded here. Use the FSS to check discovery flags or Find valuable bodies to plan a tour.".into(),
+            },
         )
     } else {
         (

@@ -198,7 +198,9 @@ impl<'a> View<'a> {
                 "Recorded primary scan",
             )
         } else {
-            (None, "No matching arrival class")
+            if let Some(class)=gs.recorded_arrival_class(){
+                (Some(class),"Recorded jump · matched departure and arrival")
+            }else{(None, "No matching arrival class")}
         };
         Self {
             gs,

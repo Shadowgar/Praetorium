@@ -488,7 +488,7 @@ impl NexusTools {
             "squadron_carrier": squadron_carrier,
             "ranks": nexus_data::ranks::RankKind::ALL.iter().map(|k| json!({ "rank": format!("{k:?}"), "name": gs.cmdr.rank_name(*k) })).collect::<Vec<_>>(),
             "unsold_exploration_data_cr": gs.exploration.unsold_value(),
-            "unsold_exobiology_data_cr": gs.exobio.unsold_value(),
+            "biology_basis": "Listed samples estimate only. Null means unverified.", "unsold_exobiology_data_cr": gs.objective_sample_estimate(),
         });
         if self.caller == Caller::LocalAsk
             && let Some(evidence) = self.frontier.as_ref().and_then(|frontier| frontier.read().local_commander(&model))
@@ -1036,7 +1036,7 @@ impl NexusTools {
             })
             .collect();
         bodies.sort_by_key(|(value, _, _)| std::cmp::Reverse(*value));
-        let unsold = gs.exobio.unsold_value();
+        let unsold = gs.objective_sample_estimate();
         // What gives way when the reply is too long for the caller: the less likely species of each body, then the
         // least valuable bodies, one by one, down to the first.
         const SPECIES: [usize; 3] = [8, 3, 1];
@@ -1051,7 +1051,7 @@ impl NexusTools {
                     b
                 })
                 .collect();
-            let mut out = json!({ "system": sys.name, "bio_bodies": listed, "unsold_exobiology_data_cr": unsold });
+            let mut out = json!({ "system": sys.name, "bio_bodies": listed, "biology_basis": "Listed samples estimate only. Null means unverified.", "unsold_exobiology_data_cr": unsold });
             let mut notes = Vec::new();
             if species < SPECIES[0] {
                 notes.push(format!("Only the {species} likeliest species of each body, to fit."));

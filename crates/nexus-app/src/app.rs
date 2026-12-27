@@ -207,7 +207,7 @@ impl NexusApp {
         if !isolated && std::env::var_os(crate::launch::DATA_HOME).is_none() {
             notices.extend(crate::notices::legacy_windows_profile(&data_dir));
         }
-        if !isolated { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
+        if !crate::launch::isolated() && !crate::launch::tracing_cockpit() { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
         let page = start_page.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("nexus-net").enable_all().build().expect("tokio runtime");
         let mut market = crate::market::MarketService::open(&data_dir, &cc.egui_ctx);
@@ -1185,7 +1185,10 @@ impl NexusApp {
                 {
                     let ready = self.objectives.read_only_notice().is_none()
                         && self.objectives.local_snapshot(&model).is_some();
-                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander) {
+                    let current=offer.draft.fitting.as_ref().is_none_or(|order|model.active().is_some_and(|g|order.still_applicable(g)));
+                    if !current {ui.label("Equipment or available credits changed. Request a fresh fitting comparison.");}
+                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander)
+                        && (!accept || current) {
                         use crate::objectives::Command;
                         let draft = offer.draft.clone();
                         let command = if from_commander {
@@ -1278,8 +1281,11 @@ impl NexusApp {
                 settings_changed |=
                     pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }
-            Page::Bindings | Page::Hud if crate::launch::local_only() => {
-                widgets::footnote(ui, "Game files are unavailable in an isolated run.");
+            Page::Bindings | Page::Hud if crate::launch::isolated() || crate::launch::tracing_cockpit() => {
+                widgets::footnote(ui, "Game files are unavailable during replay or diagnostics.");
+            }
+            Page::Hud if crate::launch::offline() => {
+                pages::hud::offline_preview(ui, &mut self.hud);
             }
             Page::Bindings => settings_changed |= pages::bindings::show(ui, &mut self.binds, &self.data_dir, &mut self.settings.game_dir),
             Page::Hud => {

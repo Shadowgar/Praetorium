@@ -108,6 +108,8 @@ pub enum ShipPlace {
 
 #[derive(Debug, Clone, Default)]
 pub struct Ship {
+    pub acquired: Timestamp,
+    pub nomad_launch: Timestamp,
     pub id: u64,
     /// Lower-case journal symbol (`empire_courier`).
     pub ship_type: String,
@@ -288,6 +290,7 @@ impl Fleet {
         self.measurements.cargo_capacity = observed["CargoCapacity"].as_u64().and_then(|v| u32::try_from(v).ok());
         self.measurements.hull_health = observed["HullHealth"].as_f64().filter(|v| (0.0..=1.0).contains(v));
         let s = self.ships.entry(l.ship_id).or_insert_with(|| Ship::new(l.ship_id, &l.ship));
+        if s.ship_type != lower { *s=Ship::new(l.ship_id,&lower); }
         s.ship_type = lower;
         s.type_name = ship_name(&s.ship_type);
         s.name = l.ship_name.trim().to_string();
@@ -346,13 +349,14 @@ impl Fleet {
     }
 
     pub fn on_shipyard_new(&mut self, n: &ev::ShipyardNew, ts: Timestamp) {
-        self.ships.insert(n.new_ship_id, Ship::new(n.new_ship_id, &n.ship_type));
+        self.ships.insert(n.new_ship_id, Ship {acquired:ts,..Ship::new(n.new_ship_id, &n.ship_type)});
         self.select_ship(Some(n.new_ship_id), ts);
     }
 
     pub fn on_ship_redeemed(&mut self, r: &ev::ShipRedeemed, here: (&str, Option<&str>, u64), ts: Timestamp) {
         if let Some(id) = r.new_ship_id {
             let mut s = Ship::new(id, &r.ship_type);
+            s.acquired=ts;
             s.location = ShipLocation {
                 system: Some(here.0.to_string()),
                 station: here.1.map(str::to_string),

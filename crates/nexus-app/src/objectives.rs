@@ -295,6 +295,8 @@ pub struct Step {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fitting: Option<crate::refit::Order>,
     pub title: String,
     pub description: String,
     pub constraints: String,
@@ -305,6 +307,7 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            fitting: None,
             title: String::new(),
             description: String::new(),
             constraints: String::new(),
@@ -377,6 +380,10 @@ impl Draft {
     }
 
     pub fn validate(&self) -> Outcome<()> {
+        if self.constraints.starts_with(crate::refit::PREFIX)
+            || self.fitting.as_ref().is_some_and(|order| !order.valid(self)) {
+            return Err("The outfitting requirements changed. Request a fresh comparison.".into());
+        }
         validate_text(&self.title, MAX_TITLE, true)?;
         validate_text(&self.description, MAX_TEXT, false)?;
         validate_text(&self.constraints, MAX_TEXT, false)?;
@@ -615,7 +622,11 @@ impl Memory {
         Ok(self.last_id)
     }
 
-    fn create(&mut self, at: Timestamp, draft: Draft, author: Author) -> Outcome<Id> {
+    fn create(&mut self, at: Timestamp, mut draft: Draft, author: Author) -> Outcome<Id> {
+        if let Some(fit)=draft.fitting.as_mut() {
+            fit.since=at.0;
+            for step in &mut draft.steps {step.done=false;}
+        }
         draft.validate()?;
         if self.objectives.len() == MAX_OBJECTIVES {
             return Err(format!(
@@ -658,6 +669,9 @@ impl Memory {
             Command::Edit(id, draft) => {
                 draft.validate()?;
                 let objective = self.objective_mut(id)?;
+                if objective.draft.fitting.is_some() || draft.fitting.is_some() {
+                    return Err("Review a new fit before changing an approved loadout.".into());
+                }
                 if objective.draft.criterion != draft.criterion
                     && objective.status != Status::Running
                 {
@@ -671,6 +685,7 @@ impl Memory {
             }
             Command::SetStepDone(id, index, done) => {
                 let objective = self.objective_mut(id)?;
+                if objective.draft.fitting.is_some(){return Err("Fitting progress requires journal evidence.".into());}
                 let step = objective
                     .draft
                     .steps
@@ -684,6 +699,10 @@ impl Memory {
             Command::Select(id) => self.select(id, at)?,
             Command::SetStatus(id, status) => {
                 let objective = self.objective_mut(id)?;
+                if status==Status::Completed && objective.draft.fitting.is_some()
+                    && !objective.draft.steps.iter().all(|s|s.done) {
+                    return Err("The approved loadout still needs journal confirmation.".into());
+                }
                 if objective.status == Status::Completed {
                     return Err("This objective is already completed.".into());
                 }
@@ -695,7 +714,7 @@ impl Memory {
             }
             Command::Report(id, value) => {
                 let objective = self.objective_mut(id)?;
-                if !matches!(objective.draft.criterion, Criterion::Manual(_))
+                if objective.draft.fitting.is_some() || !matches!(objective.draft.criterion, Criterion::Manual(_))
                     || objective.status != Status::Running
                 {
                     return Err("Manual progress requires a running manual objective.".into());
@@ -774,6 +793,12 @@ impl Memory {
     fn observe(&mut self, at: Timestamp, game: &GameState) -> bool {
         let mut changed = false;
         for objective in &mut self.objectives {
+            if let Some(order)=objective.draft.fitting.as_mut() {
+                if objective.status==Status::Running {
+                    changed |= order.observe(&mut objective.draft.steps,game);
+                }
+                continue;
+            }
             if objective.status == Status::Running
                 && let Some(progress) = evaluate(&objective.draft.criterion, game)
             {

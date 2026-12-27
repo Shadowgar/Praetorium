@@ -1481,3 +1481,37 @@ fn inventory_history_across_sessions_requires_a_clean_handoff() {
         assert_eq!(proof(&second), clean);
     }
 }
+
+#[test]
+fn biology_checkpoints_survive_partial_sale_loss_reacquisition_and_failed_write(){
+    let fixture=Fixture::new("inventory-checkpoint");
+    let mut j=Journal::new(fixture.db().parent().unwrap());
+    let db_path=fixture.db().with_extension("local");
+    let saved=|j:&Journal,deny:bool|{
+        let dir=j.path.parent().unwrap();
+        let index=j.index(1);
+        let cut=journal::boundary(&index,dir,1,"F100").unwrap();
+        let db=crate::archive::open(&db_path).unwrap();
+        if deny{db.execute_batch("PRAGMA query_only=ON").unwrap();}
+        let clear=journal::inventory_with_store(&index,dir,1,"F100",&cut,None,Some(db));
+        let db=crate::archive::open(&db_path).unwrap();
+        let bytes:Vec<u8>=db.query_row("SELECT checkpoint FROM balances",[],|r|r.get(0)).unwrap();
+        let value:Value=serde_json::from_slice(&bytes).unwrap();
+        (clear,value["held"].as_array().unwrap().len())
+    };
+    j.write("F100",1,json!({"event":"NewCommander","FID":"F100","Name":"Pilot"}));
+    j.write("F100",2,sample("Analyse",1));
+    j.write("F100",2,sample("Analyse",1));
+    let mut other=sample("Analyse",2);
+    other["Species"]=json!("$other;");
+    j.write("F100",2,other);
+    assert_eq!(saved(&j,false),(false,2));
+    j.write("F100",2,json!({"event":"SellOrganicData","MarketID":1,"BioData":[
+        {"Species":"$other;","Variant":"$test_variant;","Value":111,"Bonus":0}]}));
+    assert_eq!(saved(&j,true),(false,2));
+    assert_eq!(saved(&j,false),(false,1));
+    j.write("F100",2,json!({"event":"Died"}));
+    assert_eq!(saved(&j,false),(true,0));
+    j.write("F100",2,sample("Analyse",1));
+    assert_eq!(saved(&j,false),(false,1));
+}

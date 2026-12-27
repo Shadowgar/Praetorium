@@ -245,6 +245,17 @@ impl HudUi {
     }
 }
 
+/// Ordinary offline access keeps the existing preview, without entering
+/// calibration, downloads, file writes or any of the installation paths.
+pub fn offline_preview(ui: &mut Ui, st: &mut HudUi) {
+    if st.file.is_none() { st.load(); }
+    if let Err(error) = &st.current {
+        footnote(ui, &format!("Unable to read your HUD colours. Showing standard colours. {error}"));
+    }
+    footnote(ui, "Read-only preview · HUD and cockpit changes are unavailable in local-only mode.");
+    colours(ui, st, &mut Vec::new(), true);
+}
+
 /// Returns true when the saved themes or the game folder changed (settings to save).
 pub fn show(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, game_dir: &mut Option<PathBuf>, playing: bool, game: super::cockpit::GameBuild, rt: &tokio::runtime::Handle) -> bool {
     if st.file.is_none() {
@@ -313,7 +324,14 @@ fn colours(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: boo
             limits_card(ui);
         },
         |ui| {
-            changed |= controls(ui, st, themes, playing, &edit);
+            if crate::launch::offline() {
+                card(ui, "Game configuration", |ui| {
+                    footnote(ui, "Local only · game files are read only.");
+                    if widgets::button(ui, "Reload").clicked() { st.load(); }
+                });
+            } else {
+                changed |= controls(ui, st, themes, playing, &edit);
+            }
         },
     );
     st.view = view.get();

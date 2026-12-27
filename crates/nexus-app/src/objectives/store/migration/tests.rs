@@ -22,6 +22,7 @@ fn draft(criterion: Criterion) -> Draft {
         description: "Two stops".into(),
         constraints: "Arrive before returning".into(),
         criterion,
+        fitting: None,
         steps: vec![Step {
             text: "Stop one".into(),
             milestone: true,
@@ -726,6 +727,7 @@ fn measures_bounded_storage_peaks() {
         description: "\"".repeat(MAX_TEXT),
         constraints: "\"".repeat(MAX_TEXT),
         criterion: Criterion::Manual(i64::MAX as u64),
+        fitting: None,
         steps: vec![
             Step {
                 text: "\"".repeat(MAX_TITLE),

@@ -1,6 +1,16 @@
 # Praetorium development checkpoint
 
-## RECOVERY-01 · Alpha.24 development
+## RECOVERY-01 · Alpha.25 development · 27 December 2026
+
+Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
+
+Queue mutations and acknowledgements are partitioned by authorization. SQLite retains interrupted claims and ambiguous batch payloads. Local receipts distinguish individual results from batch evidence. The receipt file is a bounded display cache. Never replay a quarantined submission without reconciliation. Older deleted payloads cannot be recovered from a receipt.
+
+The local Codex, expedition planner and outfitting solver share evidence with Ask. Fitting proposals include specific modules, modifications, estimated material needs, budget and rebuy. Review of a later matching loadout still requires owner sign-off. Older clients cannot interpret new fitting orders. Preserve the profile before downgrading. Unsupported constraints, missing inventory anchors and stale telemetry must remain visible.
+
+Still open are full native comparisons, end-to-end external qualification, provider reconciliation, broader research and economic coverage, complete equipment optimization and real acquisition through redemption. No live upload, hosted AI, game automation or milestone acceptance is part of this checkpoint.
+
+## Historical RECOVERY-01 · Alpha.24 development
 
 The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
 

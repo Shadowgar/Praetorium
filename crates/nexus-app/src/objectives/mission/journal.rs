@@ -441,7 +441,7 @@ fn credit_neutral(name: &str) -> bool {
         | "SwitchSuitLoadout" | "StoredModules" | "StoredShips" | "Market" | "Outfitting" | "Shipyard"
         | "ApproachSettlement" | "NavBeaconScan" | "ReservoirReplenished" | "HeatWarning"
         | "HeatDamage" | "HullDamage" | "ShieldState" | "UnderAttack" | "ShipTargeted"
-        | "SRVHandbrake" | "LaunchSRV" | "DockSRV" | "VehicleSwitch" | "SurfaceSignalsFound"
+        | "SRVHandbrake" | "LaunchVessel" | "LaunchSRV" | "DockSRV" | "VehicleSwitch" | "SurfaceSignalsFound"
         | "MaterialCollected" | "MaterialDiscovered" | "MaterialDiscarded" | "Screenshot"
         | "Scanned" | "JetConeBoost" | "DockingCancelled" | "DockingDenied" | "DockingTimeout"
         | "Continued" | "NewCommander" | "Fileheader" | "Commander" | "LoadGame" | "Loadout" | "Shutdown"
@@ -451,7 +451,7 @@ fn credit_neutral(name: &str) -> bool {
         | "SAASignalsFound" | "ApproachBody" | "LeaveBody" | "Touchdown" | "Liftoff"
         | "Embark" | "Disembark" | "ScanOrganic" | "CodexEntry" | "Died"
         | "DockingRequested" | "DockingGranted" | "Docked" | "Undocked"
-        | "ShipyardSwap"
+        | "ShipyardSwap" | "GameModeChange" | "CarrierLocation" | "SquadronStartupComplete"
     )
 }
 
@@ -507,7 +507,7 @@ pub(super) fn inventory_with_store(
         "SELECT checkpoint FROM balances WHERE owner=?",[&owner],|r|r.get::<_,Vec<u8>>(0)).ok())
         .and_then(|bytes|serde_json::from_slice::<Balance>(&bytes).ok())
         .filter(|b|b.cursor.valid() && b.cursor.order()<=activation.order() &&
-            (b.cursor==*activation || after(shared,source,generation,fid,&b.cursor).is_some()));
+            after(shared,source,generation,fid,&b.cursor).is_some());
     let marker = || {
         let index = shared.read();
         if index.source_generation != generation {
@@ -524,6 +524,12 @@ pub(super) fn inventory_with_store(
         let marker_path = index.files.get(marker.file as usize)?.clone();
         Some((marker, marker_path, index.file_identity(marker.file)?.bytes(), index.line_reader()))
     };
+    // A saved position older than a later validated loss is no longer the
+    // best anchor, especially when the preceding journal was truncated.
+    let saved=saved.filter(|b|marker().is_none_or(|(entry,path,_,_)|{
+        path.file_name().and_then(|x|x.to_str()).is_some_and(|name|
+            (name,entry.offset)<=(b.cursor.segment.as_str(),b.cursor.offset))
+    }));
     let mut inventory=nexus_model::exobio::ExoBio::default();
     let mut last_sale=None;
     let mut cursor=if let Some(saved)=saved {

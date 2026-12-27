@@ -700,7 +700,7 @@ impl AssistantService {
         } else if !cfg.is_ready() {
             Some("Set up a model connection in Ask settings for questions that need a model.".into())
         } else if !model_service_allowed(crate::launch::local_only(), &cfg) {
-            Some("Model connections are unavailable in isolated mode.".into())
+            Some("Model connections are unavailable in local-only mode.".into())
         } else if prompt.len() > MAX_QUESTION_BYTES {
             Some(friendly(&AiError::Limit("question size (4 KiB including context)")))
         } else {

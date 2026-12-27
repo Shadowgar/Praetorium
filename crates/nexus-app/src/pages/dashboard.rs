@@ -922,7 +922,7 @@ fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::System
 fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
     ui.vertical(|ui| {
         ui.label(format!("Unredeemed estimates · Cartographics {} · Exobiology {}",
-            records::estimate(gs.exploration.unsold_value()), records::estimate(gs.exobio.unsold_value())));
+            records::estimate(gs.exploration.unsold_value()), gs.objective_sample_estimate().map_or_else(|| "Unverified".into(), records::estimate)));
         if gs.exobio.doubtful_sales().next().is_some() {
             meta(ui, "Some samples may already have been sold. The biological estimate may be overstated.");
         }
@@ -1610,7 +1610,7 @@ pub(crate) fn ask_review(ui: &Ui, n: u8, board: &mut Board, draft: &mut String, 
         svc.exchanges.push(crate::assistant::Exchange {
             question: "What should I do next?".into(),
             mission: Some("Isolated review · scripted example".into()),
-            answer: Some(if n == 12 { Err("Model connections are unavailable in isolated mode.".into()) } else { Ok(answer) }),
+            answer: Some(if n == 12 { Err("Model connections are unavailable in local-only mode.".into()) } else { Ok(answer) }),
             tools: vec![], usage: (n != 12).then(Default::default), usage_open: n == 9,
             native_evidence: vec!["Review fixture · Colonia · replay journal · no live cockpit evidence".into()],
             presentation: Default::default(), stopped: false,

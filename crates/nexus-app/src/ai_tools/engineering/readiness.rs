@@ -427,6 +427,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
             constraints: binding(gs)?,
             description: "Proposed distributor upgrade only. Recalculate stock and verify workshop access before travel. Confirm completion manually from Loadout.".into(),
             criterion: Criterion::Manual(1),
+            fitting: None,
             steps: [
                 "Verify engineer access, reputation and route",
                 "Collect deficits or execute one reviewed trade sequence",

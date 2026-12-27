@@ -32,6 +32,7 @@ fn draft(title: &str, criterion: Criterion) -> Draft {
         description: "Description\nwith a second line".into(),
         constraints: "Keep the original wording".into(),
         criterion,
+        fitting: None,
         steps: vec![
             Step {
                 text: "Survey".into(),
@@ -657,4 +658,44 @@ fn create_active_and_checklist_edits_are_scoped_and_revision_checked() {
         Err(Error::Rejected(_))
     ));
     assert_eq!(read(&mut store, &other).revision, 0);
+}
+
+#[test]
+fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
+    use nexus_model::{GameState,fleet::Ship};
+    let (fixture,mut store)=database("outfitting");
+    let owner=primary();
+    let (draft,line)=crate::refit::fixture_order();
+    let accepted=store.update(&owner,Some((0,Command::CreateActive(draft))),Timestamp(20),|_|Ok(false)).unwrap();
+    let id=accepted.memory.active.unwrap();
+    assert!(store.update(&owner,Some((1,Command::SetStepDone(id,0,true))),Timestamp(21),|_|Ok(false)).is_err());
+    assert!(store.update(&owner,Some((1,Command::Report(id,1))),Timestamp(21),|_|Ok(false)).is_err());
+    drop(store);
+    let mut store=RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    assert_eq!(read(&mut store,&owner).memory,accepted.memory);
+    assert!(read(&mut store,&scope("F200",&owner.source)).memory.objectives.is_empty());
+    let mut game=GameState::default();
+    game.fleet.current_ship_id=Some(12);
+    let mut ship=Ship::new(12,"python");
+    ship.loadout_ts=Timestamp(22);
+    ship.loadout_json=Some(line.clone());
+    game.fleet.ships.insert(12,ship);
+    game.history.credit_samples.push((Timestamp(22),180_000_000));
+    game.cmdr.credits=180_000_000;
+    let sync=|store:&mut RelationalStore,game:&GameState|store.update(&owner,None,Timestamp(30),|memory|Ok(memory.observe(Timestamp(30),game))).unwrap();
+    assert_eq!(sync(&mut store,&game).revision,1,"No acquisition evidence");
+    game.fleet.current_mut().unwrap().acquired=Timestamp(21);
+    let mut partial:serde_json::Value=serde_json::from_str(&line).unwrap();
+    partial["Modules"].as_array_mut().unwrap().retain(|m|!m["Slot"].as_str().unwrap().starts_with("Slot"));
+    game.fleet.current_mut().unwrap().loadout_json=Some(partial.to_string());
+    let a=sync(&mut store,&game);
+    assert!(!a.memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fleet.current_mut().unwrap().loadout_json=Some(line);
+    game.fleet.current_mut().unwrap().loadout_ts=Timestamp(24);
+    let b=sync(&mut store,&game);
+    assert!(b.memory.objectives[0].draft.steps.iter().all(|s|s.done),"{:?}",b.memory.objectives[0].draft.steps);
+    assert_eq!(sync(&mut store,&game).revision,b.revision);
+    drop(store);
+    let mut store=RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    assert_eq!(read(&mut store,&owner).memory,b.memory);
 }

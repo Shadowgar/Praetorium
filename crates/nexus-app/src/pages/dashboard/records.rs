@@ -909,7 +909,7 @@ impl Records<'_> {
             &format!("Session net cash flow · {delta}"),
             &note,
         );
-        let exo = estimate(gs.exobio.unsold_value());
+        let exo = gs.objective_sample_estimate().map_or_else(|| "Unverified".into(), estimate);
         let mapping = estimate(gs.exploration.unsold_value());
         let rewards = self.mission.map_or(&[][..], |m| m.reward_rows.as_slice());
         let proceeds = rewards

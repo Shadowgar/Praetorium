@@ -287,7 +287,7 @@ fn design_02a_r5_section_navigation_uses_keyboard_focus_and_retains_selection() 
 pub(crate) fn assistant_settings(ui: &mut Ui, st: &mut super::ask::AskUi, ai: &mut crate::settings::AiSettings,
     assistant: &crate::assistant::AssistantService, proactive: bool) -> bool {
     settings_section(ui, PROVIDERS);
-    footnote(ui, if crate::launch::local_only() { "Provider requests are disabled in this isolated run." }
+    footnote(ui, if crate::launch::local_only() { "Provider requests are disabled in local-only mode." }
         else if ai.is_ready() { "Model configured. Ask reports the result of each request." }
         else { "Local answers are available. Set up and authorize a model to enable hosted requests." });
     let changed = matches!(super::ask::provider_settings(ui, st, ai, assistant, true), super::ask::AskAction::SettingsChanged);
@@ -454,7 +454,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
             });
             settings_section(ui, "Game");
             if crate::launch::local_only() {
-                footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in an isolated run.");
+                footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in local-only mode.");
             } else {
                 game_folder(ui, cx);
                 screenshots(ui, cx);

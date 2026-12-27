@@ -10,7 +10,7 @@ fn scope(gs: &GameState, st: Option<&Status>) -> &'static str {
     } else if gs.location.in_srv {
         "Commander in SRV"
     } else {
-        st.map_or("Current ship unverified", flight)
+        st.map_or("Telemetry unverified", flight)
     }
 }
 
@@ -235,7 +235,7 @@ pub(in crate::pages::dashboard) fn summary(
         );
     }
     let label = if retained {
-        format!("{context} · retained ship")
+        format!("{context} · journal ship")
     } else {
         format!("{context} · {}", snapshot_label(&snapshot))
     };

@@ -45,13 +45,13 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                 group(ui, |g| {
                     g.switch(&mut settings.tts_enabled, "Speak important alerts", "High-value bodies, sample spacing, fuel, interdictions…");
                     let feed_help = if crate::launch::isolated() {
-                        "Saved preference. Live market reception is disabled in isolated mode."
+                        "Saved preference. Live market reception is disabled in local-only mode."
                     } else {
                         "Receive current prices shared by other commanders through EDDN."
                     };
                     g.switch(&mut settings.accounts.eddn_listen, "Receive the live market feed", feed_help);
                     let upload_help = if crate::launch::isolated() {
-                        "Saved preference. Uploads are disabled in isolated mode."
+                        "Saved preference. Uploads are disabled in local-only mode."
                     } else if UploadService::Eddn.approval() != Approval::Approved {
                         "Saved preference. EDDN sharing awaits Praetorium owner approval."
                     } else {

@@ -189,7 +189,7 @@ impl UploadService {
     ) -> impl Iterator<Item = (UploadState, &'static str)> {
         use UploadState::*;
         let session = if isolated {
-            Some((Isolated, "This isolated session cannot upload."))
+            Some((Isolated, "This local-only session cannot upload."))
         } else {
             (!live).then_some((Unavailable, "No live commander session."))
         };

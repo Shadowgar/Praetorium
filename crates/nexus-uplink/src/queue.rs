@@ -10,6 +10,13 @@ pub(crate) struct Entry<T> {
     pub item: T,
 }
 
+pub(crate) struct Decision {
+    pub id: u64,
+    pub state: &'static str,
+    pub code: Option<u16>,
+    pub hold: bool,
+}
+
 pub(crate) struct DiskQueue<T> {
     path: PathBuf,
     db: Option<Connection>,
@@ -41,6 +48,10 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
         let db = Connection::open(&self.path)?;
         db.execute_batch("PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, claimed INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, token TEXT UNIQUE);
+      CREATE TABLE IF NOT EXISTS submissions(id INTEGER PRIMARY KEY, batch TEXT NOT NULL, position INTEGER NOT NULL, size INTEGER NOT NULL, attempted INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, token TEXT NOT NULL, state TEXT NOT NULL, code INTEGER, recorded INTEGER NOT NULL);
+      DELETE FROM decisions WHERE recorded < unixepoch()-90*86400 AND id NOT IN (SELECT id FROM pending);
+      DELETE FROM submissions WHERE id NOT IN (SELECT id FROM pending UNION SELECT id FROM decisions);
       CREATE TABLE IF NOT EXISTS final(token TEXT PRIMARY KEY, recorded INTEGER NOT NULL);
       DELETE FROM final WHERE recorded < unixepoch()-90*86400;
       CREATE TABLE IF NOT EXISTS throttle(id INTEGER PRIMARY KEY,deadline INTEGER);
@@ -140,6 +151,55 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
         });
         true
     }
+    /// Coalesce only after an atomic replacement is possible. An older
+    /// in-flight or quarantined snapshot always keeps its independent custody.
+    pub fn replace_pending(
+        &mut self,
+        item: T,
+        token: &str,
+        replace: impl Fn(&T) -> bool,
+    ) -> Option<Vec<T>> {
+        if !self.recover() {
+            return None;
+        }
+        let data = serde_json::to_string(&item).ok()?;
+        let candidates: Vec<_> = self
+            .items
+            .iter()
+            .filter(|e| replace(&e.item))
+            .map(|e| e.id)
+            .collect();
+        if candidates.is_empty() {
+            return self.admit(item, Some(token)).then(Vec::new);
+        }
+        let mut retired = Vec::new();
+        let full = self.len() + self.uncertain >= self.max_items;
+        let mut admitted = None;
+        if !self.commit(|db|{
+            let tx=db.transaction()?;
+            for id in &candidates {
+                let changed=tx.execute("INSERT INTO decisions SELECT id,token,'superseded',NULL,unixepoch() FROM pending WHERE id=? AND claimed=0 AND token IS NOT NULL",[*id as i64])?;
+                if changed==1 {
+                    tx.execute("DELETE FROM pending WHERE id=? AND claimed=0",[*id as i64])?;
+                    retired.push(*id);
+                }
+            }
+            if full && retired.is_empty() {return Ok(())}
+            tx.execute("INSERT INTO pending(payload,token) VALUES(?,?)",params![data,token])?;
+            admitted=Some(tx.last_insert_rowid() as u64);
+            tx.commit()
+        }){return None;}
+        let id = admitted?;
+        let removed = retired
+            .iter()
+            .filter_map(|id| {
+                let pos = self.items.iter().position(|e| e.id == *id)?;
+                self.items.remove(pos).map(|e| e.item)
+            })
+            .collect();
+        self.items.push_back(Entry { id, item });
+        Some(removed)
+    }
     pub fn cancel_claims(&mut self) {
         if self.db.as_ref().is_some_and(|db| {
             db.query_row(
@@ -156,7 +216,8 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
     pub fn claim(&mut self, ids: &[u64]) -> bool {
         self.commit(|db| {
             let tx = db.transaction()?;
-            for id in ids {
+            let Some(first) = ids.first() else { return Err(rusqlite::Error::QueryReturnedNoRows) };
+            for (position,id) in ids.iter().enumerate() {
                 if tx.execute(
                     "UPDATE pending SET claimed=1,attempts=attempts+1 WHERE id=? AND claimed=0",
                     [*id as i64],
@@ -164,6 +225,10 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                 {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
+                // AUTOINCREMENT first row plus attempt ordinal identifies a
+                // submission within this partition, even across power loss.
+                tx.execute("INSERT OR REPLACE INTO submissions SELECT ?1, id || ':' || attempts, ?2, ?3, unixepoch() FROM pending WHERE id=?4",
+                    params![*id as i64,position as i64,ids.len() as i64,*first as i64])?;
             }
             tx.commit()
         })
@@ -173,24 +238,80 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             let tx = db.transaction()?;
             tx.execute("UPDATE throttle SET deadline=? WHERE id=1", [deadline])?;
             for id in ids {
-                tx.execute("UPDATE pending SET claimed=0 WHERE id=?", [*id as i64])?;
+                tx.execute(
+                    "UPDATE pending SET claimed=0 WHERE id=? AND claimed=1",
+                    [*id as i64],
+                )?;
             }
             tx.commit()
         }) {
             self.retry_at = deadline;
         }
     }
-    pub fn quarantine(&mut self, ids: &[u64]) {
-        let n = self.len();
-        self.items.retain(|e| !ids.contains(&e.id));
-        self.uncertain += n - self.len();
+    /// Claim, outcome, token and payload custody share one database. A failed
+    /// commit leaves the existing claimed row out of the retry set on reopen.
+    pub fn decide(&mut self, decisions: &[Decision], claimed: bool) -> bool {
+        if !self.commit(|db| {
+            let tx = db.transaction()?;
+            for d in decisions {
+                let id = d.id as i64;
+                if tx.execute(
+                    "INSERT INTO decisions SELECT id, token, ?, ?, unixepoch()
+                    FROM pending WHERE id=? AND claimed=? AND token IS NOT NULL",
+                    params![d.state, d.code, id, claimed as i64],
+                )? != 1
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                if d.hold {
+                    tx.execute("UPDATE pending SET claimed=2 WHERE id=?", [id])?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO final SELECT token,unixepoch() FROM pending WHERE id=?",
+                        [id],
+                    )?;
+                    tx.execute("DELETE FROM pending WHERE id=?", [id])?;
+                }
+            }
+            tx.commit()
+        }) {
+            return false;
+        }
+        self.items
+            .retain(|e| !decisions.iter().any(|d| d.id == e.id));
+        self.uncertain += decisions.iter().filter(|d| d.hold).count();
+        true
     }
-    pub fn remove(&mut self, id: u64) -> Option<T> {
+    pub fn restore_receipts(&mut self, ledger: &mut crate::ledger::Ledger) {
+        if self.db.is_none() {
+            return;
+        }
+        self.commit(|db| {
+            let mut stmt=db.prepare("SELECT * FROM (
+              SELECT token,state,code,recorded,id FROM decisions
+              UNION ALL SELECT token,'outcome unknown',NULL,coalesce(attempted,unixepoch()),id FROM pending LEFT JOIN submissions USING(id) WHERE claimed=1 AND token IS NOT NULL
+              ORDER BY recorded DESC,id DESC LIMIT 2048) ORDER BY recorded,id")?;
+            let mut rows=stmt.query([])?;
+            while let Some(r)=rows.next()? {
+                if let Ok(key)=serde_json::from_str(&r.get::<_,String>(0)?) {
+                    ledger.restore(key,r.get(1)?,r.get(2)?,r.get(3)?);
+                }
+            }
+            Ok(())
+        });
+    }
+    #[cfg(test)]
+    pub fn database(&self) -> &Connection {
+        self.db.as_ref().unwrap()
+    }
+    fn remove(&mut self, id: u64, reason: &str) -> Option<T> {
         let pos = self.items.iter().position(|e| e.id == id)?;
         if !self.commit(|db| {
-            let tx=db.transaction()?;
-            tx.execute("INSERT OR IGNORE INTO final SELECT token,unixepoch() FROM pending WHERE id=? AND claimed=1 AND token IS NOT NULL",[id as i64])?;
-            tx.execute("DELETE FROM pending WHERE id=?", [id as i64])?;
+            let tx = db.transaction()?;
+            tx.execute("INSERT INTO decisions SELECT id,token,?,NULL,unixepoch() FROM pending WHERE id=? AND claimed=0 AND token IS NOT NULL",params![reason,id as i64])?;
+            if tx.execute("DELETE FROM pending WHERE id=? AND claimed=0", [id as i64])? != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
             tx.commit()
         }) {
             return None;
@@ -213,13 +334,15 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             });
         }
     }
-    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) -> Vec<T> {
+    pub fn retain(&mut self, reason: &str, mut keep: impl FnMut(&T) -> bool) -> Vec<T> {
         let ids = self
             .iter()
             .filter(|e| !keep(&e.item))
             .map(|e| e.id)
             .collect::<Vec<_>>();
-        ids.into_iter().filter_map(|id| self.remove(id)).collect()
+        ids.into_iter()
+            .filter_map(|id| self.remove(id, reason))
+            .collect()
     }
 }
 #[cfg(test)]
@@ -252,6 +375,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn coalescing_never_steals_a_claim_or_loses_a_failed_replacement() {
+        let dir = TempDir::new("coalesce");
+        let path = dir.0.join("scope.db");
+        let mut q = DiskQueue::<String>::open(path.clone(), 2);
+        assert!(q.admit("A".into(), Some("1")));
+        let id = q.front().unwrap().id;
+        assert!(q.claim(&[id]));
+        assert!(
+            q.replace_pending("B".into(), "2", |_| true)
+                .unwrap()
+                .is_empty()
+        );
+        q.database().execute_batch("CREATE TEMP TRIGGER fail BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+        assert!(q.replace_pending("C".into(), "3", |_| true).is_none());
+        drop(q);
+        let mut q = DiskQueue::<String>::open(path, 2);
+        assert!(q.known("1") && q.known("2") && !q.known("3"));
+        assert_eq!(q.uncertain, 1);
+        assert_eq!(
+            q.replace_pending("C".into(), "3", |_| true).unwrap(),
+            vec!["B"]
+        );
+        assert!(q.known("1") && !q.known("2") && q.known("3"));
+    }
+
+    #[test]
     fn survives_reopen() {
         let dir = TempDir::new("queue");
         let path = dir.0.join("q.jsonl");
@@ -261,7 +410,7 @@ pub(crate) mod tests {
             q.push("b".into());
             q.push("c".into());
             let id_b = q.iter().nth(1).unwrap().id;
-            q.remove(id_b);
+            q.remove(id_b, "expired");
             let id_c = q.iter().nth(1).unwrap().id;
             q.update(id_c, |s| s.push('!'));
         }
@@ -299,7 +448,15 @@ pub(crate) mod tests {
         assert_eq!(q.retry_at, 100);
         assert!(q.claim(&[id]));
         assert_eq!(q.exhausted(&[id], 2), vec![id]);
-        assert!(q.remove(id).is_some());
+        assert!(q.decide(
+            &[Decision {
+                id,
+                state: "accepted",
+                code: Some(200),
+                hold: false
+            }],
+            true
+        ));
         drop(q);
         let mut q = DiskQueue::<String>::open(path, 3);
         assert!(q.known("a") && q.is_empty());

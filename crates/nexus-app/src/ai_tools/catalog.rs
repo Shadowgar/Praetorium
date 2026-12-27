@@ -505,6 +505,13 @@ impl NexusTools {
             .iter()
             .filter(|b| filter.is_none_or(|f| body_matches(&b.name, &p.name, f)))
         {
+            let conflict=|id:u32,n:&str| !n.is_empty() && ((id==b.id) != n.eq_ignore_ascii_case(&b.name));
+            if stored.iter().any(|r|conflict(r.body_id,r.name.as_deref().unwrap_or_default())) ||
+                own.is_some_and(|s|s.bodies.iter().any(|(&id,r)|conflict(id,&r.name))) {
+                const NOTICE:&str="EDSM body identity conflict. Retained local names and IDs, excluded conflicting catalog rows.";
+                if !notes.iter().any(|n|n==NOTICE){notes.push(NOTICE.into());}
+                continue;
+            }
             let overlaps = |id: u32, n: &str| id == b.id || n.eq_ignore_ascii_case(&b.name);
             if stored
                 .iter()

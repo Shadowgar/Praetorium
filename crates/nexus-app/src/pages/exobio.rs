@@ -699,11 +699,12 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
             });
             let base: i64 = bio.unsold.iter().map(|r| r.value).sum();
             let conditional = bio.unsold_value();
-            let mut facts = vec![("Estimated base payout", short_credits(base), pal::gold())];
+            let estimate = if base > 0 { short_credits(base) } else { "Unverified".into() };
+            let mut facts = vec![("Listed base estimate", estimate, pal::gold())];
             if conditional > base {
                 facts.push(("If indicated bonuses pay", short_credits(conditional), pal::warn()));
             }
-            facts.push(("Completed analyses", bio.unsold.len().to_string(), pal::text()));
+            facts.push(("Listed analyses", bio.unsold.len().to_string(), pal::text()));
             facts.push(("Recorded sale proceeds", short_credits(bio.sold_total), pal::text()));
             fieldwork::facts(ui, &facts);
             if bio.unsold.iter().any(|r| r.value == 0) {
@@ -711,7 +712,7 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
             }
             if bio.unsold.is_empty() {
                 *confirm = false;
-                let text = if bio.cleared.is_some() { "No samples listed since you cleared this list." } else { "No unsold samples in your journals." };
+                let text = if bio.cleared.is_some() { "No samples listed since you cleared this list." } else { "No samples listed. Check Vista Genomics to confirm your balance." };
                 ui.label(RichText::new(text).color(pal::dim()));
             } else {
                 let doubtful: Vec<Timestamp> = bio.doubtful_sales().collect();
@@ -1101,6 +1102,7 @@ mod tests {
         let card = Card::new(ExoBio { unsold: vec![record("Stratum Tectonicas", 100)], ..Default::default() });
         assert_eq!(card.buttons(), ["Clear list"]);
         assert!(!card.shows("The game logged"));
-        assert!(Card::new(ExoBio::default()).shows("No unsold samples in your journals."));
+        assert!(Card::new(ExoBio::default()).shows("Unverified"));
+        assert!(Card::new(ExoBio::default()).shows("No samples listed. Check Vista Genomics to confirm your balance."));
     }
 }
