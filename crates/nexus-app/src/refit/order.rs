@@ -234,6 +234,47 @@ impl Order {
         needs.into_iter().collect()
     }
 
+    // A hypothetical loadout stays in memory. Never ingest it as a journal event.
+    pub(crate) fn workshop_profile(&self, game:&GameState, cargo:u32) -> Result<(String, f64, String), String> {
+        use serde_json::json;
+        let hull=fit::hull(&self.hull).ok_or("Unknown workshop hull")?;
+        let live=self.live_plan(game);
+        let mut modules=Vec::new();
+        for p in &self.parts {
+            if fit::module(&p.item).is_none(){return Err(format!("Unknown module {}",p.item));}
+            let mut module=json!({"Slot":p.slot,"Item":p.item,"On":p.power.0,"Priority":p.power.1});
+            // Only retain existing work on a matching installed item. A goal is not an observation.
+            let current=live.as_ref().and_then(|plan|plan.module_in(&p.slot)).filter(|m|m.item==p.item);
+            let engineering=if let Some(m)=current {m.engineering.as_ref()} else {p.retained_engineering.as_ref()};
+            if let Some(e)=engineering { module["Engineering"]=e.clone(); }
+            modules.push(module);
+        }
+        modules.push(json!({"Slot":"Armour","Item":self.bulkheads,"Engineering":self.armour_engineering}));
+        let mut plan=Plan::from_loadout(&json!({"Ship":self.hull,"Modules":modules})).ok_or("Cannot project equipment")?;
+        if let Some((on,priority))=self.hatch {plan.hatch=on;plan.hatch_priority=priority;}
+        let setup=fit::Setup{cargo:f64::from(cargo),..Default::default()};
+        let fig=fit::figures_with(&plan,&setup).ok_or("Missing travel figures")?;
+        if setup.cargo>fig.cargo{return Err(format!("{} needs cargo reduced from {cargo} t to at most {:.0} t before boarding. Review an empty hold or unload first.",hull.name,fig.cargo));}
+        if !fig.jump_available || fig.range_carrying<=0. || fig.power_retracted>fig.power_generated || !fig.unknown.is_empty() ||
+            !plan.module_in("FrameShiftDrive").is_some_and(|m|m.on) {return Err(format!("{} travel blocked. Check drive, power, mass and unknown equipment.",hull.name));}
+        let mut profile=plan.to_loadout();
+        profile["FuelCapacity"]=json!({"Main":fig.fuel,"Reserve":hull.reserve_fuel});
+        profile["CargoCapacity"]=json!(fig.cargo as u32);
+        profile["UnladenMass"]=json!(fig.unladen_mass);
+        profile["MaxJumpRange"]=json!(fig.max_range);
+        let target=self.ship.map_or_else(||"proposed hull".to_owned(),|id|format!("owned ship #{id}"));
+        let mut label=format!("{} · {target} · after acquisition, before workshop · {:.1} t loaded · {cargo} t cargo · {:.1} t full tank · {:.2} ly",hull.name,fig.selected_mass,fig.fuel,fig.range_carrying);
+        for p in self.parts.iter().filter(|p|p.full_roll){
+            if let Some((bp,grade))=&p.blueprint && let Some(m)=plan.fitted.iter_mut().find(|m|m.slot==p.slot){
+                m.goal=Some(Goal{blueprint:bp.clone(),grade:*grade,roll:1.,experimental:p.effect.clone(),exact:vec![]});
+            }
+        }
+        if let Some(final_fit)=fit::figures_with(&plan,&setup) && final_fit.jump_available {
+            label.push_str(&format!(" · final target {:.2} ly (comparison only)",final_fit.range_carrying));
+        }
+        Ok((profile.to_string(),fig.fuel,label))
+    }
+
     pub(crate) fn workshops(&self) -> Vec<(String, String)> {
         let mut stops = std::collections::BTreeSet::new();
         for part in self.parts.iter().filter(|p| p.full_roll) {
@@ -664,4 +705,25 @@ fn partial_drive_retains_incomplete_grade_and_workshop_options() {
             && notes.contains("Deciat"),
         "{notes}"
     );
+}
+
+#[test]
+fn workshop_uses_unmodified_travel_drive_and_rejects_excess_cargo() {
+    let game=GameState::default();
+    for name in ["Dolphin","Python","Type-11"] {
+        let h=fit::hulls().iter().find(|h|h.name.starts_with(name)).expect(name);
+        let text=format!("Build an engineered {} for maximum jump range under 900 million",h.name);
+        let request=parse(&text).unwrap();
+        let base=Plan::stock(h);
+        let best=search(h,&base,false,&request).remove(0);
+        let mut order=Order::draft(h,None,&base,&best,&request,&text).fitting.unwrap();
+        let (json,tank,label)=order.workshop_profile(&game,0).unwrap();
+        let travel=nexus_spansh::ShipProfile::from_loadout_json(&json).unwrap();
+        assert_eq!(travel.ship,h.symbol);
+        assert!(!travel.fsd_engineered && tank==travel.tank_size);
+        assert!(label.contains("proposed hull") && label.contains("final target"));
+        assert!(order.workshop_profile(&game,travel.cargo_capacity+1).is_err());
+        order.ship=Some(77);
+        assert!(order.workshop_profile(&game,0).unwrap().2.contains("owned ship #77"));
+    }
 }

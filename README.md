@@ -1,6 +1,12 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.29 development
+## RECOVERY-01 · Alpha.30 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 845f67fb419b9c4b61092011b7ba232aadb11319. Integrated M1 operation and dual parity remain the first open gate. Retain all 202 requirements, specialist gates, approved native references and STR-14. HOLD pending independent review and owner acceptance. No release, merge or advancement.
+
+Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
+
+## Historical RECOVERY-01 · Alpha.29 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 18ad16bbdb7d75a42b124cbb8c8fe69ccb550d79. HOLD remains in force for RECOVERY-01 and integrated M1. Keep all 202 requirements, original specialist gates, approved native references, parity inventories and STR-14. No merge, release or advancement.
 
@@ -54,7 +60,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.29` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.30` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 

@@ -4,7 +4,7 @@ use foundation::roles::*;
 
 fn results(query: &str) -> Vec<Entry> {
     let q = query.trim().to_lowercase();
-    ENTRIES
+    let mut matches: Vec<_> = ENTRIES
         .iter()
         .copied()
         .filter(|e| {
@@ -14,7 +14,10 @@ fn results(query: &str) -> Vec<Entry> {
                     .contains(&q)
                 || e.aliases.contains(&q)
         })
-        .collect()
+        .collect();
+    // A full workspace name wins over group, alias and substring hits.
+    matches.sort_by_key(|entry| !entry.name.eq_ignore_ascii_case(&q));
+    matches
 }
 
 fn step(items: &[Entry], from: usize, delta: isize) -> usize {
@@ -421,6 +424,35 @@ fn result(
         r
     });
     (open, pin)
+}
+
+#[test]
+fn directory_exact_workspace_click_and_pin_are_independent() {
+    let mut screen = crate::interaction::Screen::new(350., 160.);
+    let mut checked = 0;
+    for entry in ENTRIES {
+        let Workspace(page) = entry.target else { continue };
+        let found = results(&format!(" {} ", entry.name.to_uppercase()))[0];
+        assert_eq!(found.target, Workspace(page));
+        let mut actions = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            let rect = ui.allocate_space(vec2(318., 53.)).1;
+            let c = Colors::new(egui::Theme::Dark, Accent::Orange, true);
+            let (open, pin) = result(ui, found, rect, c, false, true);
+            if open.clicked() { actions.push((found.target, false)); }
+            if pin.is_some_and(|p| p.clicked()) { actions.push((found.target, true)); }
+        };
+        screen.settle(&mut draw);
+        screen.click(found.name, &mut draw);
+        if page != Page::Dashboard {
+            screen.click("☆", &mut draw);
+            assert_eq!(actions, [(Workspace(page), false), (Workspace(page), true)]);
+        } else {
+            assert_eq!(actions, [(Workspace(page), false)]);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked,22);
 }
 
 #[test]

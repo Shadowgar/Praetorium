@@ -190,6 +190,9 @@ enum ShipPlotInputs {
 }
 
 pub struct NavUi {
+    workshop: Option<Box<crate::refit::Order>>,
+    empty_hold: bool,
+    active_options: Option<ExactOptions>,
     pub planner: Planner,
     /// Where a ship route starts: the current system, until something else is typed.
     pub from: String,
@@ -301,7 +304,43 @@ impl NavUi {
 
     /// Selecting a map result also invalidates an older result from the same planner.
     /// Keep the active route until the replacement is confirmed.
+    pub(crate) fn prepare_workshop(&mut self, system:&str, order:Box<crate::refit::Order>) {
+        self.prepare_destination(system);
+        self.workshop=Some(order);
+        self.empty_hold=false;
+        self.active_options=Some(self.exact);
+        self.exact.already_supercharged=false;
+        self.exact.use_injections=false;
+        self.exact.use_supercharge=false;
+    }
+
+    fn exit_workshop(&mut self) {
+        if let Some(options)=self.active_options.take(){self.exact=options;}
+        self.workshop=None;
+        self.empty_hold=false;
+    }
+
+    fn cargo(&self, gs:&GameState)->u32 {
+        if self.workshop.is_some() && self.empty_hold {0} else {gs.inventory.cargo.total().max(0) as u32}
+    }
+
+    fn travel_projection(&self,gs:&GameState,order:&crate::refit::Order)->Result<(String,f64,String),String>{
+        let hold=&gs.inventory.cargo;
+        if !self.empty_hold && (hold.updated.is_zero() || hold.updated<gs.cmdr.last_login || hold.total()<0) {
+            return Err("Current cargo unverified. Refresh cargo or explicitly model an unloaded departure.".into());
+        }
+        order.workshop_profile(gs,self.cargo(gs))
+    }
+
+    fn exact_loadout(&self,gs:&GameState)->Option<String>{
+        match &self.workshop {
+            Some(order)=>self.travel_projection(gs,order).ok().map(|p|p.0),
+            None=>gs.fleet.current()?.loadout_json.clone(),
+        }
+    }
+
     pub(crate) fn prepare_destination(&mut self, system: &str) {
+        self.exit_workshop();
         self.retire_pending_plot();
         self.ship_to_carrier = false;
         self.pick(Planner::Exact);
@@ -346,6 +385,7 @@ impl NavUi {
     /// Shows another planner: a one-click route still waiting for it is dropped.
     pub fn pick(&mut self, planner: Planner) {
         if planner != self.planner {
+            self.exit_workshop();
             self.retire_pending_plot();
             self.ship_to_carrier = false;
             self.fell_back = false;
@@ -357,6 +397,7 @@ impl NavUi {
 impl Default for NavUi {
     fn default() -> Self {
         NavUi {
+            workshop: None, empty_hold: false, active_options: None,
             planner: Planner::InGame,
             from: String::new(),
             to: String::new(),
@@ -571,10 +612,10 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     }
     // Each planner says what it's for, so the choice is made knowing the difference.
     let ship = gs.fleet.current().map(|s| s.type_name.clone()).filter(|n| !n.is_empty());
-    let exact = match &ship {
+    let exact = if st.workshop.is_some() {"Workshop preview using acquired equipment before new engineering. Switching planners exits this preview.".to_string()} else {match &ship {
         Some(s) => format!("Every jump for your {s}: its FSD, fuel and cargo, where to scoop. Best for most trips."),
         None => "Every jump for your ship: its FSD, fuel and cargo, where to scoop. Best for most trips.".to_string(),
-    };
+    }};
     let options = [
         Choice { value: Planner::InGame, icon: icon::NAVIGATION_ARROW, title: "In-game route", detail: "The route plotted in the game's galaxy map, or a tour you follow." },
         Choice { value: Planner::Exact, icon: icon::PATH, title: "Exact plotter", detail: &exact },
@@ -659,7 +700,19 @@ pub(super) fn copy_route_system(ui: &mut Ui, system: &str, color: egui::Color32)
 /// The ship planners' and the carrier planner's form: from, to, plot, and every setting in view.
 fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<CarrierKind>, spansh: &Spansh, rt: &tokio::runtime::Handle) {
     // A one-click route without the ship's loadout: the exact plotter can't plan it, the neutron planner can.
-    let loadout = gs.fleet.current().and_then(|s| s.loadout_json.as_ref()).is_some();
+    if st.workshop.is_some() {
+        ui.horizontal_wrapped(|ui|{
+            ui.strong("Workshop route preview");
+            ui.checkbox(&mut st.empty_hold,"Assume cargo unloaded");
+            if ui.button("Return to active ship").clicked(){st.retire_pending_plot();st.exit_workshop();}
+        });
+        widgets::footnote(ui,"Check the acquisition system, full tank, scoop, permit and engineer access. Preview routes never replace your active route.");
+    }
+    let projection=st.workshop.as_ref().map(|o|st.travel_projection(gs,o));
+    if let Some(result)=&projection {
+        match result {Ok((_,_,label))=>ui.label(label),Err(reason)=>ui.colored_label(pal::bad(),reason)};
+    }
+    let loadout = st.exact_loadout(gs).is_some();
     if st.autoplot == Some(Planner::Exact) && st.planner == Planner::Exact && !loadout {
         let ship_to_carrier = st.ship_to_carrier;
         st.pick(Planner::Neutron);
@@ -670,7 +723,11 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
     let for_carrier = st.planner == Planner::Carrier;
     let ship = gs.fleet.current().map(|s| s.display_name());
     // The exact plotter keeps at most a full main tank in reserve.
-    let tank = gs.fleet.current().map(|s| s.fuel_main_capacity).filter(|t| *t > 0.0).unwrap_or(32.0);
+    let tank = match &projection {
+        Some(Ok((_,fuel,_)))=>*fuel,
+        Some(Err(_))=>st.exact.reserve.max(1.),
+        None=>gs.fleet.current().map(|s| s.fuel_main_capacity).filter(|t| *t > 0.0).unwrap_or(32.0),
+    };
     let title = if for_carrier { "Plan the carrier's jumps" } else { "" };
     card(ui, title, |ui| {
         let mut submit = false;
@@ -705,7 +762,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             }
             let busy = st.job.busy() && (request.is_none() || st.carrier_plot.is_some());
             let label = if busy { format!("{} Plotting…", icon::HOURGLASS) } else { "Plot route".to_string() };
-            submit = ui.add_enabled_ui(!busy, |ui| widgets::primary_button(ui, &label)).inner.clicked();
+            submit = ui.add_enabled_ui(!busy && (projection.is_none() || loadout), |ui| widgets::primary_button(ui, &label)).inner.clicked();
             if busy {
                 ui.spinner();
                 if request.is_none() {
@@ -715,6 +772,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
         });
         // When to use this planner, and what it plans with.
         let hint = match st.planner {
+            Planner::Exact if projection.is_some() => "Spansh receives the projected travel build only when you request a plot. Verify every stop before travel.".into(),
             Planner::Exact => match &ship {
                 Some(n) if loadout => format!("Plans every jump for {n} from its loadout: FSD, mass, fuel and cargo, with scooping stops and neutron boosts. Very long trips can take Spansh a while: Neutron is quicker for those."),
                 _ => "Plans every jump from your ship's loadout, which the game writes to its journal when you fly the ship; it hasn't yet. Until then, use Neutron.".into(),
@@ -793,7 +851,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             {
                 if route.remaining().is_empty() {
                     st.job.last = Some(Err("The plotter returned no waypoints. Check your endpoints and plot again.".into()));
-                } else {
+                } else if st.workshop.is_none() {
                     st.set_planned(Some(route.clone()));
                     st.job = Slot::default();
                     st.ship_plot = None;
@@ -824,6 +882,14 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                     st.job.last = Some(Err(why.into()));
                 }
             }
+        }
+        if st.workshop.is_some() && let Some(Ok(route))=&st.job.last {
+            ui.strong(format!("Workshop preview · {}",route.summary));
+            ui.collapsing("Review workshop jumps",|ui|{
+                for w in &route.waypoints {
+                    ui.label(format!("{}{}{} {}",w.system,if w.refuel{" · refuel"}else{""},if w.neutron{" · neutron boost"}else{""},w.note));
+                }
+            });
         }
         if st.ship_plot_cancelled {
             widgets::footnote(ui, "Plot cancelled. Select Plot route to start again.");
@@ -1199,9 +1265,9 @@ fn ship_plot(gs: &GameState, st: &NavUi) -> ShipPlot {
     let (from, to) = route_endpoints(gs, st, None);
     let inputs = if st.planner == Planner::Exact {
         ShipPlotInputs::Exact {
-            ship: gs.fleet.current_ship_id,
-            loadout: gs.fleet.current().and_then(|ship| ship.loadout_json.clone()),
-            cargo: gs.inventory.cargo.total().max(0) as u32,
+            ship: gs.fleet.current_ship_id.filter(|_|st.workshop.is_none()),
+            loadout: st.exact_loadout(gs),
+            cargo: st.cargo(gs),
             options: st.exact,
         }
     } else {
@@ -1230,8 +1296,8 @@ fn make_request(gs: &GameState, st: &NavUi, carrier: Option<CarrierKind>, spansh
             }))
         }
         Planner::Exact => {
-            let json = gs.fleet.current().and_then(|s| s.loadout_json.clone())?;
-            let cargo = gs.inventory.cargo.total().max(0) as u32;
+            let json = st.exact_loadout(gs)?;
+            let cargo = st.cargo(gs);
             let o = st.exact;
             Some(Box::pin(async move {
                 let profile = ShipProfile::from_loadout_json(&json).map_err(|e| format!("Ship profile: {e:?}"))?;
@@ -1695,4 +1761,23 @@ impl NavUi {
             None => "No route request result",
         }
     }
+}
+
+#[test]
+fn workshop_handoff_requires_cargo_and_restores_active_plot_settings() {
+    let (draft,_)=crate::refit::fixture_order();
+    let mut nav=NavUi::default();
+    let gs=GameState::default();
+    nav.exact.already_supercharged=true;
+    let original=nav.exact;
+    nav.prepare_workshop("Deciat",Box::new(draft.fitting.unwrap()));
+    assert!(nav.exact_loadout(&gs).is_none());
+    assert!(!nav.exact.already_supercharged);
+    nav.empty_hold=true;
+    let plot=ship_plot(&gs,&nav);
+    let ShipPlotInputs::Exact{loadout:Some(line),cargo:0,ship:None,..}=plot.inputs else {panic!("wrong projection")};
+    assert_eq!(ShipProfile::from_loadout_json(&line).unwrap().ship,"python");
+    nav.prepare_destination("Sol");
+    assert_eq!(nav.exact,original);
+    assert!(nav.workshop.is_none() && nav.exact_loadout(&gs).is_none());
 }

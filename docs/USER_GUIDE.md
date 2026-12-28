@@ -1,5 +1,9 @@
 # Praetorium — user guide
 
+## Mission and workshop previews
+
+Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
+
 ## Compare a change and review a build
 
 Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.

@@ -811,3 +811,8 @@ impl Memory {
         changed
     }
 }
+
+#[cfg(test)]
+impl Memory {
+    pub(crate) fn enable_fixture_missions(&mut self) { self.mission_storage = true; }
+}

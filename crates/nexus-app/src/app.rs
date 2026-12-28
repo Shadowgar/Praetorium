@@ -1142,6 +1142,9 @@ impl NexusApp {
                 }
                 let mut mission_scroll = egui::ScrollArea::vertical().id_salt(("page", page as u8))
                     .auto_shrink([false, false]);
+                if std::mem::take(&mut self.objective_ui.reset_scroll) {
+                    mission_scroll = mission_scroll.vertical_scroll_offset(0.);
+                }
                 if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r3-rewards") {
                     mission_scroll = mission_scroll.vertical_scroll_offset(440.0);
                 }
@@ -1289,8 +1292,14 @@ impl NexusApp {
                     && ui.button("Review purchases for active fitting objective").clicked(){
                     self.fleet.review_order(order,gs);
                 }
-                if let Some(pages::fleet::FleetAction::PlotTo(s)) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
-                    map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
+                if let Some(action) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
+                    match action {
+                        pages::fleet::FleetAction::PlotTo(s) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
+                        pages::fleet::FleetAction::Workshop(s, order) => {
+                            self.nav.prepare_workshop(&s,order);
+                            self.page = Page::Navigation;
+                        }
+                    }
                 }
             }
             Page::Missions => {

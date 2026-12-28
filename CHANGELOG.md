@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.30 | Workshop projections and mission review
+
+- Bring selected mission previews into view, reset shopping list scroll on review and remove duplicate headings on stacked comparisons.
+- Rank exact workspace names first. Distinguish recorded timing from conditional trade scenarios.
+- Preview workshop travel using the acquisition loadout, check cargo and keep engineering targets separate from the approach route.
+
 ### 0.1.0-alpha.29 | Income constraints and refit progress
 
 - Preview tighter time, destination, ship and spending conditions together. Check exclusions, route costs, ring history and combat contract evidence.

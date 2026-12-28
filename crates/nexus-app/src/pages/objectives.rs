@@ -27,6 +27,8 @@ pub struct ObjectiveUi {
     plan: Option<PlanProposal>,
     plan_expired: bool,
     plan_error: Option<(Id, PlanError)>,
+    pub(crate) reset_scroll: bool,
+    reveal_preview: bool,
     mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
     editor: Option<Editor>,
     note: Option<Note>,
@@ -448,10 +450,13 @@ impl ObjectiveUi {
 
     pub(crate) fn preview_candidate(&mut self, id: Id, choice: crate::objectives::mission::Choice) {
         self.select_for_review(id);
+        self.reveal_preview = true;
         self.mission_preview = Some((id, choice));
     }
 
     pub(crate) fn select_for_review(&mut self, id: Id) {
+        self.reset_scroll = true;
+        self.reveal_preview = false;
         self.selected = Some(id);
         self.editor = None;
         self.confirm = None;
@@ -1093,6 +1098,7 @@ fn show_objective(
                                 .find(|choice| choice.opportunity_id() == opportunity.id)
                             && widgets::button(ui, "Preview this mission").clicked()
                         {
+                            state.reveal_preview = true;
                             state.mission_preview = Some((id, choice));
                             state.plan_expired = false;
                         }
@@ -1100,7 +1106,8 @@ fn show_objective(
                 }
             });
         }
-        for reason in mission.exclusions.iter().take(5) {
+        let mut shown = std::collections::HashSet::new();
+        for reason in mission.exclusions.iter().filter(|s| shown.insert(s.as_str())).take(5) {
             widgets::footnote(ui, reason);
         }
         let options = mission.options();
@@ -1127,6 +1134,9 @@ fn show_objective(
                 ui.label("Mission evidence changed. Preview the current choice again.");
             }
             if let Some((_, choice)) = &state.mission_preview {
+                if std::mem::take(&mut state.reveal_preview) {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
                 let accept = widgets::card(ui, "Mission preview", |ui| {
                     ui.strong(choice.destination());
                     ui.label(choice.label());
@@ -1162,7 +1172,8 @@ fn show_objective(
                     "Preview plan"
                 };
                 if widgets::primary_button(ui, label).clicked() {
-                    state.mission_preview = Some((id, first.clone()));
+                    state.reveal_preview = true;
+                            state.mission_preview = Some((id, first.clone()));
                     state.plan_expired = false;
                 }
                 if !more.is_empty() {
@@ -1171,7 +1182,8 @@ fn show_objective(
                             ui.push_id(position, |ui| {
                                 let label = format!("{} / {}", choice.label(), choice.destination());
                                 if widgets::button(ui, &label).clicked() {
-                                    state.mission_preview = Some((id, choice.clone()));
+                                    state.reveal_preview = true;
+                            state.mission_preview = Some((id, choice.clone()));
                                     state.plan_expired = false;
                                 }
                             });
@@ -1785,6 +1797,34 @@ mod tests {
     }
 
     #[test]
+    fn preview_reveals_selected_mission_and_close_without_accepting() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        memory.enable_fixture_missions();
+        let input=fixture_input(&memory,1,&model,true);
+        let mut service=crate::objectives::plan::Recommendations::default();
+        service.refresh(input,1);
+        let input=input.with_recommendations(&service);
+        let proposal=input.recommendation(1).unwrap();
+        let choice=input.mission_choices(&proposal).into_iter().next().unwrap().clone();
+        for width in [620.,940.] {
+            let mut state=ObjectiveUi::default();
+            state.preview_candidate(1,choice.clone());
+            let mut screen=crate::interaction::Screen::new(width,610.);
+            let mut draw=|ui:&mut Ui| {
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    ui.add_space(1100.);
+                    assert!(show_memory(ui,&mut state,&memory,Some(input),true).is_none());
+                });
+            };
+            for _ in 0..30 {screen.frame(vec![],&mut draw);}
+            screen.rect("Mission preview");
+            screen.rect("Accept mission");
+            screen.click("Close preview",&mut draw);
+            assert!(state.mission_preview.is_none());
+        }
+    }
+
+    #[test]
     fn fixed_dashboard_editor_and_recommendation() {
         let (model, memory) = crate::objectives::plan::mapping_fixture();
         let mut state = ObjectiveUi::default();
@@ -2144,6 +2184,40 @@ mod tests {
         let view = Rhythm::default().view(&pip,false,0.0);
         assert_eq!(view.size,Size::Compact);
         assert!(view.compact.unwrap().trail.iter().any(|p| matches!(p,crate::overlay::Piece::Text(span) if span.text == display.1)));
+    }
+
+    #[test]
+    fn metric_menu_switches_examples_validates_and_saves_without_activation() {
+        let mut screen=crate::interaction::Screen::new(720.,900.);
+        for metric in Metric::ALL {
+            let mut editor=Editor::new(None,Draft{title:"Local goal".into(),..Default::default()});
+            editor.metric=if metric==Metric::Manual {Metric::Credit} else {Metric::Manual};
+            editor.target="999".into();
+            let before=editor.metric.label();
+            let mut result=None;
+            let mut draw=|ui:&mut Ui| {
+                if let Some(cmd)=editor.show(ui,None,true){result=Some(cmd);}
+            };
+            screen.settle(&mut draw);
+            screen.click(before,&mut draw);
+            screen.click(metric.label(),&mut draw);
+            screen.rect(metric.example());
+            screen.rect(metric.criterion(1).measurement());
+            if metric!=Metric::Income {
+                screen.rect(metric.target_label());
+                screen.click("Save objective",&mut draw);
+                assert!(result.is_none() && editor.target.is_empty() && editor.error.is_some());
+                editor.target=if metric==Metric::Travel {"Colonia"} else {"12"}.into();
+            }
+            let mut draw=|ui:&mut Ui| {
+                if let Some(cmd)=editor.show(ui,None,true){result=Some(cmd);}
+            };
+            screen.settle(&mut draw);
+            screen.click("Save objective",&mut draw);
+            let Some(Command::Create(draft))=result else {panic!("plain save should never activate")};
+            let expected=if metric==Metric::Travel {Criterion::Destination("Colonia".into())} else {metric.criterion(12)};
+            assert_eq!(draft.criterion,expected);
+        }
     }
 
     #[test]

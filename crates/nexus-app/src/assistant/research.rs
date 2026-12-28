@@ -1010,7 +1010,7 @@ impl TradeOpportunity {
             "Free hold space or available capital is unverified or insufficient."
         };
         let timing = self.delivery_time_range.zip(self.margin_per_hour_range)
-            .map_or_else(|| "Journey duration and Cr/hour are unavailable.".into(), |([fast, slow], [low, high])| {
+            .map_or_else(|| "No comparable recorded delivery intervals. Any modelled timing is conditional.".into(), |([fast, slow], [low, high])| {
                 format!("Recorded delivery intervals {:.1}–{:.1} min imply {}–{} Cr/hour commodity margin before operating costs.",
                     fast as f64 / 60.0, slow as f64 / 60.0, number(low), number(high))
             });

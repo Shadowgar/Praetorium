@@ -38,7 +38,7 @@ pub struct FleetUi {
 impl FleetUi {
     pub(crate) fn review_order(&mut self,order:&crate::refit::Order,gs:&GameState) {
         self.tab=Tab::Buy;
-        self.buy=BuyUi {mode:Mode::Build,max_age:Some(7),..Default::default()};
+        self.buy=BuyUi {reset_scroll:true,mode:Mode::Build,max_age:Some(7),..Default::default()};
         match order.shopping(gs) {
             Ok((build,needs,source))=>{
                 self.buy.load(build,source,gs);
@@ -109,6 +109,7 @@ impl FleetUi {
 pub enum FleetAction {
     /// Open Navigation with this system as the destination.
     PlotTo(String),
+    Workshop(String, Box<crate::refit::Order>),
 }
 
 /// What Where to buy looks for: one ship or module, or a whole build.
@@ -124,6 +125,7 @@ type Found = Result<Outcome, String>;
 
 /// Where to buy: one ship or module, or a build and its shopping list; the searches and what they found.
 struct BuyUi {
+    reset_scroll: bool,
     mode: Mode,
     /// One ship or module: what's typed, and what was picked.
     item_text: String,
@@ -161,6 +163,7 @@ impl Default for BuyUi {
             one_request: None,
             paste: String::new(),
             error: None,
+            reset_scroll: false,
             review: None,
             build: None,
             source: String::new(),
@@ -679,7 +682,9 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
         }
     }
     let mut action = None;
-    egui::ScrollArea::vertical().id_salt("buy").auto_shrink([false, false]).show(ui, |ui| {
+    let mut scroll = egui::ScrollArea::vertical().id_salt("buy").auto_shrink([false, false]);
+    if std::mem::take(&mut st.reset_scroll) {scroll=scroll.vertical_scroll_offset(0.);}
+    scroll.show(ui, |ui| {
         widgets::segmented(ui, &mut st.mode, &[(Mode::One, "A ship or module"), (Mode::Build, "A whole build")]);
         ui.add_space(widgets::GAP);
         if st.mode == Mode::One {
@@ -693,7 +698,7 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
                     footnote(ui,"Choose one workshop after sourcing. Check rank, permit, materials and experimental access first. Navigation previews the route.");
                     ui.horizontal_wrapped(|ui|{
                         for (name,system) in stops {
-                            if ui.button(format!("Plot to {name} · {system}")).clicked(){action=Some(FleetAction::PlotTo(system));}
+                            if ui.button(format!("Plot to {name} · {system}")).clicked(){action=Some(FleetAction::Workshop(system,Box::new(order.clone())));}
                         }
                     });
                 });

@@ -705,6 +705,13 @@ fn researched_income_mission_reopens_and_reconciles_scoped_sale() {
     journal.write("F1", 2, json!({"event":"Loadout","Ship":"asp","ShipID":87}));
     assert!(!update(&mut store, &journal, None).memory.mission_lines(id).unwrap().join(" ").contains("Target touchdown"));
     journal.write("F1", 2, json!({"event":"Touchdown","Body":body,"StarSystem":system,"BodyID":7,"SystemAddress":2}));
+    // Reopen after the correct scan, map and touchdown. None are biological analyses.
+    let landed = update(&mut store, &journal, None);
+    assert!(landed.memory.has_current_mission(id));
+    assert_eq!(landed.memory.missions[0].analyses().count(), 0);
+    drop(store);
+    store = ProfileStore::open(&db).unwrap();
+    assert!(update(&mut store, &journal, None).memory.has_current_mission(id));
     let scope = choice.collection().unwrap();
     assert_eq!(scope.species.len(), 8);
     let species: Vec<_> = scope.species.iter().map(|name| nexus_data::exobio::species(name).unwrap()).collect();
