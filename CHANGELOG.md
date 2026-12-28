@@ -4,7 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-### RECOVERY-01 · Source corrections after Alpha.32
+### 0.1.0-alpha.33 | Ask mission approval, trip comparisons and cockpit status
 
 - Keep income follow-ups in the native planner, compare complete trips within the requested time and show conditional mining and biology thresholds.
 - Preview a selected trip in Ask. Accepting saves the objective and mission together. Modifying or cancelling leaves the active objective unchanged.
