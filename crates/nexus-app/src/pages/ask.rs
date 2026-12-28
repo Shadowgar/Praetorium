@@ -20,6 +20,7 @@ pub struct AskUi {
     show_setup: bool,
     voice_info: bool,
     context_open: bool,
+    focus_dialog: bool,
     show_other: bool,
     show_budgets: bool,
     /// What Ask can see and do, open.
@@ -80,9 +81,13 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
             .backdrop_color(egui::Color32::from_black_alpha(175))
             .show(ui.ctx(), |ui| {
                 let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
-                ui.set_width(size.x.min(900.));
+                ui.set_width(size.x.min(1168.));
+                ui.set_max_height(size.y.max(1.));
+                let first = std::mem::take(&mut st.focus_dialog);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Return to composer").clicked() {
+                    let back = ui.button("Return to composer");
+                    if first { back.request_focus(); }
+                    if back.clicked() {
                         st.context_open = false;
                         st.focus_composer = true;
                     }
@@ -92,9 +97,13 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     }
                 });
                 ui.separator();
-                ScrollArea::vertical().max_height((size.y - 64.).max(1.)).show(ui, |ui| {
+                let mut area = ScrollArea::vertical().id_salt("ask-context-records")
+                    .min_scrolled_height(0.).max_height(ui.available_height().max(1.));
+                if first { area = area.vertical_scroll_offset(0.); }
+                area.show(ui, |ui| {
                     super::dashboard::context_heading(ui);
                     ui.strong("General Ask · Select records");
+                    if !gs.last_event.is_zero() { ui.small(format!("Journal · {}", gs.last_event.to_local_string("%d %b %Y, %H:%M:%S"))); }
                     ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
                     if cfg.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
@@ -457,28 +466,48 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
     ui.painter().hline(top.x_range(), ui.cursor().top() - 4., egui::Stroke::new(1., colors.border));
     if st.voice_info {
         let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
-            ui.set_width((ui.ctx().content_rect().width()-56.).clamp(240.,640.));
-            ui.label(RichText::new("Voice options").font(crate::theme::bold(19.)));
-            ui.spacing_mut().item_spacing=egui::vec2(12.,10.);
-            ui.columns(if ui.available_width()>=480.{2}else{1},|cols|{
-                for (i,(title,body)) in [("Voice input","Dictation is unavailable. The microphone is not listening."),
-                    ("Spoken alerts","Manage speech output in Settings. VoiceAttack handles its own commands.")].into_iter().enumerate(){
-                    let index=i%cols.len();
-                    egui::Frame::new().fill(colors.secondary).stroke(egui::Stroke::new(1.,colors.control)).inner_margin(10).corner_radius(6).show(&mut cols[index],|ui|{
-                        ui.set_width(ui.available_width());
-                        ui.strong(title);
-                        ui.label(body);
-                    });
-                }
+            let available = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
+            ui.set_width(available.x.clamp(1., 640.));
+            ui.set_max_height(available.y.max(1.));
+            ui.horizontal_wrapped(|ui| {
+                let close = ui.button("Close");
+                if std::mem::take(&mut st.focus_dialog) { close.request_focus(); }
+                if close.clicked() { st.voice_info = false; }
+                ui.label(RichText::new("Voice & speech options").font(crate::theme::bold(19.)));
             });
-            if ui.button("Close").clicked() { st.voice_info = false; }
+            ui.separator();
+            ScrollArea::vertical().id_salt("ask-voice-options").min_scrolled_height(0.)
+                .max_height(ui.available_height().max(1.)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12., 10.);
+                    ui.columns(if ui.available_width() >= 480. { 2 } else { 1 }, |cols| {
+                        for (i, (title, body)) in [
+                            ("Voice input", "Dictation is unavailable. The microphone is not listening."),
+                            ("Spoken alerts", "Manage speech output in Settings. VoiceAttack handles its own commands."),
+                        ].into_iter().enumerate() {
+                            let index = i % cols.len();
+                            egui::Frame::new().fill(colors.secondary)
+                                .stroke(egui::Stroke::new(1., colors.control)).inner_margin(10)
+                                .corner_radius(6).show(&mut cols[index], |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.strong(title);
+                                    ui.label(body);
+                                });
+                        }
+                    });
+                });
         });
-        if voice.should_close() { st.voice_info = false; }
+        if voice.should_close() || !st.voice_info {
+            st.voice_info = false;
+            st.focus_composer = true;
+        }
     }
     // What Ask can see and do: under the toolbar, scrolling on its own, so a long conversation doesn't hide it.
     if st.show_tools {
         ui.add_space(6.0);
-        ScrollArea::vertical().id_salt("ask-tools").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
+        let pill = super::dashboard::draft_height(ui, &st.input, ui.available_width());
+        let room = (ui.available_height() - pill - 90.).max(1.);
+        ScrollArea::vertical().id_salt("ask-tools").min_scrolled_height(0.)
+            .max_height(room.min(ui.available_height() * 0.6)).auto_shrink([false, true]).show(ui, |ui| {
             centered(ui, COLUMN, |ui| {
                 if capabilities(ui, caller, text_only, ready) {
                     st.show_tools = false;
@@ -621,7 +650,8 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
     if !embedded {
         use super::dashboard;
         let id = egui::Id::new("dashboard-composer");
-        if std::mem::take(&mut st.focus_composer) {
+        if st.focus_composer && ui.memory(|m| m.allows_interaction(ui.layer_id())) {
+            st.focus_composer = false;
             ui.memory_mut(|m| m.request_focus(id));
         }
         let idle = !svc.busy() && !svc.draining();
@@ -629,8 +659,14 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         match dashboard::composer(&mut editor, &format!("●  Current commander · General Ask{}", svc.selection_label()), &mut st.input, !idle) {
             Some(dashboard::Action::Ask(question)) => { svc.sending_draft = true; action = AskAction::Ask { question, allow_expanded: false }; }
-            Some(dashboard::Action::Context) => st.context_open = true,
-            Some(dashboard::Action::Voice) => st.voice_info = true,
+            Some(dashboard::Action::Context) => {
+                st.context_open = true;
+                st.focus_dialog = true;
+            }
+            Some(dashboard::Action::Voice) => {
+                st.voice_info = true;
+                st.focus_dialog = true;
+            }
             _ => {}
         }
         let meta = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(138., 24.), egui::vec2(128., 22.));
@@ -1099,6 +1135,39 @@ pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &
             usage_details(ui, ex);
         }
         });
+    }
+}
+
+#[test]
+fn short_ask_dialogs_return_focus_without_sending() {
+    use crate::interaction::Screen;
+    for width in [380., 640., 980.] {
+        let mut screen = Screen::new(width, 410.);
+        let media = crate::game_media::Catalogue::load(&screen.ctx);
+        let mut svc = AssistantService::default();
+        let mut st = AskUi { input: "Unsaved\nquestion".into(), ..Default::default() };
+        let mut ai = AiSettings::default();
+        let gs = nexus_model::GameState::default();
+        let mut draw = |ui: &mut Ui| {
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None), AskAction::None));
+        };
+        screen.settle(&mut draw);
+        screen.click(icon::PLUS, &mut draw);
+        let back = screen.rect("Return to composer");
+        screen.scroll(width / 2., 240., -800., &mut draw);
+        assert_eq!(back, screen.rect("Return to composer"));
+        screen.click("Return to composer", &mut draw);
+        let id = egui::Id::new("dashboard-composer");
+        assert!(screen.ctx.memory(|m| m.has_focus(id)));
+        screen.click(icon::MICROPHONE, &mut draw);
+        screen.whole("Voice input");
+        screen.click("Close", &mut draw);
+        assert!(screen.ctx.memory(|m| m.has_focus(id)));
+        screen.click(icon::LIST_CHECKS, &mut draw);
+        screen.rect("Unsaved");
+        screen.whole(icon::ARROW_UP);
+        assert_eq!(st.input, "Unsaved\nquestion");
+        assert!(svc.exchanges.is_empty());
     }
 }
 

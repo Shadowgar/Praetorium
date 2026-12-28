@@ -7,7 +7,7 @@ use nexus_journal::companion::RouteHop;
 use system::line_at;
 
 const UNK: &str = "Unknown";
-const TABS: [&str; 3] = ["Itinerary", "Fuel & refueling", "Evidence & limits"];
+pub(super) const TABS: [&str; 3] = ["Itinerary", "Fuel & refueling", "Evidence & limits"];
 type Pos = [f64; 3];
 
 fn matches_location(g: &GameState, h: &RouteHop) -> bool {
@@ -67,7 +67,7 @@ struct Stop {
 pub(in crate::pages::dashboard) struct Selection {
     scope: Option<Scope>,
     stop: Option<Stop>,
-    tab: usize,
+    pub(super) tab: usize,
     explain: bool,
 }
 impl Selection {
@@ -1117,7 +1117,6 @@ impl View<'_> {
         ui.add_space(10.);
         l.rule(ui);
         ui.add_space(10.);
-        tabs(ui, c, &TABS, &mut state.tab);
         if !footer {
             ui.horizontal_wrapped(|ui| links(ui, dest));
             ui.add_space(6.);

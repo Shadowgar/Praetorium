@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Keep System and Navigation tabs, record dismissal and Ask dialog controls visible while scrolling.
+- Adapt objective actions, Environment names, power readings, Watch and Preferences to the available space. Separate unread counts from the toolbar menu dots.
+- Restore composer focus after closing context or voice options and keep multiline drafts visible with tools open.
+
 ### 0.1.0-alpha.31 | Dashboard comparisons and checklist entry
 
 - Keep objective tabs visible while reading candidates and preview a mission from its selected record.

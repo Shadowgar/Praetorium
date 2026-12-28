@@ -459,13 +459,7 @@ impl NexusApp {
         if response.hovered() {
             ui.painter().rect_filled(r, 4., c.tool_hover);
         }
-        for dx in [-5., 0., 5.] {
-            ui.painter()
-                .circle_filled(r.center() + vec2(dx, 0.), 1.4, c.muted);
-        }
-        if n > 0 {
-            bell_badge(ui.painter(), r, n);
-        }
+        toolbar_indicator(ui, r, c, n);
         focus(ui, &response, c);
         // Keep the parent independent of the accent chooser's memory-backed popup.
         let key = response.id.with("tools");
@@ -494,5 +488,37 @@ impl NexusApp {
                 }
             });
         ui.data_mut(|d| d.insert_temp(key, open));
+    }
+}
+
+// Keep the count inside the menu hit area and clear of the three dots.
+fn toolbar_indicator(ui: &Ui, r: Rect, c: Colors, unseen: usize) {
+    let p = ui.painter();
+    let dots_y = if unseen == 0 { r.center().y } else { r.bottom() - 8. };
+    for dx in [-5., 0., 5.] {
+        p.circle_filled(pos2(r.center().x + dx, dots_y), 1.4, c.muted);
+    }
+    if unseen > 0 {
+        let label = if unseen > 99 { "99+".to_owned() } else { unseen.to_string() };
+        let text = p.layout_no_wrap(label, bold(10.), pal::on_accent());
+        let size = vec2((text.size().x + 6.).clamp(16., r.width()), 16.);
+        let pill = Rect::from_center_size(pos2(r.center().x, r.top() + 9.), size);
+        p.rect_filled(pill, 8, pal::accent());
+        p.galley(pill.center() - text.size() / 2., text, pal::on_accent());
+    }
+}
+
+#[test]
+fn unread_count_clears_menu_dots() {
+    for (count, label) in [(1, "1"), (98, "98"), (1000, "99+")] {
+        let mut screen = crate::interaction::Screen::new(340., 90.);
+        let rect = Rect::from_min_size(pos2(12., 4.), vec2(30., 34.));
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            toolbar_indicator(ui, rect, c, count);
+        });
+        let bounds = screen.rect(label);
+        assert!(rect.contains_rect(bounds));
+        assert!(bounds.bottom() < rect.bottom() - 11.);
     }
 }

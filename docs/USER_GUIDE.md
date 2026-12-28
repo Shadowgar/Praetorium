@@ -1,5 +1,11 @@
 # Praetorium — user guide
 
+## Working in short windows
+
+In the development build, System and Navigation tabs stay above the scrolling details. Close stays in the footer. Hover over a shortened Watch button for the full warning. In Help, expand Keyboard shortcuts if the list is folded.
+
+In the Ask workspace, choose Return to composer from context or Close from voice options to resume typing in your draft.
+
 ## Comparing candidates and editing tasks
 
 On Dashboard, choose Compare candidates. The tabs stay above the scrolling record. Select a current candidate, then choose Preview selected mission in the selected record. Review the steps in Objectives before accepting. Close preview leaves the mission unaccepted. Income ranges before costs are estimates. Open the full comparison for more rows.

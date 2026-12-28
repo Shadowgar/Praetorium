@@ -573,10 +573,15 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
 fn guide_search(ui: &mut Ui, b: &mut Board) -> bool {
     ui.label(RichText::new("Commander terminology").font(bold(19.)));
     ui.add_space(4.);
-    ui.label(
-        "Ctrl+K   Find workspace     Alt+D   Dashboard content     Alt+H   Help     Esc   Close",
-    );
-    ui.label("Enter sends a question. Shift+Enter adds a line. Page Up and Page Down move through details.");
+    let shortcuts = |ui: &mut Ui| {
+        ui.label("Ctrl+K   Find workspace     Alt+D   Dashboard content     Alt+H   Help     Esc   Close");
+        ui.label("Enter sends a question. Shift+Enter adds a line. Page Up and Page Down move through details.");
+    };
+    if ui.available_height() < 360. {
+        ui.collapsing("Keyboard shortcuts", shortcuts);
+    } else {
+        shortcuts(ui);
+    }
     let search = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(ui.available_width()));
     if std::mem::take(&mut b.focus_search) { search.request_focus(); }
     search.ctx.accesskit_node_builder(search.id, |node| node.set_label("Search Dashboard terminology"));
@@ -1265,7 +1270,7 @@ pub(crate) fn render(
                         Section::Ship => 1010.,
                         Section::ActivityView | Section::Current => 1170.,
                         Section::Voice => 640.,
-                        Section::Context => 900.,
+                        Section::Context => 1168.,
                         Section::Watch => 1160.,
                         Section::Help => 1168.,
                         Section::Display => 1168.,
@@ -1287,21 +1292,16 @@ pub(crate) fn render(
                     return;
                 }
                 if section == Section::Display {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(40.);
-                        let actions = if b.expanded { "Restore" } else { "Expand" };
-                        let reserve = widgets::line_width(ui, actions, display(14.))
-                            + widgets::line_width(ui, "Close", display(14.)) + 64.;
-                        ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - reserve).max(60.), 28.), Layout::top_down(Align::Min), |ui| {
+                    // Reserve the actual button widths before wrapping the title.
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.), Layout::right_to_left(Align::Center), |ui| {
+                        let dismiss = ui.button("Close");
+                        if was_closed { dismiss.request_focus(); }
+                        close = dismiss.clicked();
+                        if ui.button(if b.expanded { "Restore" } else { "Expand" }).clicked() {
+                            b.expanded = !b.expanded;
+                        }
+                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.), Layout::top_down(Align::Min), |ui| {
                             ui.add(egui::Label::new(RichText::new("Dashboard preferences").font(bold(19.))).wrap());
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let dismiss = ui.button("Close");
-                            if was_closed { dismiss.request_focus(); }
-                            close = dismiss.clicked();
-                            if ui.button(if b.expanded { "Restore" } else { "Expand" }).clicked() {
-                                b.expanded = !b.expanded;
-                            }
                         });
                     });
                     ui.separator();
@@ -1372,10 +1372,22 @@ pub(crate) fn render(
                     records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence & limits"], &mut b.ship_tab);
                     ui.add_space(6.);
                 }
+                if section == Section::Voice {
+                    ui.label(RichText::new("Voice & speech options").font(bold(19.)));
+                    records::tabs(ui, colors, &["Voice input", "Spoken alerts"], &mut b.voice_tab);
+                }
+                if section == Section::Context {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Return to composer").clicked() { close = true; }
+                        if ui.button("Open workspace ↗").clicked() { destination = Some(Action::Open(Page::Ask)); }
+                    });
+                }
                 let reset_guide = section == Section::Help && guide_search(ui, b);
+                let viewport = (ui.available_height() - if inspecting { 45. } else { 8. }).max(1.);
                 let mut area = egui::ScrollArea::vertical()
-                    .id_salt((section as u8, b.ship_tab, b.watch_tab))
-                    .max_height((ui.available_height() - if inspecting { 45. } else { 8. }).max(1.));
+                    .id_salt((section as u8, b.ship_tab, b.watch_tab, if section == Section::Voice { b.voice_tab } else { 0 }))
+                    .min_scrolled_height(0.)
+                    .max_height(viewport);
                 if reset_guide
                     || (was_closed && matches!(section, Section::Display | Section::Context | Section::Voice)) {
                     area = area.vertical_scroll_offset(0.);
@@ -1391,7 +1403,7 @@ pub(crate) fn render(
                         }
                     });
                     if direction != 0. {
-                        ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.)));
+                        ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.).max(1.)));
                     }
                     match section {
                         Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment | Section::Objective => unreachable!("structured records use the shared frame"),
@@ -1468,8 +1480,6 @@ pub(crate) fn render(
                             }
                             ui.add_space(8.);
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("Return to composer").clicked() { close = true; }
-                                if ui.button("Open workspace ↗").clicked() { destination = Some(Action::Open(Page::Ask)); }
                                 let prompts = if objective.is_some() {
                                     ["How far along is my objective?", "What should I do next?", "Explain session earnings"]
                                 } else {
@@ -1485,9 +1495,7 @@ pub(crate) fn render(
                             });
                         }
                         Section::Voice => {
-                            ui.label(RichText::new("Voice & speech options").font(bold(19.)));
                             ui.label("Microphone input, spoken alerts and VoiceAttack commands are separate capabilities.");
-                            records::tabs(ui, colors, &["Voice input", "Spoken alerts"], &mut b.voice_tab);
                             ui.add_space(8.);
                             Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -2054,6 +2062,42 @@ mod tests {
         screen.click("Full view",&mut draw);
         screen.click("Open Objectives workspace",&mut draw);
         assert!(opened.get());
+    }
+
+    #[test]
+    fn preferences_and_help_keep_header_actions_available() {
+        for (width, height, preferences) in [(705., 409., "Prefs"), (1200., 740., "Preferences")] {
+            let mut screen = Screen::new(width, height);
+            let media = Catalogue::load(&screen.ctx);
+            let gs = GameState::default();
+            let mut board = Board::default();
+            let mut prefs = Preferences::default();
+            let mut service = crate::assistant::AssistantService::default();
+            let mut draft = String::from("Keep my draft");
+            let mut draw = |ui: &mut Ui| {
+                let action = render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
+                    live: true, media: &media, planned: None }, &mut draft,
+                    Context { access: Access::Loading, guidance: None, source: Source::Offline },
+                    &mut board, &mut prefs, &mut service, None, Connections::default());
+                assert!(action.is_none());
+            };
+            screen.settle(&mut draw);
+            let composer = screen.rect("Keep my draft");
+            screen.click(preferences, &mut draw);
+            screen.whole("Dashboard preferences");
+            screen.click("Expand", &mut draw);
+            screen.key(Key::PageDown, &mut draw);
+            screen.click("Restore", &mut draw);
+            screen.click("Close", &mut draw);
+            screen.click("Help", &mut draw);
+            screen.whole("Search terms");
+            screen.frame(vec![egui::Event::Text("shield".into())], &mut draw);
+            screen.key(Key::PageDown, &mut draw);
+            screen.whole("shield");
+            screen.key(Key::Escape, &mut draw);
+            assert_eq!(composer, screen.rect("Keep my draft"));
+            assert_eq!(board.query, "shield");
+        }
     }
 
     #[test]

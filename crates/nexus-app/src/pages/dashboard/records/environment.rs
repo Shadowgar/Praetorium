@@ -977,16 +977,28 @@ impl View<'_> {
             .hline(r.x_range(), r.top() + head, Stroke::new(1., c.border));
         let top = r.top() + head + if small { 11. } else { 15. };
         let tw = self.tag(ui, c, edge, top);
-        line_at(
-            ui,
-            pos2(x, top),
-            width - tw - 6.,
-            &self.subject,
-            bold(if small { 12. } else { 13. }),
-            c.text,
-        );
-        let start = top + if small { 11. } else { 15. };
+        let subject_width = (width - tw - 6.).max(1.);
+        let font = bold(if small { 12. } else { 13. });
+        let mut start = top + if small { 11. } else { 15. };
         let bottom = r.bottom() - 4.;
+        // Spend spare height on long names without losing a row of readings.
+        let room = bottom - start;
+        let reserve = if room >= 94. && self.summary.len() > 4 {
+            94.
+        } else if room >= 50. {
+            50.
+        } else {
+            23.
+        };
+        if room >= reserve + 18. && widgets::line_width(ui, &self.subject, font.clone()) > subject_width {
+            let mut job = egui::text::LayoutJob::simple(self.subject.clone(), font, c.text, subject_width);
+            job.wrap.max_rows = 2;
+            let name = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(x, top - 7.), name, c.text);
+            start += 18.;
+        } else {
+            line_at(ui, pos2(x, top), subject_width, &self.subject, font, c.text);
+        }
         let remaining = bottom - start;
         if remaining < 23. {
             return opened;
@@ -1383,6 +1395,21 @@ mod tests {
             &Source::Offline,
         )
     }
+    #[test]
+    fn narrow_environment_wraps_subject_above_readings() {
+        let g = game();
+        let mut v = view(&g, Survey);
+        v.subject = "Survey sector AB-C 12 planet A 4".into();
+        let mut screen = Screen::new(230., 195.);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.card(ui, ui.available_rect_before_wrap(), c);
+        });
+        let name = screen.rect(&v.subject);
+        assert!(name.height() > 18.);
+        assert!(name.bottom() < screen.rect(&v.summary[0].key.to_uppercase()).top());
+    }
+
     fn status(st: Status) -> Source {
         Source::Reading {
             received: st.timestamp,

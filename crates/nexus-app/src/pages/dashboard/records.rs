@@ -153,8 +153,8 @@ impl Records<'_> {
         next: &mut Section,
         expanded: &mut bool,
         destination: &mut Option<Action>,
-        system: Option<(&system::View<'_>, &mut system::Selection)>,
-        route: Option<(&route::View<'_>, &mut route::Selection, Option<&Guidance>)>,
+        mut system: Option<(&system::View<'_>, &mut system::Selection)>,
+        mut route: Option<(&route::View<'_>, &mut route::Selection, Option<&Guidance>)>,
         environment: Option<environment::Panel<'_, '_>>,
         mut goal: Option<(&objective::View<'_>, &mut objective::Selection)>,
     ) -> bool {
@@ -231,14 +231,13 @@ impl Records<'_> {
             if !small && let Some(mode) = self.activity {
                 sub.push_str(&format!(" · Current activity · {mode}"));
             }
-            tracked(
-                ui,
-                pos2(x, head.top() + 48.),
-                &sub,
-                FontId::proportional(11.),
-                0.,
-                c.muted,
-            );
+            let text_width = (width - 2. * margin - 76.).max(1.);
+            system::line_at(ui, pos2(x, head.top() + 48.), text_width, &sub,
+                FontId::proportional(11.), c.muted);
+            if widgets::line_width(ui, &sub, FontId::proportional(11.)) > text_width {
+                let bounds = Rect::from_min_size(pos2(x, head.top() + 39.), vec2(text_width, 18.));
+                ui.interact(bounds, id.with("scope"), egui::Sense::hover()).on_hover_text(&sub);
+            }
             ui.painter()
                 .hline(head.x_range(), head.bottom(), Stroke::new(1., c.rule));
             let initial = ui.data_mut(|d| {
@@ -278,15 +277,26 @@ impl Records<'_> {
                     }
                 }
             }
-            let footer = if width < 355. && finance { 78. } else { 43. };
+            let footer = if width < 410. && finance { 78. } else { 43. };
             let urgent = self.watch.filter(|(label, _)| label.starts_with("Immediate"));
             if let Some((label, _)) = urgent && super::board::watch::banner(ui, c, label) {
                 *next = Section::Watch;
             }
             let before_tabs = ui.cursor().top();
-            if let Some((view, state)) = &mut goal && view.item.is_some() {
+            // Measure the wrapped controls before sizing the scrollable record.
+            let tab_row: Option<(&[&str], &mut usize)> = if let Some((_, state)) = &mut system {
+                Some((&system::TABS, &mut state.tab))
+            } else if let Some((_, state, _)) = &mut route {
+                Some((&route::TABS, &mut state.tab))
+            } else if let Some((view, state)) = &mut goal && view.item.is_some() {
+                Some((objective::TABS, &mut state.tab))
+            } else {
+                None
+            };
+            if let Some((titles, tab)) = tab_row {
                 ui.add_space(5.);
-                ui.scope(|ui| tabs(ui, c, objective::TABS, &mut state.tab));
+                Frame::new().inner_margin(Margin::symmetric(margin as i8, 0))
+                    .show(ui, |ui| tabs(ui, c, titles, tab));
             }
             let tabs_height = ui.cursor().top() - before_tabs;
             let height = (max_height - head.height() - tabs_height - footer - 3.
@@ -375,27 +385,33 @@ impl Records<'_> {
             let (_, foot) = ui.allocate_space(vec2(width, footer));
             ui.painter()
                 .hline(foot.x_range(), foot.top(), Stroke::new(1., c.rule));
+            let mut links = foot.shrink2(vec2(margin, 7.));
+            let close_rect = links.split_left_right_at_x(links.right() - 62.).1;
+            links.max.x = close_rect.left() - 8.;
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(foot.shrink2(vec2(margin, 7.)))
+                    .max_rect(links)
                     .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
             );
             row.spacing_mut().item_spacing = vec2(7., 5.);
             if let Some((label, tint)) = self.watch.filter(|_| urgent.is_none()) {
-                let text = if small && !label.starts_with("Immediate") {
+                let reserve = if system_links { 520. } else if section == Section::Route && width >= 735. {
+                    240.
+                } else if finance { 216. } else { 0. };
+                let long = format!("Watch · {label}");
+                let text = if small || widgets::line_width(ui, &long, FontId::proportional(11.))
+                    + 26. + reserve > links.width() {
                     "Watch".into()
                 } else {
-                    format!("Watch · {label}")
+                    long
                 };
-                if row
-                    .add(
+                let watch = row.add(
                         egui::Button::new(RichText::new(text).size(11.).color(tint))
                             .truncate()
                             .min_size(vec2(0., 28.)),
-                    )
-                    .on_hover_text(label)
-                    .clicked()
-                {
+                    ).on_hover_text(label);
+                watch.ctx.accesskit_node_builder(watch.id, |node| node.set_label(format!("Watch · {label}")));
+                if watch.clicked() {
                     *next = Section::Watch;
                 }
             }
@@ -418,9 +434,9 @@ impl Records<'_> {
                     }
                 }
             }
-            row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close |= action(ui, c, "Close")
-            });
+            let mut dismiss = ui.new_child(egui::UiBuilder::new()
+                .max_rect(close_rect).layout(Layout::right_to_left(Align::Center)));
+            close |= action(&mut dismiss, c, "Close");
         };
         close |= modal.show(ctx, body).should_close();
         if close || destination.is_some() || *next != section {

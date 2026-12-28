@@ -339,7 +339,8 @@ impl NexusApp {
                 c.dim,
             );
         }
-        let menu = hit(ui, foot, "account", "Commander account menu", None, true)
+        let account = format!("Commander account menu · Praetorium {} · Desktop", env!("CARGO_PKG_VERSION"));
+        let menu = hit(ui, foot, "account", &account, None, true)
             .on_hover_text(format!("Praetorium {} · Desktop\nCommander account menu · New conversation", env!("CARGO_PKG_VERSION")));
         focus(ui, &menu, c);
         self.commander_menu(ui, &menu);
@@ -480,7 +481,10 @@ impl NexusApp {
             1.,
         );
         if wide {
-            let wrap = width < 150.;
+            let sub = FontId::proportional(if small { 7.5 } else { 8. });
+            let subtitle = "COMMAND INTELLIGENCE";
+            let wrap = widgets::line_width(ui, subtitle, sub.clone())
+                + 0.6 * subtitle.len() as f32 > width - 49.;
             tracked(
                 ui,
                 brand.min + vec2(43., if wrap { 12. } else { 16.5 }),
@@ -489,7 +493,6 @@ impl NexusApp {
                 1.2,
                 c.text,
             );
-            let sub = FontId::proportional(if small { 7.5 } else { 8. });
             if wrap {
                 for (i, t) in ["COMMAND", "INTELLIGENCE"].iter().enumerate() {
                     tracked(
@@ -505,7 +508,7 @@ impl NexusApp {
                 tracked(
                     ui,
                     brand.min + vec2(43., 33.5),
-                    "COMMAND INTELLIGENCE",
+                    subtitle,
                     sub,
                     0.6,
                     c.dim,

@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · Presentation changes after Alpha.31 · HOLD
+
+Native regression cases cover short record dialogs, narrow objective actions, Environment names, half-pip readings, unread counts, Preferences, Help and Ask draft focus. Keep ordinary Windows visual comparison and owner decisions open. Alpha.31 remains the installed baseline.
+
 ## RECOVERY-01 · Alpha.31 · HOLD
 
 Check wrapped comparisons, fixed objective tabs, checklist entry and reopening, keyboard guide search, Watch priority and short windows. Native presentation changes are specific to Praetorium. Preserve the independent gameplay, physical device and service checks.

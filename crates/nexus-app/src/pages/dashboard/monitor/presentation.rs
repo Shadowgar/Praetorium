@@ -52,7 +52,11 @@ fn power(ui: &mut Ui, st: Option<&Status>) {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {reading} pips")));
             let painter = col.painter();
             let size = if r.width() < 48. { 10. } else { 11. };
-            if r.width() >= 44. {
+            let compact = widgets::line_width(col, label, display(size))
+                + widgets::line_width(col, &reading, display(size)) + 4. > r.width();
+            if compact {
+                response.on_hover_text(format!("{label} {reading} pips"));
+            } else {
                 painter.text(
                     r.left_top(),
                     egui::Align2::LEFT_TOP,
@@ -64,7 +68,7 @@ fn power(ui: &mut Ui, st: Option<&Status>) {
             painter.text(
                 r.right_top(),
                 egui::Align2::RIGHT_TOP,
-                if r.width() < 44. { format!("{} {reading}", &label[..1]) } else { reading },
+                if compact { format!("{} {reading}", &label[..1]) } else { reading },
                 display(size),
                 pal::text(),
             );
@@ -83,6 +87,24 @@ fn power(ui: &mut Ui, st: Option<&Status>) {
         }
     });
 }
+#[test]
+fn half_pip_readings_fit_compact_columns() {
+    use crate::interaction::Screen;
+    let status = Status { pips: Some([5, 4, 3]), ..Default::default() };
+    for width in [130., 160., 280.] {
+        let mut screen = Screen::new(width, 70.);
+        screen.settle(|ui| power(ui, Some(&status)));
+        for (label, reading) in [("SYS", "2.5"), ("ENG", "2.0"), ("WEP", "1.5")] {
+            screen.whole(reading);
+            if let Some(name) = screen.find(label) {
+                assert!(name.right() < screen.rect(reading).left());
+            } else {
+                screen.whole(&format!("{} {reading}", &label[..1]));
+            }
+        }
+    }
+}
+
 fn gauge(ui: &mut Ui, key: &str, value: &str, ratio: Option<f32>, tone: Color32) {
     let r = ui.allocate_space(vec2(ui.available_width(), 26.)).1;
     let mut text = child(ui, Rect::from_min_size(r.min, vec2(r.width(), 19.)));

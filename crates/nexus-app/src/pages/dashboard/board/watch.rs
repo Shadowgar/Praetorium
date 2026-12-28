@@ -22,7 +22,8 @@ pub(in crate::pages::dashboard) fn banner(ui: &mut Ui, c: Colors, label: &str) -
         ui,
         at + vec2(0., 15.),
         rect.width() - 20.,
-        "Immediate attention · Review current warnings ↗",
+        if rect.width() < 304. { "Immediate · Review ↗" }
+        else { "Immediate attention · Review current warnings ↗" },
         regular(11.),
         c.text,
     );
@@ -285,9 +286,12 @@ pub(super) fn strip(
             p.vline(cell.left(), cell.y_range(), Stroke::new(1., c.border));
         }
         let start = cell.left_center() + vec2(10., 0.);
+        // Allocate the severity on the first line only when the title still fits.
+        let priority = a.severity.to_uppercase();
+        let priority_fits = !compact && widgets::line_width(ui, a.text, bold(11.))
+            + widgets::line_width(ui, &priority, regular(9.)) + 60. <= w;
         system::line_at(ui, start, 20., symbol(a), display(16.), color);
-        let priority_width=if compact {0.} else {
-            let priority = a.severity.to_uppercase();
+        let priority_width = if !priority_fits { 0. } else {
             p.text(cell.right_top() + vec2(-9., 8.),egui::Align2::RIGHT_TOP,priority,regular(9.),color).width()+8.
         };
         system::line_at(
@@ -304,7 +308,7 @@ pub(super) fn strip(
         );
         let summary = format!(
             "{}{}{}",
-            if compact && a.severity == "Immediate" {
+            if !priority_fits && a.severity == "Immediate" {
                 "Immediate · "
             } else { "" },
             if ack.contains(&a.text) {

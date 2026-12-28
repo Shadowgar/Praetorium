@@ -604,7 +604,15 @@ impl View<'_> {
             at += if dh >= 116. { 18. } else { 13. };
         }
         let controls = dh >= 57.;
-        let end = frame.bottom() - if controls { 34. } else { 2. };
+        let (primary, section, tab) = self.primary();
+        let secondary = if tab == 2 { "Review plan" } else { "Review alternatives" };
+        let min_width = |label: &str| widgets::line_width(ui, label, bold(11.))
+            + 2. * ui.spacing().button_padding.x + 5.;
+        let first = min_width(primary);
+        let second = min_width(secondary);
+        let paired = first + second + 6. <= dw;
+        let stacked = !paired && frame.bottom() - at >= 90.;
+        let end = frame.bottom() - if stacked { 63. } else if controls { 34. } else { 2. };
         let mut text = child(ui, area(dx, at, dw, (end - at).max(1.)));
         wrapped(
             &mut text,
@@ -630,32 +638,19 @@ impl View<'_> {
             );
         }
         if controls {
-            let (primary, section, tab) = self.primary();
             let by = frame.bottom() - 30.;
-            let width = (dw * 0.49).min(155.);
-            if button(
-                ui,
-                area(dx, by, if dw < 229. { dw } else { width }, 25.),
-                c,
-                primary,
-                true,
-            ) {
+            let width = if paired {
+                ((dw - 6.) / 2.).min(155.).clamp(first, (dw - second - 6.).max(first))
+            } else { dw };
+            if button(ui, area(dx, if stacked { by - 29. } else { by }, width, 25.), c, primary, true) {
                 open = Some(section);
-                state.tab = tab
+                state.tab = tab;
             }
             let plan = tab == 2;
-            if dw >= 229.
-                && button(
-                    ui,
-                    area(dx + width + 6., by, (dw - width - 6.).min(151.), 25.),
-                    c,
-                    if plan {
-                        "Review plan"
-                    } else {
-                        "Review alternatives"
-                    },
-                    false,
-                )
+            if (paired || stacked) && button(ui,
+                if stacked { area(dx, by, dw, 25.) }
+                else { area(dx + width + 6., by, (dw - width - 6.).min(155.), 25.) },
+                c, secondary, false)
             {
                 state.tab = if plan { 1 } else { 2 };
                 open = Some(Section::Objective)
@@ -663,19 +658,24 @@ impl View<'_> {
         }
         if show_progress {
             let y = frame.bottom() + 11.;
+            let progress = self.progress();
+            let long = "CURRENT PROGRESS";
+            let label = if widgets::line_width(ui, long, bold(9.))
+                + widgets::line_width(ui, &progress, bold(11.)) + 10. <= w { long } else { "PROGRESS" };
+            let offset = widgets::line_width(ui, label, bold(9.)) + 9.;
             line_at(
                 ui,
                 pos2(x, y),
-                w * 0.35,
-                "CURRENT PROGRESS",
+                offset - 4.,
+                label,
                 bold(9.),
                 c.dim,
             );
             line_at(
                 ui,
-                pos2(x + w * 0.36, y),
-                w * 0.64,
-                &self.progress(),
+                pos2(x + offset, y),
+                w - offset,
+                &progress,
                 bold(11.),
                 c.text,
             );
@@ -1289,6 +1289,30 @@ mod tests {
             plan::{fixture_input, mapping_fixture},
         },
     };
+    #[test]
+    fn objective_actions_stack_without_hiding_the_second_choice() {
+        let (model, memory) = mapping_fixture();
+        let plan = Arc::new(fixture_input(&memory, 1, &model, true).generate(1).unwrap());
+        let view = View::new(model.active().unwrap(), Some(&memory), None, None,
+            Some(&plan), true, Access::Editable);
+        for width in [225., 420.] {
+            let mut screen = Screen::new(width, 360.);
+            let mut state = Selection::default();
+            let mut draw = |ui: &mut Ui| {
+                let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+                let rect = ui.available_rect_before_wrap();
+                view.card(ui, rect, c, &mut state, &mut None);
+            };
+            screen.settle(&mut draw);
+            let first = screen.rect("Compare candidates");
+            let second = screen.rect("Review plan");
+            assert!(!first.intersects(second));
+            assert_eq!(first.bottom() < second.top(), width < 300.);
+            screen.click("Review plan", &mut draw);
+            assert_eq!(state.tab, 1);
+        }
+    }
+
     #[test]
     fn objective_scope_progress_and_consent() {
         let (model, mut memory) = mapping_fixture();

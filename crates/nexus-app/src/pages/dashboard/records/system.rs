@@ -8,7 +8,7 @@ use nexus_model::{
     location::{StationInfo, distance},
 };
 const UNK: &str = "Unknown";
-const TABS: [&str; 6] = [
+pub(super) const TABS: [&str; 6] = [
     "Overview",
     "Stars & bodies",
     "Stations",
@@ -971,7 +971,6 @@ impl View<'_> {
         }
         self.summary(ui, l);
         ui.add_space(12.);
-        tabs(ui, c, &TABS, &mut state.tab);
         match state.tab {
             0 => grid(ui, 4, |ui, i| match i {
                 0 => self.local(ui, l),
@@ -1965,6 +1964,43 @@ mod tests {
         screen.key(Key::Enter, &mut draw);
         assert!(opened.get());
     }
+    #[test]
+    fn short_system_records_keep_tabs_and_footer_in_view() {
+        let gs = fixture();
+        let view = View::new(&gs, true, false, true);
+        let services = Connections::default();
+        let long_watch = "Before action · ".to_owned() + &"Review current navigation evidence ".repeat(8);
+        let data = Records {
+            gs: Some(&gs), hidden_depots: &[], objective: None, mission: None,
+            live: true, status: "", observed: false, services: &services,
+            watch: Some((&long_watch, Color32::GRAY)), activity: None,
+        };
+        for width in [410., 700., 890., 1230.] {
+            let mut screen = Screen::new(width, 490.);
+            screen.ctx.enable_accesskit();
+            let mut state = Selection::default();
+            state.bind(&view);
+            let mut section = Section::System;
+            let mut expanded = false;
+            let mut dest = None;
+            let mut closed = false;
+            let mut draw = |ui: &mut Ui| {
+                closed |= data.show(ui.ctx(), &mut section, &mut expanded, &mut dest,
+                    Some((&view, &mut state)), None, None, None);
+            };
+            screen.settle(&mut draw);
+            screen.click("Stars & bodies", &mut draw);
+            let y = screen.rect("Stars & bodies").top();
+            screen.key(egui::Key::PageDown, &mut draw);
+            assert!((screen.rect("Stars & bodies").top() - y).abs() < 1.);
+            for title in TABS { screen.whole(title); }
+            assert!(screen.rect("Watch").right() < screen.rect("Close").left());
+            assert!(screen.names.iter().any(|name| name.contains(&long_watch)));
+            screen.click("Close", &mut draw);
+            assert!(closed);
+        }
+    }
+
     #[test]
     fn system_inspector_actions() {
         let gs = fixture();
