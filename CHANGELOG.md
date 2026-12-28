@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.32 | Dashboard presentation and on-demand income comparisons
+
 - Research nearby income opportunities directly in Ask, refine constraints and preview a selected trip without changing the active objective. Use observed limpet purchases and fitted drive data when available.
 - Compare future trading, mining, exploration and exobiology trips in Ask. Inspect conditional net earnings, time, costs and uncertainty, then preview an activity before approving a mission separately.
 - Keep System and Navigation tabs, record dismissal and Ask dialog controls visible while scrolling.
