@@ -228,6 +228,31 @@ fn constrained(saved: &Draft, request: &Draft) -> Option<Draft> {
     Some(out)
 }
 
+/// Isolate one Ask request from the saved objective, its approvals and research cache.
+pub(crate) fn preview_memory(game: &GameState, draft: Draft) -> Option<super::Memory> {
+    let mut preview = super::Memory::default();
+    preview.active = Some(preview.create(game.last_event, draft, super::Author::Commander).ok()?);
+    Some(preview)
+}
+
+/// Use only positive expense observations from the current hull. Each operating
+/// day is a sample, including all maintenance in that day. No empty-day zeros.
+pub(super) fn hull_allowance(game: &GameState, mining: bool) -> Option<(u64,usize)> {
+    let ship = game.fleet.current()?;
+    let end = game.last_event.0;
+    let mut daily = std::collections::BTreeMap::<i64,u64>::new();
+    for row in game.history.ledger.iter().rev().take(10000) {
+        if row.ship != Some(ship.id) || row.amount >= 0 || row.ts.is_zero()
+            || !(0..30*86400).contains(&end.checked_sub(row.ts.0)?) { continue; }
+        let limpets = row.category == Cat::Ammo && row.note == "Limpets";
+        let relevant = if mining { limpets } else { row.category == Cat::Repairs };
+        if !relevant { continue; }
+        let cost = daily.entry(row.ts.0.div_euclid(86400)).or_default();
+        *cost = cost.checked_add(row.amount.unsigned_abs())?;
+    }
+    Some((*daily.values().max()?,daily.len()))
+}
+
 pub(crate) fn income_question(question: &str) -> bool {
     let q = question.trim().trim_end_matches(['.', '?', '!']).to_ascii_lowercase();
     income_tail(q.strip_prefix("please ").unwrap_or(&q)).is_some()
@@ -484,7 +509,7 @@ pub(crate) fn answer(
             None,
         ));
     }
-    let mut review = super::Memory::default();
+    let mut review;
     let mut revision = 0;
     let mut approved = false;
     let mut source = "Independent preview";
@@ -501,11 +526,7 @@ pub(crate) fn answer(
         combined
     } else {
         // Never attach research for a saved objective to this unsaved preview.
-        review.active = Some(
-            review
-                .create(game.last_event, draft.clone(), super::Author::Commander)
-                .ok()?,
-        );
+        review = preview_memory(game, draft.clone())?;
         draft
     };
     let intent = IncomeIntent::from_draft(&draft)?;

@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · On-demand income research · HOLD
+
+Ask can run a temporary comparison without a saved goal. It uses the existing research service, local calculations and scoped regional requests. Stored ships require a current loadout before ranking. Keep live provider coverage, exact loaded routes, full expenses, realized yield and approvals separate from the tested projections.
+
 ## RECOVERY-01 · Prospective income comparisons · HOLD
 
 Compare eligible trips against the current ship and saved restrictions. The local projection adds preparation and running costs to the existing travel and sale scenarios. Results remain conditional on access, yield and sale. The comparison cannot verify all operating costs or exact laden routes. Commander allowances are temporary. Mission acceptance and research permissions are unchanged.

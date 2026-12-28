@@ -44,6 +44,10 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn valid_for(&self, scope: &Scope, origin: &str) -> bool {
+        &self.scope == scope && self.origin == origin && self.fresh(Instant::now())
+    }
+
     pub(super) fn scope(&self) -> &Scope { &self.scope }
 
     pub(super) fn fresh(&self, now: Instant) -> bool {

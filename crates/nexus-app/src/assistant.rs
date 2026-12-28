@@ -14,6 +14,7 @@ use nexus_model::Model;
 
 mod native;
 mod traders;
+mod income;
 pub(crate) mod mission;
 mod executive;
 #[cfg(test)]
@@ -182,6 +183,7 @@ pub struct AssistantService {
     sending: Vec<Snapshot>,
     exchange_serial: u64,
     traders: Option<traders::Lookup>,
+    income: Option<income::Conversation>,
     pub exchanges: Vec<Exchange>,
     pub status: Option<String>,
     pub model: Option<String>,
@@ -269,7 +271,7 @@ impl AssistantService {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.income.as_ref().is_some_and(income::Conversation::busy) || self.pending.is_some()
     }
 
     pub fn draining(&self) -> bool {
@@ -323,6 +325,12 @@ impl AssistantService {
     }
 
     pub fn stop(&mut self) {
+        if self.income.take().is_some_and(|turn| turn.busy()) {
+            self.status = None;
+            if let Some(last) = self.exchanges.last_mut() {
+                last.stopped = true;
+            }
+        }
         self.proposal = None;
         self.objective_offer = None;
         if let Some(pending) = self.pending.take() {
@@ -378,6 +386,7 @@ impl AssistantService {
     }
 
     fn prepare_exchange(&mut self) {
+        self.income = None;
         self.traders = None;
         self.exchange_serial = self.exchange_serial.wrapping_add(1);
         self.collect_stopped_usage();
@@ -467,6 +476,12 @@ impl AssistantService {
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(context.model))
             && context.model.verified_fid().is_some();
         let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
+        if within_limit && matches!(target, mission::Target::Ask)
+            && self.income_turn(trimmed, context, verified)
+        {
+            return;
+        }
+        self.income = None;
         let gameplay = within_limit && native::gameplay(trimmed);
         if verified && within_limit && matches!(target, mission::Target::Ask)
             && crate::objectives::comparison::income_question(trimmed)

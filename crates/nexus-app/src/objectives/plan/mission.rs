@@ -553,6 +553,13 @@ impl Mission {
         Some(answer.join("\n"))
     }
 
+    pub(crate) fn review_destination(&self, system_name: &str, key: &str) -> Option<String> {
+        let mut matches = self.choices(system_name).into_iter()
+            .filter(|choice| choice.valid() && choice.opportunity_id() == key);
+        let choice = matches.next()?;
+        matches.next().is_none().then(|| choice.system_name().to_owned())
+    }
+
     pub(super) fn choices(&self, system_name: &str) -> Vec<Choice> {
         let mut choices: Vec<_> = self.trades.iter().map(|(route, _)| route.choice()).collect();
         let mut frontier = self.frontier.clone();

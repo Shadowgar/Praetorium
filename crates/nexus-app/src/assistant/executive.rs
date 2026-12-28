@@ -321,6 +321,23 @@ impl AssistantService {
     ) {
         let now = Instant::now();
         let evidence = AssessmentEvidence::capture(model, live);
+        if let Some(turn) = &self.income {
+            let preferences = objectives.ask_scope(model)
+                .filter(|(fid, source)| !crate::launch::local_only()
+                    && !(ai.provider == ProviderKind::OpenAi && ai.openai_text_only)
+                    && ai.memory_enabled(fid, source))
+                .and_then(|_| objectives.local_snapshot(model).map(|(m, _)| m));
+            if turn.busy() {
+                self.poll_income(ctx, tools, model, live, regional, preferences);
+                return;
+            }
+            if turn.expired(model, live, preferences) {
+                if let Some(turn) = &mut self.income {
+                    turn.retire_results();
+                }
+                self.dismiss_objective_offer();
+            }
+        }
         let snapshot = objectives.local_snapshot(model);
         let key = snapshot.and_then(|(m, revision)| {
             m.active?;

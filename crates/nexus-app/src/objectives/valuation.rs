@@ -122,7 +122,7 @@ impl Fuel {
         let jumps=|r:f64| legs.map(|d|(d/r).ceil() as u64).into_iter().sum::<u64>();
         let cost=[self.per_jump[0].checked_mul(jumps(range))?,self.per_jump[1].checked_mul(jumps(range*0.65))?];
         Some(Budget{fuel:cost,net:[i128::from(margin)-i128::from(cost[1]),i128::from(margin)-i128::from(cost[0])],
-            hourly:after_fuel(margin,minutes,cost)?,observations:self.count})
+            hourly:after_fuel(margin,minutes,cost)?,observations:Some(self.count)})
     }
     pub(crate) fn capture(game: &nexus_model::GameState) -> Option<Self> {
         let ship = game.fleet.current()?;
@@ -168,7 +168,21 @@ impl Fuel {
             bounds[1] = bounds[1].max(credits.ceil() as u64);
             count += 1;
         }
-        (count > 0).then_some(Self {
+        if count == 0 {
+            let drive = ship.modules.iter().find(|m| m.slot.eq_ignore_ascii_case("FrameShiftDrive")
+                && m.on && m.health > 0.)?;
+            // A modified drive needs its reported limit. Never silently restore
+            // the stock value when engineering evidence is incomplete.
+            let tonnes = match &drive.engineering {
+                Some(engineering) => engineering.modifiers.iter().find(|m|
+                    matches!(m.label.to_ascii_lowercase().as_str(), "maxfuelperjump" | "fsdmaxfuelperjump"))?.value?,
+                None => nexus_data::fitting::module(&drive.item)?.base("maxfuel")?,
+            };
+            let cap = (tonnes * price).ceil();
+            if !cap.is_finite() || cap < 1. || cap >= u64::MAX as f64 { return None; }
+            bounds = [cap as u64; 2];
+        }
+        Some(Self {
             per_jump: bounds,
             count,
         })
@@ -180,7 +194,8 @@ pub(crate) struct Budget {
     pub fuel: [u64; 2],
     pub net: [i128; 2],
     pub hourly: [i128; 2],
-    pub(crate) observations: usize,
+    // None means prior collection costs. Zero jumps uses the fitted drive limit.
+    pub(crate) observations: Option<usize>,
 }
 
 pub(crate) fn after_fuel(
@@ -214,10 +229,10 @@ impl Scenario {
                     f.per_jump[0].checked_mul(self.travel[0] / 2)?,
                     f.per_jump[1].checked_mul(self.travel[1] / 3)?,
                 ],
-                f.count,
+                Some(f.count),
             )
         } else {
-            (prior?, 0)
+            (prior?, None)
         };
         Some(Budget {
             fuel: cost,
@@ -241,10 +256,10 @@ pub(crate) fn cost_line(budget: Option<Budget>) -> String {
     else {
         return "Fuel, net and net rate unknown. Need same-ship jump burn and paid refuel or comparable trip evidence.".into();
     };
-    let basis = if observations == 0 {
-        "prior collections from this origin with the same species count".into()
-    } else {
-        format!("{observations} same-ship jumps at last paid price, no scooping")
+    let basis = match observations {
+        None => "prior collections from this origin with the same species count".into(),
+        Some(0) => "fitted drive fuel limit per jump at last paid price, no observed burn".into(),
+        Some(n) => format!("{n} same-ship jumps at last paid price, no scooping"),
     };
     format!(
         "Estimated fuel {a}-{b} Cr ({basis}), net after fuel {c} to {d} Cr, {e} to {f} Cr/h. Other costs unknown."
