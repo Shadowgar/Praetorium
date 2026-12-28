@@ -118,10 +118,34 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
     for m in fitting::modules() {
         add(
             -5,
-            format!("{} · {}", m.display_name(), m.symbol),
             format!(
-                "Class {}{} · {:.2} t · {:.2} MW draw · {:.0} Cr list price",
-                m.class, m.rating, m.mass, m.power, m.cost
+                "{} · {} · {} · {}/{}",
+                m.display_name(),
+                m.symbol,
+                if m.pre_engineered {
+                    m.name.as_deref().unwrap_or("special variant")
+                } else {
+                    "standard"
+                },
+                m.grp,
+                m.variant_id()
+            ),
+            format!(
+                "Class {}{} · {:.2} t · {:.2} MW draw · {} · {}",
+                m.class,
+                m.rating,
+                m.mass,
+                m.power,
+                if m.cost > 0. {
+                    format!("{:.0} Cr list price", m.cost)
+                } else {
+                    "credit price unverified".into()
+                },
+                if m.pre_engineered {
+                    "pre-engineered or Merc variant · verify entitlement"
+                } else {
+                    "base equipment"
+                }
             ),
         )?;
     }
@@ -132,6 +156,33 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
             format!(
                 "{:?} · {} · grade {} · material trader eligible {}",
                 m.kind, m.category, m.grade, m.tradeable
+            ),
+        )?;
+    }
+    for e in engineering::engineers() {
+        add(
+            -7,
+            format!("{} · workshop {}", e.name, e.id),
+            format!(
+                "{} · {} {} · permit required {} · discovery {} · invitation {} · unlock {} · verify current access in Engineering",
+                e.base, e.system, e.body, e.permit, e.discovery, e.meeting, e.unlock
+            ),
+        )?;
+    }
+    let recipe = |cost: &[engineering::Ingredient]| {
+        cost.iter()
+            .map(|i| format!("{} × {}", i.name(), i.count))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for e in engineering::experimentals() {
+        add(
+            -7,
+            format!("{} · experimental · {}", e.name, e.symbol),
+            format!(
+                "Modules {} · recipe {} · check blueprint compatibility in Fleet",
+                e.modules.join(", "),
+                recipe(&e.cost)
             ),
         )?;
     }
@@ -152,9 +203,11 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
                 b.merc_module.as_deref().unwrap_or("standard")
             ),
             format!(
-                "{} grades · engineers {} · verify access and recipes in Engineering",
+                "{} grades · engineers {} · G{} per roll {} · check Engineering for access and required rolls",
                 b.grades.len(),
-                providers
+                providers,
+                b.max_grade(),
+                b.grade(b.max_grade()).map(recipe).unwrap_or_default()
             ),
         )?;
     }
@@ -183,6 +236,11 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
             )
         } else {
             variants.into_iter().next().unwrap()
+        };
+        let detail = if matches!(id, -4 | -5) {
+            format!("{detail} · EDCD coriolis-data 4.1.9 · 6249150e98 · 2026-10-25")
+        } else {
+            detail
         };
         let hash = nexus_update::sha256_bytes(&[title.as_bytes(), b"\0", detail.as_bytes()]);
         let rev = hash[..8]
@@ -380,7 +438,9 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
     let mut stmt=db.prepare("SELECT topic,source,revision,observed,confidence,detail,
        EXISTS(SELECT 1 FROM facts b WHERE b.topic=f.topic AND b.owner=f.owner AND b.source<>f.source AND b.detail<>f.detail)
        FROM facts f WHERE owner IN ('',?1) AND (instr(lower(topic),?2)>0 OR instr(lower(detail),?2)>0)
-       ORDER BY (owner=''),(source=-2) DESC,(lower(topic)=?2) DESC,(instr(lower(topic),?2)=1) DESC,
+       ORDER BY (owner=''),(lower(topic)=?2) DESC,(instr(lower(topic),?2||' · ')=1) DESC,
+        (instr(lower(topic),' · '||?2||' · ')>0) DESC,(source=-2) DESC,(instr(lower(topic),?2)=1) DESC,
+        (source=-5 AND instr(topic,' · standard · ')>0) DESC,
         (source BETWEEN -9 AND -4), (source=-3),observed DESC,topic LIMIT 8")?;
     let rows = stmt.query_map(params![key, query.to_lowercase()], |r| {
         let id = r.get::<_, i64>(1)?;
@@ -391,7 +451,7 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
             -3 => "Praetorium guide",
             -4 | -5 => "Praetorium fitting data",
             -6 => "Materials reference",
-            -7 => "Blueprint reference",
+            -7 => "Engineering reference",
             -8 => "Commodity reference",
             -9 => "Integration registry",
             _ => catalog()
@@ -511,6 +571,19 @@ fn restart_and_interrupted_ingestion() {
             .iter()
             .any(|s| s.contains("stock"))
     );
+    let variants = search(&db, "", "hpt_mining_abrblstr_fixed_small").unwrap();
+    assert!(
+        variants[0].contains("standard") && variants[0].contains("6249150e98"),
+        "{variants:?}"
+    );
+    assert!(variants.iter().any(|s| s.contains("Far-Reaching")));
+    assert!(
+        variants.iter().all(
+            |s| !s.contains("Conflicting catalogue entries") && !s.contains(" 0 Cr list price")
+        )
+    );
+    assert!(search(&db, "", "Python").unwrap()[0].starts_with("Python ·"));
+    assert!(search(&db, "", "Felicity Farseer").unwrap()[0].contains("Deciat"));
     db.execute("UPDATE facts SET detail='broken' WHERE source=-4", [])
         .unwrap();
     let count = |db: &Connection| {

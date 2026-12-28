@@ -1282,6 +1282,15 @@ fn ambiguous_batches_keep_payloads_across_restart_and_revocation() {
     assert_eq!(rows.len(),(before[0]+before[1]) as usize);
     assert!(h.uplink().held_reports("Other").is_empty());
     assert!(!h.uplink().retire_report("Other",&rows[0]));
+    let held_astro=rows.iter().find(|r|r.service=="EDAstro").unwrap();
+    let mutate=|sql:&str|h.uplink().shared.edastro.queue.lock().database().execute_batch(sql).unwrap();
+    mutate("UPDATE pending SET payload=payload || ' '");
+    assert!(!h.uplink().retire_report("Jameson",held_astro));
+    let revised=h.uplink().held_reports("Jameson");
+    mutate("UPDATE submissions SET size=size+1");
+    assert!(!h.uplink().retire_report("Jameson",revised.iter().find(|r|r.service=="EDAstro").unwrap()));
+    mutate("UPDATE submissions SET size=size-1");
+    assert_eq!(held(),before);
     let mut revoked=cfg.clone();
     revoked.grants=std::array::from_fn(|i|format!("new-grant-{i}"));
     revoked.edsm.as_mut().unwrap().commander_name="Different".into();

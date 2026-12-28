@@ -585,6 +585,11 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
         ("Rebuy / reserve", "Rebuy is the last recorded insurance amount. A projected fit uses a catalogue estimate. Leave a reserve after purchases.", Page::Fleet),
         ("Journal / retained evidence", "A recorded loadout describes installed modules at the time of observation. Refresh it after outfitting.", Page::Logbook),
         ("Quarantined reports", "Inspect uncertain delivery in Accounts & sync. Local closure permanently discards the payload without sending it.", Page::Accounts),
+        ("Purchase review / outfitting", "Review a proposed fitting in Fleet. A station listing is a lead. Only journal equipment evidence can confirm installation.", Page::Fleet),
+        ("Workshop / blueprint", "Look up an engineer with Codex in Ask. Check invitation, access, rank and each grade’s materials before travelling.", Page::Engineering),
+        ("Construction depot / supply", "Compare remaining demand with free cargo space and your rebuy reserve. Confirm the depot is still open before loading.", Page::Colonisation),
+        ("Tritium / carrier jump", "The tank and cargo hold are separate. After a deposit refresh Carrier Management to check range.", Page::Carrier),
+        ("Combat bonds / bounties", "A voucher is a claim. Review recorded redemptions before counting spending money.", Page::Combat),
         ("Net proceeds", "Subtract acquisition and other costs from sales. Check demand before valuing a full load.", Page::Market),
         ("Refinery / limpets", "A refinery processes fragments into commodities. Limpets are expendable drones. Check free cargo space.", Page::Mining),
         ("Silent running / heat", "Silent running changes heat dissipation and signature. Missing heat readings do not mean zero heat.", Page::Fleet),
@@ -779,7 +784,8 @@ pub(crate) fn render(
         246. + galley.size().y.min(62.)
     });
     let draft = draft_height(ui, input, bounds.width());
-    let tight = ui.ctx().content_rect().height() <= 810.;
+    let viewport=ui.ctx().content_rect();
+    let tight = viewport.width()>1100. && viewport.height() <= 850.;
     let watch_rect = watch_bounds(bounds, tight);
     ui.advance_cursor_after_rect(bounds);
     let visible = watch::visible(&alerts, &b.acknowledged);
@@ -1612,6 +1618,20 @@ mod tests {
         assert!(screen.names.iter().any(|n| n == "Search Dashboard terminology"));
         screen.click(Page::Fleet.label(), &mut draw);
         assert!(matches!(destination, Some(Action::Open(Page::Fleet))));
+    }
+
+    #[test]
+    fn guide_opens_domain_workspaces_by_search_term(){
+        for (term,page) in [("workshop",Page::Engineering),("tritium",Page::Carrier),
+            ("construction depot",Page::Colonisation),("combat bonds",Page::Combat),("purchase review",Page::Fleet)]{
+            let mut screen=Screen::new(660.,540.);
+            let mut board=Board{query:term.into(),..Default::default()};
+            let mut action=None;
+            let mut draw=|ui:&mut Ui|glossary(ui,&mut board,&mut action);
+            screen.settle(&mut draw);
+            screen.click(&format!("{}  {}",page.label(),icon::CARET_RIGHT),&mut draw);
+            assert!(matches!(action,Some(Action::Open(p)) if p==page));
+        }
     }
 
     #[test]

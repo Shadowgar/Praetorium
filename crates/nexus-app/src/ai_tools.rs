@@ -4077,6 +4077,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_tools_match_native_variant_and_workshop_without_private_rows() {
+        // The index path is process-wide. Isolate this check from other tool tests.
+        const CHILD:&str="PRAETORIUM_TEST_CODEX_TOOL";
+        if std::env::var_os(CHILD).is_none(){
+            let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("codex_tools_match_native_variant_and_workshop_without_private_rows")
+                .env(CHILD,"1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir=JournalDir::new("codex-tool");
+        crate::archive::start(&dir.0);
+        crate::archive::connection().unwrap().execute(
+            "INSERT INTO facts VALUES('another','Felicity Farseer',15,'1',1,'test','private workshop note')",[]).unwrap();
+        let rt=tokio::runtime::Runtime::new().unwrap();
+        let tools=agent_tools(commander(),&rt);
+        for q in ["Felicity Farseer","hpt_mining_abrblstr_fixed_small"]{
+            let native=crate::archive::lookup(Some(&tools.model.read()),q);
+            let reply=tools.call("knowledge",&json!({"query":q})).unwrap();
+            let rows=reply["codex"].as_array().unwrap();
+            assert!(!rows.is_empty());
+            assert_eq!(reply["codex"],json!(&native[..rows.len()]));
+            assert!(!reply.to_string().contains("private workshop note"));
+        }
+    }
+
+    #[test]
     fn scoped_journal_search_hides_other_and_unknown_owners_from_ask_and_mcp() {
         use nexus_journal::index::IndexedObservation;
         use nexus_journal::{LineSource, Timestamp};

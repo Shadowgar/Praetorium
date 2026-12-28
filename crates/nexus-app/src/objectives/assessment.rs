@@ -56,7 +56,7 @@ impl<'a> AssessmentEvidence<'a> {
     pub(crate) fn mapping_ship(self) -> Option<&'a nexus_model::fleet::Ship> {
         let game = self.game?;
         game.fleet.current().filter(|ship| {
-            self.current(ship.loadout_ts)
+            !game.awaiting_loadout && self.current(ship.loadout_ts)
                 && ship.loadout_ts <= game.last_event
                 && ship.loadout_ts >= game.fleet.measurements.since
                 && !ship.modules.is_empty()

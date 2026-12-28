@@ -876,7 +876,8 @@ impl TradeOpportunity {
         let ship = game.fleet.current()?;
         let cargo = &game.inventory.cargo;
         let session = game.cmdr.last_login;
-        if !(0..48 * 3600).contains(&now.0.checked_sub(oldest)?)
+        if game.awaiting_loadout || ship.loadout_ts>game.last_event || cargo.updated>game.last_event
+            || !(0..48 * 3600).contains(&now.0.checked_sub(oldest)?)
             || ship.loadout_ts.is_zero() || ship.loadout_ts < session
             || cargo.updated.is_zero() || cargo.updated < session
             || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
@@ -887,6 +888,12 @@ impl TradeOpportunity {
         {
             return None;
         }
+        if intent.stay_in.is_some() && (pickup.address!=game.location.system_address || delivery.address!=game.location.system_address)
+            || intent.radius.as_ref().is_some_and(|(ly,anchor)| {
+                anchor.as_ref().is_some_and(|name|!game.location.system.eq_ignore_ascii_case(name))
+                    || self.pickup_ly>f64::from(*ly)
+                    || (delivery.address!=game.location.system_address && self.distance()>f64::from(*ly))
+            }) {return None;}
         let at_pickup = game.location.docked && game.location.system_address == pickup.address
             && game.location.station.as_ref().is_some_and(|station| station.market_id == pickup.id);
         // A fresh matching journal market is authoritative. Frontier can flag a risk only when
@@ -964,6 +971,8 @@ impl TradeOpportunity {
         )))
     }
 
+    pub(crate) fn trade_legs(&self)->[f64;2]{[self.pickup_ly,self.delivery_leg_ly]}
+
     pub(crate) fn pickup_distance_ly(&self) -> f64 { self.pickup_ly }
 
     pub(crate) fn line(&self) -> String {
@@ -1004,7 +1013,7 @@ pub(super) struct MiningEquipment {
 impl MiningEquipment {
     pub(super) fn observed(game: &nexus_model::GameState) -> Option<Self> {
         let ship = game.fleet.current()?;
-        if ship.loadout_ts.is_zero() || ship.loadout_ts < game.cmdr.last_login
+        if game.awaiting_loadout || ship.loadout_ts.is_zero() || ship.loadout_ts < game.cmdr.last_login
             || ship.loadout_ts < game.fleet.measurements.since || ship.loadout_ts > game.last_event
             || ship.modules.is_empty()
             || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
@@ -1097,7 +1106,11 @@ impl MiningLead {
         use crate::objectives::mission::commerce::Trade;
         let ship = game.fleet.current()?;
         let cargo = &game.inventory.cargo;
-        if intent.commodity.as_ref().is_some_and(|name| !self.commodity.eq_ignore_ascii_case(name))
+        if game.awaiting_loadout || ship.loadout_ts>game.last_event
+            || intent.stay_in.is_some() && (self.source.address!=game.location.system_address || self.buyer.address!=game.location.system_address)
+            || intent.radius.as_ref().is_some_and(|(ly,anchor)|anchor.as_ref().is_some_and(|name|!game.location.system.eq_ignore_ascii_case(name))
+                || self.ring_from_origin_ly>f64::from(*ly) || self.buyer_from_origin_ly>f64::from(*ly))
+            || intent.commodity.as_ref().is_some_and(|name| !self.commodity.eq_ignore_ascii_case(name))
             || !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty() || intent.minutes.is_some()
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
             || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)

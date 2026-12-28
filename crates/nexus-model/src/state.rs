@@ -191,8 +191,12 @@ impl GameState {
         } else {
             self.history.ledger(ts, cat, amount, note);
         }
-        self.cmdr.credits += amount;
-        self.history.credit_adjusted_at = Some(ts);
+        // A late transaction remains in the ledger, but a later absolute
+        // observation already includes it. Do not debit the balance twice.
+        if ts >= self.history.credit_observed_at {
+            self.cmdr.credits = self.cmdr.credits.saturating_add(amount);
+            self.history.credit_adjusted_at = Some(ts.max(self.history.credit_adjusted_at.unwrap_or_default()));
+        }
         if cat != LedgerCategory::Transfer {
             self.session.record_money(amount);
         }
@@ -315,7 +319,7 @@ impl GameState {
         if let Some((id,cost))=expense {
             self.fitting_expenses.push((ts,id,cost.and_then(|n| u64::try_from(n).ok())));
         }
-        self.last_event = ts;
+        self.last_event = self.last_event.max(ts);
         self.events_applied += 1;
         // A session's time runs to each of its lines (not to a new game's first lines: the last session may have ended in
         // a crash, which writes nothing).
@@ -1042,13 +1046,13 @@ impl GameState {
 
             // ---------------------------------------------------------------- trade & cargo
             Event::MarketBuy(b) => {
-                self.inventory.cargo.adjust(&b.kind, b.kind_localised.as_deref(), b.count, None);
+                self.inventory.cargo.adjust_at(ts, &b.kind, b.kind_localised.as_deref(), b.count, None);
                 let name = b.kind_localised.clone().unwrap_or_else(|| b.kind.clone());
                 self.money(ts, LedgerCategory::Trade, -b.total_cost, format!("Bought {} {}", b.count, name));
             }
             Event::MarketSell(s) => {
                 let symbol = nexus_journal::companion::commodity_symbol(&s.kind);
-                let mined = s.count > 0 && s.avg_price_paid == Some(0)
+                let mined = self.inventory.cargo.accepts(ts) && s.count > 0 && s.avg_price_paid == Some(0)
                     && s.stolen_goods != Some(true)
                     && self.aboard().is_some()
                     && self.refined_cargo.get_mut(&symbol).is_some_and(|tonnes| {
@@ -1058,7 +1062,7 @@ impl GameState {
                         *tonnes -= s.count;
                         true
                     });
-                self.inventory.cargo.adjust(&s.kind, s.kind_localised.as_deref(), -s.count, None);
+                self.inventory.cargo.adjust_at(ts, &s.kind, s.kind_localised.as_deref(), -s.count, None);
                 {
                     let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: self.location.station.as_ref().and_then(|s| s.faction.as_deref()) };
                     self.bgs.on_market_sell(s, ts, &here);
@@ -1085,9 +1089,9 @@ impl GameState {
                     }
                 }
             }
-            Event::CollectCargo(c) => self.inventory.cargo.adjust(&c.kind, c.kind_localised.as_deref(), 1, c.mission_id),
+            Event::CollectCargo(c) => self.inventory.cargo.adjust_at(ts, &c.kind, c.kind_localised.as_deref(), 1, c.mission_id),
             Event::EjectCargo(c) => {
-                self.inventory.cargo.adjust(&c.kind, c.kind_localised.as_deref(), -c.count.unwrap_or(1), c.mission_id)
+                self.inventory.cargo.adjust_at(ts, &c.kind, c.kind_localised.as_deref(), -c.count.unwrap_or(1), c.mission_id)
             }
             Event::CargoDepot(d) => self.missions.on_cargo_depot(d),
 
@@ -1126,14 +1130,14 @@ impl GameState {
                     self.mining.on_surface_refined(r, ts, place, fix);
                 }
                 if self.location.in_srv {
-                    self.inventory.srv_cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                    self.inventory.srv_cargo.adjust_at(ts, &r.kind, r.kind_localised.as_deref(), 1, None);
                 } else {
                     let symbol = nexus_journal::companion::commodity_symbol(&r.kind);
                     let before = self.inventory.cargo.count(&symbol);
-                    if !symbol.is_empty() && self.aboard().is_some() && self.refined_cargo.get(&symbol).copied().unwrap_or(0) == before {
+                    if self.inventory.cargo.accepts(ts) && !symbol.is_empty() && self.aboard().is_some() && self.refined_cargo.get(&symbol).copied().unwrap_or(0) == before {
                         self.refined_cargo.insert(symbol, before + 1);
                     }
-                    self.inventory.cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                    self.inventory.cargo.adjust_at(ts, &r.kind, r.kind_localised.as_deref(), 1, None);
                 }
             }
             Event::AsteroidCracked(_) => {
@@ -1147,17 +1151,17 @@ impl GameState {
             Event::Materials(m) => self.inventory.materials.snapshot(m, ts),
             Event::MaterialCollected(m) => {
                 let cat = MaterialCategory::from_journal(&m.category);
-                self.inventory.materials.adjust(&m.name, cat, m.count, m.name_localised.as_deref());
+                self.inventory.materials.adjust_at(ts, &m.name, cat, m.count, m.name_localised.as_deref());
             }
             Event::MaterialDiscarded(m) => {
                 let cat = MaterialCategory::from_journal(&m.category);
-                self.inventory.materials.adjust(&m.name, cat, -m.count, m.name_localised.as_deref());
+                self.inventory.materials.adjust_at(ts, &m.name, cat, -m.count, m.name_localised.as_deref());
             }
             Event::MaterialTrade(t) => {
                 let paid = MaterialCategory::from_journal(&t.paid.category);
                 let recv = MaterialCategory::from_journal(&t.received.category);
-                self.inventory.materials.adjust(&t.paid.material, paid, -t.paid.quantity, t.paid.material_localised.as_deref());
-                self.inventory.materials.adjust(
+                self.inventory.materials.adjust_at(ts, &t.paid.material, paid, -t.paid.quantity, t.paid.material_localised.as_deref());
+                self.inventory.materials.adjust_at(ts,
                     &t.received.material,
                     recv,
                     t.received.quantity,
@@ -1168,9 +1172,9 @@ impl GameState {
                 self.fleet.measurements.pending_craft = Some((ts, c.blueprint_name.clone(), c.level));
                 for i in &c.ingredients {
                     if self.inventory.materials.category_of(&i.name).is_some() {
-                        self.inventory.materials.adjust(&i.name, None, -i.count, None);
+                        self.inventory.materials.adjust_at(ts, &i.name, None, -i.count, None);
                     } else {
-                        self.inventory.cargo.adjust(&i.name, i.name_localised.as_deref(), -i.count, None);
+                        self.inventory.cargo.adjust_at(ts, &i.name, i.name_localised.as_deref(), -i.count, None);
                     }
                 }
                 let what = c.module.clone().or_else(|| c.slot.clone()).unwrap_or_default();
@@ -1178,27 +1182,27 @@ impl GameState {
             }
             Event::EngineerContribution(c) => {
                 if let Some(m) = &c.material {
-                    self.inventory.materials.adjust(m, None, -c.quantity, None);
+                    self.inventory.materials.adjust_at(ts, m, None, -c.quantity, None);
                 }
                 if let Some(cm) = &c.commodity {
-                    self.inventory.cargo.adjust(cm, None, -c.quantity, None);
+                    self.inventory.cargo.adjust_at(ts, cm, None, -c.quantity, None);
                 }
             }
             Event::Synthesis(s) => {
                 for m in &s.materials {
-                    self.inventory.materials.adjust(&m.name, None, -m.count, None);
+                    self.inventory.materials.adjust_at(ts, &m.name, None, -m.count, None);
                 }
             }
             Event::TechnologyBroker(t) => {
                 for m in &t.materials {
                     let cat = m.category.as_deref().and_then(MaterialCategory::from_journal);
-                    self.inventory.materials.adjust(&m.name, cat, -m.count, m.name_localised.as_deref());
+                    self.inventory.materials.adjust_at(ts, &m.name, cat, -m.count, m.name_localised.as_deref());
                 }
                 for c in &t.commodities {
-                    self.inventory.cargo.adjust(&c.name, c.name_localised.as_deref(), -c.count, None);
+                    self.inventory.cargo.adjust_at(ts, &c.name, c.name_localised.as_deref(), -c.count, None);
                 }
             }
-            Event::ScientificResearch(s) => self.inventory.materials.adjust(&s.name, None, -s.count, None),
+            Event::ScientificResearch(s) => self.inventory.materials.adjust_at(ts, &s.name, None, -s.count, None),
 
             // ---------------------------------------------------------------- odyssey
             Event::ShipLocker(s) if s.has_content() => {
@@ -1362,7 +1366,7 @@ impl GameState {
             Event::CarrierBankTransfer(t) => {
                 let squadron = CarrierKind::of(t.carrier_type.as_deref(), t.carrier_id, self.squadron_carrier.id) == Some(CarrierKind::Squadron);
                 if let Some(c) = self.carrier_for(t.carrier_type.as_deref(), t.carrier_id) {
-                    c.on_bank_transfer(t);
+                    c.on_bank_transfer(t,ts);
                 }
                 // Credits on the commander's own carrier stay theirs; a squadron carrier's are the squadron's.
                 let amount = t.withdraw.unwrap_or(0) - t.deposit.unwrap_or(0);
@@ -1373,14 +1377,15 @@ impl GameState {
                     (true, false) => (LedgerCategory::Carrier, "Withdrew from the squadron carrier"),
                 };
                 self.money(ts, cat, amount, note);
-                if let Some(balance) = t.player_balance {
+                if let Some(balance) = t.player_balance.filter(|v|*v>=0)
+                    && ts>=self.history.credit_observed_at && self.history.credit_adjusted_at.is_none_or(|at|ts>=at) {
                     self.cmdr.credits = balance;
                     self.history.credit_sample(ts, balance);
                 }
             }
             Event::CarrierDepositFuel(d) => {
                 if let Some(c) = self.carrier_for(d.carrier_type.as_deref(), d.carrier_id) {
-                    c.on_deposit_fuel(d);
+                    c.on_deposit_fuel(d,ts);
                 }
             }
             Event::CarrierTradeOrder(o) => {
@@ -1911,7 +1916,9 @@ impl GameState {
             self.fleet.fuel_main = f.main.unwrap_or_default();
             self.fleet.fuel_reservoir = f.reservoir;
         }
-        if let Some(b) = st.balance {
+        if let Some(b) = st.balance.filter(|v| *v>=0)
+            && st.timestamp >= self.history.credit_observed_at.max(self.cmdr.last_login)
+            && self.history.credit_adjusted_at.is_none_or(|at|st.timestamp>at) {
             self.cmdr.credits = b;
             self.history.credit_sample(st.timestamp, b);
         }
@@ -2339,6 +2346,29 @@ mod dashboard_fuel_tests {
     fn journal(model: &mut Model, ts: i64, name: &str, line: &str) {
         let event = Event::parse(name, line).unwrap();
         model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn late_inventory_and_financial_records_preserve_newer_evidence(){
+        let mut g=GameState::default();
+        g.cmdr.credits=1000;
+        g.history.credit_sample(Timestamp(20),1000);
+        g.money(Timestamp(12),LedgerCategory::Trade,-400,"late receipt");
+        assert_eq!(g.trade_capital(),Some(1000));
+        assert_eq!(g.history.ledger.len(),1);
+        g.money(Timestamp(21),LedgerCategory::Trade,-100,"current receipt");
+        let mut status=Status::parse(r#"{"Flags":0,"Balance":1000}"#).unwrap();
+        status.timestamp=Timestamp(21);
+        g.on_status(&status,false,&mut Alerts::disabled());
+        assert_eq!(g.trade_capital(),Some(900));
+        let hold=&mut g.inventory.cargo;
+        hold.snapshot(&[],Timestamp(20));
+        hold.adjust_at(Timestamp(25),"gold",None,4,None);
+        hold.snapshot(&[],Timestamp(23));
+        hold.adjust_at(Timestamp(24),"gold",None,2,None);
+        assert_eq!(hold.count("gold"),4);
+        hold.snapshot(&[],Timestamp(26));
+        assert_eq!(hold.total(),0);
     }
 
     #[test]

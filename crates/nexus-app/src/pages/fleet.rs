@@ -36,6 +36,18 @@ pub struct FleetUi {
 }
 
 impl FleetUi {
+    pub(crate) fn review_order(&mut self,order:&crate::refit::Order,gs:&GameState) {
+        self.tab=Tab::Buy;
+        self.buy=BuyUi {mode:Mode::Build,max_age:Some(7),..Default::default()};
+        match order.shopping(gs) {
+            Ok((build,needs,source))=>{
+                self.buy.load(build,source,gs);
+                self.buy.needs=needs;
+                self.buy.review=Some((order.clone(),gs.events_applied));
+            }
+            Err(e)=>self.buy.error=Some(e),
+        }
+    }
     pub fn retire_commander_results(&mut self) {
         self.selected = None;
         self.buy = BuyUi::default();
@@ -122,6 +134,7 @@ struct BuyUi {
     one_request: Option<(Search, String)>,
     paste: String,
     error: Option<String>,
+    review: Option<(crate::refit::Order,u64)>,
     build: Option<Build>,
     /// Where the build came from: "pasted", or the ship's name.
     source: String,
@@ -148,6 +161,7 @@ impl Default for BuyUi {
             one_request: None,
             paste: String::new(),
             error: None,
+            review: None,
             build: None,
             source: String::new(),
             needs: Vec::new(),
@@ -164,6 +178,7 @@ impl Default for BuyUi {
 
 impl BuyUi {
     fn load(&mut self, build: Build, source: String, gs: &GameState) {
+        self.review=None;
         self.needs = shopping::needs(&build, &gs.fleet);
         self.build = Some(build);
         self.source = source;
@@ -630,6 +645,23 @@ fn kv_inline(ui: &mut Ui, k: &str, v: String) {
 // Where to buy
 
 fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &tokio::runtime::Handle) -> Option<FleetAction> {
+    if let Some((order,seen))=&mut st.review && *seen!=gs.events_applied {
+        *seen=gs.events_applied;
+        // Refresh quantities after game evidence changes. Withdraw obsolete
+        // offers and never resubmit a search on the commander's behalf.
+        match order.shopping(gs) {
+            Ok((_,mut needs,notes))=>{
+                for n in &mut needs {
+                    if let Some(prev)=st.needs.iter().find(|p| p.symbol==n.symbol && p.count==n.count && p.had==n.had){
+                        n.buy=prev.buy;
+                    }
+                }
+                st.needs=needs;
+                st.source=notes;
+            }
+            Err(e)=>*st=BuyUi{mode:Mode::Build,error:Some(e),..Default::default()},
+        }
+    }
     let mut search_now = std::mem::take(&mut st.search) && st.build.is_some();
     let mut one_now = false;
     if std::mem::take(&mut st.autorun) {
@@ -689,6 +721,7 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
         &title,
         |ui| {
             change = widgets::button(ui, "Change").on_hover_text("Paste another build or pick another ship").clicked();
+            if st.review.is_some(){return;}
             if ui.button(format!("{} Coriolis", icon::ARROW_SQUARE_OUT)).on_hover_text("Open this build in coriolis.io: power, shields, jump range").clicked()
                 && let Some(url) = crate::export::coriolis_url(&loadout)
             {
@@ -703,6 +736,9 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
         |ui| {
             let to_buy = st.needs.iter().filter(|n| n.selected_for_purchase()).count();
             ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::dim()));
+            if st.review.is_some() {
+                footnote(ui,"Review remaining quantities. Check storage, transfer costs and access in game. Find stations sends the selected query to Spansh. No purchase or approval here.");
+            }
             if st.needs.iter().any(Need::retired) {
                 footnote(ui, shopping::RETIRED_BUILD_SCOPE);
             } else if to_buy == 0 && st.needs.iter().all(|n| n.had) {
@@ -1029,10 +1065,11 @@ fn pad_word(pad: char) -> &'static str {
 
 /// The search's answer: the stations that sell everything, or the stops that cover it between them.
 fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAction> {
+    footnote(ui,"Reported listings only. Confirm stock, price and docking before travelling.");
     let n = q.wanted.len();
     let all: Vec<usize> = (0..n).collect();
     if !out.one_stop.is_empty() {
-        let what = if n == 1 { format!("Nearest to {from} that sell {}", q.wanted[0].name) } else { format!("Nearest to {from} that sell all {n} selected items") };
+        let what = if n == 1 { format!("Listings near {from} for {}", q.wanted[0].name) } else { format!("Listings near {from} for all {n} selected items") };
         ui.label(RichText::new(what).font(display(size::HEADLINE)).color(pal::gold()));
         stats_line(ui, out, q);
         ui.add_space(6.0);
@@ -1046,7 +1083,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         empty(ui, icon::STOREFRONT, "No station found", &format!("Spansh knows no station near {from} that sells {what}{}. Try without the data-age limit, with fleet carriers, or from another system.", pad_clause(q)));
         return None;
     };
-    ui.label(RichText::new(format!("No station near {from} sells all {n} selected items")).font(display(size::HEADLINE)).color(pal::warn()));
+    ui.label(RichText::new(format!("No matching listing near {from} covers all {n} selected items")).font(display(size::HEADLINE)).color(pal::warn()));
     stats_line(ui, out, q);
     ui.add_space(6.0);
     let have: Vec<usize> = all.iter().copied().filter(|&i| first.sells(i)).collect();
@@ -1054,7 +1091,8 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
     let mut rows = vec![Row { offer: first, items: have.clone(), distance: format!("{:.1} ly", first.distance_ly) }];
     if let Some(second) = &out.second {
         rows.push(Row { offer: second, items: rest.clone(), distance: format!("+{:.1} ly", second.distance_ly) });
-        let action = offers_table(ui, "buy-stops", &rows, q);
+        itinerary(ui,&rows,q);
+    let action = offers_table(ui, "buy-stops", &rows, q);
         ui.add_space(4.0);
         footnote(ui, &format!("Two stops: {} sells {} of the {n}, and {}, {:.1} ly further, the rest.", first.station, have.len(), second.station, second.distance_ly));
         arx_note(ui, &rows, q);
@@ -1068,6 +1106,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
             None => nowhere.extend(q.wanted.get(*i).map(|w| w.name.as_str())),
         }
     }
+    itinerary(ui,&rows,q);
     let action = offers_table(ui, "buy-stops", &rows, q);
     ui.add_space(4.0);
     footnote(ui, &format!("{} sells {} of the {n}. No one station near it sells the rest, so the rows under it are the nearest seller of each other piece.", first.station, have.len()));
@@ -1079,6 +1118,23 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         footnote(ui, &format!("{} more weren't looked up one by one (at most {} are).", out.not_looked_up, shopping::SINGLES));
     }
     action
+}
+
+fn itinerary(ui:&mut Ui,rows:&[Row],q:&Search){
+    let mut stops:Vec<(&Offer,Vec<usize>)>=Vec::new();
+    for row in rows {
+        if let Some((_,items))=stops.iter_mut().find(|(s,_)|s.market_id!=0 && s.market_id==row.offer.market_id && s.system==row.offer.system){
+            items.extend(&row.items);
+        } else {stops.push((row.offer,row.items.clone()));}
+    }
+    stops.sort_by_key(|(_,items)|!items.iter().any(|&i|q.wanted[i].hull));
+    ui.collapsing("Review purchase order",|ui|{
+        for (i,(o,items)) in stops.iter().enumerate(){
+            let names=items.iter().map(|&k|format!("{} × {}",q.wanted[k].name,q.wanted[k].count)).collect::<Vec<_>>();
+            ui.label(format!("{}. {} · {} · {}",i+1,o.system,o.station,names.join(", ")));
+        }
+        footnote(ui,"Listed items only. Check the hull first, then modules, then engineering. Distances below use the original search legs.");
+    });
 }
 
 /// When none of the listed stations has a credit price for the hull: new hulls are sold for ARX
@@ -1405,4 +1461,21 @@ fn fleet_ships_bounded_scroll() {
         screen.rect("Survey vessel 01");
         assert_eq!(state.selected, Some(2));
     }
+}
+
+#[test]
+fn fitting_handoff_reviews_only_and_invalidates_on_hull_change() {
+    let (draft,_)=crate::refit::fixture_order();
+    let order=draft.fitting.unwrap();
+    let mut game=GameState::default();
+    let mut st=FleetUi::default();
+    st.buy.search=true;
+    st.buy.autorun=true;
+    st.review_order(&order,&game);
+    assert!(st.tab==Tab::Buy && st.buy.build.is_some() && st.buy.review.is_some());
+    assert!(!st.buy.search && !st.buy.autorun && st.buy.request.is_none());
+    assert!(st.buy.needs.iter().any(|n|n.symbol=="python" && n.buy));
+    game.fleet.ships.insert(2,Ship::new(2,"python"));
+    st.review_order(&order,&game);
+    assert!(st.buy.build.is_none() && st.buy.error.is_some());
 }

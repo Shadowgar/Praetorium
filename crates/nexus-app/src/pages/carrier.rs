@@ -294,6 +294,9 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             card_tinted(ui, icon::GAUGE, "Tritium", pal::cyan(), |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(RichText::new(format!("{} t", c.fuel)).font(display(24.0)).color(pal::cyan()));
+                if c.fuel_updated>c.stats_updated {
+                    note(ui,"Deposit recorded after the last range reading. Refresh Carrier Management before planning jumps.");
+                }
                 if !squadron {
                     bar(ui, c.fuel as f32 / PERSONAL_TANK_T, pal::cyan(), 10.0, None);
                 }
@@ -317,6 +320,9 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 let credits = |v| format!("{} Cr", nexus_data::names::group_digits(v));
                 ui.label(RichText::new(credits(f.carrier_balance)).font(display(24.0)).color(pal::gold()));
                 ui.separator();
+                if c.balance_updated>c.stats_updated {
+                    note(ui,"Balance updated by a transfer. Refresh Carrier Management to reconcile available and reserved funds.");
+                }
                 let mut balances = vec![
                     ("Available", credits(f.available_balance), pal::text()),
                     ("Reserved", credits(f.reserve_balance), pal::text()),

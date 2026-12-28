@@ -414,10 +414,17 @@ impl Mission {
         let rate = self.hourly(&offer.id).map_or_else(|| "rate unknown".into(), |(basis, [lo, hi])| {
             format!("{basis} {lo}-{hi} Cr/h before operating costs")
         });
-        let costs = if offer.activity == OpportunityActivity::Travel {
+        let costs = if matches!(offer.activity,OpportunityActivity::Travel|OpportunityActivity::Trade) {
             cost_line(economics.and_then(|e|e.budget))
         } else { "Operating costs unknown.".into() };
-        format!("{duration}, {rate}. {costs}")
+        let gap=self.net_hourly(&offer.id).and_then(|[low,high]|{
+            let best=self.income_economics.iter().filter(|(key,e)|key!=&offer.id && !e.held_inventory)
+                .filter_map(|(_,e)|e.budget.map(|b|b.hourly)).max_by_key(|v|v[0])?;
+            Some(if best[0]>high {format!(" Another option leads by at least {} Cr/h after fuel.",best[0]-high)}
+                else if low>best[1]{format!(" Leads the next conservative alternative by at least {} Cr/h after fuel.",low-best[1])}
+                else {" After-fuel ranges overlap. No clear advantage.".into()})
+        }).unwrap_or_default();
+        format!("{duration}, {rate}. {costs}{gap}")
     }
 
     pub(crate) fn compare_income(&self) -> Option<String> {
@@ -603,7 +610,10 @@ impl Mission {
                     let cycle = candidate.cycle_estimate(jump);
                     if intent.minutes.is_some_and(|limit| cycle.as_ref()
                         .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))) { continue; }
+                    let budget=cycle.as_ref().and_then(|(minutes,_,_)|Fuel::capture(game)?.trade(
+                        route.quoted_gross.checked_sub(route.quoted_cost)?,*minutes,candidate.trade_legs(),jump?));
                     mission.income_economics.push((route.key(), IncomeEconomics {
+                        budget,
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
                         rate: cycle.as_ref().map(|(_, rate, _)| *rate)
                             .or_else(|| (!route.travel_to_pickup).then(|| candidate.comparable_margin_rate()).flatten()),
@@ -611,6 +621,7 @@ impl Mission {
                         ..Default::default()
                     }));
                     let mut summary = candidate.line();
+                    if budget.is_some(){summary.push_str(&format!(" {}",cost_line(budget)));}
                     if let Some((_, _, explanation)) = cycle {
                         summary.push(' ');
                         summary.push_str(&explanation);
@@ -675,9 +686,9 @@ impl Mission {
                     })
                     .peekable();
                 let limit = income.as_ref().and_then(|intent| intent.minutes);
-                let timed_biology = limit.is_some() && matches!(domain, Domain::Exobiology)
+                let timed_survey = limit.is_some()
                     && income.as_ref().is_some_and(|intent| intent.unresolved.is_empty());
-                mission.survey_notice = if !restrictions.conditions && !timed_biology {
+                mission.survey_notice = if !restrictions.conditions && !timed_survey {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
                 } else if matches!(region, Region::Unverified) {
                     Some("Confirm the area in your objective conditions using “within 50 ly of Colonia” with your chosen distance and system. The named system needs verified coordinates.")
@@ -713,7 +724,7 @@ impl Mission {
                     );
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some(if timed_biology {
+                    empty.then_some(if timed_survey {
                         "No eligible trip fits the time limit at the slower pace. Check ship range and search coverage."
                     } else if widened {
                         "The provider widened the search beyond the requested range. Run a search within the saved area."
@@ -1014,7 +1025,7 @@ impl Mission {
                 }
                 _ => (4, IncomeEconomics::default()),
             };
-            let adjusted = (comparable_fuel && !mixed).then_some(economics.budget).flatten()
+            let adjusted = comparable_fuel.then_some(economics.budget).flatten()
                 .map(|budget| budget.hourly[0]);
             (group, std::cmp::Reverse(adjusted),
                 income_order(group, if mixed { IncomeEconomics { rate: None, ..economics } } else { economics }))

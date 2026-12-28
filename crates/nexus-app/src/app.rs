@@ -1198,6 +1198,11 @@ impl NexusApp {
                     let ready = self.objectives.read_only_notice().is_none()
                         && self.objectives.local_snapshot(&model).is_some();
                     let current=offer.draft.fitting.as_ref().is_none_or(|order|model.active().is_some_and(|g|order.still_applicable(g)));
+                    if current && ready && let Some(order)=&offer.draft.fitting
+                        && ui.button("Review shopping list in Fleet").clicked() {
+                        self.fleet.review_order(order,gs);
+                        self.page=Page::Fleet;
+                    }
                     if !current {ui.label("Equipment or available credits changed. Request a fresh fitting comparison.");}
                     if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander)
                         && (!accept || current) {
@@ -1269,6 +1274,11 @@ impl NexusApp {
                 market_goto = goto;
             }
             Page::Fleet => {
+                if let Some((memory,_))=self.objectives.local_snapshot(&model)
+                    && let Some(order)=memory.active.and_then(|id|memory.objective(id)).and_then(|obj|obj.draft.fitting.as_ref())
+                    && ui.button("Review purchases for active fitting objective").clicked(){
+                    self.fleet.review_order(order,gs);
+                }
                 if let Some(pages::fleet::FleetAction::PlotTo(s)) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
                     map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
                 }

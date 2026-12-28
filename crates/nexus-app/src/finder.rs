@@ -12,6 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub type Line = (String, String, i64);
 
 pub struct Supplier {
+    pub symbol: String,
     pub name: String,
     /// Nearest stations with enough stock for a full hold (or for what is left), nearest first.
     pub hits: Vec<CommodityHit>,
@@ -34,7 +35,7 @@ pub fn suppliers(db: &GalaxyDb, origin: [f64; 3], needs: &[Line], min_pad: Optio
                 ..Default::default()
             };
             let hits = db.search_commodity(&q).map_err(|e| e.to_string())?;
-            Ok(Supplier { name: name.clone(), hits })
+            Ok(Supplier { symbol:symbol.clone(), name: name.clone(), hits })
         })
         .collect()
 }

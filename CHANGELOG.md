@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.28 | Fitting review and income alternatives
+
+* Review fitting purchases in Fleet, with ship identity, remaining quantities and engineering prerequisites. Rank estimates covered by recorded funds first.
+* Preview current income candidates in Ask and preserve saved conditions during reassessment. Compare trade travel and fuel estimates when evidence supports them.
+* Distinguish equipment variants and retrieve workshop and recipe evidence in the local Codex.
+* Guard against older balance and inventory updates. Recheck held reports inside the local closure transaction.
+
 ### 0.1.0-alpha.27 | Local evidence and cockpit controls
 
 * Keep the locked overlay clear of the focused application. Show complete words in Codex results.

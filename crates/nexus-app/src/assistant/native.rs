@@ -133,7 +133,7 @@ impl AssistantService {
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
         if verified && within_limit {
-            if let Some((text,draft))=model.active().and_then(|game|crate::objectives::comparison::answer(question,game)){
+            if let Some((text,draft))=crate::objectives::comparison::answer(question,AssessmentEvidence::capture(model,live).with_searches(searches),snapshot){
                 self.record_native(question,text,Vec::new(),started);
                 self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
                 return true;
@@ -195,7 +195,7 @@ impl AssistantService {
                 }else if memory.has_current_mission(id){
                     lines.push("No verified replacement for the accepted mission. Check its progress in Objectives.".into());
                 }else if let Some(mission)=PlanInput::mission_for(&check,evidence) {
-                    lines.extend(mission.ranked_opportunities().into_iter().take(3).map(|o|o.line()));
+                    lines.extend(mission.ranked_opportunities().into_iter().take(3).map(|o|format!("{} {}",o.line(),mission.comparison_line(o))));
                     if lines.len()==2 {lines.push("No ranked option has sufficient evidence yet.".into());}
                     else {lines.push("Open Dashboard → Compare candidates to inspect costs and travel assumptions. Choose a candidate there for approval. Estimates exclude unverified costs.".into());}
                 } else { lines.push("Current evidence does not support a new route or earnings comparison.".into()); }

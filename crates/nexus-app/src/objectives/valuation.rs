@@ -116,12 +116,20 @@ pub(crate) struct Fuel {
 }
 
 impl Fuel {
+    // Two one-way legs. Charging the survey round trip here would double-count the return.
+    pub(crate) fn trade(self, margin:u64, minutes:[u64;2], legs:[f64;2], range:f64)->Option<Budget>{
+        if !(1.0..=1000.0).contains(&range) || legs.iter().any(|d|!(0.0..=1000.0).contains(d)){return None;}
+        let jumps=|r:f64| legs.map(|d|(d/r).ceil() as u64).into_iter().sum::<u64>();
+        let cost=[self.per_jump[0].checked_mul(jumps(range))?,self.per_jump[1].checked_mul(jumps(range*0.65))?];
+        Some(Budget{fuel:cost,net:[i128::from(margin)-i128::from(cost[1]),i128::from(margin)-i128::from(cost[0])],
+            hourly:after_fuel(margin,minutes,cost)?,observations:self.count})
+    }
     pub(crate) fn capture(game: &nexus_model::GameState) -> Option<Self> {
         let ship = game.fleet.current()?;
         let measurements = &game.fleet.measurements;
         let (at, cost, tonnes) = measurements.refuel?;
         let start = game.cmdr.last_login.max(measurements.since);
-        if start.is_zero()
+        if game.awaiting_loadout || ship.loadout_ts>game.last_event || start.is_zero()
             || at < start
             || at > game.last_event
             || ship.loadout_ts < start
@@ -294,4 +302,14 @@ fn circuit_includes_return_and_only_one_redemption() {
     assert_eq!(next.scenario.total, [39,91]);
     assert_eq!(next.rate(None), 3000 * 60 / 91);
     assert!(stop.extend([30.,0.,0.], 20., [15,35], 2000, Some(91)).is_none());
+}
+
+#[test]
+fn trade_fuel_counts_separate_legs_and_preserves_possible_loss(){
+    let f=Fuel{per_jump:[10,20],count:3};
+    let b=f.trade(60,[30,60],[1.,20.],10.).unwrap();
+    assert_eq!(b.fuel,[30,100]);
+    assert_eq!(b.hourly,[-80,60]);
+    assert!(f.trade(60,[0,60],[1.,20.],10.).is_none());
+    assert!(f.trade(60,[30,60],[f64::NAN,20.],10.).is_none());
 }

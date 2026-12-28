@@ -223,7 +223,8 @@ pub(super) fn strip(
         left.y_range().shrink(1.),
         Stroke::new(1., c.border),
     );
-    let at = left.left_center() + vec2(9., if items.is_empty() { -14. } else { -9. });
+    let compact=ui.ctx().content_rect().width()<=1320.;
+    let at = left.left_center() + vec2(if r.height()<=52. {8.} else {9.}, if items.is_empty() { -14. } else { -8. });
     p.line(
         vec![
             (0., 0.),
@@ -289,18 +290,14 @@ pub(super) fn strip(
         }
         let start = cell.left_center() + vec2(10., 0.);
         system::line_at(ui, start, 20., symbol(a), display(16.), color);
-        let priority = a.severity.to_uppercase();
-        p.text(
-            cell.right_top() + vec2(-9., 7.),
-            egui::Align2::RIGHT_TOP,
-            priority,
-            regular(9.),
-            color,
-        );
+        let priority_width=if compact {0.} else {
+            let priority = a.severity.to_uppercase();
+            p.text(cell.right_top() + vec2(-9., 8.),egui::Align2::RIGHT_TOP,priority,regular(9.),color).width()+8.
+        };
         system::line_at(
             ui,
             start + vec2(24., -8.),
-            w - 145.,
+            w - 48. - priority_width,
             a.text,
             bold(11.),
             if danger && a.severity == "Immediate" {
@@ -804,6 +801,33 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_and_immediate_watch_keep_queue_access_at_reference_breakpoints(){
+        use crate::interaction::Screen;
+        for width in [1120.,1280.,1320.,1321.,1536.,1920.] {
+            let mut screen=Screen::new(width,900.);
+            for h in [52.,58.] {
+                for urgent in [false,true] {
+                    let all=if urgent {vec![Notice{severity:"Immediate",text:"Low fuel",response:"Verify fuel",page:Page::Navigation}]} else {vec![]};
+                    let visible=visible(&all,&[]);
+                    let band=Rect::from_min_size(egui::pos2(10.,25.),vec2(width-220.,h));
+                    let mut action=None;
+                    let mut draw=|ui:&mut Ui|{
+                        let c=Colors::new(ui.ctx().theme(),Default::default(),false);
+                        if let Some(clicked)=strip(ui,band,c,&visible,&all,&[]) {action=Some(clicked);}
+                    };
+                    screen.settle(&mut draw);
+                    assert!(band.contains_rect(screen.rect("WATCH")));
+                    assert_eq!(screen.find("IMMEDIATE").is_some(),urgent && width>1320.);
+                    let target=if urgent {"Low fuel"} else {"Review observations"};
+                    assert!(band.contains_rect(screen.rect(target)));
+                    screen.click(target,&mut draw);
+                    assert_eq!(action,Some(urgent.then_some("Low fuel")));
+                }
+            }
+        }
+    }
 
     #[test]
     fn watch_visibility_tracks_identity_without_changing_queue_membership() {

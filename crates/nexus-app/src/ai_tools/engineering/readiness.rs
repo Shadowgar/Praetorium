@@ -162,14 +162,14 @@ fn plotted(gs: &GameState, workshop: &Engineer, range: f64) -> Option<String> {
 
 fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
     let gs = ev.game().ok_or("Commander unknown")?;
-    let ship = ev.mapping_ship().ok_or(
-        "Need a current commander Loadout. Historical ship data cannot confirm readiness.",
-    )?;
     if let Some((_, name, g)) = &gs.fleet.measurements.pending_craft {
         return Err(format!(
             "Journal confirms craft {name} G{g}. Await a new Loadout before recalculating."
         ));
     }
+    let ship = ev.mapping_ship().ok_or(
+        "Need a current commander Loadout. Historical ship data cannot confirm readiness.",
+    )?;
     let fitted = fitted_modules(gs, MODULE);
     let [m] = fitted.as_slice() else {
         return Err("Need one identifiable fitted Power Distributor.".into());

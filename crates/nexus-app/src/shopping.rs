@@ -242,12 +242,28 @@ impl Need {
 /// their storage, and what a new hull comes with (its bulkheads; for a hull they'd buy, its
 /// standard modules where the build keeps them).
 pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
+    collect_needs(build,fleet,None,true)
+}
+
+/// Never borrow fitted equipment from another hull with the same model name.
+pub(crate) fn order_needs(build:&Build,game:&nexus_model::GameState,target:Option<u64>)->Result<Vec<Need>,String>{
+    let fleet=&game.fleet;
+    if target.is_some_and(|id|fleet.ships.get(&id).is_none_or(|s|s.ship_type!=build.ship || s.loadout_ts.is_zero()))
+        || target.is_none() && fleet.ships.values().any(|s|s.ship_type==build.ship)
+        || game.awaiting_loadout {
+        return Err("Refresh the intended hull and its loadout before reviewing purchases.".into());
+    }
+    let fresh=!fleet.stored_modules_updated.is_zero() && fleet.stored_modules_updated>=game.cmdr.last_login
+        && fleet.stored_modules_updated>game.fitting_changed;
+    Ok(collect_needs(build,fleet,Some(target),fresh))
+}
+fn collect_needs(build:&Build,fleet:&Fleet,target:Option<Option<u64>>,storage:bool)->Vec<Need>{
     let ship_name = ships::ship_name(&build.ship);
     // Their ship of this type with most of the build fitted, the one they fly when that's a tie.
     let owned = fleet
         .ships
         .values()
-        .filter(|s| s.ship_type.eq_ignore_ascii_case(&build.ship))
+        .filter(|s| target.is_none_or(|id|id==Some(s.id)) && s.ship_type.eq_ignore_ascii_case(&build.ship))
         .max_by_key(|s| (build.modules.iter().filter(|f| s.modules.iter().any(|m| m.item == f.item)).count(), fleet.current_ship_id == Some(s.id)));
     let mut out = vec![Need {
         group: Group::Hull,
@@ -298,7 +314,7 @@ pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
             continue;
         }
         let fitted = owned.map_or(0, |s| s.modules.iter().filter(|m| m.item == n.symbol).count()) as u32;
-        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| m.name == n.symbol).collect();
+        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| storage && m.name == n.symbol).collect();
         let mut places: Vec<&str> = stored.iter().filter_map(|m| m.system.as_deref()).collect();
         places.sort_unstable();
         places.dedup();
@@ -311,6 +327,9 @@ pub fn needs(build: &Build, fleet: &Fleet) -> Vec<Need> {
         if given + fitted + stored.len() as u32 >= n.count {
             n.buy = false;
             n.had = true;
+        } else if target.is_some() {
+            // For the order list show remaining purchase quantities only.
+            n.count -= given + fitted + stored.len() as u32;
         }
     }
     out.sort_by_key(|n| n.group);
@@ -607,6 +626,12 @@ pub struct Offer {
 }
 
 impl Offer {
+    fn age_allowed(&self,days:Option<u32>,now:i64)->bool{
+        match self.updated {
+            Some(t)=>t>0 && t<=now && days.is_none_or(|d|now-t<=i64::from(d)*86400),
+            None=>days.is_none(),
+        }
+    }
     pub fn sells(&self, i: usize) -> bool {
         self.sells.iter().any(|(j, _)| *j == i)
     }
@@ -616,7 +641,9 @@ impl Offer {
         let (mut total, mut unpriced) = (0u64, 0usize);
         for &i in items {
             match self.sells.iter().find(|(j, _)| *j == i) {
-                Some((_, Some(price))) => total += price * u64::from(wanted.get(i).map_or(1, |w| w.count)),
+                Some((_, Some(price))) => match price.checked_mul(u64::from(wanted.get(i).map_or(1, |w| w.count))).and_then(|v|total.checked_add(v)) {
+                    Some(v)=>total=v, None=>unpriced+=1,
+                },
                 Some((_, None)) => unpriced += 1,
                 None => {}
             }
@@ -636,7 +663,11 @@ fn offer(st: &StationRecord, wanted: &[Wanted]) -> Offer {
         }
     }
     let outfitting = st.outfitting_updated_unix();
-    let updated = if hull { [outfitting, st.shipyard_updated_unix()].into_iter().flatten().min() } else { outfitting };
+    let updated = match (hull,sells.iter().any(|(i,_)|!wanted[*i].hull)) {
+        (true,true)=>outfitting.zip(st.shipyard_updated_unix()).map(|(a,b)|a.min(b)),
+        (true,false)=>st.shipyard_updated_unix(),
+        _=>outfitting,
+    };
     Offer {
         station: st.name.clone(),
         system: st.system_name.clone(),
@@ -776,7 +807,7 @@ async fn sellers(spansh: &Spansh, q: &Search, near: &Reference, items: &[usize],
                 stats.closed += 1;
             } else {
                 let o = offer(st, &q.wanted);
-                if items.iter().all(|&i| o.sells(i)) {
+                if o.age_allowed(q.max_age_days,nexus_journal::Timestamp::now().0) && items.iter().all(|&i| o.sells(i)) {
                     found.push(o);
                 } else {
                     stats.not_exact += 1;
@@ -794,7 +825,7 @@ async fn sellers(spansh: &Spansh, q: &Search, near: &Reference, items: &[usize],
 /// The nearest stations with outfitting, and what of `q` each sells.
 async fn nearest_with_outfitting(spansh: &Spansh, q: &Search) -> Result<Vec<Offer>, String> {
     let res = spansh.outfitting_search(&query(q, &q.near, Vec::new(), Vec::new(), NEAREST, 0)).await.map_err(|e| format!("Spansh: {e}"))?;
-    Ok(res.results.iter().filter(|st| q.station_matches_pad(st) && !closed_carrier(st)).map(|st| offer(st, &q.wanted)).collect())
+    Ok(res.results.iter().filter(|st| q.station_matches_pad(st) && !closed_carrier(st)).map(|st| offer(st, &q.wanted)).filter(|o|o.age_allowed(q.max_age_days,nexus_journal::Timestamp::now().0)).collect())
 }
 
 fn query(q: &Search, near: &Reference, modules: Vec<ModuleFilter>, hulls: Vec<String>, size: u32, page: u32) -> OutfittingQuery {
@@ -1119,6 +1150,12 @@ mod tests {
         assert_eq!(o.cost(&[0, 2, 3], &w), (16_179_531 + 146_969_450, 1));
         // Selling the hull, its data is as old as the older of outfitting and shipyard.
         assert_eq!(o.updated, nexus_spansh::parse_timestamp("2026-11-02T10:00:00Z"));
+        let now=o.updated.unwrap();
+        assert!(o.age_allowed(Some(7),now+7*86400));
+        assert!(!o.age_allowed(Some(7),now+7*86400+1));
+        assert!(!o.age_allowed(None,now-1));
+        let partial=offer(&station(json!({"shipyard_updated_at":null})),&w);
+        assert!(!partial.age_allowed(Some(7),now));
         assert_eq!((o.pos, o.state.as_deref()), (Some([10.0, 0.0, 5.0]), None));
         // Damage is flagged; a colony station still under construction keeps its outfitting.
         assert_eq!(offer(&station(json!({"state": "UnderRepairs"})), &w).state.as_deref(), Some("Under repairs"));

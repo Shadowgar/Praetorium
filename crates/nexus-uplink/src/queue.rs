@@ -25,6 +25,7 @@ pub struct HeldReport {
     id: i64,
     token: String,
     partition: PathBuf,
+    evidence: [u8; 32],
     pub summary: String,
 }
 
@@ -37,6 +38,31 @@ pub(crate) struct DiskQueue<T> {
     pub uncertain: usize,
     pub retry_at: i64,
 }
+// Keep payloads out of the review model. Bind the decision to the exact stored
+// evidence, including nullable metadata hidden by the legacy summary defaults.
+const REVIEW: &str = "SELECT p.id,p.token,d.state,s.batch,s.position,s.size,s.attempted,d.code,
+     p.payload,p.claimed,p.attempts,d.recorded
+     FROM pending p LEFT JOIN decisions d USING(id) LEFT JOIN submissions s USING(id)
+     WHERE p.claimed IN (1,2) AND (d.id IS NULL OR d.token=p.token)
+     AND (p.claimed=1 OR d.id IS NOT NULL)
+     AND NOT EXISTS(SELECT 1 FROM final f WHERE f.token=p.token)
+     AND (?1 IS NULL OR p.id=?1) ORDER BY p.id";
+
+fn fingerprint(row: &rusqlite::Row<'_>) -> rusqlite::Result<[u8;32]> {
+    use rusqlite::types::ValueRef;
+    use sha2::{Digest, Sha256};
+    let mut hash=Sha256::new();
+    for i in 0..row.as_ref().column_count() {
+        match row.get_ref(i)? {
+            ValueRef::Null => hash.update([0]),
+            ValueRef::Integer(n) => {hash.update([1]); hash.update(n.to_le_bytes());}
+            ValueRef::Text(t) => {hash.update([2]);hash.update((t.len() as u64).to_le_bytes());hash.update(t);}
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
 impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
     pub fn open(path: PathBuf, max_items: usize) -> Self {
         let mut q = Self::detached(path, max_items);
@@ -249,10 +275,12 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             let tx = db.transaction()?;
             tx.execute("UPDATE throttle SET deadline=? WHERE id=1", [deadline])?;
             for id in ids {
-                tx.execute(
+                if tx.execute(
                     "UPDATE pending SET claimed=0 WHERE id=? AND claimed=1",
                     [*id as i64],
-                )?;
+                )? != 1 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
             }
             tx.commit()
         }) {
@@ -298,11 +326,8 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             return vec![];
         }
         let Some(db) = &self.db else { return vec![] };
-        let Ok(mut stmt) = db.prepare("SELECT p.id,p.token,coalesce(d.state,'interrupted submission'),
-            coalesce(s.batch,'legacy'),coalesce(s.position+1,1),coalesce(s.size,1),coalesce(s.attempted,0),d.code
-            FROM pending p LEFT JOIN decisions d USING(id) LEFT JOIN submissions s USING(id)
-            WHERE p.claimed IN (1,2) ORDER BY p.id") else {return vec![]};
-        let Ok(rows) = stmt.query_map([], |r| {
+        let Ok(mut stmt) = db.prepare(REVIEW) else {return vec![]};
+        let Ok(rows) = stmt.query_map([None::<i64>], |r| {
             let id = r.get::<_, i64>(0)?;
             let token = r.get::<_, String>(1)?;
             let Some(title) = serde_json::from_str::<crate::ledger::Key>(&token)
@@ -316,11 +341,11 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                 .map_or(String::new(), |n| format!(" ({n})"));
             let summary = format!(
                 "{service} · {title} · {}{code} · batch {} · {}/{} · attempted {}",
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-                match r.get::<_, i64>(6)? {
+                r.get::<_, Option<String>>(2)?.as_deref().unwrap_or("interrupted submission"),
+                r.get::<_, Option<String>>(3)?.as_deref().unwrap_or("legacy"),
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0).saturating_add(1),
+                r.get::<_, Option<i64>>(5)?.unwrap_or(1),
+                match r.get::<_, Option<i64>>(6)?.unwrap_or(0) {
                     0 => "unknown".into(),
                     t => nexus_journal::Timestamp(t).to_iso(),
                 }
@@ -328,6 +353,7 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             Ok(Some(HeldReport {
                 service,
                 archived: false,
+                evidence: fingerprint(r)?,
                 epoch,
                 id,
                 token,
@@ -458,7 +484,11 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             return false;
         };
         let result = (|| -> rusqlite::Result<bool> {
-            let tx = db.transaction()?;
+            use rusqlite::OptionalExtension;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if tx.query_row(REVIEW, [row.id], fingerprint).optional()? != Some(row.evidence) {
+                return Ok(false);
+            }
             if tx.execute(
                 "DELETE FROM pending WHERE id=? AND token=? AND claimed IN (1,2)",
                 params![row.id, row.token],
@@ -467,7 +497,7 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                 return Ok(false);
             }
             tx.execute("INSERT INTO final VALUES(?,unixepoch())", [&row.token])?;
-            tx.execute("INSERT INTO decisions VALUES(?,?,?,NULL,unixepoch()) ON CONFLICT(id) DO UPDATE SET state=excluded.state, recorded=excluded.recorded",params![row.id,row.token,CLOSED])?;
+            tx.execute("INSERT INTO decisions VALUES(?,?,?,NULL,unixepoch()) ON CONFLICT(id) DO UPDATE SET state=excluded.state, code=NULL, recorded=excluded.recorded",params![row.id,row.token,CLOSED])?;
             tx.commit()?;
             Ok(true)
         })();
@@ -574,6 +604,49 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn retry_rolls_back_all_rows_and_deadline_on_changed_claim() {
+        let dir=TempDir::new("interrupted-retry");
+        let path=dir.0.join("active.db");
+        let mut queue=DiskQueue::<String>::open(path.clone(),4);
+        for k in ["first","second"] {assert!(queue.admit(k.into(),Some(k)));}
+        let ids:Vec<_>=queue.iter().map(|e|e.id).collect();
+        assert!(queue.claim(&ids));
+        queue.database().execute("UPDATE pending SET claimed=2 WHERE id=?",[ids[1] as i64]).unwrap();
+        queue.retry(&ids,300);
+        assert!(queue.degraded);
+        drop(queue);
+        let queue=DiskQueue::<String>::open(path,4);
+        assert_eq!((queue.retry_at,queue.uncertain,queue.len()),(0,2,0));
+    }
+
+    #[test]
+    fn interrupted_close_is_atomic_and_cannot_reuse_a_revised_decision() {
+        use crate::ledger::{Key,Ledger};
+        let dir=TempDir::new("interrupted-close");
+        let path=dir.0.join("active.db");
+        let token=serde_json::to_string(&Key::new("A",nexus_journal::Timestamp(100),
+            &serde_json::json!({"event":"Location"}),false)).unwrap();
+        let mut q=DiskQueue::<String>::open(path.clone(),4);
+        assert!(q.admit("sample".into(),Some(&token)));
+        let id=q.front().unwrap().id;
+        assert!(q.claim(&[id]));
+        assert!(q.decide(&[Decision{id,state:"unknown",code:Some(500),hold:true}],true));
+        let mut ledger=Ledger::open(None);
+        let row=q.held("EDSM",4,"A").remove(0);
+        q.database().execute_batch("UPDATE decisions SET recorded=recorded+1").unwrap();
+        assert!(!q.retire(&row,4,"A",&mut ledger));
+        let revised=q.held("EDSM",4,"A").remove(0);
+        q.database().execute_batch("CREATE TEMP TRIGGER fault BEFORE INSERT ON final BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+        assert!(!q.retire(&revised,4,"A",&mut ledger));
+        drop(q);
+        let mut q=DiskQueue::<String>::open(path,4);
+        assert!(q.is_empty() && q.uncertain==1);
+        assert!(q.held("EDSM",4,"A").contains(&revised));
+        assert!(q.retire(&revised,4,"A",&mut ledger));
+        assert!(q.known(&token) && q.uncertain==0);
     }
 
     #[test]

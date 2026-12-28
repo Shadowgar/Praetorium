@@ -575,6 +575,11 @@ fn search_with_rebuy(
     });
     out
 }
+fn covered(c: &Candidate, credits: Option<i64>) -> bool {
+    credits.and_then(|v| u64::try_from(v).ok()).is_some_and(|available|
+        (c.cost.ceil() as u64).checked_add(c.reserve).is_some_and(|total| total <= available))
+}
+
 pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     let r = parse(text)?;
     let gs = model.verified_fid().and_then(|_| model.active())?;
@@ -661,11 +666,15 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     }
     rows.push(format!("Required minimums · {:.1} t cargo · {:.0} seats · {:.1} ly max · {:.1} ly laden · {:.0} m/s. Ceiling including rebuy {}.",r.cargo,r.seats,r.range,r.laden,r.speed,r.budget.map_or_else(||"unspecified".into(),|b|format!("{b:.0} Cr"))));
     rows.push(format!("Projection only · minimum boost {:.0} m/s · shield {:.0} MJ. Confirm installed modules in Fleet.",r.boost,r.shield));
-    let candidates = search_with_rebuy(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r);
+    let mut candidates = search_with_rebuy(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r);
+    let credits=gs.trade_capital();
+    // Stable partition keeps the role ranking within each affordability group.
+    candidates.sort_by_key(|c| !covered(c,credits));
     for (i, c) in candidates.iter().take(3).enumerate() {
         let f = &c.fig;
         rows.push(format!(
-            "Projected boost {} · shields {:.0} MJ",
+            "{} · projected boost {} · shields {:.0} MJ",
+            if covered(c,credits) {"Balance covers estimate"} else if credits.is_none() {"Balance unknown"} else {"Over available credits"},
             if f.boost_available {
                 format!("{:.0} m/s", f.boost)
             } else {
@@ -770,9 +779,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
                 .join(", ")
         ));
     }
-    let funded = gs
-        .trade_capital()
-        .is_some_and(|n| n as f64 >= best.cost.ceil() + best.reserve as f64);
+    let funded = covered(best,credits);
     rows.push(format!("Options ranked within the tested fits. Funds including rebuy {}. Verify availability, unlocks and transfer costs. No purchases performed.",if funded{"covered by recorded balance"}else{"insufficient or unknown"}));
     let has_change = best.plan != base || owned.is_none() || r.lander;
     let offer = (!missing_owned && funded && has_change && !(r.lander && r.budget.is_some()))
@@ -939,6 +946,11 @@ fn recorded_rebuy_applies_only_to_unchanged_owned_equipment() {
             .any(|x| x.plan == base && x.journal_reserve && x.reserve == 1200000)
     );
     assert!(options.iter().any(|x| x.plan != base));
+    let mut ranked=options.iter().collect::<Vec<_>>();
+    ranked.sort_by_key(|c| !covered(c,Some(1200000)));
+    assert!(covered(ranked[0],Some(1200000)));
+    assert!(!covered(ranked[0],None));
+    assert!(ranked.iter().any(|x|!covered(x,Some(1200000))));
     assert!(
         options
             .iter()

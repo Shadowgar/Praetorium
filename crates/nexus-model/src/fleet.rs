@@ -197,6 +197,7 @@ pub struct Fleet {
     pub ships: BTreeMap<u64, Ship>,
     pub stored_modules: Vec<StoredModuleInfo>,
     pub stored_modules_updated: Timestamp,
+    pub stored_ships_updated: Timestamp,
     pub fuel_main: f64,
     pub fuel_reservoir: f64,
     /// Where the commander stepped out of the ship they fly, or left it to crew another commander's ship: it stays
@@ -411,6 +412,8 @@ impl Fleet {
     }
 
     pub fn on_stored_ships(&mut self, s: &ev::StoredShips, ts: Timestamp) {
+        if ts < self.stored_ships_updated || ts < self.measurements.since || self.ships.values().any(|s|s.acquired>ts || s.loadout_ts>ts) {return;}
+        self.stored_ships_updated=ts;
         let mut seen: Vec<u64> = Vec::new();
         for (list, here) in [(&s.ships_here, true), (&s.ships_remote, false)] {
             for st in list {
@@ -468,6 +471,7 @@ impl Fleet {
     }
 
     pub fn on_stored_modules(&mut self, m: &ev::StoredModules, ts: Timestamp) {
+        if ts < self.stored_modules_updated {return;}
         self.stored_modules = m
             .items
             .iter()

@@ -157,12 +157,95 @@ impl Order {
             .and_then(|v| Plan::from_loadout(&v))
             .is_some_and(|p| Self::signature(&p) == self.baseline)
     }
+    pub(crate) fn shopping(
+        &self,
+        game: &GameState,
+    ) -> Result<(crate::shopping::Build, Vec<crate::shopping::Need>, String), String> {
+        use serde_json::json;
+        let mut modules:Vec<_>=self.parts.iter().map(|p|json!({
+            "Slot":p.slot,"Item":p.item,"On":p.power.0,"Priority":p.power.1,
+            "Engineering":p.retained_engineering.clone().or_else(||p.blueprint.as_ref().map(|(b,g)|
+                json!({"BlueprintName":b,"Level":g,"ExperimentalEffect":p.effect})))
+        })).collect();
+        if !self.bulkheads.is_empty() {
+            modules.push(json!({"Slot":"Armour","Item":self.bulkheads,"Engineering":self.armour_engineering}));
+        }
+        let build =
+            crate::shopping::parse_build(&json!({"Ship":self.hull,"Modules":modules}).to_string())?;
+        let target = self
+            .ship
+            .map_or_else(|| "prospective hull".into(), |id| format!("ship #{id}"));
+        let needs = crate::shopping::order_needs(&build, game, self.ship)?;
+        let mut notes = vec![format!(
+            "{target} · original estimate {} Cr plus {} Cr reserve",
+            self.price, self.reserve
+        )];
+        let mat = &game.inventory.materials;
+        if !self.materials.is_empty() {
+            if mat.updated.is_zero() || mat.updated < game.cmdr.last_login {
+                notes.push("Refresh Materials before engineering".into());
+            } else {
+                let missing = self
+                    .materials
+                    .iter()
+                    .filter_map(|(s, n)| {
+                        let gap = i64::from(*n) - mat.count(s);
+                        (gap > 0).then(|| format!("{} × {gap}", material_name(s)))
+                    })
+                    .collect::<Vec<_>>();
+                notes.push(if missing.is_empty() {
+                    "Recorded stock covers original material estimate".into()
+                } else {
+                    format!("Original recipe shortfall · {}", missing.join(", "))
+                });
+            }
+        }
+        for part in self.parts.iter().filter(|p| p.full_roll) {
+            if let Some((bp, g)) = &part.blueprint
+                && let Some(b) = nexus_data::engineering::blueprint_for(&part.item, bp)
+            {
+                let providers = b
+                    .engineers_for_grade(*g)
+                    .map(|p| {
+                        let ready = game.cmdr.unlocked_engineers().any(|e| {
+                            e.name.eq_ignore_ascii_case(&p.engineer)
+                                && e.rank.is_some_and(|rank| rank >= u32::from(*g))
+                        });
+                        let workshop = nexus_data::engineering::engineer_by_name(&p.engineer)
+                            .map_or_else(String::new, |e| {
+                                format!(
+                                    " · {} in {}{}",
+                                    e.base,
+                                    e.system,
+                                    if e.permit { " · permit required" } else { "" }
+                                )
+                            });
+                        format!(
+                            "{}{workshop} ({})",
+                            p.engineer,
+                            if ready {
+                                "rank recorded"
+                            } else {
+                                "check unlock and rank"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                notes.push(format!(
+                    "After fitting · {} G{g} · {}",
+                    b.name,
+                    providers.join(", ")
+                ));
+            }
+        }
+        Ok((build, needs, notes.join("\n")))
+    }
     fn labels(&self) -> Vec<String> {
         let mut labels = vec!["Board the intended ship and refresh its loadout".into()];
         for part in self.parts.iter().filter(|m| m.changed) {
             labels.push(format!(
                 "Acquire and fit {}",
-                component(&part.slot,&part.item)
+                component(&part.slot, &part.item)
             ));
         }
         if !self.materials.is_empty() {
@@ -186,7 +269,7 @@ impl Order {
             .map(|p| {
                 format!(
                     "{}{}{} · P{}{}",
-                    component(&p.slot,&p.item),
+                    component(&p.slot, &p.item),
                     p.blueprint
                         .as_ref()
                         .map_or_else(String::new, |(b, g)| format!(
@@ -255,7 +338,8 @@ impl Order {
         };
         if ship.ship_type != self.hull
             || self.ship.is_some_and(|id| id != ship.id)
-            || game.awaiting_loadout || game.fitting_changed > ship.loadout_ts
+            || game.awaiting_loadout
+            || game.fitting_changed > ship.loadout_ts
             || ship.loadout_ts.0 <= self.since
             || ship.loadout_ts.0 < self.evidence
             || ship.loadout_ts < game.cmdr.last_login
@@ -306,7 +390,10 @@ impl Order {
             game.fitting_expenses
                 .iter()
                 .filter(|(at, id, _)| at.0 > self.since && id.is_none_or(|id| id == ship.id))
-                .try_fold(price, |sum, (_, id, cost)| {
+                .try_fold(price, |sum, (at, id, cost)| {
+                    if *at > ship.loadout_ts || *at >= game.history.credit_observed_at {
+                        return None;
+                    }
                     (*id)?;
                     sum.checked_add((*cost)?)
                 })
@@ -323,7 +410,7 @@ impl Order {
                     && (m.on, m.priority) == p.power
                     && (p.full_roll || p.retained_engineering == m.engineering)
                     && p.effect == m.experimental
-                    && (!p.full_roll || m.quality.is_some_and(|q| q >= 0.9999))
+                    && (!p.full_roll || m.quality.is_some_and(|q| (0.9999..=1.0).contains(&q)))
             })
         };
         let engineered = self.parts.iter().filter(|p| p.full_roll).all(exact);

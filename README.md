@@ -1,6 +1,12 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.27 development
+## RECOVERY-01 · Alpha.28 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.27](https://github.com/Shadowgar/Praetorium/commit/db0bf7c31a3e01cac7b88a08b826417dcbbf6ad4). All 202 original requirements, approved native designs, acceptance gates and STR-14 remain in force. Recovery and integrated M1 remain open. No advancement, merge or public release.
+
+Ask “Compare income without combat within 90 minutes” to inspect local evidence. “Replan my income objective within 30 minutes” previews a tighter limit. Review a fitting offer in Fleet before committing. Find stations requires a separate search. “Codex Felicity Farseer” looks up the workshop. Check access and stock in game.
+
+## Historical RECOVERY-01 · Alpha.27 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.26](https://github.com/Shadowgar/Praetorium/commit/44ed6908eed4fdba059f4f5650436255780209e3). All 202 original requirements, design and functional inventories, qualification gates and STR-14 remain in force. Recovery and M1 are open. No merge, public release or advancement.
 
@@ -40,7 +46,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.27` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.28` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 
