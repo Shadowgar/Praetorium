@@ -563,6 +563,7 @@ pub enum Command {
     ResetNotesAndHistory,
     ResetScope,
     AcceptMission(Id, mission::Choice),
+    ApproveIncomeTrip { draft: Draft, choice: mission::Choice },
     ReplaceMission(Id, u8, mission::Choice),
     AbandonMission(Id),
 }
@@ -784,7 +785,7 @@ impl Memory {
                     ..Self::default()
                 }
             }
-            Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_) => {
+            Command::ApproveIncomeTrip { .. } | Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_) => {
                 return Err("Accepted missions require explicitly enabled V3 objective storage.".into());
             }
         }

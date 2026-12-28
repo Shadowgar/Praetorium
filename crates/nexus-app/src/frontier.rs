@@ -646,6 +646,39 @@ impl Frontier {
         self.limits.auth = Some(Instant::now() + Duration::from_secs(delay));
     }
 
+    /// Join automatic reads only. Never override endpoint backoff or connect a provider.
+    pub(crate) fn income_market(&mut self, model: &Model, ctx: &egui::Context, rt: &tokio::runtime::Handle) -> Option<&'static str> {
+        let endpoint = Endpoint::Market;
+        let now = Instant::now();
+        if !self.enabled || !self.automatic || crate::launch::local_only()
+            || !self.scope.as_ref().is_some_and(|scope| scope.matches(model))
+            || !matches!(self.stored, Stored::Refresh(_)) || self.api.is_none()
+            || self.auth_issue.is_some_and(Self::terminal)
+        {
+            return Some("Automatic Frontier market refresh unavailable. Checking local quotes.");
+        }
+        let Some(game) = model.active().filter(|g| g.location.docked && g.location.station.as_ref().is_some_and(|s| s.market_id != 0)) else {
+            return Some("No verified dock for a Frontier market refresh. Checking local quotes.");
+        };
+        let cache = self.cache.read();
+        let reading = cache.snapshots.get(&endpoint);
+        if cache.active_until.is_some_and(|at| at > now) && reading.is_some_and(|r| r.issue.is_none()
+            && r.observation.as_ref().is_some_and(|o| o.source_time.is_some_and(|at| at >= game.location.last_arrival && at <= Timestamp::now())
+                && o.assess(endpoint, game, Timestamp::now()) == Evidence::Confirmed)) {
+            return Some("Frontier dock snapshot confirmed. Remote market quotes remain observational.");
+        }
+        if self.due.get(&endpoint).is_some_and(|at| *at > now) && self.dock == game.location.station.as_ref().map(|s|s.market_id) {
+            return Some(if reading.is_some_and(|r| r.issue.is_some()) {
+                "Frontier market refresh unsuccessful. Retry deferred by provider schedule."
+            } else {
+                "Dock snapshot unconfirmed. Next refresh not yet due. Checking local quotes."
+            });
+        }
+        drop(cache);
+        self.synchronize(model, ctx, rt);
+        None
+    }
+
     fn synchronize(&mut self, model: &Model, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
         if self.busy()
             || !matches!(self.stored, Stored::Refresh(_))

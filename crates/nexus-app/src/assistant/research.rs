@@ -15,7 +15,7 @@ use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 pub(crate) struct Report {
     lines: Vec<String>,
     frontier_readiness_at: Option<String>,
-    regional_status: Vec<String>,
+    pub(super) regional_status: Vec<String>,
     pub(crate) regional: Vec<Search>,
     pub(crate) trades: Vec<TradeOpportunity>,
     pub(crate) mining: Vec<MiningLead>,
@@ -1086,6 +1086,7 @@ pub(crate) struct MiningLead {
     symbol: String,
     commodity: String,
     quote_at: nexus_journal::Timestamp,
+    demand:u64,
     gross: u64,
     ring_from_origin_ly: f64,
     buyer_from_origin_ly: f64,
@@ -1112,7 +1113,7 @@ impl MiningLead {
                 address: ring["system_address"].as_u64().filter(|id| *id > 0)?, id: 0,
             }, ring["distance_ly"].as_f64()?))
         }).next()?;
-        let (buyer, buyer_from_origin_ly, gross, quote_at) = buyers.filter(|buyer| {
+        let (buyer, buyer_from_origin_ly, gross, demand, quote_at) = buyers.filter(|buyer| {
             buyer["fleet_carrier"].as_bool() == Some(false) && buyer["demand"].as_u64().is_some_and(|demand| demand >= 1)
         }).filter_map(|buyer| {
             let market = Market {
@@ -1121,10 +1122,10 @@ impl MiningLead {
             };
             market.valid().then_some((market, buyer["distance_ly"].as_f64()?,
                 buyer["price"].as_u64().filter(|price| *price > 0)?,
-                nexus_journal::Timestamp(buyer["observed_unix"].as_i64()?)))
+                buyer["demand"].as_u64()?, nexus_journal::Timestamp(buyer["observed_unix"].as_i64()?)))
         }).next()?;
         Some(Self { source, buyer, symbol: symbol.into(), commodity: data["commodity"].as_str()?.into(),
-            quote_at, gross, ring_from_origin_ly, buyer_from_origin_ly })
+            quote_at, gross, demand, ring_from_origin_ly, buyer_from_origin_ly })
     }
 
     pub(crate) fn route(
@@ -1158,6 +1159,55 @@ impl MiningLead {
         route.valid().then_some(route)
     }
 
+    pub(super) fn window(
+        &self, game: &nexus_model::GameState, intent: &IncomeIntent, minutes: u64, benchmark: Option<i128>, biology: Option<(u64,bool)>,
+    ) -> Option<String> {
+        let mut scenario = intent.clone();
+        scenario.minutes = None;
+        let now = nexus_journal::Timestamp::now();
+        self.route(game, &scenario, now)?;
+        let ship = game.fleet.current()?;
+        let limit = self.demand.min(u64::try_from(i64::from(ship.cargo_capacity) - game.inventory.cargo.total()).ok()?);
+        let [fast, slow] = self.overhead(ship.max_jump_range)?;
+        let work = minutes.saturating_sub(fast + 5);
+        let safe = minutes.saturating_sub(slow + 15);
+        let mut line = format!("Conditional mining · {} in {} to {} · {} at {} Cr/t observed {} min ago. After preparation, travel and sale, {safe}–{work} min for collection. Hold and demand cap {limit} t before limpets. ",
+            self.source.station, self.source.system, self.buyer.station, self.commodity, self.gross, (now.0-self.quote_at.0)/60);
+        if work == 0 {
+            line.push_str("No collection time remains.");
+        } else if let Some(net) = benchmark {
+            let tonnes = net / i128::from(self.gross) + 1;
+            if tonnes > i128::from(limit) {
+                line.push_str("Even gross proceeds cannot beat the leading high estimate at this volume.");
+            } else {
+                let gross = tonnes * i128::from(self.gross);
+                line.push_str(&format!("To beat {net} Cr requires at least {tonnes} t ({gross} Cr gross), {:.1} t/h even with fast travel, and total costs below {} Cr at that quantity. Yield, access and final demand unverified.",
+                    tonnes as f64 * 60.0 / work as f64, gross-net));
+            }
+        } else {
+            line.push_str("No supported positive net benchmark. Yield and net unknown.");
+        }
+        if let Some((base, fits)) = biology {
+            if fits && work > 0 {
+                let required = u128::from(base) / u128::from(self.gross) + 1;
+                line.push_str(&format!(" Matching the biology scenario on gross proceeds takes over {} t, so {} t would exceed it before differential costs. {}",
+                    required - 1, required, if required > u128::from(limit) { "That exceeds available capacity or demand." } else { "Actual collection rates decide whether this is achievable." }));
+            } else if !fits {
+                line.push_str(" The full biology sale falls outside this window. Partial samples need separate payout evidence.");
+            }
+        }
+        Some(line)
+    }
+
+    fn overhead(&self, jump:f64) -> Option<[u64;2]> {
+        let a = self.ring_from_origin_ly;
+        let b = self.buyer_from_origin_ly;
+        let travel = valuation::travel_minutes(a, jump)?;
+        let min = valuation::travel_minutes((a - b).abs(), jump)?[0] / 2;
+        let max = valuation::travel_minutes(a + b, jump)?[1] / 2;
+        Some([travel[0] / 2 + min + 8, travel[1] / 2 + max + 24])
+    }
+
     pub(crate) fn cycle(
         &self,
         game: &nexus_model::GameState,
@@ -1174,13 +1224,8 @@ impl MiningLead {
         // difference and sum, without assuming the ring is on the buyer's line.
         let a = self.ring_from_origin_ly;
         let b = self.buyer_from_origin_ly;
-        let travel = valuation::travel_minutes(a, jump)?;
-        let min = valuation::travel_minutes((a - b).abs(), jump)?[0] / 2;
-        let max = valuation::travel_minutes(a + b, jump)?[1] / 2;
-        let t = [
-            lo.checked_add(travel[0] / 2 + min + 8)?,
-            hi.checked_add(travel[1] / 2 + max + 24)?,
-        ];
+        let [fast, slow] = self.overhead(jump)?;
+        let t = [lo.checked_add(fast)?, hi.checked_add(slow)?];
         let gross = self.gross.checked_mul(60)?;
         let fuel = valuation::Fuel::capture(game).and_then(|f| {
             let near = f.trade(self.gross, t, [a, (a - b).abs()], jump)?;

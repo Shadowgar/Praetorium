@@ -1144,7 +1144,8 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let choice = generated[0].clone();
     let steps = choice.preview_steps().collect::<Vec<_>>();
     assert_eq!(choice.preview_system_name(), if travelling { "Colonia" } else { "Fixture Buyer" });
-    assert_eq!(steps[0].contains("Fixture Port in Colonia"), travelling);
+    assert_eq!(steps[0].starts_with("Travel to Fixture Port in Colonia"), travelling);
+    assert!(steps[usize::from(travelling)].contains("buy 10 t Gold at Fixture Port in Colonia"));
     assert!(steps.iter().any(|step| step.contains("Buyer Port in Fixture Buyer")));
 
     let name = match (travelling, interrupt) {
@@ -1167,7 +1168,17 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let mut store = ProfileStore::open(&db).unwrap();
     let saved = update(&mut store, &journal, Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))));
     let id = saved.memory.active.unwrap();
-    let accepted = update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, choice.clone()))));
+    let approval = if !travelling && !interrupt {
+        Command::ApproveIncomeTrip { draft, choice: choice.clone() }
+    } else {
+        Command::AcceptMission(id, choice.clone())
+    };
+    let accepted = update(&mut store, &journal, Some((saved.revision, approval)));
+    let id = accepted.memory.active.unwrap();
+    if !travelling && !interrupt {
+        assert_ne!(Some(id), saved.memory.active);
+        assert!(accepted.memory.objective(saved.memory.active.unwrap()).is_some());
+    }
     let view = accepted.memory.mission_view(id).unwrap();
     let action = view.action.as_deref().unwrap();
     assert!(action.contains("Buy 10 t Gold at Fixture Port in Colonia"), "{action}");

@@ -91,7 +91,14 @@ impl NexusApp {
             Phase::Error(_) => ("Error", c.red, "Check the journal folder"),
             Phase::Live if gs.is_none() => ("No commander", c.warn, "Waiting for a commander"),
             Phase::Live if !self.live_run() => ("Replay", c.warn, "Live game status unavailable"),
-            Phase::Live if live => ("Live", c.green, "Following the game journal"),
+            Phase::Live if live => match status.cockpit.view(&model, live, self.game_process.running(), Timestamp::now()) {
+                crate::core::cockpit::Source::Reading { retained: None, .. } =>
+                    ("Live", c.green, "Following the game journal and current cockpit status"),
+                crate::core::cockpit::Source::Unavailable(reason)
+                | crate::core::cockpit::Source::Reading { retained: Some(reason), .. } =>
+                    ("Journal", c.warn, reason),
+                _ => ("Journal", c.warn, "Journal live. Current ship telemetry unavailable"),
+            },
             Phase::Live => ("Offline", c.dim, "Waiting for the game"),
         };
         let session = gs.filter(|g| !g.session.start.is_zero()).map_or_else(

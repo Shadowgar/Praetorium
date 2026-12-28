@@ -22,7 +22,22 @@ impl Drop for Flight {
     }
 }
 
+#[derive(Clone)]
+struct Preview {
+    row: (Domain, String),
+    choice: crate::objectives::mission::Choice,
+    draft: Draft,
+    revision: Option<i64>,
+    expires: Instant,
+    detail: String,
+}
+
 pub(super) struct Conversation {
+    preview: Option<Preview>,
+    previous: Option<(Domain, String)>,
+    leader: Option<crate::objectives::mission::Choice>,
+    refresh: Option<String>,
+    wait_market: bool,
     scope: Scope,
     origin: String,
     conditions: Vec<String>,
@@ -38,7 +53,23 @@ pub(super) struct Conversation {
 }
 
 fn broad(q: &str) -> Option<Option<&str>> {
+    if let Some((place, request)) = q
+        .strip_prefix("i'm in ")
+        .or_else(|| q.strip_prefix("i am in "))
+        .and_then(|s| s.split_once(" and "))
+    {
+        if request.starts_with("want to make as much money as possible")
+            || request == "want to maximize my income"
+        {
+            return Some(Some(place));
+        }
+    }
     for prefix in [
+        "i want to make as much money as possible",
+        "what's the best way to make money",
+        "what is the best way to make money",
+        "what would be most profitable with my current ship",
+        "would i make more money mining or doing exobiology",
         "what's the fastest way for me to make money",
         "what is the fastest way for me to make money",
         "what's the fastest way to make money",
@@ -46,6 +77,13 @@ fn broad(q: &str) -> Option<Option<&str>> {
         "how can i maximize my income",
         "how can i maximise my income",
         "how can i maximize income",
+        "how can i maximise income",
+        "how do i maximize income",
+        "how do i maximise my income",
+        "how can i maximize my profit",
+        "how can i maximize my credits per hour",
+        "how do i make the most money",
+        "what's the most profitable activity",
         "how do i maximize my income",
         "how can i make the most money",
         "how do i make money fast",
@@ -133,6 +171,8 @@ impl Conversation {
     pub(super) fn retire_results(&mut self) {
         self.key = None;
         self.shared.clear();
+        self.preview = None;
+        self.leader = None;
         self.cache = SearchEvidence::default();
         self.order.clear();
     }
@@ -262,38 +302,133 @@ impl Conversation {
                 "Journal free hold {free} · calculated funds after rebuy {funds}."
             ));
         }
-        let mut order = Vec::new();
+        if let Some(status) = &self.refresh {
+            lines.push(status.clone());
+        }
+        lines.extend(report.regional_status.iter().cloned());
+        if !intent.allows(Domain::Combat) {
+            lines.push("Combat activities excluded. Incidental encounters remain possible.".into());
+        }
+        let mut benchmark = None;
+        let mut candidates = Vec::new();
         lines.extend(plan.project_trips(
             e,
             &intent,
             None,
             selected.as_ref().map(|s| s.0),
             false,
-            &mut order,
+            &mut candidates,
+            &mut benchmark,
         ));
+        let order: Vec<_> = candidates
+            .iter()
+            .map(|(d, c, _)| (*d, c.opportunity_id()))
+            .collect();
+        let leader = candidates
+            .first()
+            .filter(|_| benchmark.is_some())
+            .map(|row| row.1.clone());
+        if selected.is_none() {
+            if let Some(old) = &self.previous
+                && Some(old) != order.first()
+            {
+                lines.push(format!("The previous {} lead changed after applying {} to refreshed evidence. See the time, cost and eligibility checks above.",old.0.label(),draft.constraints));
+            }
+            self.leader = leader.clone();
+        }
+        if let Some(minutes) = intent.minutes {
+            let mut biology = None;
+            use crate::objectives::valuation;
+            use crate::pages::exobio::evidence::Kind;
+            if intent.allows(Domain::Exobiology)
+                && let Some(ship) = e.mapping_ship()
+            {
+                let bio = report
+                    .regional
+                    .iter()
+                    .filter(|s| s.kind != Kind::Cartography)
+                    .flat_map(|s| s.leads.iter().map(move |l| (s.kind, l)))
+                    .filter_map(|(kind, l)| {
+                        if !intent.permits_target(&l.system)
+                            || !(0.0..=f64::from(self.radius))
+                                .contains(&f64::from_bits(l.distance?))
+                        {
+                            return None;
+                        }
+                        let scenario = valuation::survey(l, kind, Some(ship.max_jump_range), None)?;
+                        let gross = valuation::remaining(l, kind)?;
+                        Some((
+                            l,
+                            kind,
+                            scenario.total[0] + 4,
+                            scenario.total[1] + 10,
+                            gross,
+                        ))
+                    })
+                    .max_by_key(|(_, _, fast, slow, gross)| {
+                        (
+                            *slow <= u64::from(minutes),
+                            *fast <= u64::from(minutes),
+                            *gross,
+                        )
+                    });
+                if let Some((lead, kind, fast, slow, gross)) = bio {
+                    biology = Some((gross, fast <= u64::from(minutes)));
+                    let fit = if fast > u64::from(minutes) {
+                        "outside the window"
+                    } else if slow > u64::from(minutes) {
+                        "only faster scenarios fit"
+                    } else {
+                        "fits the estimated window"
+                    };
+                    let comparison=benchmark.map(|target|{
+                        let headroom=i128::from(gross)-target;
+                        if headroom>0{format!("Beats the high estimate only if sold in time with costs below {headroom} Cr.")}else{"Even the base payout cannot beat the high estimate.".into()}
+                    }).unwrap_or_default();
+                    lines.push(format!("Conditional exobiology · {kind:?} · {} in {} · {gross} Cr base if all remaining species are sampled and sold. {fast}–{slow} min including prep, travel, sampling and sale, {fit}. {comparison} Confirm DSS, Artemis, species and Vista access. Payout could be zero.",lead.body,lead.system));
+                } else {
+                    lines.push("Exobiology · no comparable regional payout available locally. Check the search coverage and previously collected species.".into());
+                }
+            }
+            for mine in report
+                .mining
+                .iter()
+                .filter_map(|m| m.window(game, &intent, u64::from(minutes), benchmark, biology))
+                .take(3)
+            {
+                lines.push(mine);
+            }
+        }
         let mut offer = None;
         if let Some(pick) = selected {
-            if !order.contains(&pick) {
+            let index = order.iter().position(|r| r == &pick)?;
+            let (_, choice, detail) = candidates.swap_remove(index);
+            if self.leader.as_ref() == Some(&choice) && leader.as_ref() != Some(&choice) {
                 return None;
             }
-            let system = plan.review_destination(&game.location.system, &pick.1)?;
+            let system = choice.system_name();
             let mut review = draft;
+            if self.ship.is_none() {
+                review
+                    .constraints
+                    .push_str(&format!(". Ship {}", game.aboard()?));
+            }
             review.constraints.push_str(&format!(
                 ". Only {}. Destination {}",
                 pick.0.label(),
                 system
             ));
-            if review.validate().is_ok()
-                && IncomeIntent::from_draft(&review).is_some_and(|intent| {
-                    intent.unresolved.is_empty()
-                        && intent.allows(pick.0)
-                        && intent
-                            .destination
-                            .as_ref()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&system))
-                })
-            {
-                lines.push("Review the activity objective separately. Activating it can replace your current objective. Verify the exact candidate again before approving a mission.".into());
+            if choice.matches_income_draft(&review) && review.validate().is_ok() {
+                lines.push(choice.journal_conditions().into());
+                lines.push("Pending approval only. Accept mission activates a new income objective and switches away from your current one.".into());
+                self.preview = Some(Preview {
+                    choice,
+                    row: pick,
+                    draft: review.clone(),
+                    detail,
+                    expires: Instant::now() + super::ROUTE_CONFIRMATION_WINDOW,
+                    revision: None,
+                });
                 offer = Some(review);
             }
         }
@@ -309,7 +444,7 @@ impl Conversation {
                 lines.push(report.public_summary());
             }
         }
-        if !order.is_empty() {
+        if !order.is_empty() && offer.is_none() {
             lines.push("Choose a displayed trip with “Preview option 1” or “Select mining”. A preview changes no saved objective.".into());
         }
         self.order = order;
@@ -319,6 +454,8 @@ impl Conversation {
 
 fn pick(q: &str, order: &[(Domain, String)]) -> Option<Result<(Domain, String), String>> {
     let which = [
+        "create a mission for ",
+        "make a mission for ",
         "preview ",
         "select ",
         "choose ",
@@ -328,7 +465,9 @@ fn pick(q: &str, order: &[(Domain, String)]) -> Option<Result<(Domain, String), 
     ]
     .iter()
     .find_map(|p| q.strip_prefix(p))?;
+    let which = which.strip_prefix("the ").unwrap_or(which);
     let which = which.strip_prefix("option ").unwrap_or(which);
+    let which = which.strip_suffix(" option").unwrap_or(which);
     let index = match which {
         "first" | "the first one" => Some(0),
         "second" | "the second one" => Some(1),
@@ -347,6 +486,127 @@ fn pick(q: &str, order: &[(Domain, String)]) -> Option<Result<(Domain, String), 
 }
 
 impl AssistantService {
+    pub(crate) fn prepare_income_market(
+        &mut self,
+        ctx: &egui::Context,
+        model: &Model,
+        live: bool,
+        frontier: &mut crate::frontier::Frontier,
+        rt: &tokio::runtime::Handle,
+    ) {
+        let Some(turn) = self.income.as_mut() else {
+            return;
+        };
+        let Some(start) = turn.pending else { return };
+        if !live
+            || turn.flight.is_some()
+            || turn.refresh.is_some()
+            || Scope::capture(model, AssessmentEvidence::capture(model, live)).as_ref()
+                != Some(&turn.scope)
+        {
+            return;
+        }
+        if let Some(message) = frontier.income_market(model, ctx, rt) {
+            turn.refresh = Some(message.into());
+        } else if start.elapsed() >= std::time::Duration::from_secs(4) {
+            turn.refresh = Some(
+                "No confirmed dock refresh within four seconds. Checking local quotes.".into(),
+            );
+        } else {
+            turn.wait_market = true;
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        turn.wait_market = false;
+    }
+
+    pub(crate) fn trip_submitted(&mut self) {
+        if let Some(turn) = &mut self.income {
+            turn.retire_results();
+        }
+        self.retire_objective_context();
+    }
+
+    pub(crate) fn pending_trip(&self) -> bool {
+        self.income.as_ref().is_some_and(|t| t.preview.is_some())
+    }
+
+    pub(crate) fn trip_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &Model,
+        live: bool,
+        snapshot: Option<(&crate::objectives::Memory, i64)>,
+        input: &mut String,
+    ) -> Option<crate::objectives::Command> {
+        let turn = self.income.as_mut()?;
+        let p = turn.preview.as_ref()?.clone();
+        let ready = Instant::now() < p.expires
+            && snapshot.is_some_and(|(m, r)| {
+                Some(r) == p.revision
+                    && m.mission_available()
+                    && !m.active.is_some_and(|id| m.has_current_mission(id))
+            })
+            && !turn.expired(
+                model,
+                live,
+                snapshot.filter(|_| !turn.shared.is_empty()).map(|s| s.0),
+            );
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+        let action=egui::Modal::new(egui::Id::new("income-approval")).show(ui.ctx(),|ui|{
+            ui.set_width((ui.ctx().content_rect().width()-48.).clamp(160.,580.));
+            ui.heading("Pending mission");
+            egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height()*0.48).show(ui,|ui|{
+                ui.label(&p.draft.constraints);
+                ui.label(&p.detail);
+                for (i,step) in p.choice.preview_steps().enumerate(){ui.label(format!("{}. {step}",i+1));}
+                ui.label(p.choice.journal_conditions());
+                ui.strong("Accepting activates a new income objective in place of the current objective.");
+                if !ready {ui.label("Check objective storage, active missions and live evidence. Refresh before accepting.");}
+            });
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(ready,egui::Button::new("Accept mission")).clicked(){return 1;}
+                if ui.button("Modify").clicked(){return 2;}
+                if ui.button("Cancel").clicked(){return 3;}
+                0
+            }).inner
+        }).inner;
+        match action {
+            1 => {
+                turn.preview = None;
+                turn.render(
+                    AssessmentEvidence::capture(model, live),
+                    Some(p.row.clone()),
+                );
+                if turn.preview.as_ref().is_some_and(|fresh| {
+                    fresh.choice == p.choice && fresh.draft == p.draft && fresh.detail == p.detail
+                }) {
+                    turn.preview = Some(p.clone());
+                    return Some(crate::objectives::Command::ApproveIncomeTrip {
+                        draft: p.draft,
+                        choice: p.choice,
+                    });
+                }
+                *input = "Refresh income".into();
+            }
+            2 => {
+                turn.preview = None;
+                *input = format!(
+                    "Preview option {}",
+                    turn.order
+                        .iter()
+                        .position(|r| r == &p.row)
+                        .unwrap_or_default()
+                        + 1
+                );
+            }
+            3 => turn.preview = None,
+            _ => (),
+        }
+        None
+    }
+
     pub(super) fn income_turn(
         &mut self,
         question: &str,
@@ -356,8 +616,37 @@ impl AssistantService {
         let q = question
             .trim_end_matches(['?', '!', '.'])
             .to_lowercase()
-            .replace('’', "'");
-        let start = broad(&q);
+            .replace('’', "'")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let q = q.strip_prefix("please ").unwrap_or(&q).to_owned();
+        let best = matches!(
+            q.as_str(),
+            "create a mission for the best option"
+                | "create a mission for the best one"
+                | "create a mission for the best"
+                | "create the best mission"
+                | "create a mission for that option"
+                | "create a mission for the top option"
+                | "turn the best option into a mission"
+                | "make a mission for the best option"
+                | "propose the best option"
+        ) || (self.income.is_some()
+            && matches!(
+                q.as_str(),
+                "create a mission"
+                    | "create the mission"
+                    | "make a mission"
+                    | "make that a mission"
+            ));
+        let start = broad(&q).filter(|_| {
+            self.income.is_none() || !(q.contains("current ship") || q.contains("mining or"))
+        });
+        if best && self.income.is_none() {
+            self.record_native(question,"No current ranked trip. Ask for an income comparison before selecting the best option.".into(),vec![],Instant::now());
+            return true;
+        }
         if start.is_none() && self.income.is_none() {
             return false;
         }
@@ -388,6 +677,11 @@ impl AssistantService {
                 return true;
             }
             Conversation {
+                preview: None,
+                previous: None,
+                leader: None,
+                refresh: None,
+                wait_market: false,
                 scope,
                 origin: game.location.system.clone(),
                 radius: 40,
@@ -412,26 +706,39 @@ impl AssistantService {
                 );
                 return true;
             }
-            if let Some(pick) = pick(&q, &prior.order) {
-                let (answer,draft)=match pick {
-                    Err(reason)=>(reason,None),
-                    Ok(row)=>prior.render(e,Some(row)).unwrap_or_else(||("The candidate or evidence changed. Ask “What would earn more?” to refresh before selecting.".into(),None)),
+            prior.preview = None;
+            let selection = if best {
+                Some(prior.order.first().filter(|_|prior.leader.is_some()).cloned().ok_or_else(||"No positive comparison available. Choose a specific displayed option for review.".to_string()))
+            } else {
+                pick(&q, &prior.order)
+            };
+            if let Some(pick) = selection {
+                let (answer, draft) = match pick {
+                    Err(reason) => (reason, None),
+                    Ok(row) => prior.render(e, Some(row.clone()))
+                        .filter(|(_,draft)| draft.is_some() && (!best ||
+                            (prior.order.first() == Some(&row)
+                                && prior.preview.as_ref().is_some_and(|p| Some(&p.choice) == prior.leader.as_ref()))))
+                        .unwrap_or_else(|| (
+                            "The candidate or evidence changed. Ask “What would earn more?” to refresh before selecting.".into(), None
+                        )),
                 };
                 self.record_native(question, answer, vec![], now);
-                self.objective_offer = draft.map(|draft| {
-                    (
-                        ObjectiveOffer { draft },
-                        now + super::ROUTE_CONFIRMATION_WINDOW,
-                        true,
-                    )
-                });
+                if draft.is_none() {
+                    prior.preview = None;
+                }
+                if let Some(p) = &mut prior.preview {
+                    p.revision = ctx.snapshot.map(|s| s.1);
+                }
                 self.income = Some(prior);
                 return true;
             }
             if let Some(limit) = q
                 .strip_prefix("i only have ")
+                .or_else(|| q.strip_prefix("i have about "))
                 .or_else(|| q.strip_prefix("i have "))
             {
+                let limit = limit.strip_prefix("about ").unwrap_or(limit);
                 let condition = format!("within {limit}");
                 let mut check = goal::interpret("Maximize income").unwrap();
                 check.constraints = condition.clone();
@@ -447,12 +754,14 @@ impl AssistantService {
                     self.income = Some(prior);
                     return true;
                 }
+                prior.conditions.retain(|c| !c.starts_with("within "));
                 if !prior.conditions.contains(&condition) {
                     prior.conditions.push(condition);
                 }
             } else if matches!(
                 q.as_str(),
                 "i don't want combat"
+                    | "i don't want to do combat"
                     | "no combat"
                     | "avoid combat"
                     | "without combat"
@@ -466,7 +775,9 @@ impl AssistantService {
                 .or_else(|| q.strip_prefix("what about my "))
             {
                 prior.ship = (name != "current ship").then(|| name.into());
-            } else if q == "use current ship" {
+            } else if q == "use current ship"
+                || q == "what would be most profitable with my current ship"
+            {
                 prior.ship = None;
             } else if matches!(
                 q.as_str(),
@@ -475,13 +786,24 @@ impl AssistantService {
                 prior.radius = (prior.radius / 2).max(1);
             } else if !matches!(
                 q.as_str(),
-                "what would earn more" | "what pays more" | "refresh income" | "compare again"
+                "would i make more money mining or doing exobiology"
+                    | "compare mining and exobiology"
+                    | "mining or exobiology"
+                    | "would i make more money mining or exobiology"
+                    | "which pays more, mining or exobiology"
+                    | "what would earn more"
+                    | "what pays more"
+                    | "refresh income"
+                    | "compare again"
             ) {
                 return false;
             }
             prior
         };
         turn.hull = game.aboard();
+        turn.previous = turn.order.first().cloned();
+        turn.refresh = None;
+        turn.leader = None;
         turn.order.clear();
         turn.cache = SearchEvidence::default();
         turn.key = None;
@@ -511,6 +833,9 @@ impl AssistantService {
             return;
         };
         let Some(started) = turn.pending else { return };
+        if turn.wait_market && started.elapsed() < std::time::Duration::from_secs(4) {
+            return;
+        }
         let e = AssessmentEvidence::capture(model, live);
         let result = (|| -> Result<Option<String>, &'static str> {
             if Scope::capture(model, e).as_ref() != Some(&turn.scope) || !e.verified_arrival() {
@@ -577,9 +902,7 @@ impl AssistantService {
                 if stop.load(Ordering::Acquire) || !owner.matches(&tools.model.read()) {
                     return None;
                 }
-                if request.is_some() {
-                    research.regional(&tools, request.as_ref(), jump, &mut report);
-                }
+                research.regional(&tools, request.as_ref(), jump, &mut report);
                 (!stop.load(Ordering::Acquire) && owner.matches(&tools.model.read()))
                     .then_some(report)
             });
@@ -737,6 +1060,205 @@ mod tests {
     }
 
     #[test]
+    fn colonia_gameplay_dispatch_and_mission_controls() {
+        use serde_json::{Value, json};
+        struct LocalData(bool);
+        impl ToolHost for LocalData {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+                let now = nexus_journal::Timestamp::now().0;
+                match name {
+                    "trade_routes" => Ok(
+                        json!({"capital_cr": 448000000, "free_cargo_t": 226, "routes":[{
+                            "commodity":"Silver", "commodity_symbol":"silver", "tonnes":226,"hop_ly":2,
+                            "buy_at":{"station":"Jaques Station", "system":"Colonia", "system_address":12345,
+                                "market_id":50, "observed_unix":now-60,"price":100,"stock":226,"age_hours":0.02,"distance_ly":0},
+                            "sell_at":{"station":"Fixture Buyer", "system":"Nearby", "system_address":2,
+                                "market_id":70, "observed_unix":now-60,"price":19100,"demand":226,"age_hours":0.02,"distance_ly":2}
+                        }]}),
+                    ),
+                    "mining_hotspots" if args["commodity"] == "Platinum" => Ok(json!({
+                        "commodity":"Platinum","commodity_symbol":"platinum",
+                        "hotspots":[{"ring":"Ring B", "system":"Nearby", "system_address":2,
+                            "distance_ly":2,"ring_type":"Metallic"}],
+                        "best_sell_prices":[{"system":"Colonia","station":"Fixture Buyer","market_id":50,
+                            "system_address":12345,"price":287956,"demand":226,
+                            "observed_unix":now-60,"fleet_carrier":false,"distance_ly":0}]
+                    })),
+                    "conflicts_near" if self.0 => panic!("combat excluded"),
+                    "mining_hotspots" | "conflicts_near" => Ok(json!({})),
+                    "exobiology_here" => Ok(json!({"bio_bodies": []})),
+                    "nearest_service" if args["service"] == "vista_genomics" => {
+                        Ok(json!({"stations":[{
+                            "station":"Fixture Vista","system":"Colonia","distance_ly":0,
+                        }]}))
+                    }
+                    _ => panic!("unexpected controlled lookup {name}"),
+                }
+            }
+        }
+        let (mut m, mut memory, searches) = colonia_fixture(false);
+        memory.enable_fixture_missions();
+        memory.objectives[0].draft = goal::interpret("Maximize income").unwrap();
+        let original = memory.clone();
+        let mut s = AssistantService::default();
+        s.sync_scope(&AiSettings::default(), &m);
+        let t = m.active().unwrap().location.last_arrival.0;
+        let line = r#"{"Ship":"type11","ShipID":7,"CargoCapacity":256,"MaxJumpRange":20.0,"Rebuy":3000000,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0},{"Slot":"Slot02","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
+        m.apply(
+            &nexus_journal::EventCtx {
+                ts: Timestamp(t + 1),
+                name: "Loadout",
+                line,
+                live: false,
+            },
+            &nexus_journal::Event::parse("Loadout", line).unwrap(),
+            &mut nexus_model::Alerts::disabled(),
+        );
+        let line = r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Jaques Station","MarketID":50}"#;
+        m.apply(
+            &nexus_journal::EventCtx {
+                ts: Timestamp(t + 2),
+                name: "Docked",
+                line,
+                live: false,
+            },
+            &nexus_journal::Event::parse("Docked", line).unwrap(),
+            &mut nexus_model::Alerts::disabled(),
+        );
+        let g = m.active_mut().unwrap();
+        g.fleet.current_mut().unwrap().type_name = "Type-11 Prospector".into();
+        g.cmdr.credits = 451000000;
+        g.history.credit_sample(Timestamp(t + 2), g.cmdr.credits);
+        g.inventory.cargo.updated = Timestamp(t + 2);
+        g.inventory
+            .cargo
+            .items
+            .push(nexus_model::inventory::CargoEntry {
+                symbol: "water".into(),
+                name: "Water".into(),
+                count: 30,
+                stolen: 0,
+                mission_id: None,
+            });
+        g.fleet.measurements.refuel = Some((Timestamp(t + 1), 100, 10.));
+        g.history.jumps.push(nexus_model::history::JumpRecord {
+            ts: Timestamp(t + 1),
+            ship: Some(7),
+            system: "Colonia".into(),
+            address: 12345,
+            pos: None,
+            dist: 10.,
+            fuel_used: 1.,
+            carrier: false,
+        });
+        g.history.ledger(
+            Timestamp(t + 1),
+            nexus_model::history::LedgerCategory::Repairs,
+            -500,
+            "repair",
+        );
+        g.history.ledger.last_mut().unwrap().ship = Some(7);
+        let ask = |s: &mut AssistantService, q: &str| {
+            s.submit_question_with_searches(
+                q.into(),
+                &m,
+                true,
+                Some((&memory, 1)),
+                Some(&searches),
+                |_, _| panic!("paid fallback"),
+            )
+        };
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for (i, q) in [
+            "I'm in Colonia and want to make as much money as possible. What should I do?",
+            "I have about 45 minutes.",
+            "I don't want to do combat.",
+            "What would be most profitable with my current ship?",
+            "Would I make more money mining or doing exobiology?",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ask(&mut s, q);
+            assert!(s.busy(), "{q}");
+            let turn = s.income.as_mut().unwrap();
+            let key = turn.context(AssessmentEvidence::capture(&m, true)).unwrap();
+            let mut report = Research::new(&LocalData(i >= 2), &key, true)
+                .unwrap()
+                .with_readiness(&tools(&m, &rt))
+                .finish();
+            report.regional = colonia_income_searches(&m, None);
+            turn.key = Some(key);
+            turn.flight = Some(Flight {
+                cancel: Default::default(),
+                job: Job::spawn(&egui::Context::default(), move || Some(report)),
+            });
+            wait(&mut s, &m, &rt);
+            let text = s
+                .exchanges
+                .last()
+                .unwrap()
+                .answer
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            assert!(text.contains("226 t") && text.contains("Silver"), "{text}");
+            if i >= 1 {
+                assert!(
+                    text.contains("Conditional exobiology")
+                        && text.contains("45 minutes")
+                        && text.contains("15 t")
+                        && text.contains("287956"),
+                    "{text}"
+                );
+            }
+            if i >= 2 {
+                assert!(text.contains("no combat"), "{text}");
+            }
+        }
+        for label in ["Modify", "Cancel", "Accept mission"] {
+            ask(&mut s, "Create a mission for the best option.");
+            assert!(s.pending_trip(), "{:?}", s.exchanges.last().unwrap().answer);
+            assert!(s.objective_offer.is_none());
+            let mut screen = crate::interaction::Screen::new(950., 720.);
+            let mut input = String::new();
+            let mut command = None;
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(c) = s.trip_controls(ui, &m, true, Some((&memory, 1)), &mut input) {
+                    s.trip_submitted();
+                    command = Some(c);
+                }
+            };
+            screen.settle(&mut draw);
+            screen.click(label, &mut draw);
+            assert!(!s.pending_trip());
+            assert_eq!(input.starts_with("Preview option"), label == "Modify");
+            if label == "Accept mission" {
+                let Some(crate::objectives::Command::ApproveIncomeTrip { draft, choice }) = command
+                else {
+                    panic!("missing approval")
+                };
+                assert!(choice.matches_income_draft(&draft));
+                assert!(
+                    choice
+                        .preview_steps()
+                        .any(|step| step.contains("226 t Silver")),
+                    "{:?}",
+                    choice
+                );
+            } else {
+                assert!(command.is_none());
+            }
+            assert_eq!(original, memory);
+        }
+        assert_eq!(s.session_usage(), (0, 0));
+    }
+    #[test]
     fn selected_trip_uses_ephemeral_evidence_and_never_activates() {
         let (mut m, memory, searches) = colonia_fixture(false);
         let original = memory.clone();
@@ -829,7 +1351,8 @@ mod tests {
             "{result}"
         );
         let proposed =
-            IncomeIntent::from_draft(&s.objective_offer.as_ref().unwrap().0.draft).unwrap();
+            IncomeIntent::from_draft(&s.income.as_ref().unwrap().preview.as_ref().unwrap().draft)
+                .unwrap();
         assert!(proposed.destination.is_some() && proposed.allows(Domain::Exploration));
         assert!(!s.income.as_ref().unwrap().expired(&m, true, None));
         assert!(s.income.as_ref().unwrap().expired(&m, false, None));

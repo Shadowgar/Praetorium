@@ -365,6 +365,10 @@ impl ObjectiveService {
         self.queue(live, None, None);
     }
 
+    pub(crate) fn can_approve_trip(&self) -> bool {
+        self.read_only_notice().is_none() && self.pending.is_none() && !self.more_journal
+    }
+
     pub fn submit(&mut self, command: Command, live: &Arc<RwLock<Model>>, model: &Model) -> bool {
         if self.read_only || !self.is_bound(model) {
             return false;
@@ -403,8 +407,9 @@ impl ObjectiveService {
                 AssessmentEvidence::capture(model, true).aboard_mapping_ship(),
             ));
         }
-        if let Command::AcceptMission(_, choice) = &command
-            && matches!(choice.activity, super::mission::Activity::Trade | super::mission::Activity::Mining)
+        if matches!(&command, Command::ApproveIncomeTrip { .. })
+            || matches!(&command, Command::AcceptMission(_, choice)
+                if matches!(choice.activity, super::mission::Activity::Trade | super::mission::Activity::Mining))
         {
             if self.more_journal {
                 return false;

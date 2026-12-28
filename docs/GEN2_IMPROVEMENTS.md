@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · Ask corrections after Alpha.32 · HOLD
+
+Recognized income turns use the native comparison before hosted routing. The selected candidate carries its evidence into Ask approval. The new objective and mission share one storage transaction. Time-limited comparisons use one completed trip and separate unverified costs. The toolbar distinguishes journal activity from current ship verification. Live gameplay and provider coverage remain unverified for these source changes.
+
 ## RECOVERY-01 · On-demand income research · HOLD
 
 Ask can run a temporary comparison without a saved goal. It uses the existing research service, local calculations and scoped regional requests. Stored ships require a current loadout before ranking. Keep live provider coverage, exact loaded routes, full expenses, realized yield and approvals separate from the tested projections.

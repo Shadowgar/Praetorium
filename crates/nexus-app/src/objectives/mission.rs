@@ -310,6 +310,28 @@ impl Choice {
         }
     }
 
+    pub(crate) fn matches_income_draft(&self, draft:&super::Draft)->bool {
+        use super::goal::{IncomeDomain as D, IncomeIntent};
+        let domain=match self.activity {
+            Activity::Trade=>D::Trading, Activity::Mining=>D::Mining,
+            Activity::Survey | Activity::Mapping=>D::Exploration, Activity::SurveyAndSample=>D::Exobiology,
+        };
+        self.valid() && draft.criterion==super::Criterion::OngoingIncome && draft.steps.is_empty()
+            && IncomeIntent::from_draft(draft).is_some_and(|i| i.unresolved.is_empty()
+                && i.destination.as_ref().is_some_and(|s|s.eq_ignore_ascii_case(self.system_name()))
+                && D::ALL.into_iter().all(|d|i.allows(d)==(d==domain)))
+    }
+
+    pub(crate) fn journal_conditions(&self)->&'static str {
+        match self.activity {
+            Activity::Trade=>"Journal confirmation requires the specified purchase and matching sale at the named markets on the selected hull. Confirm the delivery docking when travelling.",
+            Activity::Mining=>"Journal confirmation requires arrival at the ring, refining the named commodity, delivery docking and its matching market sale.",
+            Activity::SurveyAndSample=>"Journal confirmation requires arrival, body survey, mapping and analysis of the listed species. Verify the separate Vista Genomics receipt for earnings.",
+            Activity::Survey=>"Journal confirmation requires arrival, survey and mapping of the target body. Verify the separate cartographic sale for earnings.",
+            Activity::Mapping=>"Journal confirmation requires a mapping event for this body. Verify the separate cartographic sale for earnings.",
+        }
+    }
+
     pub(crate) fn preview_steps(&self) -> impl Iterator<Item = String> {
         let scenario = match &self.provenance {
             Provenance::Search { summary, .. } if self.estimate.is_some() => Some(summary.clone()),
@@ -319,7 +341,10 @@ impl Choice {
             if let Provenance::Trade { route } = &self.provenance {
                 match task {
                     Task::Pickup => return format!("Travel to {} in {}.", route.pickup.station, route.pickup.system),
+                    Task::Acquire if route.mining => return format!("Extract and refine {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
+                    Task::Acquire => return format!("Confirm stock and buy {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
                     Task::Deliver => return format!("Deliver the cargo to {} in {}.", route.delivery.station, route.delivery.system),
+                    Task::Sell => return format!("Sell {} t {} at {} and check the journal receipt.", route.tonnes, route.commodity, route.delivery.station),
                     _ => {}
                 }
             }

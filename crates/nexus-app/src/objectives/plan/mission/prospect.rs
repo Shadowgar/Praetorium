@@ -80,19 +80,25 @@ fn preparation(d: D) -> [u64; 2] {
     }
 }
 
-fn gap(ours: [i128; 2], other: [i128; 2]) -> String {
+fn gap(ours: [i128; 2], other: [i128; 2], window: bool) -> String {
+    let unit = if window { "Cr" } else { "Cr/h" };
     if other[0] > ours[1] {
         format!(
-            "Foregone rate at least {} Cr/h versus the leading alternative.",
+            "Foregone earnings at least {} {unit} versus the leading alternative.",
             other[0] - ours[1]
         )
     } else if ours[0] > other[1] {
         format!(
-            "Advantage at least {} Cr/h over the next alternative.",
+            "Advantage at least {} {unit} over the next alternative.",
             ours[0] - other[1]
         )
     } else {
-        "Rates overlap. No clear advantage.".into()
+        if window {
+            "Net estimates overlap. No clear advantage."
+        } else {
+            "Rates overlap. No clear advantage."
+        }
+        .into()
     }
 }
 
@@ -106,7 +112,9 @@ impl Mission {
         approved: bool,
     ) -> Vec<String> {
         let mut order = Vec::new();
-        self.project_trips(evidence, intent, reserve, selected, approved, &mut order)
+        self.project_trips(
+            evidence, intent, reserve, selected, approved, &mut order, &mut None,
+        )
     }
 
     pub(crate) fn project_trips(
@@ -116,7 +124,8 @@ impl Mission {
         reserve: Option<u64>,
         selected: Option<D>,
         approved: bool,
-        order: &mut Vec<(D, String)>,
+        order: &mut Vec<(D, Choice, String)>,
+        benchmark: &mut Option<i128>,
     ) -> Vec<String> {
         let Some(game) = evidence.game().filter(|_| evidence.verified_arrival()) else {
             return vec!["Forward estimates need a current journal arrival.".into()];
@@ -129,8 +138,13 @@ impl Mission {
             crate::objectives::comparison::overhead(game)
         };
         let mut lines = vec![format!(
-            "Prospective trips from {} · conditional on completion and sale. Ranked by lower estimated net Cr/h. Preparation is a planning allowance for preflight and supplies. No refit or engineering assumed.",
-            game.location.system
+            "Prospective trips from {} · conditional on completion and sale. Ranked by lower estimated {}. Preparation is a planning allowance for preflight and supplies. No refit or engineering assumed.",
+            game.location.system,
+            if intent.minutes.is_some() {
+                "net per completed trip"
+            } else {
+                "net Cr/h"
+            }
         )];
         let mut ranked = Vec::new();
         let mut gaps = Vec::new();
@@ -259,17 +273,28 @@ impl Mission {
                     {
                         let floor = u128::from(lo) * u128::from(cycle[1]) / u128::from(slow);
                         let ceiling = u128::from(hi) * u128::from(cycle[0]) / u128::from(fast);
+                        let score = if intent.minutes.is_some() {
+                            self.trades
+                                .iter()
+                                .find(|(r, _)| r.key() == o.id)
+                                .map(|(r, _)| {
+                                    u128::from(r.quoted_gross.saturating_sub(r.quoted_cost))
+                                })
+                                .unwrap_or_else(|| u128::from(lo) * u128::from(cycle[1]) / 60)
+                        } else {
+                            floor
+                        };
                         if partial
                             .as_ref()
-                            .is_none_or(|(prior, _, _): &(u128, String, &Choice)| floor > *prior)
+                            .is_none_or(|(prior, _, _): &(u128, String, &Choice)| score > *prior)
                         {
                             partial = Some((
-                                floor,
+                                score,
                                 format!(
-                                    "{} · {} · {source} {} min ago · {fast}–{slow} min with preparation · {basis} {floor}–{ceiling} Cr/h before fuel and operating costs. Net unknown. {}. {}",
+                                    "{} · {} · {source} {} · {fast}–{slow} min with preparation · {basis} {floor}–{ceiling} Cr/h before fuel and operating costs. Net unknown. {}. {}",
                                     o.destination,
                                     o.action.trim_end_matches('.'),
-                                    age / 60,
+                                    at.to_iso(),
                                     o.outcome.trim_end_matches('.'),
                                     o.requires
                                 ),
@@ -333,10 +358,10 @@ impl Mission {
                         Some(n) => format!("{n} same-ship jumps at last paid price"),
                     };
                     let detail = format!(
-                        "{} · {} {} min ago · Confidence {confidence}. {}–{} min prep + {}–{} min travel, work and sale = {}–{} min. Purchase {purchase} Cr, fuel {}–{} Cr ({fuel_basis}), operations {}–{} Cr ({basis}). Estimated net {}–{} Cr, {}–{} Cr/h. {}. {}.",
+                        "{} · {} {} · Confidence {confidence}. {}–{} min prep + {}–{} min travel, work and sale = {}–{} min. Purchase {purchase} Cr, fuel {}–{} Cr ({fuel_basis}), operations {}–{} Cr ({basis}). Estimated net {}–{} Cr, {}–{} Cr/h. {}. {}.",
                         o.destination,
                         source,
-                        age / 60,
+                        at.to_iso(),
                         prep[0],
                         prep[1],
                         cycle[0],
@@ -354,7 +379,15 @@ impl Mission {
                         o.action.trim_end_matches('.'),
                         o.requires.trim_end_matches('.')
                     );
-                    Ok((p.hourly, detail, choice))
+                    Ok((
+                        if intent.minutes.is_some() {
+                            p.net
+                        } else {
+                            p.hourly
+                        },
+                        detail,
+                        choice,
+                    ))
                 };
                 match evaluate() {
                     Ok(row)
@@ -379,8 +412,12 @@ impl Mission {
             }
         }
         ranked.sort_by_key(|(_, rate, _, _)| std::cmp::Reverse(rate[0]));
+        if let Some(minutes) = intent.minutes {
+            lines.push(format!("Comparing one completed trip in {minutes} minutes by conservative net credits. No repeat sales assumed. Cr/h describes the trip itself."));
+        }
+        *benchmark = ranked.first().filter(|r| r.1[0] > 0).map(|r| r.1[1]);
         for (i, (d, rate, detail, choice)) in ranked.iter().enumerate() {
-            order.push((*d, choice.opportunity_id()));
+            order.push((*d, (*choice).clone(), detail.clone()));
             if i == 0 {
                 lines.push(if ranked.iter().all(|(_,r,_,_)| r[1]<=0) {
                     "Even the best supported scenario has no upside. Refresh evidence before committing.".into()
@@ -389,7 +426,7 @@ impl Mission {
                 } else if ranked.len()==1 {
                     format!("{} is the only supported positive option. Other activities lack comparable evidence.",d.label())
                 } else {
-                    format!("Consider {} first. It has the highest conservative net rate among these trips, including preflight and sale.",d.label())
+                    format!("Consider {} first. It has the highest conservative {} among these trips, including preflight and sale.",d.label(),if intent.minutes.is_some(){"net for this window"}else{"net rate"})
                 });
             }
             let comparison = ranked
@@ -397,7 +434,7 @@ impl Mission {
                 .filter(|(x, _, _, _)| x != d)
                 .map(|(_, r, _, _)| *r)
                 .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
-                .map(|r| gap(*rate, r))
+                .map(|r| gap(*rate, r, intent.minutes.is_some()))
                 .unwrap_or_default();
             lines.push(format!("{}. {} · {detail} {comparison}", i + 1, d.label()));
             if selected == Some(*d) && !approved {
@@ -416,7 +453,7 @@ impl Mission {
                         reference.chars().take(360).collect::<String>()
                     ));
                 }
-                lines.push(format!("Proposed mission · {} · preview only. Confirm assumptions and select this exact candidate on Dashboard for separate approval. The operating allowance applies to this comparison only.",choice.destination()));
+                lines.push(format!("Proposed mission · {} · preview only. Confirm assumptions before approving this candidate. The operating allowance applies to this comparison only.",choice.destination()));
                 lines.extend(
                     choice
                         .preview_steps()
@@ -429,10 +466,19 @@ impl Mission {
             lines.push("Conditional leads · running costs unknown or fuel unverified. Low confidence. Compare these separately from net rates.".into());
             conditional.sort_by_key(|(_, floor, _, _)| std::cmp::Reverse(*floor));
             if ranked.is_empty() {
-                lines.push(format!("Check {} first for its projected proceeds per hour after commodity purchases. Unknown expenses could change the order. No verified net winner.",conditional[0].0.label()));
+                let (domain, score, _, _) = &conditional[0];
+                let basis = if intent.minutes.is_some() {
+                    "Cr before fuel and operations for one trip"
+                } else {
+                    "Cr/h before fuel and operations"
+                };
+                if *score > 0 {
+                    *benchmark = i128::try_from(*score).ok();
+                    lines.push(format!("Check {} first on a conditional basis at {score} {basis}. Unknown expenses could change the order. No verified net winner.",domain.label()));
+                }
             }
             for (d, _, detail, choice) in conditional {
-                order.push((d, choice.opportunity_id()));
+                order.push((d, choice.clone(), detail.clone()));
                 lines.push(format!("{}. {} · {detail}", order.len(), d.label()));
                 if selected == Some(d) && !approved {
                     lines.push(format!("Proposed mission · {} · preview only. Check missing expenses, range and funding before approval.",choice.destination()));
@@ -452,7 +498,7 @@ impl Mission {
             );
         }
         if !ranked.is_empty() {
-            lines.push("Conditional estimates exclude unverified fees, losses and costs beyond the allowance. Opportunity cost compares hourly ranges and is not deducted twice. Add “and preview mining” or another listed activity before any operating reserve to inspect its leading mission.".into());
+            lines.push("Conditional estimates exclude unverified fees, losses and costs beyond the allowance. Opportunity cost compares the alternatives and is not deducted twice.".into());
         }
         if reserve.is_none() && order.is_empty() {
             lines.push("For a scenario including supplies and fees, append “with operating reserve N Cr” using your own per-trip estimate excluding purchase and fuel.".into());
@@ -483,8 +529,8 @@ fn expenses_time_loss_and_opportunity_cost() {
             .operations,
         [8, 15]
     );
-    assert!(gap(row.hourly, [10, 70]).contains("20 Cr/h"));
-    assert!(gap(row.hourly, [-20, 40]).contains("overlap"));
+    assert!(gap(row.hourly, [10, 70], false).contains("20 Cr/h"));
+    assert!(gap(row.hourly, [-20, 40], false).contains("overlap"));
     intent.minutes = Some(59);
     assert!(run(&intent, Costs::Trip(1), 400).is_err());
     intent.minutes = Some(60);

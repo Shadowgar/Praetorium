@@ -1195,7 +1195,14 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let memory_enabled = conversation_memory_enabled(&self.settings.ai, &self.objectives, &model);
-                if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
+                if self.assistant.pending_trip() {
+                    let snapshot = self.objectives.local_snapshot(&model).filter(|_|self.objectives.can_approve_trip());
+                    if let Some(command) = self.assistant.trip_controls(ui, &model, live, snapshot, &mut self.ask_ui.input)
+                        && self.objectives.submit(command, &self.core.model, &model) {
+                        self.assistant.trip_submitted();
+                        self.page = Page::Objectives;
+                    }
+                } else if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
                     && (from_commander || memory_enabled)
                 {
                     let ready = self.objectives.read_only_notice().is_none()
@@ -1404,7 +1411,7 @@ impl NexusApp {
             // R12 keeps ordinary conversation inline. Objective confirmation
             // still lives in Ask and must be reachable before the offer expires.
             if self.page == Page::Dashboard
-                && self.assistant.objective_offer(&model, Instant::now()).is_some_and(|(_, local)| local)
+                && (self.assistant.pending_trip() || self.assistant.objective_offer(&model, Instant::now()).is_some_and(|(_, local)| local))
             {
                 self.page = Page::Ask;
             }
@@ -2025,6 +2032,7 @@ impl eframe::App for NexusApp {
             research_tools.budget = 5_000;
             research_tools.frontier = Some(self.frontier.cache());
             let regional = (live && !crate::launch::local_only()).then(|| self.exo.regional_request()).flatten();
+            self.assistant.prepare_income_market(ctx, &model, live, &mut self.frontier, self.rt.handle());
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
                 &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             let target = if self.page == Page::Objectives {

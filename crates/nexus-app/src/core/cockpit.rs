@@ -223,6 +223,16 @@ impl Tracker {
             self.invalidate(st.timestamp, "Session unverified");
             return false;
         };
+        // A repeated read after an unrelated journal event cannot verify a new
+        // state. Preserve the original sample and receipt for historical display.
+        if self.sample.as_ref().is_some_and(|s| s.scope == scope && s.status.timestamp == st.timestamp)
+            && model.active().is_some_and(|gs| vehicle(gs).is_none()
+                && st.timestamp > gs.fleet.measurements.since && st.timestamp <= gs.last_event)
+            && st.timestamp > self.boundary && self.retired != Some((scope.source, scope.generation))
+        {
+            self.interrupted = Some("Newer journal activity");
+            return false;
+        }
         if st.timestamp <= self.boundary
             || self.retired == Some((scope.source, scope.generation))
             || model
@@ -440,6 +450,7 @@ mod tests {
         let (mut m, mut t, mut st) = setup();
         m.active_mut().unwrap().last_event = Timestamp(104);
         t.journal(&m, "ReceiveText", Timestamp(104));
+        t.observe(&m, &st, SnapshotStatus::Current, Timestamp(105));
         assert!(matches!(
             view(&t, &m, 105),
             Source::Reading {

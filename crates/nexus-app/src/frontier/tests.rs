@@ -718,6 +718,13 @@ async fn automatic_startup_restores_then_retrieves_and_persists_scoped_data() {
             frontier.cache.read().snapshots[&Endpoint::Carrier].issue,
             Some(Error::NoData)
         );
+        let mut docked = model.clone();
+        local_event(&mut docked, Timestamp::now(), "Docked",
+            r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Jaques Station","MarketID":42}"#, false);
+        frontier.dock = Some(42);
+        frontier.cache.write().snapshots.entry(Endpoint::Market).or_default().set(Err(Error::NoData));
+        assert!(frontier.income_market(&docked, &ctx, &rt).unwrap().contains("unsuccessful"));
+        assert!(!frontier.busy());
         frontier.session.as_mut().unwrap().expires = Instant::now();
         frontier.limits.auth = None;
         loop {

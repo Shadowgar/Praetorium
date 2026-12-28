@@ -146,11 +146,27 @@ impl RelationalStore {
                     "Objective memory changed. Reload and try again.".into(),
                 ));
             }
+            // Both mutations share this revision check, journal boundary and transaction.
+            // A stale choice or a missing boundary must leave the old objective intact.
+            let mut acceptance_revision = revision;
+            let command = match command {
+                Command::ApproveIncomeTrip { draft, choice } if mission_storage => {
+                    if memory.active.is_some_and(|id| memory.has_current_mission(id))
+                        || !choice.matches_income_draft(&draft) {
+                        return Err(Error::Rejected("Review the current mission and income conditions again.".into()));
+                    }
+                    memory.apply(Command::CreateActive(draft), at).map_err(Error::Rejected)?;
+                    // A newly created objective first exists in the committed revision.
+                    acceptance_revision = revision.checked_add(1).ok_or(Error::DamagedScope)?;
+                    Command::AcceptMission(memory.active.ok_or(Error::DamagedScope)?, choice)
+                }
+                other => other,
+            };
             match command {
                 Command::AcceptMission(id, choice) if mission_storage => {
                     let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
                     let activation = context.boundary(scope)?;
-                    let mut accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
+                    let mut accepted = crate::objectives::mission::Accepted::new(&memory, id, acceptance_revision, choice, activation)
                         .map_err(Error::Rejected)?;
                     accepted.outcome = Some(context.outcome(scope, &accepted, at));
                     memory.missions.push(accepted);

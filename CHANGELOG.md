@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### RECOVERY-01 · Source corrections after Alpha.32
+
+- Keep income follow-ups in the native planner, compare complete trips within the requested time and show conditional mining and biology thresholds.
+- Preview a selected trip in Ask. Accepting saves the objective and mission together. Modifying or cancelling leaves the active objective unchanged.
+- Distinguish a live journal from current cockpit telemetry and retain the last verified reading across repeated status reads.
+
 ### 0.1.0-alpha.32 | Dashboard presentation and on-demand income comparisons
 
 - Research nearby income opportunities directly in Ask, refine constraints and preview a selected trip without changing the active objective. Use observed limpet purchases and fitted drive data when available.
