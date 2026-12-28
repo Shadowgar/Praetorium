@@ -1,5 +1,11 @@
 # Praetorium — user guide
 
+## Compare a change and review a build
+
+Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
+
+In Fleet, review the proposed build before committing. Inspect “Progress, materials and access” for outstanding work and “Workshop route options” for navigation. Check stock, access and actual rolls in game. A route preview proves no purchase or installation. Use “Codex Price conflict” to inspect disputed prices or “Codex FSD Injection” for synthesis ingredients.
+
 ## Planning a distributor upgrade
 
 With the ship selected in the game and the current journal connected, ask "Plan Charge Enhanced G5 plus Super Conduits for my power distributor and prepare a mission for approval." For a broad Type-11 mining engineering mission, this is one proposal for sustained recharge. Check capacity, power draw and your mining load before choosing it. A different existing modification needs a replacement decision.

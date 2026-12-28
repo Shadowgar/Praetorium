@@ -1100,6 +1100,9 @@ fn show_objective(
                 }
             });
         }
+        for reason in mission.exclusions.iter().take(5) {
+            widgets::footnote(ui, reason);
+        }
         let options = mission.options();
         if !options.is_empty() {
             egui::CollapsingHeader::new("Opportunity evidence and unverified leads")
@@ -1660,7 +1663,28 @@ fn confirmation(ui: &mut Ui, pending: &mut Option<Confirm>, action: Confirm, lab
 pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool) -> Option<bool> {
     widgets::card(ui, "Review Ask’s proposed objective", |ui| {
         ui.heading(&offer.draft.title);
-        draft_details(ui, &offer.draft);
+        if offer.draft.fitting.is_some() {
+            let height = (ui.available_height() * 0.29).clamp(80., 230.);
+            egui::ScrollArea::vertical()
+                .id_salt((
+                    "ask-fitting-review",
+                    &offer.draft.title,
+                    &offer.draft.constraints,
+                ))
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(&offer.draft.description);
+                    ui.label(&offer.draft.constraints);
+                    ui.collapsing("Required equipment and engineering", |ui| {
+                        if let Some(order) = &offer.draft.fitting {
+                            ui.label(order.requirements());
+                        }
+                    });
+                });
+        } else {
+            draft_details(ui, &offer.draft);
+        }
         if from_commander {
             ui.label("Save this objective and make it active. Mission acceptance is separate.");
         } else {
@@ -1791,6 +1815,36 @@ mod tests {
         assert!(state.editor.as_ref().unwrap().goal_text.is_some());
         state.dashboard_entry(false);
         assert!(state.editor.is_some());
+    }
+
+    #[test]
+    fn fitting_review_scroll_keeps_choices_and_chat_reachable() {
+        let offer = ObjectiveOffer {
+            draft: crate::refit::fixture_order().0,
+        };
+        for (w, h, scale) in [
+            (1280., 720., 1.),
+            (1536., 816., 1.25),
+            (1920., 1080., 1.5),
+            (960., 720., 1.5),
+        ] {
+            let mut screen = crate::interaction::Screen::new(w / scale, h / scale);
+            screen.ctx.set_pixels_per_point(scale);
+            let mut result = None;
+            let mut draw = |ui: &mut Ui| {
+                if let Some(choice) = confirm_offer(ui, &offer, true, true) {
+                    result = Some(choice);
+                }
+                ui.label("Conversation below");
+            };
+            screen.settle(&mut draw);
+            screen.whole("Save and set active");
+            screen.whole("Cancel");
+            let edge = screen.rect("Conversation below").bottom();
+            assert!(edge < h / scale * 0.75, "{w} {h} {scale} {edge}");
+            screen.click("Cancel", &mut draw);
+            assert_eq!(result, Some(false));
+        }
     }
 
     #[test]

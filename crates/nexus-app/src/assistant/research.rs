@@ -865,12 +865,14 @@ impl TradeOpportunity {
     ) -> Option<crate::objectives::mission::commerce::Trade> {
         use crate::objectives::mission::commerce::Trade;
         if !self.load_covered || !intent.allows(IncomeDomain::Trading) || !intent.unresolved.is_empty()
-            || intent.minutes.is_some_and(|minutes| self.delivery_time_range.is_none_or(|[_, slow]| slow > u64::from(minutes) * 60))
         {
             return None;
         }
         let pickup = self.pickup_market.as_ref()?;
         let delivery = self.delivery_market.as_ref()?;
+        if !intent.permits_target(&delivery.system) || !intent.matches_ship(game.fleet.current()) {
+            return None;
+        }
         let oldest = self.oldest_quote_unix?;
         let symbol = self.commodity_symbol.as_ref()?;
         let ship = game.fleet.current()?;
@@ -884,7 +886,6 @@ impl TradeOpportunity {
             || game.fleet.left_at.is_some()
             || cargo.count(symbol) != 0
             || u64::try_from(i64::from(ship.cargo_capacity).checked_sub(cargo.total())?).ok()? < self.tonnes
-            || u64::try_from(game.trade_capital()?).ok()? < self.capital
         {
             return None;
         }
@@ -898,22 +899,23 @@ impl TradeOpportunity {
             && game.location.station.as_ref().is_some_and(|station| station.market_id == pickup.id);
         // A fresh matching journal market is authoritative. Frontier can flag a risk only when
         // the game has no matching current quote.
+        let mut cost = self.capital;
         if at_pickup {
             let journal_market = game.market.as_ref().filter(|market| {
                 market.market_id == pickup.id && market.timestamp >= game.location.last_arrival
                     && market.timestamp <= game.last_event
             });
-            let quote = journal_market.and_then(|market| market.items.iter().find(|item| item.symbol() == *symbol));
-            let capital = u64::try_from(game.trade_capital()?).ok()?;
-            let covers = |stock: Option<u64>, price: Option<u64>| {
-                stock.is_some_and(|stock| stock >= self.tonnes)
-                    && price.filter(|price| *price > 0).and_then(|price| price.checked_mul(self.tonnes))
-                        .is_some_and(|cost| cost <= capital && cost < self.gross)
+            let quote = journal_market
+                .and_then(|market| market.items.iter().find(|item| item.symbol() == *symbol));
+            let purchase = |stock: Option<u64>, price: Option<u64>| {
+                stock.filter(|s| *s >= self.tonnes)?;
+                price.filter(|v| *v > 0)?.checked_mul(self.tonnes)
             };
             if let Some(item) = quote {
-                if !covers(item.stock.and_then(|stock| stock.try_into().ok()), item.buy_price.try_into().ok()) {
-                    return None;
-                }
+                cost = purchase(
+                    item.stock.and_then(|stock| stock.try_into().ok()),
+                    item.buy_price.try_into().ok(),
+                )?;
             } else if journal_market.is_some() {
                 return None;
             } else if allow_frontier && let Some(quote) = self.matched_dock_quote.as_ref()
@@ -923,19 +925,44 @@ impl TradeOpportunity {
                             .is_some_and(|at| now.0.checked_sub(at.0).is_some_and(|age| (0..900).contains(&age)))
                         && quote["stock"].as_u64().is_some() && quote["buy_price"].as_u64().is_some()
                 })
-                && !covers(quote["stock"].as_u64(), quote["buy_price"].as_u64())
             {
-                return None;
+                cost = purchase(quote["stock"].as_u64(), quote["buy_price"].as_u64())?;
             }
         }
+        if cost >= self.gross
+            || u64::try_from(game.trade_capital()?.checked_sub(ship.rebuy.max(0))?).ok()? < cost
+        {
+            return None;
+        }
         let route = Trade {
-            pickup: pickup.clone(), delivery: delivery.clone(), symbol: symbol.clone(), commodity: self.commodity.clone(),
-            tonnes: self.tonnes, ship_id: ship.id, quoted_cost: self.capital, quoted_gross: self.gross,
+            pickup: pickup.clone(),
+            delivery: delivery.clone(),
+            symbol: symbol.clone(),
+            commodity: self.commodity.clone(),
+            tonnes: self.tonnes,
+            ship_id: ship.id,
+            quoted_cost: cost,
+            quoted_gross: self.gross,
             oldest_quote_at: nexus_journal::Timestamp(oldest),
             travel_to_pickup: !at_pickup,
             mining: false,
         };
         route.valid().then_some(route)
+    }
+
+    pub(crate) fn repriced(&self, cost: u64) -> Self {
+        let mut updated = self.clone();
+        if cost != self.capital {
+            updated.capital = cost;
+            updated.margin = self.gross.saturating_sub(cost);
+            let rate =
+                |s: u64| u64::try_from(u128::from(updated.margin) * 3600 / u128::from(s)).ok();
+            updated.margin_per_observed_hour = self.observed_delivery_seconds.and_then(rate);
+            updated.margin_per_hour_range = self
+                .delivery_time_range
+                .and_then(|[lo, hi]| Some([rate(hi)?, rate(lo)?]));
+        }
+        updated
     }
 
     fn distance(&self) -> f64 {
@@ -1111,7 +1138,11 @@ impl MiningLead {
             || intent.radius.as_ref().is_some_and(|(ly,anchor)|anchor.as_ref().is_some_and(|name|!game.location.system.eq_ignore_ascii_case(name))
                 || self.ring_from_origin_ly>f64::from(*ly) || self.buyer_from_origin_ly>f64::from(*ly))
             || intent.commodity.as_ref().is_some_and(|name| !self.commodity.eq_ignore_ascii_case(name))
-            || !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty() || intent.minutes.is_some()
+            || !intent.allows(IncomeDomain::Mining) || !intent.unresolved.is_empty()
+            || !intent.permits_target(&self.buyer.system) || !intent.matches_ship(Some(ship))
+            || game.aboard()!=Some(ship.id) || game.location.in_srv || game.location.in_fighter || game.fleet.left_at.is_some()
+            || intent.budget.is_some() // limpet spend unknown
+            || intent.minutes.is_some_and(|m|self.cycle(game).is_none_or(|(t,_,_,_)|t[1]>u64::from(m)))
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
             || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
             || cargo.updated.is_zero() || cargo.updated > game.last_event || cargo.updated < game.cmdr.last_login
@@ -1125,6 +1156,50 @@ impl MiningLead {
             quoted_gross: self.gross, oldest_quote_at: self.quote_at, travel_to_pickup: true, mining: true,
         };
         route.valid().then_some(route)
+    }
+
+    pub(crate) fn cycle(
+        &self,
+        game: &nexus_model::GameState,
+    ) -> Option<([u64; 2], [u64; 2], Option<valuation::Budget>, String)> {
+        let ship = game.fleet.current()?;
+        let ([lo, hi], count) = game.mining.ring_minutes(
+            ship.id,
+            &self.source.system,
+            &self.source.station,
+            &self.symbol,
+        )?;
+        let jump = ship.max_jump_range;
+        // Only radial distances are available. Bound the second leg by the
+        // difference and sum, without assuming the ring is on the buyer's line.
+        let a = self.ring_from_origin_ly;
+        let b = self.buyer_from_origin_ly;
+        let travel = valuation::travel_minutes(a, jump)?;
+        let min = valuation::travel_minutes((a - b).abs(), jump)?[0] / 2;
+        let max = valuation::travel_minutes(a + b, jump)?[1] / 2;
+        let t = [
+            lo.checked_add(travel[0] / 2 + min + 8)?,
+            hi.checked_add(travel[1] / 2 + max + 24)?,
+        ];
+        let gross = self.gross.checked_mul(60)?;
+        let fuel = valuation::Fuel::capture(game).and_then(|f| {
+            let near = f.trade(self.gross, t, [a, (a - b).abs()], jump)?;
+            let far = f.trade(self.gross, t, [a, a + b], jump)?;
+            Some(valuation::Budget {
+                fuel: [near.fuel[0], far.fuel[1]],
+                net: [far.net[0], near.net[1]],
+                hourly: [far.hourly[0], near.hourly[1]],
+                ..far
+            })
+        });
+        Some((
+            t,
+            [gross / t[1], gross / t[0]],
+            fuel,
+            format!(
+                "{count} prior same-ship ring sessions · {lo}-{hi} min/t plus travel and 8-24 min approaches and sale. Verify hotspot, limpets and route. Method and future yield unverified."
+            ),
+        ))
     }
 
     pub(crate) fn ring_distance_ly(&self) -> f64 { self.ring_from_origin_ly }

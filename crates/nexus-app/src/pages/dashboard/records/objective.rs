@@ -392,7 +392,9 @@ impl View<'_> {
             reason,
             self.evidence()
         );
-        let res = res.on_hover_text(&info);
+        // Keep the full accessible description without floating a second
+        // copy over the comparison when the inspector opens.
+        let res = res.on_hover_text("Open objective and mission");
         res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info));
         ui.painter().rect(
             r,
@@ -1088,8 +1090,15 @@ impl View<'_> {
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
                     ui.add_space(9.);
-                    l.facts(ui,&[("Outcome",known(&item.outcome).into()),("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into()),("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),("Net income rate",plan.and_then(|p| p.net_hourly(&item.id))
-                        .map_or_else(|| UNKNOWN.into(), |[lo, hi]| format!("Estimated {lo} to {hi} Cr/h after fuel")))]);
+                    for (key,value) in [("Outcome",known(&item.outcome).into()),
+                        ("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),
+                        ("Net income rate",plan.and_then(|p| p.net_hourly(&item.id))
+                            .map_or_else(|| UNKNOWN.into(), |[lo, hi]|format!("Estimated {lo} to {hi} Cr/h after fuel"))),
+                        ("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into())] {
+                        heading(ui,c,key);
+                        note(ui,c,value);
+                        ui.add_space(7.);
+                    }
                 }else if let Some((_,Some((_,title,detail))))=choices.get(state.candidate){
                     heading(ui,c,title);
                     note(ui,c,detail);

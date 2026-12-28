@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.29 | Income constraints and refit progress
+
+- Preview tighter time, destination, ship and spending conditions together. Check exclusions, route costs, ring history and combat contract evidence.
+- Keep review controls accessible on shorter windows. Inspect remaining engineering grades, material exchanges and workshop destinations.
+- Check construction loads against shared capacity and funds. Distinguish carrier finance snapshots and conflicting catalogue prices. Search synthesis recipes locally.
+- Check report identity and queue limits across writers. Uncertain submissions remain unresolved. RECOVERY-01 and integrated M1 remain open.
+
 ### 0.1.0-alpha.28 | Fitting review and income alternatives
 
 * Review fitting purchases in Fleet, with ship identity, remaining quantities and engineering prerequisites. Rank estimates covered by recorded funds first.

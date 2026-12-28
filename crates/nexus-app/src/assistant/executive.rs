@@ -855,6 +855,10 @@ mod tests {
         let gameplay = evidence.with_searches(Some(&searches));
         let native = PlanInput::mission_for(&assessment, gameplay).unwrap().decision_context.unwrap();
         assert!(native.offers[0].evidence.contains("987,654"));
+        assert!(
+            native.offers[0].outcome.contains("1,490 Cr")
+                && native.offers[0].outcome.contains("1,010 Cr")
+        );
         let hosted = hosted_income_context((&memory, 1), gameplay).unwrap();
         let packet = hosted.prompt(&[], &[]).unwrap();
         assert!(packet.contains("trade/50/70/gold/10"));
@@ -872,6 +876,8 @@ mod tests {
         };
         let discussion = conversation_packet(&searches);
         assert!(discussion.contains("Gold") && discussion.contains("Fixture Buyer"), "{discussion}");
+        assert!(discussion.contains("1,500 Cr") && discussion.contains("1,000 Cr"));
+        assert!(!discussion.contains("1,490 Cr") && !discussion.contains("1,010 Cr"));
         assert!(!discussion.contains("Frontier") && !discussion.contains("987,654"), "{discussion}");
         let comparison = |allow_frontier| DecisionEvidence::new(&NoTools, &hosted, &report, allow_frontier)
             .call("investigate_income", &json!({"check":"comparison"})).unwrap().to_string();

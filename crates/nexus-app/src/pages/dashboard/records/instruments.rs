@@ -1140,9 +1140,13 @@ impl Instrument {
             }
             let (r, res) =
                 ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
-            res.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &item.name)
-            });
+            let detail = || {
+                format!(
+                    "{} · {}\n{} {}\n{}",
+                    item.name, item.sub, item.value, item.state, item.evidence
+                )
+            };
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, detail()));
             if res.clicked() {
                 choice = Some(i);
             }
@@ -1174,11 +1178,10 @@ impl Instrument {
             } else {
                 p.hline(r.x_range(), r.bottom(), Stroke::new(1., c.rule));
             }
-            res.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "{} · {}\n{} {}\n{}",
-                    item.name, item.sub, item.value, item.state, item.evidence
-                ));
+            let res = res.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if !full {
+                res.on_hover_text(detail());
+            }
             let mut inner = r.shrink2(vec2(if full { 10. } else { 6. }, 0.));
             let y = r.top() + if full { 19. } else { 10. };
             let mut value = item.value.as_str();

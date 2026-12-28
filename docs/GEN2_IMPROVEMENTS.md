@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · Alpha.29 · HOLD
+
+Continue live checks of mixed activity estimates, quote changes, purchase and workshop progress, journal outcomes, delivery recovery and matched native states. Keep unsupported costs and uncertain delivery visible. The original ledger, M1 and owner gates stay open.
+
 ## M3-04 | Qualification only
 
 [Integrated gameplay gates](M3-04.md). Keep historical evidence, prior focused checks and live Alpha.23 evidence separate. Review ordinary inventory clearance and expense coverage before treating a matched journal sale as attributed net income.

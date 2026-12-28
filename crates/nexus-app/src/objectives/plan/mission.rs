@@ -362,6 +362,7 @@ pub(crate) struct Mission {
     income_report: Option<String>,
     trades: Vec<(super::super::mission::commerce::Trade, String)>,
     income_economics: Vec<(String, IncomeEconomics)>,
+    pub(crate) exclusions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -382,17 +383,63 @@ use crate::objectives::valuation::{Budget, Fuel, cost_line};
 #[cfg(test)]
 use crate::objectives::valuation::after_fuel;
 
+fn spend_block(
+    game: &nexus_model::GameState,
+    intent: &IncomeIntent,
+    cost: u64,
+    budget: Option<Budget>,
+) -> Option<&'static str> {
+    let spend = budget.and_then(|b| cost.checked_add(b.fuel[1]));
+    if let Some(cap) = intent.budget {
+        if cost > cap {
+            return Some("purchase alone exceeds the specified budget");
+        }
+        if spend.is_none() {
+            return Some("fuel spending unverified under the budget");
+        }
+        if spend.is_some_and(|n| n > cap) {
+            return Some("purchases and jump fuel exceed budget");
+        }
+        if game.fleet.current().is_none_or(|s| s.rebuy <= 0)
+            || game.trade_capital().is_none()
+            || game.history.credit_observed_at.is_zero()
+            || game.history.credit_observed_at < game.cmdr.last_login
+        {
+            return Some("current rebuy or balance unverified");
+        }
+    }
+    if let (Some(s), Some(c)) = (game.fleet.current(), game.trade_capital())
+        && s.rebuy > 0
+        && i128::from(c) - i128::from(s.rebuy) < i128::from(spend.unwrap_or(cost))
+    {
+        return Some("insufficient funds after rebuy");
+    }
+    None
+}
+
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
     (group, std::cmp::Reverse(economics.rate.map(|[lower, _]| lower)), economics.travel.unwrap_or(u64::MAX))
 }
 
 impl Mission {
+    pub(crate) fn duration(&self, id: &str) -> Option<[u64; 2]> {
+        self.income_economics
+            .iter()
+            .find(|(key, _)| key == id)?
+            .1
+            .minutes
+    }
+
     pub(crate) fn hourly(&self, id: &str) -> Option<(&'static str, [u64; 2])> {
         let economics = &self.income_economics.iter().find(|(key, _)| key == id)?.1;
         // Travel to sell existing inventory omits the work required to acquire it.
         if economics.held_inventory { return None; }
         let [low, high] = economics.rate?;
-        let basis = if self.trades.iter().any(|(route, _)| route.key() == id) {
+        let basis = if self
+            .trades
+            .iter()
+            .any(|(route, _)| !route.mining && route.key() == id)
+        {
             "Margin"
         } else { "Gross" };
         (low <= high).then_some((basis, [low, high]))
@@ -414,7 +461,7 @@ impl Mission {
         let rate = self.hourly(&offer.id).map_or_else(|| "rate unknown".into(), |(basis, [lo, hi])| {
             format!("{basis} {lo}-{hi} Cr/h before operating costs")
         });
-        let costs = if matches!(offer.activity,OpportunityActivity::Travel|OpportunityActivity::Trade) {
+        let costs = if matches!(offer.activity,OpportunityActivity::Travel|OpportunityActivity::Trade|OpportunityActivity::Mining) {
             cost_line(economics.and_then(|e|e.budget))
         } else { "Operating costs unknown.".into() };
         let gap=self.net_hourly(&offer.id).and_then(|[low,high]|{
@@ -566,6 +613,7 @@ impl Mission {
             recent_sale: None,
             trades: Vec::new(),
             income_economics: Vec::new(),
+            exclusions: Vec::new(),
             income_report: DecisionContext::income(assessment, evidence)
                 .and_then(|context| evidence.searches?.income_report(&context)),
         };
@@ -577,6 +625,13 @@ impl Mission {
             return Some(mission);
         }
 
+        if income
+            .as_ref()
+            .is_some_and(|i| !i.matches_ship(evidence.mapping_ship()))
+        {
+            mission.refresh = "Requested ship does not match the current verified loadout.";
+            return Some(mission);
+        }
         let region = income.as_ref().map_or_else(
             || Region::capture(&goal.description, &goal.constraints, game),
             |intent| Region::for_income(intent, game),
@@ -586,10 +641,14 @@ impl Mission {
             || Restrictions::capture(&goal.constraints, area, balance),
             |intent| Restrictions {
                 area,
-                conditions: intent.unresolved.is_empty() && intent.minutes.is_none(),
-                biology_priority: intent.preferences.iter().any(|text| {
-                    text.contains("biology") || text.contains("sampling")
-                }),
+                conditions: intent.unresolved.is_empty()
+                    && intent.minutes.is_none()
+                    && intent.destination.is_none()
+                    && intent.budget.is_none(),
+                biology_priority: intent
+                    .preferences
+                    .iter()
+                    .any(|text| text.contains("biology") || text.contains("sampling")),
                 balance,
             },
         );
@@ -602,16 +661,44 @@ impl Mission {
             && let Some(searches) = evidence.searches
         {
             let now = nexus_journal::Timestamp::now();
-            for candidate in searches.trades(&key) {
+            let key = evidence.preview_key.unwrap_or(&key);
+            for candidate in searches.trades(key) {
                 if let Some(route) = candidate.route(game, intent, now, evidence.allow_frontier)
                     && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                 {
                     let jump = game.fleet.current().map(|ship| ship.max_jump_range);
+                    let candidate = candidate.repriced(route.quoted_cost);
                     let cycle = candidate.cycle_estimate(jump);
-                    if intent.minutes.is_some_and(|limit| cycle.as_ref()
-                        .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))) { continue; }
-                    let budget=cycle.as_ref().and_then(|(minutes,_,_)|Fuel::capture(game)?.trade(
-                        route.quoted_gross.checked_sub(route.quoted_cost)?,*minutes,candidate.trade_legs(),jump?));
+                    if let Some(limit) = intent.minutes
+                        && cycle
+                            .as_ref()
+                            .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))
+                    {
+                        let why = cycle.as_ref().map_or_else(
+                            || "travel time unknown".into(),
+                            |([_, slow], _, _)| format!("up to {slow} min exceeds {limit} min"),
+                        );
+                        mission.exclusions.push(format!(
+                            "{} to {} · {why}",
+                            route.commodity, route.delivery.system
+                        ));
+                        continue;
+                    }
+                    let budget = cycle.as_ref().and_then(|(minutes, _, _)| {
+                        Fuel::capture(game)?.trade(
+                            route.quoted_gross.checked_sub(route.quoted_cost)?,
+                            *minutes,
+                            candidate.trade_legs(),
+                            jump?,
+                        )
+                    });
+                    if let Some(reason) = spend_block(game, intent, route.quoted_cost, budget) {
+                        mission.exclusions.push(format!(
+                            "{} to {} · {reason}",
+                            route.commodity, route.delivery.system
+                        ));
+                        continue;
+                    }
                     mission.income_economics.push((route.key(), IncomeEconomics {
                         budget,
                         travel: Some(candidate.pickup_distance_ly().to_bits()),
@@ -633,15 +720,27 @@ impl Mission {
                     mission.trades.push((route, summary));
                 }
             }
-            if let Some(report) = searches.fresh_income_report(&key) {
+            if let Some(report) = searches.fresh_income_report(key) {
                 for candidate in &report.mining {
                     if let Some(route) = candidate.route(game, intent, now)
                         && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                     {
-                        mission.income_economics.push((route.key(), IncomeEconomics {
-                            travel: Some(candidate.ring_distance_ly().to_bits()), ..Default::default()
-                        }));
-                        mission.trades.push((route, candidate.line_for(game)));
+                        let mut metrics = IncomeEconomics {
+                            travel: Some(candidate.ring_distance_ly().to_bits()),
+                            ..Default::default()
+                        };
+                        let mut line = candidate.line_for(game);
+                        if let Some((minutes, rate, budget, basis)) = candidate.cycle(game) {
+                            if spend_block(game, intent, 0, budget).is_some() {
+                                continue;
+                            }
+                            metrics.minutes = Some(minutes);
+                            metrics.rate = Some(rate);
+                            metrics.budget = budget;
+                            line = line.replace("Yield, costs and duration unknown.", &basis);
+                        }
+                        mission.income_economics.push((route.key(), metrics));
+                        mission.trades.push((route, line));
                     }
                 }
             }
@@ -675,19 +774,24 @@ impl Mission {
                 let now = std::time::Instant::now();
                 let research_key = DecisionContext::income(assessment, evidence);
                 let mut searches = searches.searches(scope.as_ref(), game, now)
-                    .chain(searches.regional(research_key.as_ref(), now))
+                    .chain(searches.regional(evidence.preview_key.or(research_key.as_ref()), now))
                     .filter(|search| {
                         let cartography = search.kind == Kind::Cartography;
                         let matching = previous.is_none_or(|plan| matches!(
                             &plan.choice.provenance, Provenance::Search { summary, .. }
                                 if summary.starts_with("Road to Riches (Spansh)") == cartography
                         ));
-                        matching && if cartography { can_map && income.is_some() } else { biology }
+                        matching && if cartography { can_map && income.as_ref().is_some_and(|i|i.allows(IncomeDomain::Exploration)) } else { biology }
                     })
                     .peekable();
                 let limit = income.as_ref().and_then(|intent| intent.minutes);
-                let timed_survey = limit.is_some()
-                    && income.as_ref().is_some_and(|intent| intent.unresolved.is_empty());
+                let timed_survey = (limit.is_some()
+                    || income
+                        .as_ref()
+                        .is_some_and(|i| i.destination.is_some() || i.budget.is_some()))
+                    && income
+                        .as_ref()
+                        .is_some_and(|intent| intent.unresolved.is_empty());
                 mission.survey_notice = if !restrictions.conditions && !timed_survey {
                     Some(Requirement::Conditions.reason(PrerequisiteState::Unknown))
                 } else if matches!(region, Region::Unverified) {
@@ -720,11 +824,26 @@ impl Mission {
                             && !completed.iter().any(|id| id.eq_ignore_ascii_case(
                                 &opportunities::survey_id(&lead.system, &lead.body, kind != Kind::Cartography)))
                             && previous.is_none_or(|plan| !plan.choice.target.named(&lead.system, &lead.body))
-                            && personal.remaining(kind, lead),
+                            && personal.remaining(kind, lead)
+                            && income.as_ref().is_none_or(|i|{
+                                if !i.permits_target(&lead.system) {return false;}
+                                let count=lead.species_names().len();
+                                let budget=crate::objectives::valuation::survey(lead,kind,evidence.mapping_ship().map(|s|s.max_jump_range),
+                                    assessment.observed_collection_minutes(count)).and_then(|s|s.budget(
+                                        crate::objectives::valuation::remaining(lead,kind),Fuel::capture(game),
+                                        (count>0).then(||assessment.collection_fuel(count,&loc.system)).flatten()));
+                                spend_block(game,i,0,budget).is_none()
+                            }),
                     );
+                    let mut survey = survey;
+                    if income.as_ref().is_some_and(|i| i.budget.is_some()) {
+                        survey.itinerary = None;
+                    }
                     let empty = survey.leads.is_empty();
                     mission.survey = (!empty).then_some(survey);
-                    empty.then_some(if timed_survey {
+                    empty.then_some(if income.as_ref().is_some_and(|i|i.destination.is_some()||i.budget.is_some()){
+                        "No survey with verified target and sufficient spending evidence fits all constraints."
+                    } else if timed_survey {
                         "No eligible trip fits the time limit at the slower pace. Check ship range and search coverage."
                     } else if widened {
                         "The provider widened the search beyond the requested range. Run a search within the saved area."
@@ -794,7 +913,7 @@ impl Mission {
             action: route.instructions(),
             evidence: summary.replacen("Trade lead · ", "", 1),
             outcome: if route.mining {
-                format!("{} Cr quoted for one tonne. Yield, time and costs are unknown.",
+                format!("{} Cr quoted for one tonne. Check acquisition time, limpet costs and actual yield.",
                     nexus_data::names::group_unsigned(route.quoted_gross))
             } else {
                 format!("{} Cr estimated commodity margin. {} Cr needed for {} t.",

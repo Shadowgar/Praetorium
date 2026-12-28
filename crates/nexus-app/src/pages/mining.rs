@@ -284,10 +284,31 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                 r.on_hover_text(NOT_NAMED);
             }
         }
+        let hull = s
+            .ship_id
+            .map_or_else(|| "Ship unverified".into(), |id| format!("Ship #{id}"));
+        ui.label(format!(
+            "{hull} · {}",
+            if s.surface {
+                "Surface"
+            } else if s.cracked > 0 {
+                "Cracking observed"
+            } else {
+                "No cracking recorded"
+            }
+        ));
         let (h, m, l) = s.content_counts();
         let metrics = [
             ("refined", format!("{} t", s.total_refined()), pal::accent()),
-            ("per hour", format!("{:.1} t", s.tons_per_hour()), pal::good()),
+            (
+                "per hour",
+                if s.last_activity > s.start {
+                    format!("{:.1} t", s.tons_per_hour())
+                } else {
+                    "Unknown".into()
+                },
+                pal::good(),
+            ),
             ("duration", duration(s.duration_secs()), pal::text()),
             ("prospected", s.prospected.to_string(), pal::text()),
             ("high / med / low", format!("{h} / {m} / {l}"), pal::cyan()),
@@ -326,9 +347,18 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
             let mut best: Vec<_> = s.best_proportion.iter().collect();
             best.sort_by(|a, b| b.1.total_cmp(a.1));
             for (m, p) in best.iter().take(6) {
-                ui.label(RichText::new(format!("Best {m}: {p:.1}%")).color(pal::dim()));
-            }
-        });
+                let mut eligible=0;
+                let mut hits=0;
+                let mut total=0.;
+                for rock in s.prospects.iter().filter(|r| r.remaining>0. && r.remaining.is_finite()) {
+                    eligible+=1;
+                    if let Some((_,v))=rock.materials.iter().find(|(name,v)|name==*m && (0.0..=100.0).contains(v)) {
+                        total+=v;
+                        hits+=1;
+                    }
+                }
+            },
+        );
     });
 }
 

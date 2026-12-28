@@ -175,6 +175,17 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    for r in engineering::synthesis_recipes() {
+        add(
+            -7,
+            format!("{} · synthesis · {} · {}", r.family, r.grade_name(), r.name),
+            format!(
+                "{} · ingredients {} · check stock and equipment in Engineering. Shared journal names require family and ingredient verification.",
+                r.effect,
+                recipe(&r.cost)
+            ),
+        )?;
+    }
     for e in engineering::experimentals() {
         add(
             -7,
@@ -229,7 +240,37 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
         )?;
     }
     for ((id, title), variants) in records {
-        let detail = if variants.len() > 1 {
+        let detail = if variants.len() > 1 && id == -5 {
+            // A price-only disagreement shares technical specifications. Do
+            // not promote either row by sort order or by local import time.
+            let parsed = variants
+                .iter()
+                .map(|s| {
+                    let (head, tail) = s.split_once(" Cr list price")?;
+                    let (body, price) = head.rsplit_once(' ')?;
+                    Some((body, price.parse::<u64>().ok()?, tail))
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(mut rows) = parsed
+                && rows.iter().all(|r| r.0 == rows[0].0 && r.2 == rows[0].2)
+            {
+                rows.sort_by_key(|r| r.1);
+                let prices = rows
+                    .iter()
+                    .map(|r| r.1.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!(
+                    "Price conflict · {prices} Cr · same variant and revision · no preferred price. Verify at outfitting before budgeting. {}price unresolved{}",
+                    rows[0].0, rows[0].2
+                )
+            } else {
+                format!(
+                    "Conflicting specifications · identity unresolved · {}",
+                    variants.into_iter().collect::<Vec<_>>().join(" / ")
+                )
+            }
+        } else if variants.len() > 1 {
             format!(
                 "Conflicting catalogue entries · {}",
                 variants.into_iter().collect::<Vec<_>>().join(" / ")
@@ -466,6 +507,7 @@ fn search(db: &Connection, key: &str, query: &str) -> Result<Vec<String>> {
             let what = match id {
                 15 | -10 => "observed",
                 -2 => "published",
+                -4 | -5 => "indexed locally",
                 _ => "indexed (source age unknown)",
             };
             format!("{what} {} days ago", age / 86400)
@@ -570,6 +612,17 @@ fn restart_and_interrupted_ingestion() {
             .unwrap()
             .iter()
             .any(|s| s.contains("stock"))
+    );
+    let tanks = search(&db, "", "Price conflict").unwrap();
+    assert_eq!(tanks.len(), 6, "{tanks:?}");
+    assert!(tanks.iter().all(|s| s.contains("no preferred price")
+        && s.contains("6249150e98")
+        && s.contains("indexed locally")));
+    let boosts = search(&db, "", "FSD Injection").unwrap();
+    assert!(
+        boosts
+            .iter()
+            .any(|s| s.contains("synthesis") && s.contains("ingredients"))
     );
     let variants = search(&db, "", "hpt_mining_abrblstr_fixed_small").unwrap();
     assert!(

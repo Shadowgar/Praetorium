@@ -8,6 +8,43 @@ use std::{collections::VecDeque, path::PathBuf};
 pub(crate) struct Entry<T> {
     pub id: u64,
     pub item: T,
+    // Compare against the exact stored bytes, even for older payload schemas.
+    stamp: [u8; 32],
+    attempt: i64,
+}
+
+fn stamp(data: &str, token: Option<&str>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update((data.len() as u64).to_le_bytes());
+    h.update(data);
+    if let Some(token) = token {
+        h.update([1]);
+        h.update(token);
+    }
+    h.finalize().into()
+}
+
+fn check_entry(
+    db: &Connection,
+    id: u64,
+    expected: ([u8; 32], i64),
+    claimed: bool,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT payload,token,attempts FROM pending WHERE id=? AND claimed=?
+        AND NOT EXISTS (SELECT 1 FROM final WHERE token=pending.token)
+        AND NOT EXISTS (SELECT 1 FROM decisions WHERE id=pending.id)",
+        params![id as i64, claimed as i64],
+        |r| {
+            let data: String = r.get(0)?;
+            let token: Option<String> = r.get(1)?;
+            if expected != (stamp(&data, token.as_deref()), r.get(2)?) {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            Ok(token)
+        },
+    )
 }
 
 pub(crate) struct Decision {
@@ -96,13 +133,19 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
         let mut items = VecDeque::new();
         let mut uncertain = 0;
         {
-            let mut stmt = db.prepare("SELECT id,payload,claimed FROM pending ORDER BY id")?;
+            let mut stmt =
+                db.prepare("SELECT id,payload,claimed,token,attempts FROM pending ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let item = serde_json::from_str(&row.get::<_, String>(1)?);
                 match (row.get::<_, i64>(2)?, item) {
                     (0, Ok(item)) => items.push_back(Entry {
                         id: row.get::<_, i64>(0)? as u64,
+                        stamp: stamp(
+                            &row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(3)?.as_deref(),
+                        ),
+                        attempt: row.get(4)?,
                         item,
                     }),
                     _ => uncertain += 1,
@@ -173,16 +216,24 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
         let Ok(data) = serde_json::to_string(&item) else {
             return false;
         };
+        let cap = self.max_items as i64;
+        let mut added = false;
         if !self.commit(|db| {
-            db.execute(
-                "INSERT INTO pending(payload,token) VALUES(?,?)",
-                params![data, token],
-            )
-            .map(|_| ())
-        }) {
+            added = db.execute(
+                "INSERT INTO pending(payload,token) SELECT ?1,?2
+                 WHERE (SELECT count(*) FROM pending) < ?3
+                 AND NOT EXISTS (SELECT 1 FROM final WHERE token=?2)
+                 AND NOT EXISTS (SELECT 1 FROM pending WHERE token=?2)",
+                params![data, token, cap],
+            )? == 1;
+            Ok(())
+        }) || !added
+        {
             return false;
         }
         self.items.push_back(Entry {
+            stamp: stamp(&data, token),
+            attempt: 0,
             id: self.db.as_ref().unwrap().last_insert_rowid() as u64,
             item,
         });
@@ -210,7 +261,7 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             return self.admit(item, Some(token)).then(Vec::new);
         }
         let mut retired = Vec::new();
-        let full = self.len() + self.uncertain >= self.max_items;
+        let cap = self.max_items as i64;
         let mut admitted = None;
         if !self.commit(|db|{
             let tx=db.transaction()?;
@@ -221,7 +272,7 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                     retired.push(*id);
                 }
             }
-            if full && retired.is_empty() {return Ok(())}
+            if tx.query_row("SELECT (SELECT count(*) FROM pending)>=? OR EXISTS(SELECT 1 FROM final WHERE token=?)",params![cap,token],|r|r.get::<_,bool>(0))? {return Ok(())}
             tx.execute("INSERT INTO pending(payload,token) VALUES(?,?)",params![data,token])?;
             admitted=Some(tx.last_insert_rowid() as u64);
             tx.commit()
@@ -234,7 +285,12 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                 self.items.remove(pos).map(|e| e.item)
             })
             .collect();
-        self.items.push_back(Entry { id, item });
+        self.items.push_back(Entry {
+            id,
+            item,
+            stamp: stamp(&data, Some(token)),
+            attempt: 0,
+        });
         Some(removed)
     }
     pub fn cancel_claims(&mut self) {
@@ -250,11 +306,24 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             self.recover();
         }
     }
+    fn snapshots(
+        &self,
+        ids: impl Iterator<Item = u64>,
+    ) -> std::collections::HashMap<u64, ([u8; 32], i64)> {
+        let ids: std::collections::HashSet<_> = ids.collect();
+        self.items
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| (e.id, (e.stamp, e.attempt)))
+            .collect()
+    }
     pub fn claim(&mut self, ids: &[u64]) -> bool {
-        self.commit(|db| {
+        let expected = self.snapshots(ids.iter().copied());
+        let ok=self.commit(|db| {
             let tx = db.transaction()?;
             let Some(first) = ids.first() else { return Err(rusqlite::Error::QueryReturnedNoRows) };
             for (position,id) in ids.iter().enumerate() {
+                check_entry(&tx,*id,*expected.get(id).ok_or(rusqlite::Error::InvalidQuery)?,false)?;
                 if tx.execute(
                     "UPDATE pending SET claimed=1,attempts=attempts+1 WHERE id=? AND claimed=0",
                     [*id as i64],
@@ -268,13 +337,28 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
                     params![*id as i64,position as i64,ids.len() as i64,*first as i64])?;
             }
             tx.commit()
-        })
+        });
+        if ok {
+            for e in &mut self.items {
+                if expected.contains_key(&e.id) {
+                    e.attempt = e.attempt.saturating_add(1);
+                }
+            }
+        }
+        ok
     }
     pub fn retry(&mut self, ids: &[u64], deadline: i64) {
+        let expected = self.snapshots(ids.iter().copied());
         if self.commit(|db| {
             let tx = db.transaction()?;
             tx.execute("UPDATE throttle SET deadline=? WHERE id=1", [deadline])?;
             for id in ids {
+                check_entry(
+                    &tx,
+                    *id,
+                    *expected.get(id).ok_or(rusqlite::Error::InvalidQuery)?,
+                    true,
+                )?;
                 if tx.execute(
                     "UPDATE pending SET claimed=0 WHERE id=? AND claimed=1",
                     [*id as i64],
@@ -290,10 +374,17 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
     /// Claim, outcome, token and payload custody share one database. A failed
     /// commit leaves the existing claimed row out of the retry set on reopen.
     pub fn decide(&mut self, decisions: &[Decision], claimed: bool) -> bool {
+        let expected = self.snapshots(decisions.iter().map(|d| d.id));
         if !self.commit(|db| {
             let tx = db.transaction()?;
             for d in decisions {
                 let id = d.id as i64;
+                check_entry(
+                    &tx,
+                    d.id,
+                    *expected.get(&d.id).ok_or(rusqlite::Error::InvalidQuery)?,
+                    claimed,
+                )?;
                 if tx.execute(
                     "INSERT INTO decisions SELECT id, token, ?, ?, unixepoch()
                     FROM pending WHERE id=? AND claimed=? AND token IS NOT NULL",
@@ -552,18 +643,27 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
     }
     pub fn update(&mut self, id: u64, f: impl FnOnce(&mut T)) {
         if let Some(e) = self.items.iter_mut().find(|e| e.id == id) {
+            let expected = (e.stamp, e.attempt);
             f(&mut e.item);
             let Ok(data) = serde_json::to_string(&e.item) else {
                 self.degraded = true;
                 return;
             };
-            self.commit(|db| {
-                db.execute(
+            let mut updated = None;
+            if self.commit(|db| {
+                let tx = db.transaction()?;
+                let token = check_entry(&tx, id, expected, true)?;
+                tx.execute(
                     "UPDATE pending SET payload=? WHERE id=?",
                     params![data, id as i64],
-                )
-                .map(|_| ())
-            });
+                )?;
+                updated = Some(stamp(&data, token.as_deref()));
+                tx.commit()
+            }) && let Some(e) = self.items.iter_mut().find(|e| e.id == id)
+                && let Some(value) = updated
+            {
+                e.stamp = value;
+            }
         }
     }
     pub fn retain(&mut self, reason: &str, mut keep: impl FnMut(&T) -> bool) -> Vec<T> {
@@ -676,6 +776,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn competing_writers_cannot_overfill_or_resubmit_final_tokens() {
+        let dir = TempDir::new("competing");
+        let path = dir.0.join("q.db");
+        let mut a = DiskQueue::<String>::open(path.clone(), 1);
+        let mut b = DiskQueue::<String>::open(path.clone(), 1);
+        assert!(a.admit("one".into(), Some("key")));
+        assert!(!b.admit("two".into(), Some("other")));
+        let id = a.front().unwrap().id;
+        let mut stale = DiskQueue::<String>::open(path, 1);
+        assert!(a.claim(&[id]));
+        a.retry(&[id], 0);
+        assert!(!stale.claim(&[id]));
+        assert!(a.claim(&[id]));
+        assert!(a.decide(
+            &[Decision {
+                id,
+                state: "rejected",
+                code: Some(400),
+                hold: false
+            }],
+            true
+        ));
+        assert!(!b.admit("one".into(), Some("key")));
+        assert!(b.admit("two".into(), Some("other")));
+    }
+
+    #[test]
+    fn changed_owner_during_attempt_quarantines_outcome() {
+        let dir = TempDir::new("rotation");
+        let path = dir.0.join("q.db");
+        let mut a = DiskQueue::<String>::open(path.clone(), 4);
+        assert!(a.admit("one".into(), Some("owner A")));
+        let id = a.front().unwrap().id;
+        assert!(a.claim(&[id]));
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE pending SET token='owner B'", [])
+            .unwrap();
+        assert!(!a.decide(
+            &[Decision {
+                id,
+                state: "accepted",
+                code: Some(200),
+                hold: false
+            }],
+            true
+        ));
+        let b = DiskQueue::<String>::open(path, 4);
+        assert_eq!((b.len(), b.uncertain), (0, 1));
+        assert_eq!(
+            b.database()
+                .query_row("SELECT count(*) FROM final", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn survives_reopen() {
         let dir = TempDir::new("queue");
         let path = dir.0.join("q.jsonl");
@@ -687,7 +845,9 @@ pub(crate) mod tests {
             let id_b = q.iter().nth(1).unwrap().id;
             q.remove(id_b, "expired");
             let id_c = q.iter().nth(1).unwrap().id;
+            assert!(q.claim(&[id_c]));
             q.update(id_c, |s| s.push('!'));
+            q.retry(&[id_c], 0);
         }
         let q: DiskQueue<String> = DiskQueue::open(path.clone(), 100);
         let items: Vec<_> = q.iter().map(|e| e.item.clone()).collect();

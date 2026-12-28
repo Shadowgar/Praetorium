@@ -157,6 +157,99 @@ impl Order {
             .and_then(|v| Plan::from_loadout(&v))
             .is_some_and(|p| Self::signature(&p) == self.baseline)
     }
+    fn live_plan(&self, game: &GameState) -> Option<Plan> {
+        let ship = game.fleet.current()?;
+        if self.ship != Some(ship.id)
+            || self.hull != ship.ship_type
+            || game.awaiting_loadout
+            || ship.loadout_ts.is_zero()
+            || ship.loadout_ts < game.cmdr.last_login
+            || ship.loadout_ts < game.fitting_changed
+            || ship.loadout_ts > game.last_event
+        {
+            return None;
+        }
+        let raw: serde_json::Value = serde_json::from_str(ship.loadout_json.as_ref()?).ok()?;
+        if raw["ShipID"].as_u64() != self.ship {
+            return None;
+        }
+        Plan::from_loadout(&raw).filter(|p| p.hull == self.hull)
+    }
+
+    pub(super) fn remaining(&self, plan: Option<&Plan>) -> Vec<(String, u32)> {
+        let mut needs = std::collections::BTreeMap::<String, u32>::new();
+        for p in self.parts.iter().filter(|p| p.full_roll) {
+            let Some((bp, grade)) = &p.blueprint else {
+                return self.materials.clone();
+            };
+            let Some(recipe) = nexus_data::engineering::blueprint_for(&p.item, bp) else {
+                return self.materials.clone();
+            };
+            let installed = plan
+                .and_then(|v| v.module_in(&p.slot))
+                .filter(|m| m.item == p.item);
+            let from = installed
+                .and_then(|m| {
+                    let (name, level) = m.blueprint.as_ref()?;
+                    if !recipe.is(name) || *level == 0 || *level > *grade {
+                        return None;
+                    }
+                    let complete = m
+                        .engineering
+                        .as_ref()
+                        .and_then(|e| e["Quality"].as_f64())
+                        .is_some_and(|q| (0.9999..=1.).contains(&q));
+                    Some(if complete {
+                        level.saturating_add(1)
+                    } else {
+                        *level
+                    })
+                })
+                .unwrap_or(1);
+            let mut add = |key: String, n: u32| {
+                let v = needs.entry(key).or_default();
+                *v = v.saturating_add(n);
+            };
+            if from <= *grade {
+                for (s, n) in nexus_data::trader::blueprint_shopping(
+                    recipe,
+                    from,
+                    *grade,
+                    fit::ROLLS_PER_GRADE,
+                ) {
+                    add(s, n);
+                }
+            }
+            if let Some(effect) = &p.effect
+                && installed.and_then(|m| m.experimental.as_ref()) != Some(effect)
+            {
+                let Some(x) = nexus_data::engineering::experimental(effect) else {
+                    return self.materials.clone();
+                };
+                for i in &x.cost {
+                    add(i.symbol.clone(), i.count);
+                }
+            }
+        }
+        needs.into_iter().collect()
+    }
+
+    pub(crate) fn workshops(&self) -> Vec<(String, String)> {
+        let mut stops = std::collections::BTreeSet::new();
+        for part in self.parts.iter().filter(|p| p.full_roll) {
+            if let Some((bp, g)) = &part.blueprint
+                && let Some(b) = nexus_data::engineering::blueprint_for(&part.item, bp)
+            {
+                for p in b.engineers_for_grade(*g) {
+                    if let Some(e) = nexus_data::engineering::engineer_by_name(&p.engineer) {
+                        stops.insert((e.name.clone(), e.system.clone()));
+                    }
+                }
+            }
+        }
+        stops.into_iter().collect()
+    }
+
     pub(crate) fn shopping(
         &self,
         game: &GameState,
@@ -180,27 +273,70 @@ impl Order {
             "{target} · original estimate {} Cr plus {} Cr reserve",
             self.price, self.reserve
         )];
+        let plan = self.live_plan(game);
+        let requirements = self.remaining(plan.as_ref());
         let mat = &game.inventory.materials;
-        if !self.materials.is_empty() {
-            if mat.updated.is_zero() || mat.updated < game.cmdr.last_login {
-                notes.push("Refresh Materials before engineering".into());
+        if let Some(plan) = &plan {
+            let changed = || self.parts.iter().filter(|p| p.changed);
+            let installed = changed()
+                .filter(|p| plan.module_in(&p.slot).is_some_and(|m| m.item == p.item))
+                .count();
+            notes.push(format!("{installed}/{} changed slots match the item. Power, engineering and balance checked separately.",changed().count()));
+        }
+        if !self.materials.is_empty() || !requirements.is_empty() {
+            if requirements.is_empty() {
+                notes.push(
+                    "Requested engineering recorded. Check final loadout and balance.".into(),
+                );
             } else {
-                let missing = self
-                    .materials
-                    .iter()
-                    .filter_map(|(s, n)| {
-                        let gap = i64::from(*n) - mat.count(s);
-                        (gap > 0).then(|| format!("{} × {gap}", material_name(s)))
-                    })
-                    .collect::<Vec<_>>();
-                notes.push(if missing.is_empty() {
-                    "Recorded stock covers original material estimate".into()
+                notes.push(format!("Remaining estimate · {} · {} rolls per unfinished grade assumed. Actual rolls can vary.",
+                    requirements.iter().map(|(s,n)|format!("{} × {n}",material_name(s))).collect::<Vec<_>>().join(", "),fit::ROLLS_PER_GRADE));
+                if mat.updated.is_zero()
+                    || mat.updated < game.cmdr.last_login
+                    || mat.updated > game.last_event
+                {
+                    notes.push("Refresh Materials before engineering".into());
                 } else {
-                    format!("Original recipe shortfall · {}", missing.join(", "))
-                });
+                    let stock = mat
+                        .raw
+                        .iter()
+                        .chain(&mat.manufactured)
+                        .chain(&mat.encoded)
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect::<std::collections::HashMap<_, _>>();
+                    let options = nexus_data::trader::plan_shopping(&requirements, &stock);
+                    if options.missing.is_empty() {
+                        notes.push("Recorded stock covers this estimate.".into());
+                    }
+                    for (s, n) in options.missing {
+                        notes.push(format!("Short {} × {n}", material_name(&s)));
+                    }
+                    for t in options.trades {
+                        notes.push(format!(
+                            "Alternative · {} trader · {} × {} for {} × {}",
+                            t.trader,
+                            material_name(&t.give),
+                            t.give_qty,
+                            material_name(&t.receive),
+                            t.receive_qty
+                        ));
+                    }
+                    for gap in options.unresolved {
+                        notes.push(format!(
+                            "Still needed · {} × {} · check Engineering → Where to get it",
+                            material_name(&gap.symbol),
+                            gap.qty
+                        ));
+                    }
+                    notes.push("Check reserves for other builds before exchanging. Stock changes only with journal evidence.".into());
+                }
             }
         }
-        for part in self.parts.iter().filter(|p| p.full_roll) {
+        for part in self
+            .parts
+            .iter()
+            .filter(|p| p.full_roll && !requirements.is_empty())
+        {
             if let Some((bp, g)) = &part.blueprint
                 && let Some(b) = nexus_data::engineering::blueprint_for(&part.item, bp)
             {
@@ -220,6 +356,19 @@ impl Order {
                                     if e.permit { " · permit required" } else { "" }
                                 )
                             });
+                        let workshop = if ready {
+                            workshop
+                        } else {
+                            nexus_data::engineering::engineer_by_name(&p.engineer).map_or(
+                                workshop.clone(),
+                                |e| {
+                                    format!(
+                                        "{workshop} · discovery {} · invitation {} · unlock {}",
+                                        e.discovery, e.meeting, e.unlock
+                                    )
+                                },
+                            )
+                        };
                         format!(
                             "{}{workshop} ({})",
                             p.engineer,
@@ -410,7 +559,13 @@ impl Order {
                     && (m.on, m.priority) == p.power
                     && (p.full_roll || p.retained_engineering == m.engineering)
                     && p.effect == m.experimental
-                    && (!p.full_roll || m.quality.is_some_and(|q| (0.9999..=1.0).contains(&q)))
+                    && (!p.full_roll
+                        || m.engineering.as_ref().is_some_and(|e| {
+                            e["Level"].as_u64() == p.blueprint.as_ref().map(|(_, g)| u64::from(*g))
+                                && e["Quality"]
+                                    .as_f64()
+                                    .is_some_and(|q| (0.9999..=1.0).contains(&q))
+                        }))
             })
         };
         let engineered = self.parts.iter().filter(|p| p.full_roll).all(exact);
@@ -426,8 +581,10 @@ impl Order {
             flags.push(
                 engineered
                     || (mat.updated.0 > self.since
+                        && mat.updated >= game.cmdr.last_login
+                        && mat.updated <= game.last_event
                         && self
-                            .materials
+                            .remaining(Some(&plan))
                             .iter()
                             .all(|(s, n)| mat.count(s) >= i64::from(*n))),
             );
@@ -469,4 +626,42 @@ impl Order {
         }
         changed
     }
+}
+
+#[test]
+fn partial_drive_retains_incomplete_grade_and_workshop_options() {
+    let (draft, _) = super::fixture_order();
+    let mut order = draft.fitting.unwrap();
+    let part = order
+        .parts
+        .iter_mut()
+        .find(|p| p.slot.eq_ignore_ascii_case("FrameShiftDrive"))
+        .unwrap();
+    part.full_roll = true;
+    part.blueprint = Some(("FSD_LongRange".into(), 5));
+    let mut ship = Plan::stock(fit::hull("python").unwrap());
+    ship.set(&part.slot, Some(&part.item));
+    let recipe = |quality: f64| {
+        let mut plan = ship.clone();
+        let drive = plan
+            .fitted
+            .iter_mut()
+            .find(|f| f.slot.eq_ignore_ascii_case("FrameShiftDrive"))
+            .unwrap();
+        drive.blueprint = Some(("FSD_LongRange".into(), 5));
+        drive.engineering = Some(serde_json::json!({"Level":5,"Quality":quality}));
+        order.remaining(Some(&plan))
+    };
+    let partial = recipe(0.7);
+    assert!(!partial.is_empty() && partial != order.remaining(None));
+    assert_eq!(partial, recipe(1.1));
+    assert!(recipe(1.).is_empty());
+    assert!(order.workshops().iter().any(|(_, s)| s == "Deciat"));
+    let notes = order.shopping(&GameState::default()).unwrap().2;
+    assert!(
+        notes.contains("Refresh Materials")
+            && notes.contains("invitation")
+            && notes.contains("Deciat"),
+        "{notes}"
+    );
 }

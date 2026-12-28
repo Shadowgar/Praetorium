@@ -1,6 +1,14 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.28 development
+## RECOVERY-01 · Alpha.29 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 18ad16bbdb7d75a42b124cbb8c8fe69ccb550d79. HOLD remains in force for RECOVERY-01 and integrated M1. Keep all 202 requirements, original specialist gates, approved native references, parity inventories and STR-14. No merge, release or advancement.
+
+Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
+
+In Fleet, review the proposed build before committing. Inspect “Progress, materials and access” for outstanding work and “Workshop route options” for navigation. Check stock, access and actual rolls in game. A route preview proves no purchase or installation. Use “Codex Price conflict” to inspect disputed prices or “Codex FSD Injection” for synthesis ingredients.
+
+## Historical RECOVERY-01 · Alpha.28 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.27](https://github.com/Shadowgar/Praetorium/commit/db0bf7c31a3e01cac7b88a08b826417dcbbf6ad4). All 202 original requirements, approved native designs, acceptance gates and STR-14 remain in force. Recovery and integrated M1 remain open. No advancement, merge or public release.
 
@@ -46,7 +54,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.28` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.29` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 

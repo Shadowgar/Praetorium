@@ -1099,6 +1099,13 @@ impl GameState {
             Event::ProspectedAsteroid(p) => {
                 self.history.deed(ts, Deed::Prospected);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_prospected(p, ts, &sys, body.as_deref());
                 if let Some(m) = p.motherlode_material_localised.as_ref().or(p.motherlode_material.as_ref()) {
                     let m = m.clone();
@@ -1107,7 +1114,7 @@ impl GameState {
                             .detail(format!("{m} core ({})", p.content_localised.clone().unwrap_or_default()))
                             .speak(format!("Motherlode detected. {m}."))
                     });
-                } else if let Some(best) = p.materials.iter().max_by(|a, b| a.proportion.total_cmp(&b.proportion))
+                } else if p.remaining > 0.0 && let Some(best) = p.materials.iter().max_by(|a, b| a.proportion.total_cmp(&b.proportion))
                     && best.proportion >= 25.0 {
                         let name = best.name_localised.clone().unwrap_or_else(|| best.name.clone());
                         let prop = best.proportion;
@@ -1121,6 +1128,13 @@ impl GameState {
             Event::MiningRefined(r) => {
                 self.history.deed(ts, Deed::Refined);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_refined(r, ts, &sys, body.as_deref());
                 // The Rhino's refinery: the tonne goes to the mining location this landing named. Where it came out is
                 // only known live (Status.json); a replayed journal has no positions.
@@ -1143,9 +1157,29 @@ impl GameState {
             Event::AsteroidCracked(_) => {
                 self.history.deed(ts, Deed::Cracked);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_cracked(ts, &sys, body.as_deref());
             }
-            Event::LaunchDrone(d) => self.mining.on_drone(d, ts),
+            Event::LaunchDrone(d) => {
+                if self.mining.session.is_some()
+                    || matches!(d.kind.as_str(), "Prospector" | "Collection")
+                {
+                    self.mining.scope_session(
+                        self.aboard(),
+                        self.location.in_srv,
+                        &self.location.system,
+                        self.location.body.as_deref(),
+                        ts,
+                    );
+                    self.mining.on_drone(d, ts);
+                }
+            }
 
             // ---------------------------------------------------------------- materials & engineering
             Event::Materials(m) => self.inventory.materials.snapshot(m, ts),
@@ -1360,7 +1394,7 @@ impl GameState {
             }
             Event::CarrierFinance(f) => {
                 if let Some(c) = self.carrier_for(f.carrier_type.as_deref(), f.carrier_id) {
-                    c.on_finance(f);
+                    c.on_finance(f, ts);
                 }
             }
             Event::CarrierBankTransfer(t) => {

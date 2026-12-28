@@ -1040,10 +1040,18 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
 
     let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
     let arrived = model.active().unwrap().location.last_arrival.0;
-    event(&mut model, arrived + 1, "Loadout",
-        r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0}]}"#);
-    event(&mut model, arrived + 2, "Docked",
-        r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Port","MarketID":50}"#);
+    event(
+        &mut model,
+        arrived + 1,
+        "Loadout",
+        r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"MaxJumpRange":20.0,"Rebuy":200,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_CargoRack_Size2_Class1","On":true,"Health":1.0}]}"#,
+    );
+    event(
+        &mut model,
+        arrived + 2,
+        "Docked",
+        r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Port","MarketID":50}"#,
+    );
     if travelling {
         event(&mut model, arrived + 3, "FSDJump",
             r#"{"StarSystem":"Origin","SystemAddress":12346,"StarPos":[-2,0,0]}"#);
@@ -1067,7 +1075,65 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let offer = input.generate(1).unwrap();
     let generated = input.mission_choices(&offer);
     assert_eq!(generated.len(), 1, "{offer:?}");
-    assert_eq!(offer.mission.as_ref().unwrap().decision_context.as_ref().unwrap().offers[0].id, "trade/50/70/gold/10");
+    assert_eq!(
+        offer
+            .mission
+            .as_ref()
+            .unwrap()
+            .decision_context
+            .as_ref()
+            .unwrap()
+            .offers[0]
+            .id,
+        "trade/50/70/gold/10"
+    );
+    let saved = memory.clone();
+    let preview = |text| {
+        crate::objectives::comparison::answer(
+            text,
+            gameplay.with_searches(Some(&searches)),
+            Some((&memory, 1)),
+        )
+        .unwrap()
+    };
+    let (review, draft) = preview(
+        "Replan my income objective within 30 minutes ship 7 destination Fixture Buyer without combat and propose an objective",
+    );
+    assert!(
+        review.contains("Buy 10 t Gold") && review.contains("27 min"),
+        "{review}"
+    );
+    let draft = draft.unwrap();
+    let intent = crate::objectives::goal::IncomeIntent::from_draft(&draft).unwrap();
+    for d in crate::objectives::goal::IncomeDomain::ALL {
+        assert_eq!(
+            intent.allows(d),
+            d == crate::objectives::goal::IncomeDomain::Trading
+        );
+    }
+    assert_eq!(draft.description, memory.objectives[0].draft.description);
+    assert_eq!(intent.minutes, Some(30));
+    assert_eq!(intent.destination.as_deref(), Some("fixture buyer"));
+    for (text, why) in [
+        ("Replan my income objective within 20 minutes", "exceeds"),
+        (
+            "Replan my income objective ship 13",
+            "ship condition failed",
+        ),
+        ("Replan my income objective destination Sol", "Removed"),
+        ("Replan my income objective budget 500 Cr", "Removed"),
+        (
+            "Replan my income objective budget 2 million Cr",
+            "fuel spending unverified",
+        ),
+    ] {
+        let (out, offer) = preview(text);
+        assert!(
+            !out.contains("Buy 10 t Gold") && out.contains(why) && offer.is_none(),
+            "{out}"
+        );
+    }
+    assert_eq!(memory, saved);
     let choice = generated[0].clone();
     let steps = choice.preview_steps().collect::<Vec<_>>();
     assert_eq!(choice.preview_system_name(), if travelling { "Colonia" } else { "Fixture Buyer" });

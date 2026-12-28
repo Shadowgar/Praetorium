@@ -1243,7 +1243,17 @@ impl NexusApp {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }
                     pages::ask::AskAction::Presentation(crate::presentation::Action::OpenObjective(id)) => {
-                        if self.objectives.memory(&model).is_some_and(|memory| memory.objective(id).is_some()) {
+                        if self.objective_ui.has_draft() {
+                            self.notices.push(crate::notices::Notice {
+                                title: "Objectives draft preserved",
+                                text: "Finish or discard the existing draft in Objectives before switching.".into(),
+                                closable: true, action: None,
+                            });
+                        } else if self
+                            .objectives
+                            .memory(&model)
+                            .is_some_and(|memory| memory.objective(id).is_some())
+                        {
                             self.objective_ui.select_for_review(id);
                             self.objective_ui.conversation_hidden = false;
                             self.narrow_conversation = false;

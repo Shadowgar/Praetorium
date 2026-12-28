@@ -133,8 +133,24 @@ impl AssistantService {
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
         if verified && within_limit {
-            if let Some((text,draft))=crate::objectives::comparison::answer(question,AssessmentEvidence::capture(model,live).with_searches(searches),snapshot){
-                self.record_native(question,text,Vec::new(),started);
+            if let Some((text, draft)) = crate::objectives::comparison::answer(
+                question,
+                AssessmentEvidence::capture(model, live).with_searches(searches),
+                snapshot,
+            ) {
+                self.record_native(question, text.clone(), Vec::new(), started);
+                if let Some((memory, _)) = snapshot
+                    && let Some(id) = memory.active
+                    && memory
+                        .objective(id)
+                        .is_some_and(|o| crate::objectives::goal::researches_income(&o.draft))
+                    && let Some(ex) = self.exchanges.last_mut()
+                {
+                    ex.presentation.blocks = vec![
+                        Block::text(text),
+                        Block::Action(crate::presentation::Action::OpenObjective(id)),
+                    ];
+                }
                 self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
                 return true;
             }

@@ -12,6 +12,7 @@ pub(crate) struct AssessmentEvidence<'a> {
     session_start: Timestamp,
     pub(super) allow_frontier: bool,
     pub(super) searches: Option<&'a SearchEvidence>,
+    pub(super) preview_key: Option<&'a super::executive::DecisionContext>,
     model: &'a Model,
 }
 
@@ -22,6 +23,7 @@ impl<'a> AssessmentEvidence<'a> {
             live,
             session_start: model.journal_session_start(),
             searches: None,
+            preview_key: None,
             allow_frontier: true,
             model,
         }

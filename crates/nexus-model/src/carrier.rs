@@ -149,6 +149,9 @@ pub struct Carrier {
     pub stats_updated: Timestamp,
     pub fuel_updated: Timestamp,
     pub balance_updated: Timestamp,
+    pub allocation_updated: Timestamp,
+    // Retain cancellations so delayed order messages cannot resurrect them.
+    order_updated: BTreeMap<String, Timestamp>,
 }
 
 impl Carrier {
@@ -198,8 +201,11 @@ impl Carrier {
             self.decommission = None;
         }
         self.space = s.space_usage.clone();
-        let balance=self.finance.carrier_balance;
-        self.finance = s.finance.clone();
+        let balance = self.finance.carrier_balance;
+        if ts >= self.allocation_updated {
+            self.finance = s.finance.clone();
+            self.allocation_updated = ts;
+        }
         if ts<self.balance_updated {self.finance.carrier_balance=balance;}
         else {self.balance_updated=ts;}
         self.crew = s.crew.clone();
@@ -357,11 +363,15 @@ impl Carrier {
         }
     }
 
-    pub fn on_finance(&mut self, f: &ev::CarrierFinance) {
-        if !self.mine(f.carrier_id) {
+    pub fn on_finance(&mut self, f: &ev::CarrierFinance, ts: Timestamp) {
+        if self.id != Some(f.carrier_id) || ts < self.allocation_updated.max(self.stats_updated) {
             return;
         }
-        self.finance.carrier_balance = f.carrier_balance;
+        self.allocation_updated = ts;
+        if ts >= self.balance_updated {
+            self.finance.carrier_balance = f.carrier_balance;
+            self.balance_updated = ts;
+        }
         self.finance.reserve_balance = f.reserve_balance;
         self.finance.available_balance = f.available_balance;
         if f.reserve_percent.is_some() {
@@ -390,6 +400,10 @@ impl Carrier {
             return;
         }
         let symbol = commodity_symbol(&o.commodity);
+        if symbol.is_empty() || self.order_updated.get(&symbol).is_some_and(|at| ts < *at) {
+            return;
+        }
+        self.order_updated.insert(symbol.clone(), ts);
         if o.cancel_trade.unwrap_or(false) {
             self.trade_orders.remove(&symbol);
             return;
@@ -648,6 +662,57 @@ mod tests {
 
     /// Orders go by the journal's symbol: a cancel without `Commodity_Localised`, or written after the game's
     /// language changed, still finds the order it cancels.
+    #[test]
+    fn late_orders_and_finance_cannot_rewind_newer_evidence() {
+        let mut c = own();
+        c.on_trade_order(&order("steel", None, None, true), at(8));
+        c.on_trade_order(&order("steel", None, Some(12), false), at(7));
+        assert!(c.trade_orders.is_empty());
+        c.on_finance(
+            &ev::CarrierFinance {
+                carrier_id: ID,
+                carrier_balance: 50,
+                available_balance: 40,
+                reserve_balance: 10,
+                ..Default::default()
+            },
+            at(8),
+        );
+        c.on_stats(
+            &ev::CarrierStats {
+                carrier_id: ID,
+                ..Default::default()
+            },
+            at(6),
+        );
+        assert_eq!(
+            (c.finance.available_balance, c.finance.carrier_balance),
+            (40, 50)
+        );
+        c.on_bank_transfer(
+            &ev::CarrierBankTransfer {
+                carrier_id: ID,
+                carrier_balance: 90,
+                ..Default::default()
+            },
+            at(10),
+        );
+        c.on_finance(
+            &ev::CarrierFinance {
+                carrier_id: ID,
+                carrier_balance: 60,
+                available_balance: 45,
+                ..Default::default()
+            },
+            at(9),
+        );
+        assert_eq!(
+            (c.finance.available_balance, c.finance.carrier_balance),
+            (45, 90)
+        );
+        assert!(c.balance_updated > c.allocation_updated);
+    }
+
     #[test]
     fn a_cancel_finds_its_order_in_any_language() {
         let mut c = own();

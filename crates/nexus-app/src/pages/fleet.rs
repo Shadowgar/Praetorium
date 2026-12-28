@@ -686,6 +686,19 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
             action = one_card(ui, gs, st, spansh, rt, one_now);
             return;
         }
+        if let Some((order,_))=&st.review {
+            let stops=order.workshops();
+            if !stops.is_empty(){
+                ui.collapsing("Workshop route options",|ui|{
+                    footnote(ui,"Choose one workshop after sourcing. Check rank, permit, materials and experimental access first. Navigation previews the route.");
+                    ui.horizontal_wrapped(|ui|{
+                        for (name,system) in stops {
+                            if ui.button(format!("Plot to {name} · {system}")).clicked(){action=Some(FleetAction::PlotTo(system));}
+                        }
+                    });
+                });
+            }
+        }
         let avail = ui.available_width();
         if avail >= 880.0 {
             ui.horizontal_top(|ui| {
@@ -694,12 +707,12 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
                     build_card(ui, gs, st);
                 });
                 ui.add_space(widgets::GAP - ui.spacing().item_spacing.x);
-                ui.vertical(|ui| action = search_card(ui, gs, st, spansh, rt, search_now));
+                ui.vertical(|ui| if let Some(a)=search_card(ui, gs, st, spansh, rt, search_now){action=Some(a);});
             });
         } else {
             build_card(ui, gs, st);
             ui.add_space(widgets::GAP);
-            action = search_card(ui, gs, st, spansh, rt, search_now);
+            if let Some(a)=search_card(ui, gs, st, spansh, rt, search_now){action=Some(a);}
         }
     });
     action
@@ -734,8 +747,24 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
             }
         },
         |ui| {
-            let to_buy = st.needs.iter().filter(|n| n.selected_for_purchase()).count();
-            ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::dim()));
+            let to_buy = st
+                .needs
+                .iter()
+                .filter(|n| n.selected_for_purchase())
+                .count();
+            let (summary, detail) = st.source.split_once('\n').unwrap_or((&st.source, ""));
+            ui.label(
+                RichText::new(format!(
+                    "{to_buy} of {} to buy · from {summary}",
+                    st.needs.len()
+                ))
+                .color(pal::dim()),
+            );
+            if !detail.is_empty() {
+                ui.collapsing("Progress, materials and access", |ui| {
+                    ui.label(detail);
+                });
+            }
             if st.review.is_some() {
                 footnote(ui,"Review remaining quantities. Check storage, transfer costs and access in game. Find stations sends the selected query to Spansh. No purchase or approval here.");
             }

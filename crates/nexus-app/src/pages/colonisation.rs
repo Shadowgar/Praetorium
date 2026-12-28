@@ -317,6 +317,53 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
 
 /// One proposed load at a time. Exclude assigned and stolen cargo from
 /// deliverable quantities but retain their full hold occupancy.
+fn mixed_load(
+    goods: &mut [(&str, &str, i64, i64, i64)],
+    mut free: i64,
+    mut funds: i64,
+) -> (Vec<String>, i64, i128) {
+    let mut seen = std::collections::HashSet::new();
+    let mut load = Vec::new();
+    let mut cost = 0;
+    let mut margin = 0;
+    goods.sort_by_key(|&(symbol, _, _, price, payment)| {
+        (
+            Reverse(i128::from(payment) - i128::from(price)),
+            price,
+            symbol,
+        )
+    });
+    for &(symbol, name, qty, price, payment) in goods.iter() {
+        if price <= 0 || payment <= 0 || !seen.insert(symbol) {
+            continue;
+        }
+        let n = qty.min(free).min(funds / price);
+        if n <= 0 {
+            continue;
+        }
+        load.push(format!("{n} t {name}"));
+        free -= n;
+        funds -= n * price;
+        cost += n * price;
+        margin += i128::from(n) * i128::from(payment - price);
+    }
+    (load, cost, margin)
+}
+
+#[test]
+fn shared_depot_load_never_reuses_capital_hold_or_duplicate_stock() {
+    let mut rows = [
+        ("b", "B", 12, 20, 30),
+        ("a", "A", 3, 10, 40),
+        ("a", "A", 3, 10, 40),
+    ];
+    assert_eq!(
+        mixed_load(&mut rows, 8, 100),
+        (vec!["3 t A".into(), "3 t B".into()], 90, 120)
+    );
+    assert_eq!(mixed_load(&mut rows, 4, 100).1, 50);
+}
+
 fn supply_load(remaining:i64,aboard:i64,free:i64,stock:i64,price:i64,capital:i64,reserve:i64,rate:i64)->Option<(i64,i64,i128)>{
     if remaining<=0 || aboard<0 || free<0 || price<=0 || stock<0 || reserve<=0 || rate<=0 {return None;}
     let tonnes=(remaining-aboard).max(0).min(free).min(stock).min(capital.saturating_sub(reserve).max(0)/price);
@@ -400,6 +447,65 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
             ui.label(RichText::new(e).color(pal::bad()));
         }
         Some(Ok(list)) => {
+            if !d.is_stale(now)
+                && d.updated <= now
+                && !d.updated.is_zero()
+                && let (Some(ship), Some(free), Some(credits)) =
+                    (ship, available, gs.trade_capital())
+                && gs.history.credit_observed_at >= gs.cmdr.last_login
+                && !gs.history.credit_observed_at.is_zero()
+                && gs.history.credit_observed_at <= gs.last_event
+                && ship.rebuy > 0
+                && free > 0
+            {
+                let mut stops = std::collections::BTreeMap::new();
+                for s in list {
+                    let Some(r) = d.resources.iter().find(|r| r.symbol == s.symbol) else {
+                        continue;
+                    };
+                    for h in &s.hits {
+                        if h.market_id == 0
+                            || h.market_id == d.market_id
+                            || h.is_carrier
+                            || h.price <= 0
+                            || h.quantity <= 0
+                            || !now
+                                .0
+                                .checked_sub(h.updated_unix)
+                                .is_some_and(|age| (0..=7 * 86400).contains(&age))
+                        {
+                            continue;
+                        }
+                        let qty = r
+                            .remaining()
+                            .saturating_sub(aboard(&s.symbol))
+                            .min(h.quantity);
+                        if qty > 0 && r.payment > 0 {
+                            stops
+                                .entry((h.market_id, &h.station, &h.system))
+                                .or_insert_with(Vec::new)
+                                .push((
+                                    s.symbol.as_str(),
+                                    s.name.as_str(),
+                                    qty,
+                                    h.price,
+                                    r.payment,
+                                ));
+                        }
+                    }
+                }
+                for ((_, station, system), mut goods) in stops {
+                    let (load, cost, margin) =
+                        mixed_load(&mut goods, free, credits.saturating_sub(ship.rebuy));
+                    if load.len() > 1 {
+                        ui.label(format!("One pickup · {station} in {system} → {} · {} · {cost} Cr purchase · {margin:+} Cr projected margin",d.system,load.join(", ")));
+                        footnote(
+                            ui,
+                            "Alternative load by margin per tonne. Shared hold and funds after rebuy. Check pads, docking and demand. Travel expenses excluded.",
+                        );
+                    }
+                }
+            }
             let table = Comparison::new(ui, &["Commodity", "Nearest seller", "Distance", "Price / stock", "Data age"], &[128.0, 180.0, 84.0, 184.0, 92.0]);
             if !table.stacked {
                 table.header(ui, |ui, i| th(ui, table.labels[i]));

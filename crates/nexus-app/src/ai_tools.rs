@@ -4093,7 +4093,7 @@ mod tests {
             "INSERT INTO facts VALUES('another','Felicity Farseer',15,'1',1,'test','private workshop note')",[]).unwrap();
         let rt=tokio::runtime::Runtime::new().unwrap();
         let tools=agent_tools(commander(),&rt);
-        for q in ["Felicity Farseer","hpt_mining_abrblstr_fixed_small"]{
+        for q in ["Felicity Farseer","hpt_mining_abrblstr_fixed_small","Price conflict","FSD Injection"]{
             let native=crate::archive::lookup(Some(&tools.model.read()),q);
             let reply=tools.call("knowledge",&json!({"query":q})).unwrap();
             let rows=reply["codex"].as_array().unwrap();

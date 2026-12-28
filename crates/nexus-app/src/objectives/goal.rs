@@ -195,7 +195,7 @@ pub(crate) fn whole_number(text: &str) -> Option<u64> {
     text.replace(',', "").parse().ok()
 }
 
-fn credit_number(text: &str) -> Option<u64> {
+pub(super) fn credit_number(text: &str) -> Option<u64> {
     for (suffix, scale) in [
         ("billion", 1_000_000_000),
         ("million", 1_000_000),
@@ -315,6 +315,9 @@ pub(crate) struct IncomeIntent {
     pub(crate) stay_in: Option<String>,
     pub(crate) radius: Option<(u32, Option<String>)>,
     pub(crate) minutes: Option<u32>,
+    pub(crate) destination: Option<String>,
+    pub(crate) ship: Option<String>,
+    pub(crate) budget: Option<u64>,
     pub(crate) preferences: Vec<String>,
     pub(crate) unresolved: Vec<String>,
     excluded: Vec<IncomeDomain>,
@@ -348,6 +351,22 @@ impl IncomeIntent {
             && (self.required.is_empty() || self.required.contains(&domain))
     }
 
+    pub(crate) fn permits_target(&self, system: &str) -> bool {
+        self.destination
+            .as_ref()
+            .is_none_or(|name| name.eq_ignore_ascii_case(system))
+    }
+
+    pub(crate) fn matches_ship(&self, ship: Option<&nexus_model::fleet::Ship>) -> bool {
+        self.ship.as_ref().is_none_or(|name| {
+            ship.is_some_and(|s| {
+                name.eq_ignore_ascii_case(&s.ship_type)
+                    || name.eq_ignore_ascii_case(&s.type_name)
+                    || *name == s.id.to_string()
+            })
+        })
+    }
+
     fn clause(&mut self, mut clause: &str, conditions: bool) {
         if let Some(rest) = clause.strip_prefix("i am in ").or_else(|| clause.strip_prefix("i'm in ")) {
             let (system, rest) = rest.split_once(" and ").unwrap_or((rest, ""));
@@ -361,8 +380,27 @@ impl IncomeIntent {
         }
 
         // Split attached clauses from the goal and from one another.
-        let markers = [" without ", " except ", " exclude ", " within ", " only ", " stay in ", " for at most ",
-            " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
+        let markers = [
+            " destination ",
+            " ship ",
+            " budget ",
+            " without ",
+            " except ",
+            " exclude ",
+            " within ",
+            " only ",
+            " stay in ",
+            " for at most ",
+            " i have ",
+            " prefer ",
+            " prioritize ",
+            " avoid ",
+            " no ",
+            " must ",
+            " do not ",
+            " don't ",
+            " never ",
+        ];
         // The "only" in this recognized prefix belongs to the restriction itself.
         let attached = clause.strip_prefix("use only ").unwrap_or(clause);
         if let Some(offset) = markers.iter().filter_map(|marker| attached.find(marker)).min() {
@@ -381,6 +419,26 @@ impl IncomeIntent {
             self.required.push(IncomeDomain::Mining);
             return;
         }
+        if let Some(amount) = clause
+            .strip_prefix("budget ")
+            .and_then(|v| credit_number(v.trim_end_matches(" cr")))
+        {
+            self.budget = Some(self.budget.map_or(amount, |old| old.min(amount)));
+            return;
+        }
+        for (prefix, field) in [
+            ("destination ", &mut self.destination),
+            ("ship ", &mut self.ship),
+        ] {
+            if let Some(value) = clause.strip_prefix(prefix).filter(|v| named_area(v)) {
+                if field.as_deref().is_some_and(|old| old != value) {
+                    self.unresolved.push(clause.into());
+                } else {
+                    *field = Some(value.into());
+                }
+                return;
+            }
+        }
         if let Some(place) = clause.strip_prefix("stay in ").filter(|place| named_area(place)) {
             if self.stay_in.as_deref().is_some_and(|saved| saved != place) {
                 self.unresolved.push(clause.into());
@@ -397,10 +455,10 @@ impl IncomeIntent {
                 return;
             }
             if clause.starts_with("within ") && let Some(radius) = distance_limit(limit) {
-                if self.radius.as_ref().is_some_and(|saved| saved != &radius) {
-                    self.unresolved.push(clause.into());
-                } else {
-                    self.radius = Some(radius);
+                match &self.radius {
+                    Some((_, anchor)) if anchor != &radius.1 => self.unresolved.push(clause.into()),
+                    Some((old, _)) if *old <= radius.0 => (),
+                    _ => self.radius = Some(radius),
                 }
                 return;
             }

@@ -180,7 +180,7 @@ pub(crate) struct Budget {
     pub fuel: [u64; 2],
     pub net: [i128; 2],
     pub hourly: [i128; 2],
-    observations: usize,
+    pub(crate) observations: usize,
 }
 
 pub(crate) fn after_fuel(

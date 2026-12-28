@@ -320,12 +320,19 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 let credits = |v| format!("{} Cr", nexus_data::names::group_digits(v));
                 ui.label(RichText::new(credits(f.carrier_balance)).font(display(24.0)).color(pal::gold()));
                 ui.separator();
-                if c.balance_updated>c.stats_updated {
+                let stale=c.balance_updated>c.allocation_updated;
+                if stale {
                     note(ui,"Balance updated by a transfer. Refresh Carrier Management to reconcile available and reserved funds.");
                 }
+                if !c.balance_updated.is_zero() {
+                    note(ui,&format!("Balance observed {} UTC",c.balance_updated.to_iso()));
+                    if !stale && f.reserve_balance.checked_add(f.available_balance)!=Some(f.carrier_balance) {
+                        note(ui,"Available and reserved funds disagree with the balance. Verify the split before committing funds.");
+                    }
+                }
                 let mut balances = vec![
-                    ("Available", credits(f.available_balance), pal::text()),
-                    ("Reserved", credits(f.reserve_balance), pal::text()),
+                    (if stale {"Prior available"}else{"Available"}, credits(f.available_balance), pal::text()),
+                    (if stale {"Prior reserved"}else{"Reserved"}, credits(f.reserve_balance), pal::text()),
                 ];
                 if let Some(p) = f.reserve_percent {
                     balances.push(("Reserve %", format!("{p:.0}%"), pal::dim()));

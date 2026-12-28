@@ -111,7 +111,7 @@ pub(crate) fn recorded(game: &GameState, since: i64, filter: &IncomeIntent) -> V
             Domain::Combat=>"Combat → check loadout, rebuy and bounty claims"
         };
         let evidence=if let Some(rate)=c.rate(){
-            format!("{} session{} / {} s · gross {} less acquisition {}, taxi {}, fuel {}, other {} = {} Cr net · {} Cr/h · gap to best {} Cr/h",
+            format!("{} session{} / {} s · gross {} less acquisition {}, taxi {}, fuel {}, other {} = {} Cr recorded cash flow · {} Cr/h · historical gap {} Cr/h",
                 c.sessions,if c.sessions==1{""}else{"s"},c.seconds,c.income,c.acquisition,c.travel,c.fuel,c.operating,c.net(),rate,best.unwrap()-rate)
         } else {"no comparable receipts and elapsed time".into()};
         let ship=game.fleet.current().filter(|s|!game.awaiting_loadout && !s.loadout_ts.is_zero() && s.loadout_ts>=game.cmdr.last_login);
@@ -153,16 +153,44 @@ fn constrained(saved: &Draft, request: &Draft) -> Option<Draft> {
     {
         add(format!("within {n} minutes"));
     }
-    if let Some((ly, None)) = extra.radius
-        && prior.radius.as_ref() != Some(&(ly, None))
+    for (key, old, next) in [
+        ("ship", &prior.ship, &extra.ship),
+        ("destination", &prior.destination, &extra.destination),
+        ("stay in", &prior.stay_in, &extra.stay_in),
+    ] {
+        if let Some(value) = next
+            && old.as_ref() != Some(value)
+        {
+            if old.is_some() {
+                return None;
+            }
+            add(format!("{key} {value}"));
+        }
+    }
+    if let Some(n) = extra.budget
+        && prior.budget.is_none_or(|v| n < v)
     {
-        if prior.stay_in.is_some() || prior.radius.is_some() {
+        add(format!("budget {n} Cr"));
+    }
+    if let Some((ly, anchor)) = extra.radius.clone()
+        && prior.radius.as_ref() != Some(&(ly, anchor.clone()))
+    {
+        if prior
+            .radius
+            .as_ref()
+            .is_some_and(|(old, center)| center != &anchor || *old < ly)
+        {
             return None;
         }
-        add(format!("within {ly} ly"));
+        let center = anchor.map_or_else(String::new, |v| format!(" of {v}"));
+        add(format!("within {ly} ly{center}"));
     }
     let final_intent = IncomeIntent::from_draft(&out)?;
-    if !final_intent.unresolved.is_empty()
+    if final_intent
+        .stay_in
+        .as_ref()
+        .is_some_and(|s| !final_intent.permits_target(s))
+        || !final_intent.unresolved.is_empty()
         || out.validate().is_err()
         || !Domain::ALL.into_iter().any(|d| final_intent.allows(d))
         || Domain::ALL
@@ -200,7 +228,10 @@ pub(crate) fn answer(
     let mut terms = text
         .replace([',', ';'], " ")
         .replace("credits per hour", "cr/h")
-        .replace("versus", "and");
+        .replace("versus", "and")
+        .replace("using ship ", "ship ")
+        .replace("with a budget of ", "budget ")
+        .replace("stay in ", "stay-in ");
     for phrase in [
         "propose a mission",
         "propose an objective",
@@ -212,7 +243,37 @@ pub(crate) fn answer(
             terms = terms.replace(phrase, " ");
         }
     }
-    let mut words = terms.split_whitespace();
+    let mut words = terms.split_whitespace().peekable();
+    let read_name = |words: &mut std::iter::Peekable<std::str::SplitWhitespace<'_>>| {
+        let mut name = Vec::new();
+        while words.peek().is_some_and(|w| {
+            !matches!(
+                *w,
+                "within"
+                    | "under"
+                    | "without"
+                    | "no"
+                    | "avoid"
+                    | "exclude"
+                    | "and"
+                    | "only"
+                    | "budget"
+                    | "ship"
+                    | "destination"
+                    | "stay-in"
+                    | "using"
+                    | "with"
+                    | "for"
+                    | "then"
+            )
+        }) {
+            name.push(words.next().unwrap());
+        }
+        name.join(" ")
+    };
+    let clarify = || {
+        Some(("Specify each condition, for example “within 30 minutes, ship 41, destination Sol, budget 5 million Cr”. Nothing changed.".into(),None))
+    };
     let mut excluding = false;
     let mut unknown = vec![];
     while let Some(w) = words.next() {
@@ -226,12 +287,67 @@ pub(crate) fn answer(
         }
         match w {
             "within" | "under" => {
-                let (n, unit) = (words.next()?, words.next()?);
-                restrictions.push(format!("within {n} {unit}"));
+                let (Some(n), Some(unit)) = (words.next(), words.next()) else {
+                    return clarify();
+                };
+                if matches!(unit, "cr" | "credits" | "million" | "billion") {
+                    let multiplier = if matches!(unit, "cr" | "credits") {
+                        ""
+                    } else {
+                        unit
+                    };
+                    words.next_if(|s| matches!(*s, "credits" | "cr"));
+                    restrictions.push(format!("budget {n}{multiplier}"));
+                } else if unit == "ly" && words.next_if_eq(&"of").is_some() {
+                    restrictions.push(format!("within {n} ly of {}", read_name(&mut words)));
+                } else {
+                    restrictions.push(format!("within {n} {unit}"));
+                }
+                excluding = false;
+            }
+            "ship" | "destination" | "stay-in" | "to" | "using" => {
+                let key = match w {
+                    "to" => "destination",
+                    "using" => "ship",
+                    "stay-in" => "stay in",
+                    _ => w,
+                };
+                let value = read_name(&mut words);
+                if !super::goal::named_area(&value) {
+                    return clarify();
+                }
+                restrictions.push(format!("{key} {value}"));
+                excluding = false;
+            }
+            "budget" => {
+                let Some(n) = words.next() else {
+                    return clarify();
+                };
+                let suffix = words
+                    .next_if(|s| matches!(*s, "million" | "billion"))
+                    .unwrap_or("");
+                words.next_if(|s| matches!(*s, "cr" | "credits"));
+                let Some(amount) = super::goal::credit_number(&format!("{n}{suffix}")) else {
+                    return clarify();
+                };
+                restrictions.push(format!("budget {amount} cr"));
+                excluding = false;
+            }
+            "only" => {
+                if !words
+                    .peek()
+                    .is_some_and(|w| Domain::ALL.into_iter().any(|d| d.mentioned(w)))
+                {
+                    return clarify();
+                }
+                excluding = false;
             }
             "no" | "without" | "exclude" | "avoid" => {
                 excluding = true;
-                restrictions.push(format!("no {}", words.next()?))
+                let Some(value) = words.next() else {
+                    return clarify();
+                };
+                restrictions.push(format!("no {value}"))
             }
             "all" | "my" | "the" | "best" | "activities" | "income" | "and" | "vs" | "or"
             | "for" | "by" | "net" | "profit" | "cr/h" | "then" | "options" | "hourly"
@@ -241,6 +357,7 @@ pub(crate) fn answer(
     }
     if !unknown.is_empty()
         && !proposal
+        && !replanning
         && !["income", "activities", "cr/h", "earnings", "profit"]
             .iter()
             .any(|s| terms.contains(s))
@@ -267,6 +384,10 @@ pub(crate) fn answer(
     };
     let intent = IncomeIntent::from_draft(&draft)?;
     if !unknown.is_empty()
+        || intent
+            .stay_in
+            .as_ref()
+            .is_some_and(|s| !intent.permits_target(s))
         || !intent.unresolved.is_empty()
         || draft.validate().is_err()
         || !Domain::ALL.iter().any(|d| intent.allows(*d))
@@ -289,6 +410,7 @@ pub(crate) fn answer(
     }
     let mut review = super::Memory::default();
     let mut revision = 0;
+    let mut approved = false;
     let mut source = "Independent preview";
     let draft = if let Some(obj) = active {
         let Some(combined) = constrained(&obj.draft, &draft) else {
@@ -299,15 +421,7 @@ pub(crate) fn answer(
         review = memory.clone();
         review.objective_mut(obj.id).ok()?.draft = combined.clone();
         source = "Active objective preview";
-        if memory.has_current_mission(obj.id) {
-            return Some((
-                format!(
-                    "{} already has an approved mission. Review its progress and recovery options in Objectives before replacing it. Saved constraints retained · {}",
-                    combined.title, combined.constraints
-                ),
-                None,
-            ));
-        }
+        approved = memory.has_current_mission(obj.id);
         combined
     } else {
         // Never attach research for a saved objective to this unsaved preview.
@@ -319,7 +433,7 @@ pub(crate) fn answer(
         draft
     };
     let intent = IncomeIntent::from_draft(&draft)?;
-    let evidence = if active.is_some() {
+    let mut evidence = if active.is_some() {
         evidence
     } else {
         evidence.with_searches(None)
@@ -333,10 +447,74 @@ pub(crate) fn answer(
             &draft.constraints
         }
     )];
-    if let AssessmentResult::Assessed(check) =
+    // Re-evaluate only the current objective's raw evidence. Never reuse a
+    // previous decision or issue a search on behalf of a draft.
+    let prior = if active.is_some()
+        && let AssessmentResult::Assessed(check) = assess(snapshot, Selection::Active, evidence)
+    {
+        Some((
+            super::executive::DecisionContext::income(&check, evidence),
+            PlanInput::mission_for(&check, evidence),
+        ))
+    } else {
+        None
+    };
+    evidence.preview_key = prior.as_ref().and_then(|p| p.0.as_ref());
+    let mission = if let AssessmentResult::Assessed(check) =
         assess(Some((&review, revision)), Selection::Active, evidence)
-        && let Some(mission) = PlanInput::mission_for(&check, evidence)
-        && !mission.ranked_opportunities().is_empty()
+    {
+        PlanInput::mission_for(&check, evidence)
+    } else {
+        None
+    };
+    if approved {
+        lines.push("Preview only. The approved mission remains active. Use Objectives to review progress and recovery before replacing it.".into());
+    }
+    if let Some(budget) = intent.budget {
+        lines.push(format!("Budget {budget} Cr includes purchases and estimated jump fuel. Other expenses remain unverified. Rebuy stays reserved."));
+    }
+    if !intent.matches_ship(evidence.mapping_ship()) {
+        lines.push("Requested ship does not match a verified current loadout. Board it and refresh before planning.".into());
+    }
+    if let Some(mission) = &mission {
+        lines.extend(mission.exclusions.iter().take(6).cloned());
+    }
+    if let Some(before) = prior.as_ref().and_then(|p| p.1.as_ref()) {
+        let current = mission
+            .as_ref()
+            .map(|m| m.ranked_opportunities())
+            .unwrap_or_default();
+        for old in before
+            .ranked_opportunities()
+            .into_iter()
+            .filter(|o| !current.iter().any(|c| c.id == o.id))
+            .take(5)
+        {
+            let reason = if !intent.matches_ship(evidence.mapping_ship()) {
+                "ship condition failed"
+            } else if intent.minutes.is_some() && before.duration(&old.id).is_none() {
+                "no complete duration estimate"
+            } else if intent.minutes.is_some_and(|n| {
+                before
+                    .duration(&old.id)
+                    .is_some_and(|t| t[1] > u64::from(n))
+            }) {
+                "slower scenario exceeds the time limit"
+            } else if intent.budget.is_some() && before.net_hourly(&old.id).is_none() {
+                "fuel spend unverified"
+            } else {
+                "outside the revised activity, destination, area or spending limits, or no longer among eligible leads"
+            };
+            lines.push(format!(
+                "Removed {} · {} · {reason}.",
+                old.short_action(),
+                old.destination
+            ));
+        }
+    }
+    if let Some(mission) = mission
+        .as_ref()
+        .filter(|m| !m.ranked_opportunities().is_empty())
     {
         lines.push("Conditional candidates from current evidence. Confirm access, costs and travel before accepting.".into());
         for o in mission.ranked_opportunities().into_iter().take(5) {
@@ -363,13 +541,60 @@ pub(crate) fn answer(
     }
     if intent.allows(Domain::Combat) {
         lines.push("Combat · verify weapons, local targets and rebuy in Combat. Future vouchers and repair costs unknown.".into());
+        if evidence.verified_arrival() && intent.matches_ship(evidence.mapping_ship()) {
+            let now = nexus_journal::Timestamp::now();
+            for job in game
+                .missions
+                .active
+                .values()
+                .filter(|j| j.is_massacre() && !j.details_unknown && !j.redirected)
+                .take(5)
+            {
+                let Some(target) = job.destination_system.as_deref() else {
+                    continue;
+                };
+                if !intent.permits_target(target) || job.expiry.is_some_and(|t| t <= now) {
+                    continue;
+                }
+                let local = target.eq_ignore_ascii_case(&game.location.system)
+                    && job.source_system.eq_ignore_ascii_case(target);
+                if intent
+                    .stay_in
+                    .as_ref()
+                    .is_some_and(|s| !local || !s.eq_ignore_ascii_case(target))
+                    || intent.radius.as_ref().is_some_and(|(_, a)| {
+                        !local || a.as_ref().is_some_and(|s| !s.eq_ignore_ascii_case(target))
+                    })
+                {
+                    continue;
+                }
+                let promised = job
+                    .reward
+                    .filter(|n| *n > 0)
+                    .map_or_else(|| "reward unknown".into(), |n| format!("{n} Cr offered"));
+                let expiry = job
+                    .expiry
+                    .map_or_else(|| "deadline unknown".into(), |t| t.to_iso());
+                let step = if job.target_reached() {
+                    "Verify the counter in game and review hand-in"
+                } else {
+                    "Check remaining targets and legal status"
+                };
+                lines.push(format!("Unranked contract #{} · {} in {target} · {} kills remaining by local estimate · {promised} · {expiry}. {step} in Missions. Travel, deadline fit, expenses and net rate unverified.",job.id,job.faction,job.kills_remaining()));
+            }
+        }
     }
-    if intent.radius.is_none() && intent.stay_in.is_none() {
+    if intent.radius.is_none()
+        && intent.stay_in.is_none()
+        && intent.ship.is_none()
+        && intent.budget.is_none()
+        && intent.destination.is_none()
+    {
         lines.push(BASIS.into());
         lines.extend(recorded(game, 0, &intent));
     } else {
         lines.push(
-            "Session history cannot establish the requested area. Historical ranking omitted."
+            "Session history cannot establish all requested constraints. Historical ranking omitted."
                 .into(),
         );
     }
@@ -381,9 +606,12 @@ pub(crate) fn answer(
         lines.push("Refresh the ship loadout before relying on equipment eligibility.".into())
     }
     if let Some(obj) = active {
-        if proposal && obj.draft != draft && !replanning {
+        if proposal && obj.draft != draft && !approved {
             lines.push("Review a separate, more restricted objective. Accepting makes it active. Approve any mission separately on Dashboard.".into());
             return Some((lines.join("\n"), Some(draft)));
+        }
+        if !approved && obj.draft != draft && !proposal {
+            lines.push("To review this as a separate objective, repeat with “and propose an objective”. Check refreshed choices before approval.".into());
         }
         lines.push("Saved constraints retained. Review changes in Objectives and approve a mission separately on Dashboard.".into());
         return Some((lines.join("\n"), None));
@@ -435,6 +663,51 @@ fn income_replan_intersects_saved_domains_and_time_without_relaxing_area() {
     assert!(i.allows(Domain::Mining) && !i.allows(Domain::Trading) && !i.allows(Domain::Combat));
     assert!(constrained(&saved, &make("Only exploration")).is_none());
     assert!(constrained(&saved, &make("Within 50 ly")).is_none());
+}
+
+#[test]
+fn compound_preview_retains_prior_constraints_and_rejects_contradictions() {
+    use super::assessment::AssessmentEvidence;
+    let (model, mut memory) = super::plan::mapping_fixture();
+    memory.objectives[0].draft = Draft {
+        title: "Local work".into(),
+        criterion: Criterion::OngoingIncome,
+        constraints: "No combat. Within 50 ly of Sol. Budget 5000000 Cr. Within 60 minutes".into(),
+        ..Default::default()
+    };
+    let saved = memory.clone();
+    let query = |q| {
+        answer(
+            q,
+            AssessmentEvidence::capture(&model, true),
+            Some((&memory, 1)),
+        )
+        .unwrap()
+    };
+    let (text, draft) = query(
+        "Replan my income objective within 20 ly of Sol within 40 minutes without mining ship 41 destination Alpha Centauri budget 9 million Cr and propose an objective",
+    );
+    let out = draft.unwrap_or_else(|| panic!("{text}"));
+    let i = IncomeIntent::from_draft(&out).unwrap();
+    assert_eq!(i.destination.as_deref(), Some("alpha centauri"));
+    assert_eq!(i.ship.as_deref(), Some("41"));
+    assert_eq!(i.budget, Some(5000000));
+    assert_eq!(i.radius, Some((20, Some("sol".into()))));
+    assert_eq!(i.minutes, Some(40));
+    assert!(!i.allows(Domain::Combat) && !i.allows(Domain::Mining));
+    assert!(
+        query("Replan my income objective only combat and propose an objective")
+            .1
+            .is_none()
+    );
+    assert!(
+        query(
+            "Replan my income objective destination Sol destination Sirius and propose an objective"
+        )
+        .1
+        .is_none()
+    );
+    assert_eq!(saved, memory);
 }
 
 #[test]

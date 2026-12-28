@@ -7,7 +7,7 @@ pub(super) struct Survey {
     pub(super) leads: Vec<SurveyLead>,
     omitted: usize,
     limited: bool,
-    itinerary: Option<String>,
+    pub(super) itinerary: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

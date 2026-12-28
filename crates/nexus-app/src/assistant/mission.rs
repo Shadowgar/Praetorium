@@ -281,10 +281,14 @@ impl<'a> Context<'a> {
                     offer.id == displayed.id
                         && offer.destination == displayed.destination
                         && offer.action == displayed.action
-                        && offer.outcome == displayed.outcome
+                        // A dock quote can reprice the same trade locally. Only the
+                        // independent hosted projection may supply amounts here.
+                        && (offer.outcome == displayed.outcome || offer.id.starts_with("trade/"))
                         && offer.requires == displayed.requires
                 })?;
-                let label = if position == 0 {
+                let label = if offer.id.starts_with("trade/") {
+                    "Trade estimate from shared evidence only. Verify the local price in Objectives"
+                } else if position == 0 {
                     "Leading candidate (Dashboard proposal, review in Objectives)"
                 } else {
                     "Reviewed alternative"
