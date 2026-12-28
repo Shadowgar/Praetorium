@@ -698,3 +698,20 @@ fn recovery02_survey_reuse_requires_fresh_scope_and_consent() {
         assert_eq!(thread.service.session_usage(), (3, 1));
     }
 }
+
+#[test]
+fn prospective_income_question_stays_local_and_does_not_activate_a_goal() {
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    memory.objectives[0].draft = goal::interpret("Maximize income").unwrap();
+    let mut thread = Thread::new();
+    for snapshot in [&Memory::default(), &memory] {
+        let q = "How can I maximize my income without combat?";
+        assert!(thread.submit(&model, snapshot, 1, q, false).is_empty());
+        let text = thread.answer();
+        assert!(text.contains("Prospective trips") && text.contains("Trading")
+            && text.contains("Mining") && text.contains("Exploration")
+            && text.contains("Exobiology")
+            && !text.lines().any(|line| line.starts_with("Combat") || line.contains(". Combat ·")), "{text}");
+        assert!(thread.service.objective_offer(&model, Instant::now()).is_none());
+    }
+}

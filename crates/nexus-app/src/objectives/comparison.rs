@@ -18,6 +18,10 @@ struct Cash {
     operating: i128,
     seconds: i128,
     sessions: usize,
+    // Only positive, observed maintenance expenses contribute to the proxy.
+    maintenance: i128,
+    maintained_seconds: i128,
+    maintained_sessions: usize,
 }
 impl Cash {
     fn net(&self) -> i128 {
@@ -78,6 +82,14 @@ fn sample(history: &History, limit: Option<u32>, since: i64) -> Vec<(Domain, Cas
         let sum = &mut result.iter_mut().find(|r| r.0 == d).unwrap().1;
         sum.seconds += seconds;
         sum.sessions += 1;
+        let maintenance: i128 = rows.iter()
+            .filter(|e| e.amount < 0 && matches!(e.category, Cat::Repairs | Cat::Ammo))
+            .map(|e| -i128::from(e.amount)).sum();
+        if maintenance > 0 {
+            sum.maintenance += maintenance;
+            sum.maintained_seconds += seconds;
+            sum.maintained_sessions += 1;
+        }
         for e in rows {
             let n = i128::from(e.amount);
             if n > 0 {
@@ -94,6 +106,20 @@ fn sample(history: &History, limit: Option<u32>, since: i64) -> Vec<(Domain, Cas
     }
     result.sort_by_key(|(_, s)| std::cmp::Reverse(s.rate()));
     result.into()
+}
+
+/// Positive running-cost samples only. Missing receipts cannot imply free operation.
+pub(super) fn overhead(game: &GameState) -> Vec<(Domain, u64, usize)> {
+    let end = game.last_event.0;
+    if end <= 0 || game.history.play.iter().any(|s| s.end.0 > end) {
+        return Vec::new();
+    }
+    sample(&game.history, None, end.saturating_sub(30 * 86400)).into_iter()
+        .filter_map(|(d, s)| {
+            let n = s.maintained_seconds;
+            let hourly = (s.maintenance * 3600 + n - 1).checked_div(n)?;
+            Some((d, u64::try_from(hourly).ok()?, s.maintained_sessions))
+        }).collect()
 }
 
 pub(crate) fn recorded(game: &GameState, since: i64, filter: &IncomeIntent) -> Vec<String> {
@@ -202,6 +228,30 @@ fn constrained(saved: &Draft, request: &Draft) -> Option<Draft> {
     Some(out)
 }
 
+pub(crate) fn income_question(question: &str) -> bool {
+    let q = question.trim().trim_end_matches(['.', '?', '!']).to_ascii_lowercase();
+    income_tail(q.strip_prefix("please ").unwrap_or(&q)).is_some()
+}
+
+fn income_tail(body: &str) -> Option<&str> {
+    for start in ["how can i ", "how do i ", "how to ", "what is the best way to ", "how should i "] {
+        if let Some(request) = body.strip_prefix(start) {
+            for action in ["maximize ", "maximise "] {
+                if let Some(rest) = request.strip_prefix(action) {
+                    let rest = rest.strip_prefix("my ").unwrap_or(rest);
+                    for noun in ["income", "profit", "credits per hour"] {
+                        if let Some(tail) = rest.strip_prefix(noun)
+                            && (tail.is_empty() || tail.starts_with(' ')) {
+                            return Some(tail);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn answer(
     question: &str,
     evidence: super::assessment::AssessmentEvidence<'_>,
@@ -217,11 +267,30 @@ pub(crate) fn answer(
         .trim_end_matches(['.', '?', '!'])
         .to_ascii_lowercase();
     let body = q.strip_prefix("please ").unwrap_or(&q);
+    let normalized;
+    let body = if let Some(tail) = income_tail(body) {
+        normalized = format!("compare income{tail}");
+        &normalized
+    } else { body };
     let text = body
         .strip_prefix("compare ")
         .or_else(|| body.strip_prefix("rank "))
         .or_else(|| body.strip_prefix("replan my income objective "))?;
     let replanning = body.starts_with("replan my income objective ");
+    // Explicit scenario inputs never change saved objectives or authorize spending.
+    let (text, reserve) = if let Some((head, amount)) = text.rsplit_once(" with operating reserve ") {
+        let Some(cr) = super::goal::credit_number(amount.strip_suffix(" cr").unwrap_or(amount)).filter(|&v| v > 0) else {
+            return Some(("Specify a positive operating reserve in Cr per trip. Nothing changed.".into(), None));
+        };
+        (head, Some(cr))
+    } else { (text, None) };
+    let (text, selected) = if let Some((head, activity)) = text.rsplit_once(" and preview ") {
+        let Some(d) = Domain::ALL.into_iter().find(|d| *d != Domain::Combat
+            && (activity == d.label().to_ascii_lowercase() || (*d == Domain::Trading && activity == "trade"))) else {
+            return Some(("Choose one preview activity from trade, mining, exploration or exobiology.".into(), None));
+        };
+        (head, Some(d))
+    } else { (text, None) };
     let mut domains = Vec::new();
     let mut restrictions = Vec::new();
     let mut proposal = false;
@@ -486,6 +555,12 @@ pub(crate) fn answer(
     if let Some(mission) = &mission {
         lines.extend(mission.exclusions.iter().take(6).cloned());
     }
+    if let Some(m) = &mission {
+        lines.extend(m.prospects(evidence, &intent, reserve, selected, approved));
+    }
+    if active.is_none() {
+        lines.push("For fresh market, ring and survey leads, ask “Maximize income” with your conditions and review the objective. Activating it enables automatic discovery from permitted sources.".into());
+    }
     if let Some(before) = prior.as_ref().and_then(|p| p.1.as_ref()) {
         let current = mission
             .as_ref()
@@ -525,7 +600,7 @@ pub(crate) fn answer(
         .as_ref()
         .filter(|m| !m.ranked_opportunities().is_empty())
     {
-        lines.push("Conditional candidates from current evidence. Confirm access, costs and travel before accepting.".into());
+        lines.push("Conditional candidates before preparation and operating allowances. Confirm access, costs and travel before accepting.".into());
         for o in mission.ranked_opportunities().into_iter().take(5) {
             lines.push(format!("{} {}", o.line(), mission.comparison_line(o)));
         }
@@ -534,6 +609,9 @@ pub(crate) fn answer(
             else{"No current candidate meets the evidence and constraint checks. Review candidates on Dashboard after refreshing local observations and quotes."}.into());
     }
     if let Some(ship) = evidence.mapping_ship() {
+        if (1.0..=1000.).contains(&ship.max_jump_range) {
+            lines.push(format!("Recorded maximum jump {:.1} ly with the current fit. Check loaded range and plot the legs in Navigation. No uninstalled upgrades credited.",ship.max_jump_range));
+        }
         let cargo = &game.inventory.cargo;
         let free = if evidence.current(cargo.updated) && cargo.updated <= game.last_event {
             (i64::from(ship.cargo_capacity) - cargo.total())
@@ -757,4 +835,25 @@ fn prospective_preview_uses_current_candidate_and_keeps_saved_objective() {
     )
     .unwrap();
     assert!(!offline.contains("Conditional candidates"));
+}
+
+#[test]
+fn overhead_requires_recent_positive_unmixed_running_costs() {
+    use nexus_journal::Timestamp as T;
+    let mut game = GameState::default();
+    game.last_event = T(4_000_000);
+    for t in [1, 3_000_000, 3_010_000, 3_020_000] {
+        let h = &mut game.history;
+        h.login(T(t));
+        h.played(T(t + 1800));
+        h.ledger(T(t + 1), Cat::Trade, 1000, "sale");
+        h.ledger(T(t + 2), Cat::Trade, -100, "stock");
+        h.ledger(T(t + 3), Cat::Fuel, -20, "fuel");
+    }
+    game.history.ledger(T(4), Cat::Repairs, -100, "old");
+    game.history.ledger(T(3_000_004), Cat::Repairs, -40, "maintenance");
+    game.history.ledger(T(3_000_005), Cat::Mining, 99, "mixed");
+    assert!(overhead(&game).is_empty());
+    game.history.ledger(T(3_010_004), Cat::Repairs, -15, "maintenance");
+    assert_eq!(overhead(&game), [(Domain::Trading, 30, 1)]);
 }

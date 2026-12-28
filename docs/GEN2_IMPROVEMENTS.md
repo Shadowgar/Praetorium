@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · Prospective income comparisons · HOLD
+
+Compare eligible trips against the current ship and saved restrictions. The local projection adds preparation and running costs to the existing travel and sale scenarios. Results remain conditional on access, yield and sale. The comparison cannot verify all operating costs or exact laden routes. Commander allowances are temporary. Mission acceptance and research permissions are unchanged.
+
 ## RECOVERY-01 · Presentation changes after Alpha.31 · HOLD
 
 Native regression cases cover short record dialogs, narrow objective actions, Environment names, half-pip readings, unread counts, Preferences, Help and Ask draft focus. Keep ordinary Windows visual comparison and owner decisions open. Alpha.31 remains the installed baseline.

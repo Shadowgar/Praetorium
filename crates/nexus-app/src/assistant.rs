@@ -468,6 +468,12 @@ impl AssistantService {
             && context.model.verified_fid().is_some();
         let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
         let gameplay = within_limit && native::gameplay(trimmed);
+        if verified && within_limit && matches!(target, mission::Target::Ask)
+            && crate::objectives::comparison::income_question(trimmed)
+            && self.dispatch_native_with_searches(trimmed, context.model, context.live, context.snapshot, context.searches)
+        {
+            return;
+        }
         let repeated = if verified && within_limit {
             context.snapshot.and_then(|(memory, _)| {
                 let id = memory.active?;

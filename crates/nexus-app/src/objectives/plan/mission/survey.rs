@@ -93,6 +93,15 @@ impl Survey {
         if let (Some(origin), Some(range)) = (current, jump) {
             options.itinerary = options.circuit(origin, range, limit, fuel, observed);
         }
+        // Keep the best mapping and biology leads visible when one category
+        // would otherwise consume the entire shortlist.
+        if let Some(first) = options.leads.first() {
+            let mapping = first.kind == Kind::Cartography;
+            if let Some(i) = options.leads.iter().position(|l| (l.kind == Kind::Cartography) != mapping)
+                && i >= MAX_SHOWN {
+                options.leads.swap(MAX_SHOWN - 1, i);
+            }
+        }
         options.omitted+=options.leads.len().saturating_sub(MAX_SHOWN);
         options.leads.truncate(MAX_SHOWN);
         options
@@ -179,6 +188,10 @@ impl SurveyLead {
                 }),
             },
         })
+    }
+
+    pub(super) fn source_time(&self) -> nexus_journal::Timestamp {
+        self.requested_at
     }
 
     pub(super) fn travel_distance_bits(&self) -> Option<u64> {

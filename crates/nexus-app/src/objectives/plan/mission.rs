@@ -1,5 +1,6 @@
 use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 mod survey;
+mod prospect;
 
 use super::{Action, Fact, PlanStep, PrerequisiteState};
 use crate::objectives::assessment::{

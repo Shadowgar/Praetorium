@@ -18,6 +18,16 @@ Use Alt+H to search terms. The search field stays above the results. In Preferen
 
 Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
 
+## Comparing future income
+
+Ask “How can I maximize my income?” for a local comparison. For ongoing discovery, ask “Maximize income” with your conditions, review the objective and activate it. The Core refreshes permitted market, mining and regional survey evidence for the active objective. Wait for research to finish and ask again. A preview alone starts no searches.
+
+The comparison shows the best supported trip for each allowed activity, ordered by the low end of estimated net credits per hour. It includes preflight time, travel, work and sale. The cost estimate subtracts purchases once, estimated jump fuel and either your allowance or a repair and ammunition proxy from recent single-activity sessions with recorded costs. Mining requires an allowance including limpets. Unknowns can leave a trip unranked. Compare the hourly gap to see what you might give up by choosing another trip. Overlapping estimates do not establish a winner.
+
+Try “Compare income and preview mining with operating reserve 5000 Cr”. Replace 5000 with your own estimate for supplies, fees and other running costs per trip, excluding commodity purchases and jump fuel. You can substitute trade, exploration or exobiology for mining. The allowance applies only to this comparison. A spending limit remains a separate constraint.
+
+Check the current loadout, loaded jump range, prices, destination and access in game. Timing and returns depend on successful collection and sale. Select the matching candidate on Dashboard and review its steps in Objectives. Only explicit approval starts a mission.
+
 ## Compare a change and review a build
 
 Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
