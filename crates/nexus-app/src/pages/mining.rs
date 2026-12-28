@@ -357,8 +357,13 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                         hits+=1;
                     }
                 }
-            },
-        );
+                let mut summary = format!("Best {m} {p:.1}% · {hits}/{eligible} non-depleted hits");
+                if hits > 0 {
+                    summary.push_str(&format!(" · all {:.1}% · hits {:.1}%", total / eligible as f64, total / hits as f64));
+                }
+                ui.label(RichText::new(summary).color(pal::dim()));
+            }
+        });
     });
 }
 
