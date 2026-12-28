@@ -225,8 +225,12 @@ pub(crate) fn answer(
     let mut domains = Vec::new();
     let mut restrictions = Vec::new();
     let mut proposal = false;
-    let mut terms = text
-        .replace([',', ';'], " ")
+    let tokens = text.as_bytes();
+    let separated: String = text.char_indices().map(|(i, ch)| {
+        if ch == ';' || (ch == ',' && !(i > 0 && tokens[i-1].is_ascii_digit()
+            && tokens.get(i+1).is_some_and(u8::is_ascii_digit))) { ' ' } else { ch }
+    }).collect();
+    let mut terms = separated
         .replace("credits per hour", "cr/h")
         .replace("versus", "and")
         .replace("using ship ", "ship ")
@@ -297,7 +301,10 @@ pub(crate) fn answer(
                         unit
                     };
                     words.next_if(|s| matches!(*s, "credits" | "cr"));
-                    restrictions.push(format!("budget {n}{multiplier}"));
+                    let Some(value) = super::goal::credit_number(&format!("{n}{multiplier}")) else {
+                        return clarify();
+                    };
+                    restrictions.push(format!("budget {value} cr"));
                 } else if unit == "ly" && words.next_if_eq(&"of").is_some() {
                     restrictions.push(format!("within {n} ly of {}", read_name(&mut words)));
                 } else {
@@ -492,6 +499,8 @@ pub(crate) fn answer(
         {
             let reason = if !intent.matches_ship(evidence.mapping_ship()) {
                 "ship condition failed"
+            } else if let Some(reason) = before.commerce_exclusion(&old.id, &intent) {
+                reason
             } else if intent.minutes.is_some() && before.duration(&old.id).is_none() {
                 "no complete duration estimate"
             } else if intent.minutes.is_some_and(|n| {
@@ -692,6 +701,9 @@ fn compound_preview_retains_prior_constraints_and_rejects_contradictions() {
     assert_eq!(i.destination.as_deref(), Some("alpha centauri"));
     assert_eq!(i.ship.as_deref(), Some("41"));
     assert_eq!(i.budget, Some(5000000));
+    let (_, grouped) = query("Replan my income objective budget 1,250,000 Cr and propose an objective");
+    assert_eq!(IncomeIntent::from_draft(&grouped.unwrap()).unwrap().budget, Some(1_250_000));
+    assert!(query("Replan my income objective budget 1,25,000 Cr and propose an objective").1.is_none());
     assert_eq!(i.radius, Some((20, Some("sol".into()))));
     assert_eq!(i.minutes, Some(40));
     assert!(!i.allows(Domain::Combat) && !i.allows(Domain::Mining));

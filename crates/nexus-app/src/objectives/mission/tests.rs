@@ -1120,8 +1120,8 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
             "Replan my income objective ship 13",
             "ship condition failed",
         ),
-        ("Replan my income objective destination Sol", "Removed"),
-        ("Replan my income objective budget 500 Cr", "Removed"),
+        ("Replan my income objective destination Sol", "buyer system differs"),
+        ("Replan my income objective budget 500 Cr", "purchase alone exceeds"),
         (
             "Replan my income objective budget 2 million Cr",
             "fuel spending unverified",

@@ -261,7 +261,7 @@ fn reconcile_catalogue(tx: &Connection) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(" / ");
                 format!(
-                    "Price conflict · {prices} Cr · same variant and revision · no preferred price. Verify at outfitting before budgeting. {}price unresolved{}",
+                    "Price conflict · {prices} Cr · same variant and revision · no preferred price. Verify at outfitting before budgeting. {} price unresolved{}",
                     rows[0].0, rows[0].2
                 )
             } else {
@@ -613,7 +613,12 @@ fn restart_and_interrupted_ingestion() {
             .iter()
             .any(|s| s.contains("stock"))
     );
-    let tanks = search(&db, "", "Price conflict").unwrap();
+    let hits = search(&db, "", "Price conflict").unwrap();
+    // The indexed guide also explains how to ask about price conflicts.
+    let tanks: Vec<_> = hits.iter().filter(|row| row.contains(" · Price conflict · ")).collect();
+    for size in 3..=8 {
+        assert_eq!(tanks.iter().filter(|r| r.contains(&format!("int_fueltank_size{size}_class3"))).count(), 1);
+    }
     assert_eq!(tanks.len(), 6, "{tanks:?}");
     assert!(tanks.iter().all(|s| s.contains("no preferred price")
         && s.contains("6249150e98")

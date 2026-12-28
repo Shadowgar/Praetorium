@@ -404,6 +404,7 @@ fn spend_block(
             || game.trade_capital().is_none()
             || game.history.credit_observed_at.is_zero()
             || game.history.credit_observed_at < game.cmdr.last_login
+            || game.history.credit_observed_at > game.last_event
         {
             return Some("current rebuy or balance unverified");
         }
@@ -417,11 +418,68 @@ fn spend_block(
     None
 }
 
+// A high floor on one competitor does not make its ceiling the highest.
+// Only compare visible choices. Missing intervals prevent a winning claim.
+fn rate_gap([low, high]: [i128; 2], others: impl Iterator<Item = Option<[i128; 2]>>) -> String {
+    let mut bounds: Option<(i128, i128)> = None;
+    for other in others {
+        let Some([lo, hi]) = other.filter(|[a, b]| a <= b) else {
+            return " Incomplete alternative. No comparable winner.".into();
+        };
+        bounds = Some(bounds.map_or((lo, hi), |(a, b)| (a.max(lo), b.max(hi))));
+    }
+    let Some((floor, ceiling)) = bounds else { return String::new() };
+    if floor > high {
+        format!(" Another after-fuel scenario is at least {} Cr/h higher.", floor.abs_diff(high))
+    } else if low > ceiling {
+        format!(" After-fuel scenario is at least {} Cr/h above the other estimates. Verify remaining costs.", low.abs_diff(ceiling))
+    } else {
+        " After-fuel ranges overlap. No clear advantage.".into()
+    }
+}
+
+#[test]
+fn gap_requires_all_visible_alternatives_and_the_highest_ceiling() {
+    let ours = [120, 150];
+    assert!(rate_gap(ours, [Some([90, 95]), Some([55, 130])].into_iter()).contains("overlap"));
+    assert!(rate_gap(ours, [Some([70, 80]), None].into_iter()).contains("Incomplete"));
+    assert!(rate_gap(ours, [Some([90, 95]), Some([55, 110])].into_iter()).contains("10 Cr/h"));
+    assert!(rate_gap([-90, -40], [Some([-30, 0])].into_iter()).contains("10 Cr/h higher"));
+}
+
 fn income_order(group: u8, economics: IncomeEconomics) -> (u8, std::cmp::Reverse<Option<u64>>, u64) {
     (group, std::cmp::Reverse(economics.rate.map(|[lower, _]| lower)), economics.travel.unwrap_or(u64::MAX))
 }
 
 impl Mission {
+    pub(crate) fn commerce_exclusion(&self, id: &str, intent: &IncomeIntent) -> Option<&'static str> {
+        let (route, _) = self.trades.iter().find(|(trade, _)| trade.key() == id)?;
+        let domain = if route.mining { IncomeDomain::Mining } else { IncomeDomain::Trading };
+        if !intent.allows(domain) {
+            return Some("activity excluded");
+        }
+        if !intent.permits_target(&route.delivery.system) {
+            return Some("buyer system differs from the requested destination");
+        }
+        if let Some(cap) = intent.budget {
+            if route.mining {
+                return Some("limpet cost unknown under the spending limit");
+            }
+            if route.quoted_cost > cap {
+                return Some("purchase alone exceeds the specified budget");
+            }
+            let fuel = self.income_economics.iter().find(|(key, _)| key == id)
+                .and_then(|(_, e)| e.budget).map(|b| b.fuel[1]);
+            if fuel.is_none() {
+                return Some("fuel spending unverified under the budget");
+            }
+            if fuel.is_some_and(|v| v > cap - route.quoted_cost) {
+                return Some("purchases and jump fuel exceed budget");
+            }
+        }
+        None
+    }
+
     pub(crate) fn duration(&self, id: &str) -> Option<[u64; 2]> {
         self.income_economics
             .iter()
@@ -446,7 +504,12 @@ impl Mission {
     }
 
     pub(crate) fn net_hourly(&self, id: &str) -> Option<[i128; 2]> {
-        self.income_economics.iter().find(|(key, _)| key == id)?.1.budget.map(|b| b.hourly)
+        let e = &self.income_economics.iter().find(|(key, _)| key == id)?.1;
+        if e.held_inventory || e.minutes.is_none() || e.rate.is_none() {
+            return None;
+        }
+        let [lo, hi] = e.budget?.hourly;
+        (lo <= hi).then_some([lo, hi])
     }
 
     pub(crate) fn comparison_line(&self, offer: &Opportunity) -> String {
@@ -464,13 +527,10 @@ impl Mission {
         let costs = if matches!(offer.activity,OpportunityActivity::Travel|OpportunityActivity::Trade|OpportunityActivity::Mining) {
             cost_line(economics.and_then(|e|e.budget))
         } else { "Operating costs unknown.".into() };
-        let gap=self.net_hourly(&offer.id).and_then(|[low,high]|{
-            let best=self.income_economics.iter().filter(|(key,e)|key!=&offer.id && !e.held_inventory)
-                .filter_map(|(_,e)|e.budget.map(|b|b.hourly)).max_by_key(|v|v[0])?;
-            Some(if best[0]>high {format!(" Another option leads by at least {} Cr/h after fuel.",best[0]-high)}
-                else if low>best[1]{format!(" Leads the next conservative alternative by at least {} Cr/h after fuel.",low-best[1])}
-                else {" After-fuel ranges overlap. No clear advantage.".into()})
-        }).unwrap_or_default();
+        let gap = self.net_hourly(&offer.id).map_or_else(String::new, |ours| {
+            let choices = self.ranked_opportunities();
+            rate_gap(ours, choices.iter().filter(|o| o.id != offer.id).map(|o| self.net_hourly(&o.id)))
+        });
         format!("{duration}, {rate}. {costs}{gap}")
     }
 
@@ -479,7 +539,7 @@ impl Mission {
         if offers.len() < 2 { return None; }
         let mut rates = offers.iter().filter_map(|o| self.hourly(&o.id));
         let (basis, _) = rates.next()?;
-        let comparable = rates.all(|r| r.0 == basis) && offers.iter().all(|o| self.hourly(&o.id).is_some());
+        let comparable = rates.all(|r| r.0 == basis) && offers.iter().all(|o| self.net_hourly(&o.id).is_some());
         let mut answer = vec![if comparable {
             "Estimated ranges. Check the route and equipment before committing."
         } else {
@@ -1117,8 +1177,8 @@ impl Mission {
 
     fn rank_income_offers(&self, offers: &mut [Opportunity]) {
         // Never compare sale receipts directly to margins after commodity purchases.
-        let comparable_fuel = self.income_economics.iter().filter(|(_, e)| e.rate.is_some())
-            .all(|(_, e)| e.budget.is_some());
+        let comparable_fuel = offers.iter().filter(|o| self.hourly(&o.id).is_some())
+            .all(|o| self.net_hourly(&o.id).is_some());
         let mixed = offers.iter().filter_map(|o| self.hourly(&o.id).map(|r| r.0))
             .try_fold(None, |basis, next| match basis {
                 Some(previous) if previous != next => Err(()),
