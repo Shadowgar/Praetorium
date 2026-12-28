@@ -24,7 +24,7 @@ pub(in crate::pages::dashboard) fn activity_options(options: &[&Opportunity]) ->
         .collect()
 }
 
-const TABS: &[&str] = &[
+pub(super) const TABS: &[&str] = &[
     "Decision",
     "Plan & milestones",
     "Alternatives",
@@ -67,7 +67,7 @@ impl Selection {
 pub(in crate::pages::dashboard) struct View<'a> {
     gs: &'a GameState,
     memory: Option<&'a Memory>,
-    item: Option<&'a Objective>,
+    pub(super) item: Option<&'a Objective>,
     mission: Option<&'a MissionView>,
     advice: Option<&'a Guidance>,
     proposal: Option<&'a Arc<PlanProposal>>,
@@ -513,17 +513,27 @@ impl View<'_> {
             bold(10.),
             tone,
         );
-        line_at(
-            ui,
-            pos2(x, y + 14.),
-            w - tw - 6.,
-            &o.draft.title,
-            bold([17.,16.,15.,14.].into_iter().find(|size|!small && widgets::line_width(ui,&o.draft.title,bold(*size))<=w-tw-6.).unwrap_or(13.)),
-            c.text,
-        );
-        let full = remaining >= 215.;
+        let title_width = (w - tw - 6.).max(1.);
+        let wrap_title = remaining >= 180. && widgets::line_width(ui, &o.draft.title, bold(13.)) > title_width;
+        if wrap_title {
+            let mut job = egui::text::LayoutJob::simple(o.draft.title.clone(), bold(13.), c.text, title_width);
+            job.wrap.max_rows = 2;
+            let text = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(x, y + 3.), text, c.text);
+        } else {
+            line_at(
+                ui,
+                pos2(x, y + 14.),
+                title_width,
+                &o.draft.title,
+                bold([17.,16.,15.,14.].into_iter().find(|size|!small && widgets::line_width(ui,&o.draft.title,bold(*size))<=w-tw-6.).unwrap_or(13.)),
+                c.text,
+            );
+        }
+        let extra = if wrap_title { 14. } else { 0. };
+        let full = remaining >= 215. + extra;
         let context = remaining >= 126.;
-        let mut top = y + 27.;
+        let mut top = y + 27. + extra;
         if full {
             line_at(
                 ui,
@@ -815,7 +825,6 @@ impl View<'_> {
             contract(ui, self.gs, dest);
             return;
         };
-        tabs(ui, c, TABS, &mut state.tab);
         ui.add_space(4.);
         match state.tab {
             0 => {
@@ -893,30 +902,9 @@ impl View<'_> {
                 });
             }
             1 => self.plan(ui, l, o, state, next),
-            2 => self.alternatives(ui, l, state, next),
+            2 => self.alternatives(ui, l, state, next, dest),
             3 => self.results(ui, l, o, next),
             _ => self.lifecycle(ui, l),
-        }
-        if state.tab == 2 {
-            let choice = self.proposal.zip(state.activity_key.as_deref())
-                .filter(|_| state.candidate != usize::MAX && self.live && self.access == Access::Editable
-                    && self.memory.is_some_and(|m| m.mission_available() && !m.has_current_mission(o.id)))
-                .and_then(|(proposal, key)| proposal.unique_choice(&self.gs.location.system, key));
-            if let Some(choice) = choice {
-                if action(ui, c, "Preview selected mission ↗") {
-                    *dest = Some(Action::Preview(o.id, choice));
-                }
-            } else {
-                note(ui, c, if state.activity_key.is_none() {
-                    "Select a candidate to review its mission."
-                } else if !self.live {
-                    "A live journal is required for mission acceptance."
-                } else if !self.memory.is_some_and(|m| m.mission_available()) || self.access != Access::Editable {
-                    "Mission storage is unavailable or read-only."
-                } else {
-                    "No unique eligible mission for this selection. Check the current evidence in Objectives."
-                });
-            }
         }
         ui.add_space(10.);
         ui.horizontal_wrapped(|ui| {
@@ -1011,7 +999,31 @@ impl View<'_> {
             supporting(ui,c,next);
         });
     }
-    fn alternatives(&self, ui: &mut Ui, l: LayoutSpec, state: &mut Selection, next: &mut Section) {
+    fn preview(&self, ui: &mut Ui, c: Colors, state: &Selection, dest: &mut Option<Action>) {
+        if let Some(o) = self.item {
+            let choice = self.proposal.zip(state.activity_key.as_deref())
+                .filter(|_| state.candidate != usize::MAX && self.live && self.access == Access::Editable
+                    && self.memory.is_some_and(|m| m.mission_available() && !m.has_current_mission(o.id)))
+                .and_then(|(proposal, key)| proposal.unique_choice(&self.gs.location.system, key));
+            if let Some(choice) = choice {
+                if action(ui, c, "Preview selected mission ↗") {
+                    *dest = Some(Action::Preview(o.id, choice));
+                }
+            } else {
+                note(ui, c, if state.activity_key.is_none() {
+                    "Select a candidate to review its mission."
+                } else if !self.live {
+                    "A live journal is required for mission acceptance."
+                } else if !self.memory.is_some_and(|m| m.mission_available()) || self.access != Access::Editable {
+                    "Mission storage is unavailable or read-only."
+                } else {
+                    "No unique eligible mission for this selection. Check the current evidence in Objectives."
+                });
+            }
+        }
+    }
+
+    fn alternatives(&self, ui: &mut Ui, l: LayoutSpec, state: &mut Selection, next: &mut Section, dest: &mut Option<Action>) {
         let c = l.0;
         let options = self.options();
         let plan = self.proposal.and_then(|p| p.mission.as_ref());
@@ -1064,7 +1076,7 @@ impl View<'_> {
                             note(ui, c, self.decision().1);
                         }
                         for (j, (title, _)) in choices.iter().enumerate() {
-                            let selected = state.candidate == j;
+                            let selected = state.activity_key.is_some() && state.candidate == j;
                             let btn = egui::Button::new(
                                 RichText::new(title.as_str()).color(c.text).size(12.),
                             )
@@ -1083,7 +1095,11 @@ impl View<'_> {
                     },
                 );
             } else {
-                l.group(ui,if available{"Selected candidate"}else{"Reassessment"},|ui|{
+                l.group(ui, if !available { "Reassessment" }
+                    else if state.activity_key.is_none() { "First candidate" }
+                    else { "Selected candidate" }, |ui| {
+                self.preview(ui, c, state, dest);
+                ui.add_space(6.);
                 if state.candidate == usize::MAX {
                     note(ui,c,"The inspected candidate is no longer uniquely available. Choose a current record.");
                 }else if let Some(item)=options.get(state.candidate){
@@ -1432,7 +1448,7 @@ mod tests {
             }
             screen.settle(|ui| {
                 let l = LayoutSpec(Colors::new(ui.ctx().theme(), Default::default(), false));
-                v.alternatives(ui, l, &mut state, &mut Section::Objective);
+                v.alternatives(ui, l, &mut state, &mut Section::Objective, &mut None);
             });
             if revision < 3 {
                 assert_eq!(state.tab, 2);
@@ -1479,7 +1495,7 @@ mod tests {
         let mut draw = |ui: &mut Ui| {
             state.bind(&v);
             let l = LayoutSpec(Colors::new(ui.ctx().theme(), Default::default(), false));
-            v.alternatives(ui, l, &mut state, &mut Section::Objective);
+            v.alternatives(ui, l, &mut state, &mut Section::Objective, &mut None);
         };
         screen.settle(&mut draw);
         for (label, detail) in [
@@ -1565,7 +1581,12 @@ mod tests {
         screen.click_at(pos2(720. + 695. - 69., y), &mut draw);
         assert!((screen.rect("DECISION NOW").left() - x).abs() < 2.);
         screen.click("Alternatives", &mut draw);
-        screen.whole("SELECTED CANDIDATE");
+        screen.whole("FIRST CANDIDATE");
+        let tabs_y = screen.rect("Plan & milestones").top();
+        screen.key(Key::PageDown, &mut draw);
+        screen.whole("Evidence & results");
+        assert!((tabs_y - screen.rect("Plan & milestones").top()).abs() < 1.);
+        screen.key(Key::PageUp, &mut draw);
         let choice = screen.rect("Sol B ·");
         screen.click_at(choice.center(), &mut draw);
         assert_eq!(selected.get(), 1);

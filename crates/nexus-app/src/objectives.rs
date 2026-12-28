@@ -17,7 +17,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::reopen_engineering;
+pub(crate) use tests::{reopen_engineering, reopen_checklist};
 
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;

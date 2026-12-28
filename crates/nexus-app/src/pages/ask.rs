@@ -81,7 +81,18 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
             .show(ui.ctx(), |ui| {
                 let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
                 ui.set_width(size.x.min(900.));
-                ScrollArea::vertical().max_height(size.y).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Return to composer").clicked() {
+                        st.context_open = false;
+                        st.focus_composer = true;
+                    }
+                    if ui.button("What Ask can see and do").clicked() {
+                        st.context_open = false;
+                        st.show_tools = true;
+                    }
+                });
+                ui.separator();
+                ScrollArea::vertical().max_height((size.y - 64.).max(1.)).show(ui, |ui| {
                     super::dashboard::context_heading(ui);
                     ui.strong("General Ask · Select records");
                     ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
@@ -103,16 +114,6 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                             }
                         });
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Return to composer").clicked() {
-                            st.context_open = false;
-                            st.focus_composer = true;
-                        }
-                        if ui.button("What Ask can see and do").clicked() {
-                            st.context_open = false;
-                            st.show_tools = true;
-                        }
-                    });
                 });
             });
         if dialog.should_close() {

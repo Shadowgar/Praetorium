@@ -7,6 +7,20 @@ use serde_json::json;
 use std::path::PathBuf;
 
 mod assessment;
+
+pub(crate) fn reopen_checklist(command: Command) -> Draft {
+    let fixture = Fixture::new("editor-checklist");
+    let owner = scope("F1", "editor");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    store.update(&owner, Some((0, command)), Timestamp(100), |_| Ok(false)).unwrap();
+    drop(store);
+    let mut reopened = Store::open(&fixture.db()).unwrap();
+    let memory = reopened.update(&owner, None, Timestamp(101), |_| Ok(false)).unwrap().memory;
+    assert_eq!(memory.objectives.len(), 1);
+    assert_eq!(memory.active, Some(memory.objectives[0].id));
+    memory.objectives[0].draft.clone()
+}
+
 mod retrieval;
 
 pub(super) struct Fixture(PathBuf);

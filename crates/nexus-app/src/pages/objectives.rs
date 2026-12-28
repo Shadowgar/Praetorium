@@ -380,11 +380,16 @@ impl Editor {
         ui.label("New tasks start unfinished. Choose Milestone for a major checkpoint, such as reaching Colonia.");
         ui.label("Check off tasks from the objective details.");
         let mut remove = None;
+        let task_id = ui.id().with("checklist-entry");
         for (index, step) in self.draft.steps.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Task {}", index + 1));
-                    ui.add(egui::TextEdit::singleline(&mut step.text).char_limit(MAX_TITLE));
+                    let label = ui.label(format!("Task {}", index + 1));
+                    ui.add(egui::TextEdit::singleline(&mut step.text)
+                        .id(task_id.with(index))
+                        .desired_width((ui.available_width() - 8.).clamp(80., 280.))
+                        .char_limit(MAX_TITLE))
+                        .labelled_by(label.id);
                     egui::ComboBox::from_id_salt("task_kind")
                         .selected_text(if step.milestone { "Milestone" } else { "Task" })
                         .show_ui(ui, |ui| {
@@ -407,6 +412,7 @@ impl Editor {
             )
             .clicked()
         {
+            ui.memory_mut(|m| m.request_focus(task_id.with(self.draft.steps.len())));
             self.draft.steps.push(Step {
                 text: String::new(),
                 milestone: false,
@@ -2287,6 +2293,58 @@ mod tests {
     }
 
     #[test]
+    fn checklist_validation_recovery_and_milestone_selection() {
+        let mut screen = crate::interaction::Screen::new(720., 900.);
+        screen.ctx.all_styles_mut(|style| style.animation_time = 0.);
+        let mut editor = Editor::new(None, Draft { title: "Review".into(), ..Draft::default() });
+        editor.target = "2".into();
+        let mut commands = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            if let Some(command) = editor.show(ui, None, true) {
+                commands.push(command);
+            }
+        };
+        screen.settle(&mut draw);
+        screen.click("Checklist (optional)", &mut draw);
+        screen.rect("New tasks start unfinished");
+        screen.rect("Check off tasks from the objective details.");
+        screen.click("Add checklist task", &mut draw);
+        screen.whole("Task 1");
+        screen.click("Save objective", &mut draw);
+        screen.rect("Enter a name for checklist task 1 or remove it.");
+        screen.click("Remove", &mut draw);
+        assert!(screen.find("Task 1").is_none());
+        screen.click("Add checklist task", &mut draw);
+        // The text editor counts characters but the persisted title has a byte limit.
+        screen.frame(vec![egui::Event::Text("é".repeat(MAX_TITLE / 2 + 1))], &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Save objective", &mut draw);
+        screen.rect("Shorten the name of checklist task 1.");
+        screen.click("Remove", &mut draw);
+        screen.click("Add checklist task", &mut draw);
+        screen.frame(vec![egui::Event::Text("Inspect outfitting".into())], &mut draw);
+        screen.settle(&mut draw);
+        screen.whole("Inspect outfitting");
+        let combo = screen.text.iter().find(|t| t.0 == "Task").unwrap().1;
+        screen.click_at(combo.center(), &mut draw);
+        let milestone = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(milestone.center(), &mut draw);
+        let selected = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(selected.center(), &mut draw);
+        let task = screen.text.iter().find(|t| t.0 == "Task").unwrap().1;
+        screen.click_at(task.center(), &mut draw);
+        assert!(screen.text.iter().any(|t| t.0 == "Task"));
+        assert!(!screen.text.iter().any(|t| t.0 == "Milestone"));
+        screen.click_at(combo.center(), &mut draw);
+        let milestone = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(milestone.center(), &mut draw);
+        screen.click("Save objective", &mut draw);
+        assert_eq!(commands.len(), 1);
+        let Command::Create(saved) = commands.pop().unwrap() else { panic!("unexpected activation") };
+        assert_eq!(saved.steps, [Step { text: "Inspect outfitting".into(), milestone: true, done: false }]);
+    }
+
+    #[test]
     fn objective_editor_accessible_save_and_activate_and_default_checklist_task() {
         let ctx = context();
         let mut editor = Editor::new(
@@ -2303,7 +2361,7 @@ mod tests {
         let expanded = render(&ctx, click(first, "Checklist (optional)"), |ui| {
             assert!(editor.show(ui, None, true).is_none());
         });
-        let added = render(&ctx, click(expanded, "Add checklist task"), |ui| {
+        let _ = render(&ctx, click(expanded, "Add checklist task"), |ui| {
             assert!(editor.show(ui, None, true).is_none());
         });
         assert_eq!(
@@ -2314,14 +2372,22 @@ mod tests {
                 done: false
             }]
         );
-        editor.draft.steps[0].text = "Check instruments".into();
+        let mut typing = frame();
+        typing.events.push(egui::Event::Text("Check instruments".into()));
+        let typed = render(&ctx, typing, |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        assert_eq!(editor.draft.steps[0].text, "Check instruments");
         let mut command = None;
-        let _ = render(&ctx, click(added, "Save and make active"), |ui| {
+        let _ = render(&ctx, click(typed, "Save and make active"), |ui| {
             command = editor.show(ui, None, true);
         });
         assert!(
-            matches!(command, Some(Command::CreateActive(draft)) if draft.steps == editor.draft.steps)
+            matches!(&command, Some(Command::CreateActive(draft)) if draft.steps == editor.draft.steps)
         );
+        let saved = crate::objectives::reopen_checklist(command.unwrap());
+        assert_eq!(saved.steps, editor.draft.steps);
+        assert_eq!(saved.title, "My goal");
     }
 
     #[test]

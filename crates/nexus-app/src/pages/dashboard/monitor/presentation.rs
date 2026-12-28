@@ -47,19 +47,24 @@ fn power(ui: &mut Ui, st: Option<&Status>) {
     ui.columns(3, |cols| {
         for ((col, label), count) in cols.iter_mut().zip(["SYS", "ENG", "WEP"]).zip(p) {
             let r = col.allocate_space(vec2(col.available_width(), 28.)).1;
+            let reading = format!("{:.1}", count as f32 / 2.);
+            let response = col.interact(r, col.id().with(("power", label)), egui::Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {reading} pips")));
             let painter = col.painter();
             let size = if r.width() < 48. { 10. } else { 11. };
-            painter.text(
-                r.left_top(),
-                egui::Align2::LEFT_TOP,
-                label,
-                display(size),
-                pal::dim(),
-            );
+            if r.width() >= 44. {
+                painter.text(
+                    r.left_top(),
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    display(size),
+                    pal::dim(),
+                );
+            }
             painter.text(
                 r.right_top(),
                 egui::Align2::RIGHT_TOP,
-                format!("{:.1}", count as f32 / 2.),
+                if r.width() < 44. { format!("{} {reading}", &label[..1]) } else { reading },
                 display(size),
                 pal::text(),
             );

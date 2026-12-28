@@ -1,5 +1,13 @@
 # Praetorium — user guide
 
+## Comparing candidates and editing tasks
+
+On Dashboard, choose Compare candidates. The tabs stay above the scrolling record. Select a current candidate, then choose Preview selected mission in the selected record. Review the steps in Objectives before accepting. Close preview leaves the mission unaccepted. Income ranges before costs are estimates. Open the full comparison for more rows.
+
+In Objectives, expand Checklist and choose Add checklist task. Type the name, choose Task or Milestone and save. Save and make active also changes the active goal. Use Remove for an unwanted blank task.
+
+Use Alt+H to search terms. The search field stays above the results. In Preferences, Follow current activity releases a pinned activity view. In Ask, Return to composer closes the context picker without sending.
+
 ## Mission and workshop previews
 
 Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.

@@ -340,7 +340,7 @@ impl NexusApp {
             );
         }
         let menu = hit(ui, foot, "account", "Commander account menu", None, true)
-            .on_hover_text("Commander account menu · New conversation");
+            .on_hover_text(format!("Praetorium {} · Desktop\nCommander account menu · New conversation", env!("CARGO_PKG_VERSION")));
         focus(ui, &menu, c);
         self.commander_menu(ui, &menu);
         inner.max.y = foot.top();

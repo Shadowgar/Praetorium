@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 · Alpha.31 · HOLD
+
+Check wrapped comparisons, fixed objective tabs, checklist entry and reopening, keyboard guide search, Watch priority and short windows. Native presentation changes are specific to Praetorium. Preserve the independent gameplay, physical device and service checks.
+
 ## RECOVERY-01 · Alpha.29 · HOLD
 
 Continue live checks of mixed activity estimates, quote changes, purchase and workshop progress, journal outcomes, delivery recovery and matched native states. Keep unsupported costs and uncertain delivery visible. The original ledger, M1 and owner gates stay open.

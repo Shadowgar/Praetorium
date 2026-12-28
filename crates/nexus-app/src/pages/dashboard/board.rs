@@ -472,6 +472,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
     ui.columns(if wide { 2 } else { 1 }, |columns| {
         columns[0].group(|ui| {
             ui.set_width(ui.available_width());
+            if wide && ui.ctx().content_rect().height() >= 680. { ui.set_min_height(174.); }
             ui.strong("PERSONALIZATION");
             let mut collapsed = b.sidebar_collapsed.unwrap_or_default();
             if ui.checkbox(&mut collapsed, "Collapsed sidebar").changed() {
@@ -479,19 +480,22 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
             }
             ui.checkbox(&mut p.hints, "Show contextual beginner help");
             ui.checkbox(&mut p.contrast, "Enhanced contrast");
-            ui.label("Activity view");
-            egui::ComboBox::from_id_salt("activity-view").width(ui.available_width())
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Activity view");
+                egui::ComboBox::from_id_salt("activity-view").width(165.)
                 .selected_text(p.pin.map_or("Follow current activity", Activity::label))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut p.pin, None, "Follow current activity");
                     for a in Activity::ALL {
                         ui.selectable_value(&mut p.pin, Some(a), a.label());
                     }
-                });
+                }).response.labelled_by(label.id);
+            });
             ui.label("Pin keeps the activity view. Watch and ship readings continue to update.");
         });
         columns[usize::from(wide)].group(|ui| {
             ui.set_width(ui.available_width());
+            if wide && ui.ctx().content_rect().height() >= 680. { ui.set_min_height(174.); }
             ui.strong("LAYOUT & NAVIGATION");
             ui.label(match p.locked {
                 Some(mode) => format!("Layout: {} · locked", mode.label()),
@@ -514,6 +518,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
     ui.columns(if wide { 2 } else { 1 }, |columns| {
         columns[0].group(|ui| {
             ui.set_width(ui.available_width());
+            if wide && ui.ctx().content_rect().height() >= 680. { ui.set_min_height(126.); }
             ui.strong("ACTIVITY TRANSITIONS");
             ui.label(format!("Current activity: {}", mode.label()));
             ui.label(if p.locked.is_some() {
@@ -527,6 +532,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
         });
         columns[usize::from(wide)].group(|ui| {
             ui.set_width(ui.available_width());
+            if wide && ui.ctx().content_rect().height() >= 680. { ui.set_min_height(126.); }
             ui.strong("KEYBOARD AND ACCESSIBILITY");
             ui.label("Ctrl+K finds a workspace. Alt+D focuses Dashboard content. Alt+H opens terminology help.");
             ui.label("Use Tab and Shift+Tab to move between controls. Escape closes the current detail.");
@@ -564,8 +570,8 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
     }
 }
 
-fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
-    ui.label(RichText::new("Dashboard guide").font(bold(19.)));
+fn guide_search(ui: &mut Ui, b: &mut Board) -> bool {
+    ui.label(RichText::new("Commander terminology").font(bold(19.)));
     ui.add_space(4.);
     ui.label(
         "Ctrl+K   Find workspace     Alt+D   Dashboard content     Alt+H   Help     Esc   Close",
@@ -574,9 +580,28 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
     let search = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(ui.available_width()));
     if std::mem::take(&mut b.focus_search) { search.request_focus(); }
     search.ctx.accesskit_node_builder(search.id, |node| node.set_label("Search Dashboard terminology"));
-    let mut found = false;
+    search.changed() || search.gained_focus()
+}
+
+#[cfg(test)]
+fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
+    guide_search(ui, b);
+    guide_records(ui, b, destination);
+}
+
+fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
     let query = b.query.trim().to_lowercase();
-    for (term, text, page) in [
+    let terms = [
+        (
+            "Scoopable star",
+            "A fuel scoop can gather fuel from O, B, A, F, G, K and M stars.",
+            Page::Navigation,
+        ),
+        (
+            "FSD / supercruise",
+            "The frame shift drive enables supercruise and hyperspace. Mass lock can prevent a jump.",
+            Page::Navigation,
+        ),
         ("FSS / DSS", "The Full Spectrum System Scanner identifies bodies and signals. The Detailed Surface Scanner maps bodies with probes.", Page::Exploration),
         ("Security / allegiance", "Security describes local law enforcement. Allegiance describes political ties. Unknown security does not imply anarchy.", Page::Exploration),
         ("Neutron boost", "A stellar jet can extend FSD range temporarily. A route marker cannot confirm a successful boost.", Page::Navigation),
@@ -606,16 +631,6 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
         ("Demand", "The amount a buyer reported wanting at the time of a market observation. Check again before selling.", Page::Market),
         ("Power allocation", "SYS, ENG and WEP show how power is distributed. Capacitor charge is separate.", Page::Fleet),
         (
-            "Scoopable",
-            "A fuel scoop can gather fuel from O, B, A, F, G, K and M stars.",
-            Page::Navigation,
-        ),
-        (
-            "FSD",
-            "The frame shift drive enables supercruise and hyperspace. Mass lock can prevent a jump.",
-            Page::Navigation,
-        ),
-        (
             "Pips",
             "Power distribution between systems, engines and weapons. A half block is half a pip.",
             Page::Fleet,
@@ -640,16 +655,25 @@ fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
             "An earlier observation, not confirmation of the current state.",
             Page::Logbook,
         ),
-    ] {
-        if format!("{term} {text} {}", page.label()).to_lowercase().contains(&query) {
-            found = true;
-            ui.separator();
-            ui.strong(term);
-            ui.label(text);
-            shortcuts(ui, &[page], destination);
-        }
+    ];
+    let matches: Vec<_> = terms.into_iter().filter(|(term, text, page)| {
+        query.is_empty() || format!("{term} {text} {}", page.label()).to_lowercase().contains(&query)
+    }).collect();
+    if matches.is_empty() { ui.label("No matching term. Try a shorter search."); }
+    let columns = if ui.available_width() >= 740. && matches.len() > 1 { 2 } else { 1 };
+    for row in matches.chunks(columns) {
+        ui.columns(columns, |cols| {
+            for (col, &(term, text, page)) in cols.iter_mut().zip(row) {
+                col.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(term).font(bold(13.)).color(pal::accent()));
+                    ui.label(text);
+                    shortcuts(ui, &[page], destination);
+                });
+            }
+        });
+        ui.add_space(5.);
     }
-    if !found { ui.label("No matching term. Try a shorter search."); }
 }
 
 pub(crate) fn render(
@@ -1243,8 +1267,8 @@ pub(crate) fn render(
                         Section::Voice => 640.,
                         Section::Context => 900.,
                         Section::Watch => 1160.,
-                        Section::Help => 920.,
-                        Section::Display => 1020.,
+                        Section::Help => 1168.,
+                        Section::Display => 1168.,
                         _ => 1050.,
                     }
                 };
@@ -1264,8 +1288,13 @@ pub(crate) fn render(
                 }
                 if section == Section::Display {
                     ui.horizontal(|ui| {
-                        ui.set_min_height(36.);
-                        ui.label(RichText::new("Dashboard preferences").font(bold(19.)));
+                        ui.set_min_height(40.);
+                        let actions = if b.expanded { "Restore" } else { "Expand" };
+                        let reserve = widgets::line_width(ui, actions, display(14.))
+                            + widgets::line_width(ui, "Close", display(14.)) + 64.;
+                        ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - reserve).max(60.), 28.), Layout::top_down(Align::Min), |ui| {
+                            ui.add(egui::Label::new(RichText::new("Dashboard preferences").font(bold(19.))).wrap());
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let dismiss = ui.button("Close");
                             if was_closed { dismiss.request_focus(); }
@@ -1343,9 +1372,14 @@ pub(crate) fn render(
                     records::tabs(ui, colors, &["Condition", "Flight systems", "Loadout & readiness", "Evidence & limits"], &mut b.ship_tab);
                     ui.add_space(6.);
                 }
-                let area = egui::ScrollArea::vertical()
+                let reset_guide = section == Section::Help && guide_search(ui, b);
+                let mut area = egui::ScrollArea::vertical()
                     .id_salt((section as u8, b.ship_tab, b.watch_tab))
                     .max_height((ui.available_height() - if inspecting { 45. } else { 8. }).max(1.));
+                if reset_guide
+                    || (was_closed && matches!(section, Section::Display | Section::Context | Section::Voice)) {
+                    area = area.vertical_scroll_offset(0.);
+                }
                 let content = |ui: &mut Ui| {
                     let direction = ui.input_mut(|i| {
                         if i.consume_key(Modifiers::NONE, Key::PageDown) {
@@ -1393,7 +1427,7 @@ pub(crate) fn render(
                         }
                         Section::Watch => unreachable!(),
                         Section::Display => preferences(ui, p, b, &mut next, mode),
-                        Section::Help => glossary(ui, b, &mut destination),
+                        Section::Help => guide_records(ui, b, &mut destination),
                         Section::Context => {
                             context_heading(ui);
                             ui.label("Current mission progress is checked again when you send.");
@@ -1425,7 +1459,7 @@ pub(crate) fn render(
                                         card.append(&format!("\n{value}"), 0., egui::TextFormat { font_id: display(12.), color: colors.muted, ..Default::default() });
                                         let button = egui::Button::new(card).fill(colors.secondary)
                                             .stroke(Stroke::new(1., colors.control)).wrap();
-                                        if col.add_sized([col.available_width(), 78.], button).on_hover_text(value).clicked() {
+                                        if col.add(button.min_size(egui::vec2(col.available_width(), 78.))).on_hover_text(value).clicked() {
                                             next = target;
                                         }
                                         attach(col, svc, name, value, gs, objective.map(|o| o.id));
@@ -1467,11 +1501,12 @@ pub(crate) fn render(
                             });
                             ui.add_space(8.);
                             ui.spacing_mut().item_spacing.x=12.;
-                            ui.columns(2, |cols| {
+                            let wide = ui.available_width() >= 480.;
+                            ui.columns(if wide { 2 } else { 1 }, |cols| {
                                 cols[0].strong("VoiceAttack");
                                 cols[0].label("VoiceAttack handles its own commands. This composer does not capture audio or send commands.");
-                                cols[1].strong("Speech output");
-                                cols[1].label("Manage spoken alerts in Settings. No speech is played from this panel.");
+                                cols[usize::from(wide)].strong("Speech output");
+                                cols[usize::from(wide)].label("Manage spoken alerts in Settings. No speech is played from this panel.");
                             });
                             ui.add_space(10.);
                             shortcuts(ui, &[Page::Settings], &mut destination);

@@ -4,6 +4,11 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.31 | Dashboard comparisons and checklist entry
+
+- Keep objective tabs visible while reading candidates and preview a mission from its selected record.
+- Adapt activity rows to their text and focus newly added checklist tasks.
+
 ### 0.1.0-alpha.30 | Workshop projections and mission review
 
 - Bring selected mission previews into view, reset shopping list scroll on review and remove duplicate headings on stacked comparisons.

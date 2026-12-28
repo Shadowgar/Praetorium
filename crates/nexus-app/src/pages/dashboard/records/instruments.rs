@@ -316,12 +316,13 @@ impl Instrument {
                 self.note = "Gross receipts and commodity margins use different bases. Net earnings require actual costs.".into();
                 if comparable && max > 0 {
                     self.context = format!("{basis} · Cr/h · marker at lower estimate");
-                    self.axis = Some(((max / 2).to_string(), max.to_string()));
+                    self.axis = Some((nexus_data::names::group_unsigned(max / 2), nexus_data::names::group_unsigned(max)));
                 }
                 for (item, rate) in self.items.iter_mut().zip(rates) {
                     if let Some((kind, [lo, hi])) = rate {
                         item.evidence.push_str(&format!("\n{} · {kind} estimate {lo}–{hi} Cr/h before operating costs",item.value));
-                        item.value = format!("{kind} · {lo}–{hi} Cr/h");
+                        item.value = format!("{kind} · {}–{} Cr/h",
+                            nexus_data::names::group_unsigned(lo), nexus_data::names::group_unsigned(hi));
                         if comparable && max > 0 {
                             item.graphic = Graphic::Bar(hi as f32 / max as f32, Some(lo as f32 / max as f32));
                         }
@@ -923,6 +924,7 @@ impl Instrument {
                 })
                 .sum::<f32>()
             + if self.mode == Redemption { 28. } else { 0. }
+            + if self.mode == Docked { self.items.len() as f32 * 13. } else { 0. }
     }
     fn columns(&self) -> [&'static str; 3] {
         match self.mode {
@@ -1120,7 +1122,30 @@ impl Instrument {
         let mut choice = None;
         for (i, item) in self.items.iter().enumerate() {
             let bar = matches!(item.graphic, Graphic::Bar(..));
-            let h = if full {
+            // Measure the actual offer before reserving its hit target and bar.
+            // The full inspector can grow freely. The board admits only whole rows.
+            let offer = (self.mode == Docked).then(|| {
+                let width = (ui.available_width() - if full { 20. } else { 12. }).max(1.);
+                let size = if full { 14. } else { 11.8 };
+                let title = ui.painter().layout(item.name.clone(), bold(size), c.text, width);
+                let amount = ui.painter().layout(item.value.clone(), bold(size - 0.5),
+                    if item.caution { c.warn } else { c.text }, width);
+                let stacked = title.size().x + amount.size().x + 8. > width;
+                let header = if stacked { title.size().y + amount.size().y }
+                    else { title.size().y.max(amount.size().y) };
+                let mut description = item.sub.clone();
+                if !item.state.is_empty() {
+                    if !description.is_empty() { description.push_str(" · "); }
+                    description.push_str(&item.state);
+                }
+                let text = ui.painter().layout(description, display(if full { 12. } else { 10.5 }), c.muted, width);
+                let height = header + text.size().y + if full { 18. } else { 8. }
+                    + if bar { if full { 16. } else { 8. } } else { 0. };
+                (title, amount, text, stacked, header, height.ceil())
+            });
+            let h = if let Some(row) = &offer {
+                row.5
+            } else if full {
                 if bar {
                     94.
                 } else if self.mode == Combat {
@@ -1183,6 +1208,15 @@ impl Instrument {
                 res.on_hover_text(detail());
             }
             let mut inner = r.shrink2(vec2(if full { 10. } else { 6. }, 0.));
+            if let Some((title, amount, text, stacked, header, _)) = offer {
+                let at = inner.left_top() + vec2(0., if full { 8. } else { 3. });
+                let value_at = if stacked { at + vec2(0., title.size().y) }
+                    else { pos2(inner.right() - amount.size().x, at.y) };
+                p.galley(at, title, c.text);
+                p.galley(value_at, amount, c.text);
+                p.galley(at + vec2(0., header + 1.), text, c.muted);
+                if !bar { continue; }
+            }
             let y = r.top() + if full { 19. } else { 10. };
             let mut value = item.value.as_str();
             match item.graphic {
@@ -1224,7 +1258,9 @@ impl Instrument {
                     value = "";
                 }
                 Graphic::Bar(fraction, marker) => {
-                    let by = r.top() + if full { 49. } else { 36. };
+                    let by = if self.mode == Docked {
+                        r.bottom() - if full { 16. } else { 8. }
+                    } else { r.top() + if full { 49. } else { 36. } };
                     let mut rail = Rect::from_min_size(
                         pos2(inner.left(), by),
                         vec2(inner.width(), if full { 10. } else { 4. }),
@@ -1250,6 +1286,7 @@ impl Instrument {
                 }
                 _ => {}
             }
+            if self.mode == Docked { continue; }
             let size = if full { 14. } else { 11.8 };
             let v =
                 (widgets::line_width(ui, value, bold(size - 0.5)) + 3.).min(inner.width() * 0.48);
@@ -1539,6 +1576,32 @@ mod targeted_review {
             &[],
             &[],
         )
+    }
+
+    #[test]
+    fn docked_rows_keep_long_readiness_and_amounts_inside_separate_targets() {
+        let mut instrument = view(&GameState::default(), Docked);
+        let amount = "Estimated cartographic value 12,345 Cr before fees";
+        let readiness = "Check the live pickup quote and hold, then sell the same cargo at the named station.";
+        instrument.items = vec![
+            Item::new("Redeem", "Station one", amount, "Verify docking access"),
+            Item::new("Trade cargo", "Station two", "Margin · 100–200 Cr/h", readiness)
+                .graphic(Graphic::Bar(1., Some(0.5))),
+            Item::new("Third record", "Station three", "Unknown", "No verified quote"),
+        ];
+        for width in [240., 510.] {
+            let mut screen = crate::interaction::Screen::new(width, 540.);
+            let mut choice = None;
+            let mut draw = |ui: &mut Ui| {
+                let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+                if let Some(i) = instrument.draw(ui, c, None) { choice = Some(i); }
+            };
+            screen.settle(&mut draw);
+            assert!(screen.rect(amount).bottom() < screen.rect("Station one").top());
+            assert!(screen.rect(readiness).bottom() < screen.rect("Third record").top());
+            screen.click(readiness, &mut draw);
+            assert_eq!(choice, Some(1));
+        }
     }
 
     #[test]

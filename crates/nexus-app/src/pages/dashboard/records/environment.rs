@@ -988,6 +988,9 @@ impl View<'_> {
         let start = top + if small { 11. } else { 15. };
         let bottom = r.bottom() - 4.;
         let remaining = bottom - start;
+        if remaining < 23. {
+            return opened;
+        }
         let rows = if remaining >= 94. && self.summary.len() > 4 {
             3
         } else if remaining >= 50. {
@@ -995,7 +998,7 @@ impl View<'_> {
         } else {
             1
         };
-        let show_source = remaining >= rows as f32 * 26. + 14.;
+        let show_source = remaining >= rows as f32 * 26. + 15.;
         let step = ((remaining - if show_source { 15. } else { 0. }) / rows as f32).clamp(23., 35.);
         let col = (width - 9.) / 2.;
         for (i, f) in self.summary.iter().take(rows * 2).enumerate() {

@@ -156,7 +156,7 @@ impl Records<'_> {
         system: Option<(&system::View<'_>, &mut system::Selection)>,
         route: Option<(&route::View<'_>, &mut route::Selection, Option<&Guidance>)>,
         environment: Option<environment::Panel<'_, '_>>,
-        goal: Option<(&objective::View<'_>, &mut objective::Selection)>,
+        mut goal: Option<(&objective::View<'_>, &mut objective::Selection)>,
     ) -> bool {
         let section = *next;
         let c = self
@@ -283,7 +283,13 @@ impl Records<'_> {
             if let Some((label, _)) = urgent && super::board::watch::banner(ui, c, label) {
                 *next = Section::Watch;
             }
-            let height = (max_height - head.height() - footer - 3.
+            let before_tabs = ui.cursor().top();
+            if let Some((view, state)) = &mut goal && view.item.is_some() {
+                ui.add_space(5.);
+                ui.scope(|ui| tabs(ui, c, objective::TABS, &mut state.tab));
+            }
+            let tabs_height = ui.cursor().top() - before_tabs;
+            let height = (max_height - head.height() - tabs_height - footer - 3.
                 - if urgent.is_some() { 40. } else { 0. }).max(1.);
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(("records", section as u8))
@@ -298,6 +304,15 @@ impl Records<'_> {
             }
             if let Some((view, state)) = &goal {
                 area = area.id_salt(("objective", view.identity, state.tab));
+                let changed = ctx.data_mut(|d| {
+                    let key = id.with("objective-tab");
+                    let old = d.get_temp::<usize>(key);
+                    d.insert_temp(key, state.tab);
+                    old != Some(state.tab)
+                });
+                if initial || changed {
+                    area = area.vertical_scroll_offset(0.);
+                }
             }
             if let Some(panel) = &environment {
                 area = area.id_salt(("environment", panel.view.identity));

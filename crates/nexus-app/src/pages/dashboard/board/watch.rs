@@ -223,7 +223,7 @@ pub(super) fn strip(
         left.y_range().shrink(1.),
         Stroke::new(1., c.border),
     );
-    let compact=ui.ctx().content_rect().width()<=1320.;
+    let compact = ui.ctx().content_rect().width() <= 1320.;
     let at = left.left_center() + vec2(if r.height()<=52. {8.} else {9.}, if items.is_empty() { -14. } else { -8. });
     p.line(
         vec![
@@ -265,14 +265,10 @@ pub(super) fn strip(
     let mut open = hit(ui, left, "queue", &format!("Watch · {counts} {names}"), c).then_some(None);
     if items.is_empty() {
         let quiet = "No unacknowledged priority items. Not a verified all-clear.";
-        system::line_at(
-            ui,
-            body.left_center() + vec2(10., 0.),
-            body.width() - 16.,
-            quiet,
-            regular(11.),
-            c.muted,
-        );
+        let mut job = egui::text::LayoutJob::simple(quiet.into(), regular(11.), c.muted, (body.width() - 20.).max(1.));
+        job.wrap.max_rows = 2;
+        let text = p.layout_job(job);
+        p.galley(body.left_center() + vec2(10., -text.size().y / 2.), text, c.muted);
         if hit(ui, body, "quiet", quiet, c) {
             open = Some(None);
         }
@@ -307,7 +303,10 @@ pub(super) fn strip(
             },
         );
         let summary = format!(
-            "{}{}",
+            "{}{}{}",
+            if compact && a.severity == "Immediate" {
+                "Immediate · "
+            } else { "" },
             if ack.contains(&a.text) {
                 "Acknowledged · unresolved · "
             } else {
