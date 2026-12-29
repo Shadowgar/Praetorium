@@ -1280,7 +1280,9 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     assert!(steps.iter().any(|step| step.contains("Buyer Port")));
 
     let fixture = Fixture::new("mining-mission-recovery");
-    let db = fixture.db();
+    let nested=fixture.db().parent().unwrap().join("source");
+    fs::create_dir(&nested).unwrap();
+    let db = nested.join(OBJECTIVE_DB);
     let profile = db.parent().unwrap();
     let _lock = crate::lock_instance(profile).unwrap();
     let mut journal = Journal::new(profile);
@@ -1367,6 +1369,22 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     assert!(v.action.unwrap().contains("Refine 1 t more"));
     assert_eq!(v.gross_sale,Some(170000));
     drop(store);
+    let preserved=fs::read(&db).unwrap();
+    fs::create_dir(profile.join("other")).unwrap();
+    fs::write(profile.join("other/records"),b"records and receipts").unwrap();
+    offline(profile,StorageAction::PrepareAlpha35).unwrap();
+    assert!(offline(profile,StorageAction::PrepareAlpha35).is_err());
+    let copy=profile.with_file_name("source.alpha35-fallback");
+    assert_eq!(fs::read(copy.join("other/records")).unwrap(),b"records and receipts");
+    assert_eq!(fs::read(&db).unwrap(),preserved);
+    if let Some(exe)=std::env::var_os("PRAETORIUM_TEST_ALPHA35"){
+        let check=std::process::Command::new(exe).args(["--objective-storage","recover-v3"]).arg(&copy).output().unwrap();
+        assert!(check.status.success(),"{check:?}");
+    }
+    let _copy_lock=crate::lock_instance(&copy).unwrap();
+    offline(&copy,StorageAction::RestoreV3).unwrap();
+    assert_eq!(fs::read(copy.join(OBJECTIVE_DB)).unwrap(),preserved);
+    assert_eq!(fs::read(copy.join("other/records")).unwrap(),b"records and receipts");
     drop(_lock);
     probe(true);
     let _lock=crate::lock_instance(profile).unwrap();

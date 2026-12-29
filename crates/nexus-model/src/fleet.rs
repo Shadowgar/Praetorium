@@ -162,6 +162,7 @@ impl Ship {
 
 #[derive(Debug, Clone, Default)]
 pub struct StoredModuleInfo {
+    pub storage_slot: u32,
     /// Quote applies only at the market where StoredModules was observed.
     pub quoted_at: u64,
     pub transfer_cost: Option<u64>,
@@ -175,6 +176,15 @@ pub struct StoredModuleInfo {
     pub quality: Option<f64>,
     pub hot: bool,
     pub in_transit: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleTransfer {
+    pub requested: Timestamp,
+    pub destination: u64,
+    pub expected: Option<Timestamp>,
+    pub available: Option<Timestamp>,
+    pub fee: Option<u64>,
 }
 
 /// Explicit journal evidence for the current ship and session.
@@ -201,6 +211,7 @@ pub struct Fleet {
     pub ships: BTreeMap<u64, Ship>,
     pub stored_modules: Vec<StoredModuleInfo>,
     pub stored_modules_updated: Timestamp,
+    pub transfers: std::collections::BTreeMap<(String,u32),ModuleTransfer>,
     pub stored_ships_updated: Timestamp,
     pub fuel_main: f64,
     pub fuel_reservoir: f64,
@@ -474,12 +485,32 @@ impl Fleet {
         }
     }
 
+    pub fn request_transfer(&mut self, event:&ev::ModuleFetch, market:u64, at:Timestamp) -> bool {
+        let Some(slot)=event.storage_slot else {return false};
+        let item=event.stored_item.trim_start_matches('$').trim_end_matches(';').trim_end_matches("_name").to_ascii_lowercase();
+        if item.is_empty() || market==0 || event.market_id.is_some_and(|id|id!=market) || at<self.stored_modules_updated {return false}
+        let key=(item,slot);
+        if self.transfers.get(&key).is_some_and(|t|t.requested>=at){return false}
+        self.transfers.insert(key,ModuleTransfer{
+            requested:at,destination:market,available:None,
+            expected:event.transfer_time.filter(|n|*n>=0).and_then(|n|at.0.checked_add(n)).map(Timestamp),
+            fee:event.transfer_cost.and_then(|v|v.try_into().ok())
+        });
+        true
+    }
+
+    pub fn pending_transfer(&self,item:&str)->Option<&ModuleTransfer>{
+        self.transfers.iter().filter(|((s,_),t)|s.eq_ignore_ascii_case(item) && t.available.is_none())
+            .map(|(_,t)|t).max_by_key(|t|t.requested)
+    }
+
     pub fn on_stored_modules(&mut self, m: &ev::StoredModules, ts: Timestamp) {
         if ts < self.stored_modules_updated {return;}
         self.stored_modules = m
             .items
             .iter()
             .map(|i| StoredModuleInfo {
+                storage_slot:i.storage_slot,
                 quoted_at: m.market_id,
                 transfer_cost: i.transfer_cost.and_then(|v| v.try_into().ok()),
                 transfer_seconds: i.transfer_time.and_then(|v| v.try_into().ok()),
@@ -494,6 +525,14 @@ impl Fleet {
                 in_transit: i.in_transit.unwrap_or(false),
             })
             .collect();
+        for ((item,slot),transfer) in &mut self.transfers {
+            if ts>transfer.requested && transfer.available.is_none() && m.market_id==transfer.destination
+                && self.stored_modules.iter().any(|s|s.name==*item && s.storage_slot==*slot
+                    && s.market_id==Some(transfer.destination) && !s.in_transit && !s.hot
+                    && s.system.as_deref().is_some_and(|n|n.eq_ignore_ascii_case(&m.star_system))) {
+                transfer.available=Some(ts);
+            }
+        }
         self.stored_modules_updated = ts;
     }
 

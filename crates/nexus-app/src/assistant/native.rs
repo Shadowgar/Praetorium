@@ -163,7 +163,7 @@ impl AssistantService {
                 self.record_native(question,if rows.is_empty(){"No matching local evidence.".into()}else{rows.join("\n")},Vec::new(),started);
                 return true;
             }
-            if !(question.to_ascii_lowercase().contains("mining") && question.to_ascii_lowercase().contains("engineer")) && let Some((text,draft))=crate::refit::answer(question,model){
+            if !crate::refit::Order::integrated_request(&question.to_ascii_lowercase()) && let Some((text,draft))=crate::refit::answer(question,model){
                 self.record_native(question,text,Vec::new(),started);
                 self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
                 return true;

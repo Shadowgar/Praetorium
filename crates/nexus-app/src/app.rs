@@ -1299,7 +1299,7 @@ impl NexusApp {
                 if let Some((memory,_))=self.objectives.local_snapshot(&model)
                     && let Some(order)=memory.active.and_then(|id|memory.objective(id)).and_then(|obj|obj.draft.fitting.as_ref())
                     && order.journey.is_some(){
-                    ui.collapsing("Active mining refit",|ui|{
+                    ui.collapsing("Active refit",|ui|{
                         egui::ScrollArea::vertical().max_height(165.).show(ui,|ui|{
                             if let Some(text)=order.itinerary(gs){ui.label(text);}
                             for (symbol,n) in order.shortages(gs) {

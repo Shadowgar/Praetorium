@@ -259,6 +259,10 @@ pub(crate) fn order_needs(build:&Build,game:&nexus_model::GameState,target:Optio
     let market=game.location.station.as_ref().filter(|s|game.location.docked && s.market_id!=0).map(|s|s.market_id);
     for n in needs.iter_mut().filter(|n| n.group!=Group::Hull && !n.retired()) {
         let mut alternatives=Vec::new();
+        if let Some(t)=fleet.pending_transfer(&n.symbol){
+            n.buy=false;
+            alternatives.push(format!("Transfer requested to market {}. Verify arrival in Stored Modules.",t.destination));
+        }
         if fresh {
             for m in fleet.stored_modules.iter().filter(|m|m.name.eq_ignore_ascii_case(&n.symbol) && !m.hot) {
                 let at=m.system.as_deref().unwrap_or("unknown system");

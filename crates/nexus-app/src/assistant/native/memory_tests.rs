@@ -830,3 +830,62 @@ fn integrated_mining_type11_reopens_and_replans() {
     assert!(order.itinerary(model.active().unwrap()).unwrap().contains("Loadout"));
     assert!(!order.confirmed(&draft.steps,model.active().unwrap()));
 }
+
+#[test]
+fn acquisition_chain_fits_roles_and_requires_pin_access(){
+    use nexus_data::fitting::{Plan,hull};
+    for (ship,role) in [("python","hauling"),("anaconda","exploration"),("asp","exobiology"),("python","combat"),("anaconda","multirole"),("python","mining")]{
+        let mut model=model_with_evidence(Some(900_000_000),true);
+        let mut raw=Plan::stock(hull(ship).unwrap()).to_loadout();
+        raw["ShipID"]=7.into();
+        raw["Rebuy"]=1_000_000.into();
+        raw["event"]="Loadout".into();
+        raw["timestamp"]="2026-01-02T10:02:00Z".into();
+        replay_line(&mut model,&raw.to_string());
+        let q=format!("optimize my current ship for {role} and engineer it");
+        let gs=model.active_mut().unwrap();
+        let d=crate::refit::Order::role_order(gs,&q).unwrap_or_else(|e|panic!("{ship} {role} {e}"));
+        let order=d.fitting.as_ref().unwrap();
+        assert!(crate::refit::Order::role_order(gs,&format!("{q} under 100 Cr")).is_err());
+        assert!(crate::refit::Order::role_order(gs,&format!("{q} in 45 minutes")).is_err());
+        let text=order.itinerary(gs).unwrap();
+        assert!(text.contains("Remote eligibility unconfirmed"),"{text}");
+        assert!(!order.remote_only(gs));
+        if role=="exploration"{
+            let (name,_)=order.pending_workshops(gs).remove(0);
+            let e=nexus_data::engineering::engineer_by_name(&name).unwrap();
+            let q=format!("{q}. i have pinned increased fsd range with {}",name.to_lowercase());
+            let pinned=crate::refit::Order::role_order(gs,&q).unwrap().fitting.unwrap();
+            assert!(!pinned.remote_only(gs));
+            gs.cmdr.engineers.insert(e.id,nexus_model::commander::EngineerStatus{id:e.id,name,progress:"Unlocked".into(),rank:Some(5),rank_progress:None});
+            assert!(pinned.remote_only(gs),"{:?}",pinned.itinerary(gs));
+            assert!(pinned.pending_workshops(gs).is_empty());
+            gs.cmdr.last_login=nexus_journal::Timestamp(gs.cmdr.last_login.0+1);
+            assert!(!pinned.remote_only(gs));
+        }
+    }
+}
+
+#[test]
+fn acquisition_chain_transfer_requires_destination_storage(){
+    let mut model=model_with_evidence(Some(1_000_000),true);
+    let gs=model.active_mut().unwrap();
+    gs.location.docked=true;
+    gs.location.station=Some(Default::default());
+    gs.location.station.as_mut().unwrap().market_id=70;
+    let request=r#"{"timestamp":"2026-01-02T10:02:00Z","event":"FetchRemoteModule","StoredItem":"$int_refinery_size2_class1_name;","StorageSlot":3,"TransferCost":500,"TransferTime":120}"#;
+    replay_line(&mut model,request);
+    replay_line(&mut model,request);
+    let key="int_refinery_size2_class1";
+    let gs=model.active().unwrap();
+    let pending=gs.fleet.pending_transfer(key).unwrap();
+    assert_eq!(pending.expected.unwrap().0,pending.requested.0+120);
+    assert_eq!(gs.fitting_expenses.len(),1);
+    let snapshot=r#"{"timestamp":"2026-01-02T10:05:00Z","event":"StoredModules","MarketID":70,"StarSystem":"Fixture","Items":[{"Name":"int_refinery_size2_class1","StorageSlot":3,"MarketID":70,"InTransit":false}]}"#;
+    replay_line(&mut model,&snapshot.replace("70","71"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_some());
+    replay_line(&mut model,&snapshot.replace("false","true"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_some());
+    replay_line(&mut model,&snapshot.replace("10:05","10:06"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_none());
+}

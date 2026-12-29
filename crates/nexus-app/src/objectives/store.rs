@@ -61,6 +61,7 @@ pub(super) enum StorageAction {
     RecoverV3,
     RollbackV3,
     RestoreV3,
+    PrepareAlpha35,
 }
 
 pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {

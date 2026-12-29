@@ -1,10 +1,20 @@
 //! Persist the approved target and priority. Recompute stops from journal evidence.
 use super::*;
+mod roles;
+use roles::Role;
+mod evidence;
+mod route;
 use nexus_data::{engineering as eng, materials::material, trader};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Journey {
     priority: Priority,
+    #[serde(default)]
+    pub(super) pin_session: Option<i64>,
+    #[serde(default)]
+    pin_provider: Option<u32>,
+    #[serde(default)]
+    pub(super) home_pos: Option<[u64; 3]>,
     source: Vec<String>,
     pub(super) quoted_market: Option<u64>,
     pub(super) storage_time: i64,
@@ -121,7 +131,12 @@ fn supplies(gs: &GameState, item: &str) -> Option<(u64, u64)> {
 }
 
 impl Order {
-    pub(crate) fn mining_order(gs: &GameState, q: &str, bp: &str, effect: &str) -> Result<Draft, String> {
+    pub(crate) fn integrated_request(q: &str) -> bool {
+        (q.contains("optimize") || q.contains("optimise"))
+            && Role::parse(q).is_some()
+            && (q.contains("engineer") || q.contains("refit") || q.contains("g5"))
+    }
+    pub(crate) fn role_order(gs: &GameState, q: &str) -> Result<Draft, String> {
         let unavailable = "Refresh the current ship, full Loadout and rebuy before planning.";
         let ship = gs.fleet.current().ok_or(unavailable)?;
         let hull = fit::hull(&ship.ship_type).ok_or(unavailable)?;
@@ -148,12 +163,29 @@ impl Order {
         let priority = priority(q);
         let mut cost = 0u64;
         let mut changes = vec![];
-        for (name, prefix) in [
-            ("mining laser", "hpt_mininglaser"),
-            ("refinery", "int_refinery"),
-            ("prospector", "int_dronecontrol_prospector"),
-            ("collector", "int_dronecontrol_collection"),
-        ] {
+        let role = Role::parse(q).ok_or("Specify a ship role.")?;
+        if !roles::named_target(q, ship) {
+            return Err("Board the requested ship and refresh Loadout before planning.".into());
+        }
+        if [
+            "g1",
+            "g2",
+            "g3",
+            "g4",
+            "without ",
+            "do not ",
+            "don't ",
+            "no purchases",
+        ]
+        .iter()
+        .any(|term| q.contains(term))
+        {
+            return Err("This refit uses full G5 goals and may need purchases. Review the requested restrictions in Fleet.".into());
+        }
+        let (slot, recipe, experimental) = role.recipe(q, &base)?;
+        let bp = &recipe.symbol;
+        let effect = experimental.map(|e| e.symbol.clone());
+        for &(name, prefix) in role.tools() {
             let matches = |s: &str| {
                 s.starts_with(prefix)
                     || name == "mining laser" && s.starts_with("hpt_miningtoolv2_")
@@ -161,10 +193,25 @@ impl Order {
                         && (s.starts_with("int_multidronecontrol_mining")
                             || s.starts_with("int_multidronecontrol_universal"))
             };
-            if plan.fitted.iter().any(|m| matches(&m.item) && m.on) {
+            if ship.modules.iter().any(|m| matches(&m.item) && m.health <= 0.)
+                && raw["Modules"].as_array().is_some_and(|ms| {
+                    ms.iter().any(|m| {
+                        m["Item"].as_str().is_some_and(|v| matches(&v.to_lowercase()))
+                            && m["Health"].as_f64().is_some_and(|v| v <= 0.)
+                    })
+                })
+            {
+                return Err(format!("Repair the installed {name} and refresh Loadout first."));
+            }
+            if plan.fitted.iter().any(|m| matches(&m.item) && m.on)
+                && !(role == Role::Hauling
+                    && hull.slots.iter().any(|s| {
+                        plan.module_in(&s.name).is_none() && hull.fits(s).iter().any(|m| m.get("cargo") > 0.)
+                    }))
+            {
                 continue;
             }
-            if plan.fitted.iter().any(|m| matches(&m.item)) {
+            if plan.fitted.iter().any(|m| matches(&m.item) && !m.on) {
                 return Err(format!(
                     "Enable your {name} and refresh Loadout before buying another."
                 ));
@@ -202,7 +249,17 @@ impl Order {
                         Priority::Travel => (u64::from(old.is_none() && local.is_none()), price),
                     };
                     options.push((
-                        (key, slot.only.is_empty(), slot.size, buy),
+                        (
+                            if role == Role::Hauling {
+                                u32::MAX - (m.get("cargo") as u32)
+                            } else {
+                                0
+                            },
+                            key,
+                            slot.only.is_empty(),
+                            slot.size,
+                            buy,
+                        ),
                         slot,
                         m,
                         price,
@@ -243,21 +300,22 @@ impl Order {
         let part = plan
             .fitted
             .iter_mut()
-            .find(|p| p.slot.eq_ignore_ascii_case("PowerDistributor"))
+            .find(|p| p.slot.eq_ignore_ascii_case(&slot))
             .ok_or(unavailable)?;
         let mut goal = Goal::new(bp, 5);
-        goal.experimental = Some(effect.into());
+        goal.experimental = effect.clone();
         if fit::goal_figures(&part.item, &goal).is_empty() {
-            return Err("Distributor recipe unavailable for this module.".into());
+            return Err("Engineering recipe unavailable for this module.".into());
         }
         let complete = part
             .blueprint
             .as_ref()
             .is_some_and(|(b, g)| *g == 5 && b.eq_ignore_ascii_case(bp))
-            && part
-                .experimental
-                .as_ref()
-                .is_some_and(|e| e.eq_ignore_ascii_case(effect))
+            && effect.as_ref().is_none_or(|want| {
+                part.experimental
+                    .as_ref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(want))
+            })
             && part
                 .engineering
                 .as_ref()
@@ -267,13 +325,12 @@ impl Order {
             part.goal = Some(goal);
         } else if changes.is_empty() {
             return Err(
-                "Mining tools and requested distributor modification already fitted. No changes proposed."
-                    .into(),
+                "Role equipment and requested modification already fitted. No changes proposed.".into(),
             );
         }
         let before = fit::figures(&base).ok_or(unavailable)?;
         let fig = fit::figures(&plan).ok_or(unavailable)?;
-        if fig.cargo < 1.
+        if (matches!(role, Role::Mining | Role::Hauling | Role::Multirole) && fig.cargo < 1.)
             || fig.cargo < gs.inventory.cargo.total() as f64
             || fig.power_deployed > fig.power_generated
             || fig.laden_range <= 0.
@@ -283,11 +340,37 @@ impl Order {
             );
         }
         let reserve = (ship.rebuy as u64).max(fig.rebuy().ceil() as u64);
+        let constraints = crate::refit::parse(q);
+        let ceiling = constraints.as_ref().and_then(|r| r.budget);
+        if let Some(r) = constraints.as_ref() {
+            if r.plain
+                || r.unresolved.iter().any(|u| {
+                    u.contains("credit") || u.contains("upper bound") || u.contains("conflicting pad")
+                })
+                || crate::refit::pad(hull.pad) > r.pad
+                || fig.cargo < r.cargo
+                || fig.laden_range < r.laden
+                || fig.max_range < r.range
+                || fig.speed < r.speed
+                || fig.boost < r.boost
+                || fig.shield.as_ref().map_or(0., |s| s.strength) < r.shield
+                || r.seats > fig.passengers
+                || ceiling.is_some_and(|limit| limit < (cost.saturating_add(reserve) as f64))
+            {
+                return Err("No verified fit within the specified equipment, travel or spending limits. Review the constraints before approval.".into());
+            }
+        }
+        if [" minutes", " hours", " minute ", " hour "]
+            .iter()
+            .any(|s| q.contains(s))
+        {
+            return Err("Gathering and engineering time is unverified. A timed refit cannot be approved from this evidence.".into());
+        }
         let summary = format!(
-            "{} · laser mining · {priority:?}\n{}\nWeapon recharge {:.1} to {:.1} MJ/s · laden range {:.1} to {:.1} ly · {:.0} t cargo. {:.1}/{:.1} MW deployed.\nEstimate {cost} Cr plus {reserve} Cr reserve. Verify discounts, transfers and stock in Fleet. Existing distributor modifications may be replaced.",
+            "{} · {role:?} · {priority:?}\n{}\nWeapon recharge {:.1} to {:.1} MJ/s · laden range {:.1} to {:.1} ly · {:.0} t cargo. {:.1}/{:.1} MW deployed.\nEstimate {cost} Cr plus {reserve} Cr reserve. Verify discounts, transfers and stock in Fleet. Review existing modifications before replacing them. {} G5. {}",
             ship.display_name(),
             if changes.is_empty() {
-                "Keep installed mining equipment".into()
+                "Keep installed equipment".into()
             } else {
                 format!("{} equipment changes · see sourcing below", changes.len())
             },
@@ -297,7 +380,9 @@ impl Order {
             fig.laden_range,
             fig.cargo,
             fig.power_deployed,
-            fig.power_generated
+            fig.power_generated,
+            recipe.name,
+            role.briefing()
         );
         let best = Candidate {
             plan,
@@ -306,8 +391,8 @@ impl Order {
             reserve,
             journal_reserve: false,
         };
-        let mut draft = Self::build_draft(hull, Some(ship.id), &base, &best, None, false, &summary);
-        draft.title = format!("Optimize {} for laser mining", hull.name);
+        let mut draft = Self::build_draft(hull, Some(ship.id), &base, &best, ceiling, false, &summary);
+        draft.title = format!("Optimize {} for {role:?}", hull.name);
         let order = draft.fitting.as_mut().ok_or(unavailable)?;
         let home = if q.contains("return to origin") || q.contains("return here") {
             Some(gs.location.system.clone())
@@ -330,6 +415,35 @@ impl Order {
         }
         order.journey = Some(Journey {
             priority,
+            pin_provider: recipe
+                .engineers_for_grade(5)
+                .filter_map(|a| eng::engineer_by_name(&a.engineer))
+                .find(|e| {
+                    q.contains(&format!(
+                        "i have pinned {} with {}",
+                        recipe.name.to_lowercase(),
+                        e.name.to_lowercase()
+                    ))
+                })
+                .map(|e| e.id),
+            pin_session: (q.contains("i have pinned ")
+                && q.contains(&recipe.name.to_lowercase())
+                && !gs.cmdr.last_login.is_zero())
+            .then_some(gs.cmdr.last_login.0),
+            home_pos: home
+                .as_ref()
+                .and_then(|s| {
+                    if gs.location.system.eq_ignore_ascii_case(s) {
+                        gs.location.star_pos
+                    } else {
+                        gs.exploration
+                            .systems
+                            .values()
+                            .find(|sys| sys.name.eq_ignore_ascii_case(s))
+                            .and_then(|sys| sys.star_pos)
+                    }
+                })
+                .map(|pos| pos.map(f64::to_bits)),
             home,
             source: changes,
             quoted_market: gs
@@ -387,6 +501,17 @@ impl Order {
             ));
         }
         let mut steps = Vec::new();
+        if self.since > 0 {
+            let verified = self
+                .parts
+                .iter()
+                .filter(|p| p.changed && live.module_in(&p.slot).is_some_and(|m| m.item == p.item))
+                .count();
+            let total = self.parts.iter().filter(|p| p.changed).count();
+            if total > 0 && verified > 0 && verified < total {
+                steps.push(format!("Check remaining slots · {verified}/{total} target items installed. Engineering verified separately."))
+            }
+        }
         if self.since == 0 && !journey.source.is_empty() {
             steps.push(journey.source.join("\n"));
         }
@@ -405,21 +530,16 @@ impl Order {
                 |c| format!("Ship equipment spending since approval · {c} Cr including other changes."),
             )
         };
-        let missing = self
-            .parts
-            .iter()
-            .filter(|p| !live.module_in(&p.slot).is_some_and(|m| m.item == p.item))
-            .map(|p| format!("{} in {}", module_name(&p.item), p.slot))
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            steps.push(format!("Retrieve, transfer or source in Fleet, then install {}. Verify stock, pad and access before travel.",missing.join(", ")))
-        }
+        steps.extend(self.sourcing(gs, &live));
         let requirements = self.remaining(Some(&live));
         if !requirements.is_empty() {
-            let part = live.module_in("PowerDistributor");
+            let goal = self.parts.iter().find(|p| p.full_roll)?;
+            let (bp, level) = goal.blueprint.as_ref()?;
+            let recipe = eng::blueprint_for(&goal.item, bp)?;
+            let part = live.module_in(&goal.slot).filter(|m| m.item == goal.item);
             let current = part
                 .and_then(|p| p.blueprint.as_ref())
-                .filter(|(b, _)| b.eq_ignore_ascii_case("PowerDistributor_HighFrequency"));
+                .filter(|(b, _)| recipe.is(b));
             let grade = current.map_or(1, |(_, g)| {
                 g.saturating_add(u8::from(
                     part.and_then(|p| p.engineering.as_ref())
@@ -427,20 +547,33 @@ impl Order {
                         .is_some_and(|v| (0.9999..=1.).contains(&v)),
                 ))
             });
-            let effect = part
-                .and_then(|p| p.experimental.as_ref())
-                .is_some_and(|e| e.eq_ignore_ascii_case("special_powerdistributor_fast"));
-            let grades = if grade <= 5 {
-                format!("Charge Enhanced G{grade} through G5")
+            let effect = goal.effect.as_deref().map_or_else(
+                || "No experimental requested".into(),
+                |x| {
+                    let name = eng::experimental(x).map_or(x, |e| &e.name);
+                    if part
+                        .and_then(|m| m.experimental.as_ref())
+                        .is_some_and(|e| e.eq_ignore_ascii_case(x))
+                    {
+                        format!("{name} fitted")
+                    } else {
+                        format!("{name} requires a workshop")
+                    }
+                },
+            );
+            let grades = if grade <= *level {
+                format!("{} G{grade} through G{level}", recipe.name)
             } else {
-                "Charge Enhanced G5 verified".into()
-            };
-            let effect = if effect {
-                "Super Conduits fitted"
-            } else {
-                "Super Conduits requires a workshop"
+                format!("{} G{level} verified", recipe.name)
             };
             let target = format!("{grades} · {effect}");
+            if self.remote(gs) {
+                steps.push(format!("Commander-confirmed pin and recorded rank · use Remote Workshop for {grades} where available. {effect}."));
+            } else {
+                steps.push(
+                    "Verify the blueprint pin and engineer access. Remote eligibility unconfirmed.".into(),
+                );
+            }
             let options = self.pending_workshops(gs);
             let engineers = options
                 .iter()
@@ -452,7 +585,7 @@ impl Order {
                     .any(|a| a.name.eq_ignore_ascii_case(&e.name) && a.rank == Some(5))
             };
             let workshop = engineers.iter().copied().find(|e| ready(e));
-            if workshop.is_none() {
+            if workshop.is_none() && !self.remote(gs) {
                 if let Some(e) = engineers.first() {
                     let access = gs.cmdr.engineers.get(&e.id);
                     steps.push(format!("Verify {} access at {} in {} · {} · rank {}. {} {} {} {}. Reserve unlock supplies before trading.",e.name,e.base,e.system,access.map_or("unknown",|a|a.progress.as_str()),access.and_then(|a|a.rank).map_or("unknown".into(),|v|v.to_string()),e.discovery,e.meeting,e.unlock,e.reputation));
@@ -504,20 +637,23 @@ impl Order {
                     ));
                 }
                 for gap in batch.unresolved {
-                    let source = material(&gap.symbol).map_or("reward", |m| match m.kind.label() {
-                        "Raw" => "surface deposits",
-                        "Manufactured" => "salvage",
-                        _ => "scans",
-                    });
-                    steps.push(format!("Gather {} × {} after swaps · {source} or missions. Check Engineering → Where to get it.",material_name(&gap.symbol),gap.qty));
+                    let source = evidence::method(gs, &gap.symbol);
+                    steps.push(format!(
+                        "Gather {} × {} after swaps · {source}.",
+                        material_name(&gap.symbol),
+                        gap.qty
+                    ));
+                    if let Some(stop) = evidence::gathering(gs, &gap.symbol) {
+                        steps.push(format!("{} in {} · {}", stop.name, stop.system, stop.action));
+                    }
                 }
             }
-            if let Some(e) = workshop {
+            if let Some(e) = workshop.filter(|_| !self.remote_only(gs)) {
                 let dist = gs.location.star_pos.map_or("distance unknown".into(), |p| {
                     format!("{:.1} ly direct", e.distance_to(p))
                 });
                 let grade = live
-                    .module_in("PowerDistributor")
+                    .module_in(&goal.slot)
                     .and_then(|p| p.blueprint.as_ref())
                     .map_or("unmodified".into(), |(b, g)| {
                         format!(
@@ -525,7 +661,7 @@ impl Order {
                             eng::blueprint_name(part.map_or("", |p| p.item.as_str()), b)
                         )
                     });
-                steps.push(format!("{} · {} in {} · {dist} from here. Distributor {grade} → Charge Enhanced G5. Remote grades only with confirmed pin and access. {effect}. Check permit and landing access.",e.name,e.base,e.system));
+                steps.push(format!("{} · {} in {} · {dist} from here. {} {grade} → {} G{level}. Remote grades only with confirmed pin and access. {effect}. Check permit and landing access.",e.name,e.base,e.system,recipe.module,recipe.name));
                 if let Some(alt) = engineers.iter().find(|a| a.id != e.id && ready(a)) {
                     steps.push(format!(
                         "Alternative workshop only · {} in {}",
@@ -675,251 +811,8 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-fn rank(origin: [f64; 3], stops: &[Stop], jump: f64, priority: Priority) -> f64 {
-    let mut from = origin;
-    let mut score = 0.;
-    for s in stops {
-        let d = distance(from, s.pos);
-        score += if priority == Priority::Fastest && jump > 0. {
-            (d / jump).ceil() + s.approach.unwrap_or(10000.).max(0.).sqrt() / 100.
-        } else {
-            d
-        };
-        from = s.pos;
-    }
-    score
-}
-
-fn permutations(families: &[String], choices: &[Stop]) -> Vec<Vec<Stop>> {
-    if families.is_empty() {
-        return vec![vec![]];
-    }
-    let mut routes = vec![];
-    for family in families {
-        let rest = families
-            .iter()
-            .filter(|s| *s != family)
-            .cloned()
-            .collect::<Vec<_>>();
-        for candidate in choices.iter().filter(|s| s.action == *family) {
-            for mut path in permutations(&rest, choices) {
-                path.insert(0, candidate.clone());
-                routes.push(path);
-            }
-        }
-    }
-    routes
-}
-
-impl Order {
-    pub(crate) fn destinations(
-        &self,
-        gs: &GameState,
-        traders: &[Stop],
-        seller: Option<(&crate::shopping::Outcome, &crate::shopping::Search)>,
-    ) -> Option<(String, Vec<Stop>)> {
-        let j = self.journey.as_ref()?;
-        let origin = gs.location.star_pos?;
-        let live = self.live_plan(gs)?;
-        let mut range = fit::figures(&live)?.laden_range;
-        let cargo = gs.inventory.cargo.total();
-        if cargo < 0 || cargo > i64::from(u32::MAX) {
-            return None;
-        }
-        let mut notices = vec![];
-        let mut initial = vec![];
-        let mut start = origin;
-        if let Some((out, q)) = seller {
-            let all = (0..q.wanted.len()).collect::<Vec<_>>();
-            let now = nexus_journal::Timestamp::now().0;
-            let valid = |o: &&crate::shopping::Offer| {
-                o.pos.is_some()
-                    && o.state.is_none()
-                    && !o.carrier
-                    && o.updated
-                        .is_some_and(|t| (0..7 * 86400).contains(&now.saturating_sub(t)))
-            };
-            let best = out.one_stop.iter().filter(valid).min_by_key(|o| {
-                let (cost, unknown) = o.cost(&all, &q.wanted);
-                match j.priority {
-                    Priority::Cost => (unknown as u64, cost),
-                    Priority::Travel => (0, (distance(origin, o.pos.unwrap()) * 100.) as u64),
-                    Priority::Fastest => (
-                        0,
-                        ((distance(origin, o.pos.unwrap()) / range.max(1.)).ceil() * 100.
-                            + o.arrival_ls.unwrap_or(10000.).sqrt()) as u64,
-                    ),
-                }
-            });
-            let mut wanted = all;
-            let mut catalogue = 0u64;
-            let mut total = 0u64;
-            let mut unknown = 0;
-            for offer in best
-                .or(out.first.as_ref())
-                .into_iter()
-                .chain(out.second.as_ref())
-                .filter(valid)
-            {
-                let items = wanted
-                    .iter()
-                    .copied()
-                    .filter(|i| offer.sells(*i))
-                    .collect::<Vec<_>>();
-                if items.is_empty() {
-                    continue;
-                }
-                let (price, gaps) = offer.cost(&items, &q.wanted);
-                for &i in &items {
-                    let w = &q.wanted[i];
-                    if let Some(m) = fit::module(&w.symbol) {
-                        catalogue = catalogue.saturating_add((m.cost as u64).saturating_mul(w.count.into()));
-                    }
-                }
-                total = total.saturating_add(price);
-                unknown += gaps;
-                wanted.retain(|i| !items.contains(i));
-                start = offer.pos.unwrap();
-                initial.push(Stop {
-                    system: offer.system.clone(),
-                    name: offer.station.clone(),
-                    pos: start,
-                    action: format!(
-                        "Buy {} · {price} Cr priced",
-                        items
-                            .iter()
-                            .map(|i| format!("{} × {}", q.wanted[*i].name, q.wanted[*i].count))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    market: offer.market_id,
-                    approach: offer.arrival_ls,
-                });
-            }
-            if unknown == 0 && wanted.is_empty() && catalogue > total {
-                notices.push(format!(
-                    "Quoted saving {} Cr against catalogue. Verify eligibility before purchase.",
-                    catalogue - total
-                ));
-            }
-            notices.push(format!("Quoted purchases {total} Cr + {} Cr reserve · {} unpriced or unavailable. Check discounts at purchase.",self.reserve,unknown+wanted.len()));
-        }
-
-        // Subsequent legs can use acquired tools, never planned engineering.
-        if let Ok((_, _, text)) = self.workshop_profile(gs, cargo as u32) {
-            notices.push(text);
-        } else {
-            notices.push("Check hold, drive and power before travelling to traders.".into());
-            return Some((notices.join("\n"), initial));
-        }
-        let mut fitted = live.clone();
-        for part in &self.parts {
-            if fitted.module_in(&part.slot).is_none_or(|m| m.item != part.item) {
-                fitted.set(&part.slot, Some(&part.item));
-            }
-        }
-        if let Some(f) = fit::figures_with(
-            &fitted,
-            &fit::Setup {
-                cargo: cargo as f64,
-                ..Default::default()
-            },
-        ) {
-            range = f.range_carrying;
-        }
-        let need = self.with_unlock(gs, self.remaining(Some(&live)));
-        let mut families = vec![];
-        let mat = &gs.inventory.materials;
-        if !need.is_empty()
-            && !mat.updated.is_zero()
-            && mat.updated >= gs.cmdr.last_login
-            && mat.updated <= gs.last_event
-        {
-            for t in exchanges(&need, gs).trades {
-                let family = t.trader.label().to_string();
-                if !families.contains(&family) {
-                    families.push(family)
-                }
-            }
-        }
-        families.retain(|name| {
-            if traders.iter().any(|t| t.action == *name) {
-                return true;
-            }
-            notices.push(format!(
-                "No recent {name} trader with verified pad. Gather directly or refresh local data."
-            ));
-            false
-        });
-        let mut paths = permutations(&families, traders);
-        if !need.is_empty() && !exchanges(&need, gs).unresolved.is_empty() {
-            notices.push("Gather remaining shortages before workshop travel. Open Active mining refit in Engineering for source searches.".into());
-        }
-        let mut workshops = vec![];
-        for (name, _) in self.pending_workshops(gs) {
-            if let Some(e) = eng::engineer_by_name(&name)
-                && gs
-                    .cmdr
-                    .unlocked_engineers()
-                    .any(|a| a.name.eq_ignore_ascii_case(&name) && a.rank == Some(5))
-            {
-                workshops.push(Stop {
-                    system: e.system.clone(),
-                    name: e.base.clone(),
-                    pos: e.pos,
-                    action: format!(
-                        "Finish engineering with {name} after gathering deficits. Verify permit and pad."
-                    ),
-                    market: e.market_id,
-                    approach: None,
-                });
-            }
-        }
-        if !workshops.is_empty() {
-            paths = paths
-                .into_iter()
-                .flat_map(|path| {
-                    workshops.iter().map(move |w| {
-                        let mut p = path.clone();
-                        p.push(w.clone());
-                        p
-                    })
-                })
-                .collect();
-        } else if !need.is_empty() {
-            notices.push("Confirm engineer access and rank before planning a workshop leg.".into())
-        }
-        paths.sort_by(|a, b| rank(start, a, range, j.priority).total_cmp(&rank(start, b, range, j.priority)));
-        if let Some(second) = paths.get(1) {
-            notices.push(format!(
-                "Alternative after fitting · {}",
-                second
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" → ")
-            ));
-        }
-        for mut s in paths.into_iter().next().unwrap_or_default() {
-            if !s.action.starts_with("Finish") {
-                s.action.push_str(" trader · verify inferred family")
-            }
-            if let Some(old) = initial.iter_mut().find(|o| o.market != 0 && o.market == s.market) {
-                old.action.push_str(&format!(" + {}", s.action));
-            } else {
-                initial.push(s);
-            }
-        }
-        if let Some(home) = &j.home {
-            notices.push(format!("Return to {home} after final verification."))
-        }
-        notices.push(format!("{:?} estimate · direct distances. Fastest uses estimated jump count and approach as proxies. Verify fuel, access and stock in game.",j.priority));
-        Some((notices.join("\n"), initial))
-    }
-}
-
 #[test]
-fn integrated_mining_transfer_quote_and_route_order() {
+fn integrated_mining_transfer_quote() {
     use nexus_journal::Timestamp;
     let mut gs = GameState::default();
     gs.location.docked = true;
@@ -935,28 +828,4 @@ fn integrated_mining_transfer_quote_and_route_order() {
     assert_eq!(supplies(&gs, "int_refinery_size2_class1"), Some((0, 0)));
     gs.fleet.stored_modules[0].in_transit = true;
     assert_eq!(supplies(&gs, "int_refinery_size2_class1"), None);
-    let stop = |n: &str, x: f64, ls: f64| Stop {
-        system: n.into(),
-        name: n.into(),
-        action: n.into(),
-        pos: [x, 0., 0.],
-        approach: Some(ls),
-        market: 1,
-    };
-    let candidates = [
-        stop("Raw", 10., 100000.),
-        stop("Raw", 11., 10.),
-        stop("Encoded", 13., 100.),
-    ];
-    let routes = permutations(&["Raw".into(), "Encoded".into()], &candidates);
-    assert_eq!(routes.len(), 4);
-    let best = |p| {
-        routes
-            .iter()
-            .min_by(|a, b| rank([0.; 3], a, 20., p).total_cmp(&rank([0.; 3], b, 20., p)))
-            .unwrap()[0]
-            .pos[0]
-    };
-    assert_eq!(best(Priority::Travel), 10.);
-    assert_eq!(best(Priority::Fastest), 11.);
 }

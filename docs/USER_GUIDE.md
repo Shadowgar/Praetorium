@@ -16,13 +16,21 @@ Mining proposals check the refinery and powered tools. Surface and subsurface Tr
 
 The development version reserves matching cargo already aboard. It credits new refining at the approved ring and records actual gross sales at the approved buyer separately. Replace ejected or transferred tonnes as needed. If cargo records disagree, check the hold and journal before reviewing a replacement. A replacement starts a fresh lot only after approval. Earlier receipts stay in mission history.
 
+### Planning a role refit
+
+Ask **Optimize my current ship for exploration and engineer it with minimum travel**. You can also request mining, hauling, exobiology, combat or multirole equipment. The planner keeps installed modules, looks for powered empty slots and proposes one supported G5 blueprint per order. Name the blueprint and experimental effect when needed. Review the projected fit and reserve before approval.
+
+If you have checked a pin, include a statement such as **I have pinned Increased FSD Range with Felicity Farseer**. A matching current-session statement and recorded rank-five access support remote grade planning. A missing experimental still requires an in-person visit. Check the pin and local service in the game.
+
+Fleet compares complete candidate routes for known stops. Estimates assume a full tank and use direct distances. They exclude time spent gathering, unlocking and crafting. Check actual jumps, refuelling and permits in Navigation. Historical collections, mission rewards, scanned deposits and recorded signals are leads only. An expired transfer timer still requires confirmation in Stored Modules and a subsequent Loadout to verify installation.
+
 ### Planning a Type-11 mining refit
 
 Board the intended ship and refresh Loadout, Materials and Stored Modules. Ask **Optimize my Type-11 for mining and tell me the fastest way to complete the engineering.** You can specify **minimum cost**, **minimum travel** or **return to origin**. This plan keeps installed equipment, uses compatible empty slots for laser mining tools and targets Charge Enhanced G5 with Super Conduits. Review the effect on any existing engineering before saving. Use **Modify plan in Ask** to revise the request or **Cancel** to discard it.
 
 In **Fleet → Where to buy**, check donor ships and transfer quotes. Use **Find stations** for selected purchases and expand **Combined itinerary**. Review individual legs in Navigation. Fastest is an estimate based on jump count and station approach. Verify fuel, stock, pad, access, discounts and any remote blueprint pin in game. Trader families are inferred from station economies. A missing quote or gathering destination requires a separate check.
 
-Open **Engineering → Active mining refit** for remaining materials and **Where to get it** searches. Exchanges use one shared inventory. The roll count is an estimate. After a purchase, exchange or craft, refresh the journal evidence before following the next step. Objectives checks the later loadout, experimental effect and rebuy balance. Optional return travel requires a journal arrival.
+Open **Engineering → Active refit** for remaining materials and **Where to get it** searches. Exchanges use one shared inventory. The roll count is an estimate. After a purchase, exchange or craft, refresh the journal evidence before following the next step. Objectives checks the later loadout, experimental effect and rebuy balance. Optional return travel requires a journal arrival.
 
 ## Working in short windows
 

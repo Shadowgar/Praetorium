@@ -393,7 +393,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
     let gs = ev.game()?;
     if ["do not", "don't", "ignore ", "cancel ", "never "].iter().any(|n|q.contains(n)){return None;}
     let named=eng::engineers().iter().filter(|e|!e.name.is_empty() && q.contains(&e.name.to_ascii_lowercase())).collect::<Vec<_>>();
-    if named.len()==1 && !q.contains("mission") && !q.contains("blueprint") && !q.contains("materials") {
+    if !crate::refit::Order::integrated_request(&q) && named.len()==1 && !q.contains("mission") && !q.contains("blueprint") && !q.contains("materials") {
         let e = named[0];
         let services = e
             .modules
@@ -425,7 +425,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
         | "what's the fastest way to engineer my distributor" | "how can i engineer my power distributor"
         | "what is the fastest way to engineer my power distributor");
     let type11 = q.contains("type-11") || q.contains("type 11");
-    let integrated=type11 && q.contains("mining") && q.contains("engineer") && (q.contains("optimize") || q.contains("optimise"));
+    let integrated=crate::refit::Order::integrated_request(&q);
     if !(integrated || fastest || q.contains("charge enhanced") && q.contains("super conduits") && q.contains("g5")
         || type11
             && q.contains("engineer")
@@ -436,7 +436,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
     {
         return blueprint_summary(&q, gs).map(|s|(s,None));
     }
-    if type11
+    if type11 && !integrated
         && !gs
             .fleet
             .current()
@@ -449,8 +449,7 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
     }
     if integrated {
         if ev.mapping_ship().is_none(){return Some(("Refresh your active Loadout before planning.".into(),None))}
-        return Some(match crate::refit::Order::mining_order(gs,&q,&find_blueprint(Some(MODULE),"Charge Enhanced").ok()?.symbol,
-            &find_experimental(MODULE,"Super Conduits").ok()?.symbol){
+        return Some(match crate::refit::Order::role_order(gs,&q){
             Ok(draft)=>{
                 let order=draft.fitting.as_ref()?;
                 let text=format!("{}\n{}\nReview before approval. No changes made.",draft.description,order.itinerary(gs)?);

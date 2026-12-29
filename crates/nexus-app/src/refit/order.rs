@@ -308,6 +308,7 @@ impl Order {
 
     pub(crate) fn pending_workshops(&self,game:&GameState)->Vec<(String,String)> {
         if self.remaining(self.live_plan(game).as_ref()).is_empty(){return Vec::new()}
+        if self.remote_only(game){return Vec::new()}
         let mut stops=self.workshops();
         stops.sort_by_key(|(name,_)| {
             let record=nexus_data::engineering::engineer_by_name(name);
@@ -477,7 +478,10 @@ impl Order {
             );
         }
         if self.parts.iter().any(|p| p.full_roll) {
-            if self.parts.iter().any(|p|p.full_roll && p.slot.eq_ignore_ascii_case("PowerDistributor")) {
+            if self.journey.is_some() && let Some(p)=self.parts.iter().find(|p|p.full_roll)
+                && let Some((bp,g))=&p.blueprint{
+                labels.push(format!("Verify {} G{g} at full quality and requested effect",nexus_data::engineering::blueprint_name(&p.item,bp)));
+            } else if self.parts.iter().any(|p|p.full_roll && p.slot.eq_ignore_ascii_case("PowerDistributor")) {
                 labels.push("Verify Charge Enhanced G5 at full quality and Super Conduits on the distributor".into());
             } else {
                 labels.push("Engineer the drive · G5 increased range, fully rolled".into());

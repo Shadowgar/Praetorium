@@ -1208,6 +1208,17 @@ pub struct StoredModules {
     pub items: Vec<StoredModule>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all="PascalCase")]
+pub struct ModuleFetch {
+    pub storage_slot: Option<u32>,
+    pub stored_item: String,
+    pub transfer_cost: Option<i64>,
+    pub transfer_time: Option<i64>,
+    #[serde(rename="MarketID")]
+    pub market_id: Option<u64>,
+}
+
 /// `ModuleBuy`, `ModuleSell`, `ModuleStore`, `ModuleRetrieve`, `ModuleSwap`, `ModuleSellRemote`, `ModuleBuyAndStore`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -3060,6 +3071,7 @@ journal_events! {
     ModuleSellRemote => ModuleChange,
     ModuleStore => ModuleChange,
     ModuleRetrieve => ModuleChange,
+    FetchRemoteModule => ModuleFetch,
     ModuleSwap => ModuleChange,
     ModuleBuyAndStore => ModuleChange,
     Repair => CreditFlow,

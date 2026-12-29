@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod disk;
+mod alpha35;
 mod rollback;
 mod v3;
 
@@ -117,6 +118,7 @@ fn suffixed(path: &Path, suffix: &str) -> Result<PathBuf, Error> {
 // The caller acquired the normal profile instance lock before dispatch. No
 // settings, journal, worker, window or network service is started on this path.
 pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
+    if matches!(action,StorageAction::PrepareAlpha35){return alpha35::prepare(profile)}
     let active = profile.join(OBJECTIVE_DB);
     let files = Files::new(&active)?;
     if matches!(

@@ -33,6 +33,15 @@ Development builds can read the earlier three-field and four-field V3 checkpoint
 
 Keep the complete newer profile and its receipts together. Do not reset the database or remove checkpoint fields to make an older executable open it. Returning to an earlier production profile requires a separately approved recovery point. No production downgrade was performed.
 
+## Preparing a separate Alpha.35 fallback in development
+
+Use this procedure only on a closed, authorized profile originally migrated from V2. A fresh V3 profile needs its own verified earlier backup. Use a private local directory with enough free space for the entire profile and recovery generations. The copy includes private records and may include credentials. Keep it under the same account and access controls.
+
+1. Close Praetorium. Use the newer executable with `--objective-storage prepare-alpha35 <absolute-profile-directory>`. This command is absent from installed Alpha.35. It refuses existing targets, profile links and pending database sidecars. It checks file hashes before publishing a sibling directory with the suffix `.alpha35-fallback`. The original remains authoritative.
+2. The new directory contains a verified V2 objective projection and retained V3 generation. Missions remain in the retained generation and the original. Use Alpha.35 with `--objective-storage recover-v3 <absolute-fallback-directory>` to verify the copy before using it. Stop on any error. Preserve an unfinished `.alpha35-preparing` directory separately for recovery.
+3. For a temporary offline fallback, set `PRAETORIUM_HOME` for the Alpha.35 process only to the absolute fallback directory and launch it with `--offline`. Verify the selected profile. Leave the original closed. Do not enable uploads or change linked provider accounts from the copy.
+4. Close Alpha.35. Keep the fallback separate, including any new records. Resume the newer executable with the original profile. Changes made in the copy do not merge. To verify an unedited fallback independently, the newer executable can run `--objective-storage restore-v3 <absolute-fallback-directory>`. Divergent V2 edits block restoration. Never overwrite the original with the fallback.
+
 ## Offline commands
 
 Run the executable with `--objective-storage <operation> <absolute-profile-directory>` while both executables are closed. Exercise the procedure on a disposable profile. Production use is subject to a separate owner decision.

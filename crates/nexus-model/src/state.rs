@@ -119,6 +119,8 @@ pub struct GameState {
     /// Gross fitting expenses and the last equipment mutation. A missing cost
     /// cannot establish that an approved ceiling was respected.
     pub fitting_expenses: Vec<(Timestamp, Option<u64>, Option<u64>)>,
+    /// Most recent historical collection or reward by symbol, for local planning.
+    pub material_sources: BTreeMap<String,(Timestamp,String,[f64;3],String,bool)>,
     pub fitting_changed: Timestamp,
     /// An accepted Loadout must follow the mutation in journal order, even on a timestamp tie.
     pub awaiting_loadout: bool,
@@ -201,6 +203,17 @@ impl GameState {
             self.location.station.as_ref().map(|s| s.name.clone()),
             self.location.station.as_ref().map(|s| s.market_id).unwrap_or_default(),
         )
+    }
+
+    fn record_material_source(&mut self,symbol:&str,ts:Timestamp,reward:bool){
+        let loc=&self.location;
+        if !self.journal_arrival_in_session || loc.hyperspace || ts<loc.last_arrival || loc.system.is_empty()
+            || symbol.is_empty() || symbol.len()>96 {return}
+        let Some(pos)=loc.star_pos else{return};
+        let key=symbol.to_ascii_lowercase();
+        if self.material_sources.get(&key).is_some_and(|v|v.0>=ts){return}
+        let place=if reward {loc.station.as_ref().map(|s|s.name.clone())}else{loc.body.clone()};
+        self.material_sources.insert(key,(ts,loc.system.clone(),pos,place.unwrap_or_default(),reward));
     }
 
     fn money(&mut self, ts: Timestamp, cat: LedgerCategory, amount: i64, note: impl Into<String>) {
@@ -923,6 +936,14 @@ impl GameState {
             }
             Event::StoredShips(s) => self.fleet.on_stored_ships(s, ts),
             Event::SetUserShipName(n) => self.fleet.on_set_name(n),
+            Event::FetchRemoteModule(m) => {
+                if let Some(st)=self.location.station.as_ref().filter(|_|self.location.docked && ts>=self.location.last_arrival)
+                    && self.fleet.request_transfer(m,st.market_id,ts) {
+                    let cost=m.transfer_cost.filter(|n|*n>=0);
+                    self.fitting_expenses.push((ts,old_ship,cost.map(|n|n as u64)));
+                    if let Some(fee)=cost { self.money(ts,LedgerCategory::Outfitting,-fee,"Module transfer"); }
+                }
+            }
             Event::StoredModules(m) => self.fleet.on_stored_modules(m, ts),
             Event::ModuleBuy(m) => {
                 self.money(ts, LedgerCategory::Outfitting, -m.buy_price.unwrap_or(0), "Module bought");
@@ -1224,6 +1245,7 @@ impl GameState {
             // ---------------------------------------------------------------- materials & engineering
             Event::Materials(m) => self.inventory.materials.snapshot(m, ts),
             Event::MaterialCollected(m) => {
+                if m.count>0 {self.record_material_source(&m.name,ts,false);}
                 let cat = MaterialCategory::from_journal(&m.category);
                 self.inventory.materials.adjust_at(ts, &m.name, cat, m.count, m.name_localised.as_deref());
             }
@@ -1330,6 +1352,14 @@ impl GameState {
                 self.feed(ts, "MissionAccepted", format!("Accepted: {}", a.localised_name.clone().unwrap_or_else(|| a.name.clone())));
             }
             Event::MissionCompleted(c) => {
+                if let Ok(raw)=serde_json::from_str::<serde_json::Value>(ctx.line)
+                    && let Some(items)=raw["MaterialsReward"].as_array(){
+                    for reward in items {
+                        if let Some(name)=reward["Name"].as_str() && reward["Count"].as_u64().is_some_and(|n|n>0){
+                            self.record_material_source(name,ts,true);
+                        }
+                    }
+                }
                 {
                     let (cur_addr, cur_name, visited) = (self.location.system_address, &self.location.system, &self.history.visited);
                     self.bgs.on_mission_completed(c, ts, |addr| {
@@ -2286,6 +2316,7 @@ impl Model {
             gs.exploration.codex.clear();
             gs.missions=Default::default();
             gs.fitting_expenses.clear();
+            gs.material_sources.clear();
             gs.purchased_hulls.clear();
             gs.fitting_purchase=None;
             gs.fitting_changed=Timestamp::default();
