@@ -344,6 +344,16 @@ impl AiSettings {
         self.credentials.iter().find(|c| &c.destination == destination)
     }
 
+    pub fn effective_rates(&self) -> Option<nexus_ai::budget::TokenRates> {
+        let mut rates = self.token_rates?;
+        if self.provider == nexus_ai::ProviderKind::OpenAi
+            && matches!(self.model.trim(), "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17")
+            && rates.cached_usd_per_million.is_none() && rates.input_usd_per_million == 0.75 {
+            rates.cached_usd_per_million = Some(0.075);
+        }
+        Some(rates)
+    }
+
     pub fn provider(&self) -> nexus_ai::ProviderConfig {
         let mut config = nexus_ai::ProviderConfig::new(self.provider, self.base_url.clone(), self.model.trim().to_string());
         config.openai_enabled = self.openai_enabled;
@@ -355,7 +365,8 @@ impl AiSettings {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.provider().is_ready()
+        let cfg = self.provider();
+        cfg.is_ready() && crate::assistant::model_service_allowed(crate::launch::local_only(), &cfg)
     }
 
     pub fn credential_generation(&self) -> u64 {

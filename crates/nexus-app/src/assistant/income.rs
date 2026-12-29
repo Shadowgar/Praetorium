@@ -12,6 +12,46 @@ use crate::objectives::{
 };
 use crate::pages::exobio::evidence::{Request, Scope, SearchEvidence};
 
+pub(super) fn trade_answer(turns: &[Turn]) -> String {
+    let data = turns
+        .iter()
+        .rev()
+        .take_while(|t| !matches!(t, Turn::User(_)))
+        .find_map(|turn| {
+            if let Turn::ToolResult {
+                name,
+                content,
+                is_error,
+                ..
+            } = turn
+                && name == "trade_routes"
+            {
+                return Some(
+                    (!is_error)
+                        .then(|| serde_json::from_str::<serde_json::Value>(content).ok())
+                        .flatten(),
+                );
+            }
+            None
+        })
+        .flatten();
+    let Some(data) = data else {
+        return "Trade evidence unavailable. Refresh the cargo and both markets.".into();
+    };
+    let rows: Vec<_> = data["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| super::research::TradeOpportunity::verified_line(row, &data))
+        .take(3)
+        .collect();
+    if rows.is_empty() {
+        "No supported trade with current cargo, capital and docking evidence.".into()
+    } else {
+        rows.join("\n")
+    }
+}
+
 struct Flight {
     cancel: Arc<AtomicBool>,
     job: Job<Option<Report>>,
@@ -35,6 +75,9 @@ struct Preview {
 pub(super) struct Conversation {
     preview: Option<Preview>,
     previous: Option<(Domain, String)>,
+    summary: Option<(String, String)>,
+    evidence: Vec<String>,
+    focus: Vec<Domain>,
     leader: Option<crate::objectives::mission::Choice>,
     refresh: Option<String>,
     wait_market: bool,
@@ -50,6 +93,105 @@ pub(super) struct Conversation {
     order: Vec<(Domain, String)>,
     pending: Option<Instant>,
     flight: Option<Flight>,
+}
+
+// Comparison subjects never imply an exclusive activity filter.
+fn refinements(q: &str) -> (String, Vec<String>) {
+    let mut base = q.to_owned();
+    let mut clauses = Vec::new();
+    loop {
+        let Some((index, prefix)) = [
+            " within ",
+            " under ",
+            " without ",
+            " excluding ",
+            " avoiding ",
+        ]
+        .into_iter()
+        .filter_map(|p| base.rfind(p).map(|i| (i, p)))
+        .max_by_key(|p| p.0) else {
+            break;
+        };
+        let tail = base[index + prefix.len()..].trim();
+        let clause = if matches!(prefix, " within " | " under ") {
+            let mut test = goal::interpret("Maximize income").unwrap();
+            test.constraints = format!("within {tail}");
+            if !IncomeIntent::from_draft(&test)
+                .is_some_and(|i| i.minutes.is_some() && i.unresolved.is_empty())
+            {
+                break;
+            }
+            test.constraints
+        } else {
+            if !Domain::ALL.iter().any(|d| d.mentioned(tail))
+                || !tail.split_whitespace().all(|w| {
+                    matches!(w, "and" | "or" | "doing")
+                        || Domain::ALL.iter().any(|d| d.mentioned(w))
+                })
+            {
+                break;
+            }
+            format!("no {tail}")
+        };
+        clauses.push(clause);
+        base.truncate(index);
+        base = base
+            .trim_end_matches(',')
+            .trim_end_matches(" and")
+            .to_string();
+    }
+    (base, clauses)
+}
+
+fn economic_followup(q: &str) -> bool {
+    let words: Vec<_> = q.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "profit"
+                | "profitable"
+                | "margin"
+                | "revenue"
+                | "earnings"
+                | "income"
+                | "break-even"
+                | "pays"
+        )
+    }) && !words.iter().any(|w| {
+        matches!(
+            *w,
+            "only"
+                | "exclude"
+                | "without"
+                | "avoid"
+                | "within"
+                | "minutes"
+                | "hours"
+                | "budget"
+                | "except"
+                | "never"
+                | "no"
+        )
+    }) && !q.starts_with("replan ")
+        && !q.starts_with("create ")
+}
+
+fn comparison_domains(q: &str) -> Vec<Domain> {
+    let words: Vec<_> = q.split(|c: char| !c.is_ascii_alphabetic()).collect();
+    if !words
+        .iter()
+        .any(|w| matches!(*w, "compare" | "versus" | "vs" | "or" | "between"))
+        || words.iter().any(|w| {
+            matches!(
+                *w,
+                "only" | "exclude" | "without" | "no" | "avoid" | "within" | "minutes" | "hours"
+            )
+        })
+    {
+        return vec![];
+    }
+    let domains: Vec<_> = Domain::ALL.into_iter().filter(|d| d.mentioned(q)).collect();
+    if domains.len() < 2 { vec![] } else { domains }
 }
 
 fn broad(q: &str) -> Option<Option<&str>> {
@@ -69,6 +211,10 @@ fn broad(q: &str) -> Option<Option<&str>> {
         "what's the best way to make money",
         "what is the best way to make money",
         "what would be most profitable with my current ship",
+        "how can i make the most money with my current ship",
+        "what is most profitable with my current ship",
+        "could i make more money doing something else",
+        "how can i make the most money using my fleet",
         "would i make more money mining or doing exobiology",
         "what's the fastest way for me to make money",
         "what is the fastest way for me to make money",
@@ -168,7 +314,12 @@ fn shared_conditions(preferences: Option<&crate::objectives::Memory>) -> Vec<Str
 }
 
 impl Conversation {
+    pub(super) fn dismiss_preview(&mut self) {
+        self.preview = None;
+    }
+
     pub(super) fn retire_results(&mut self) {
+        self.summary = None;
         self.key = None;
         self.shared.clear();
         self.preview = None;
@@ -205,8 +356,13 @@ impl Conversation {
         clauses.extend(self.shared.iter().cloned());
         clauses.push(format!("within {} ly", self.radius));
         if let Some(name) = &self.ship {
+            if name == "current ship" {
+                return Err("Board your ship and refresh its journal loadout to restrict the comparison. Your other conditions are retained.".into());
+            }
             let ship = resolve_ship(game, name)?;
-            if game.aboard() != Some(ship.id) {
+            if game.aboard() != Some(ship.id)
+                && (ship.modules.is_empty() || ship.loadout_ts.is_zero())
+            {
                 return Err(format!(
                     "{} · ship {} · last recorded at {} · {} t capacity · {} engineered modules · recorded rebuy {} Cr. Board it and refresh the loadout before comparing. Transfer cost, current readiness and loaded range are unverified. Your other conditions are retained.",
                     ship.display_name(),
@@ -268,12 +424,12 @@ impl Conversation {
             return None;
         };
         let plan = PlanInput::mission_for(&a, e)?;
-        let mut lines = vec![format!(
+        let mut evidence = vec![format!(
             "{} area · {}. One-time research. Your saved objective is unchanged.",
             self.origin, draft.constraints
         )];
         if let Some(ship) = e.mapping_ship() {
-            lines.push(format!("Journal loadout · {} · {} engineered modules · {} t capacity · {:.1} ly recorded maximum · {} Cr rebuy. Confirm loaded route and access in Navigation.",ship.display_name(),ship.engineered_modules(),ship.cargo_capacity,ship.max_jump_range,ship.rebuy));
+            evidence.push(format!("Journal loadout · {} · {} engineered modules · {} t capacity · {:.1} ly recorded maximum · {} Cr rebuy. Confirm loaded route and access in Navigation.",ship.display_name(),ship.engineered_modules(),ship.cargo_capacity,ship.max_jump_range,ship.rebuy));
         }
         if let Some(ship) = e.mapping_ship() {
             let cargo = &game.inventory.cargo;
@@ -298,20 +454,21 @@ impl Conversation {
                     || "unknown".to_string(),
                     |cr| format!("{} Cr", i128::from(cr) - i128::from(ship.rebuy)),
                 );
-            lines.push(format!(
+            evidence.push(format!(
                 "Journal free hold {free} · calculated funds after rebuy {funds}."
             ));
         }
         if let Some(status) = &self.refresh {
-            lines.push(status.clone());
+            evidence.push(status.clone());
         }
-        lines.extend(report.regional_status.iter().cloned());
+        evidence.extend(report.regional_status.iter().cloned());
         if !intent.allows(Domain::Combat) {
-            lines.push("Combat activities excluded. Incidental encounters remain possible.".into());
+            evidence
+                .push("Combat activities excluded. Incidental encounters remain possible.".into());
         }
         let mut benchmark = None;
         let mut candidates = Vec::new();
-        lines.extend(plan.project_trips(
+        evidence.extend(plan.project_trips(
             e,
             &intent,
             None,
@@ -322,17 +479,120 @@ impl Conversation {
         ));
         let order: Vec<_> = candidates
             .iter()
-            .map(|(d, c, _)| (*d, c.opportunity_id()))
+            .map(|t| (t.domain, t.choice.opportunity_id()))
             .collect();
         let leader = candidates
             .first()
             .filter(|_| benchmark.is_some())
-            .map(|row| row.1.clone());
+            .map(|row| row.choice.clone());
+        evidence.extend(plan.exclusions.iter().cloned());
+        evidence.extend(report.fleet.iter().map(|s| s.summary()));
+        if intent.ship.is_some() && !intent.matches_ship(game.fleet.current()) {
+            let target = resolve_ship(game, self.ship.as_deref()?).ok()?;
+            let details = report
+                .fleet
+                .first()
+                .map_or_else(|| super::research::fitted_roles(target), |s| s.summary());
+            self.evidence = evidence;
+            self.order.clear();
+            self.summary = None;
+            self.leader = None;
+            return Some((
+                format!(
+                    "{} · {}. {details} Board it and refresh the loadout to verify a mission.",
+                    target.display_name(),
+                    draft.constraints
+                ),
+                None,
+            ));
+        }
+        let name = e
+            .mapping_ship()
+            .map_or_else(|| "refresh ship loadout".into(), |ship| ship.display_name());
+        let duration = intent
+            .minutes
+            .map_or_else(|| "open time".into(), |m| format!("{m} minutes"));
+        let scope = format!(
+            "{} · {name} · {duration} · {}",
+            self.origin, draft.constraints
+        );
+        let mut lines = vec![format!("One-time research · {scope}")];
+        if let Some(ship) = e.mapping_ship() {
+            let cargo = &game.inventory.cargo;
+            if e.current(cargo.updated)
+                && cargo.updated <= game.last_event
+                && (0..=i64::from(ship.cargo_capacity)).contains(&cargo.total())
+            {
+                lines.push(format!(
+                    "{} t available · {} t aboard of {} t capacity · {} Cr rebuy.",
+                    i64::from(ship.cargo_capacity) - cargo.total(),
+                    cargo.total(),
+                    ship.cargo_capacity,
+                    nexus_data::names::group_digits(ship.rebuy)
+                ));
+            }
+        }
+        if let Some(t) = candidates.first() {
+            let heading = if t.net.is_none() {
+                "Conditional lead"
+            } else if benchmark.is_some() {
+                "Consider first"
+            } else {
+                "Risk of loss"
+            };
+            let summary = format!("{heading} · {}", t.brief());
+            self.summary = Some((
+                format!("Income · {}", t.domain.label()),
+                format!("{scope} · {summary}"),
+            ));
+            lines.push(format!("1. {summary}"));
+            for (i, other) in candidates.iter().enumerate().skip(1) {
+                lines.push(format!("{}. {}", i + 1, other.brief()));
+            }
+        } else {
+            self.summary = None;
+        }
+        if let Some(alternative) = report.fleet.first() {
+            lines.push(format!(
+                "Conditional fleet comparison · {}",
+                alternative.summary()
+            ));
+        }
+        if !self.focus.is_empty() {
+            let compared: Vec<_> = candidates
+                .iter()
+                .filter(|t| self.focus.contains(&t.domain) && t.net.is_some())
+                .collect();
+            let verdict = if compared.len() == self.focus.len() {
+                format!(
+                    "{} leads this comparison on the conservative estimate.",
+                    compared[0].domain.label()
+                )
+            } else {
+                "No reliable net winner between these activities. The overall ranking still includes your other allowed activities.".into()
+            };
+            lines.push(format!(
+                "{} · {verdict}",
+                self.focus
+                    .iter()
+                    .map(|d| d.label())
+                    .collect::<Vec<_>>()
+                    .join(" vs ")
+            ));
+        }
+        if intent.allows(Domain::Mining)
+            && let Some(ship) = e.mapping_ship()
+        {
+            lines.push(format!(
+                "Fitted roles · {}",
+                super::research::fitted_roles(ship)
+            ));
+        }
         if selected.is_none() {
             if let Some(old) = &self.previous
                 && Some(old) != order.first()
             {
-                lines.push(format!("The previous {} lead changed after applying {} to refreshed evidence. See the time, cost and eligibility checks above.",old.0.label(),draft.constraints));
+                lines.push(format!("The previous {} lead changed after applying {} to refreshed evidence. See the time, cost and eligibility checks in Evidence.",old.0.label(),draft.constraints));
             }
             self.leader = leader.clone();
         }
@@ -373,15 +633,15 @@ impl Conversation {
                         )
                     });
                 if let Some((lead, kind, fast, slow, gross)) = bio {
-                    biology = Some((gross, fast <= u64::from(minutes)));
+                    biology = Some((gross, slow <= u64::from(minutes)));
                     let fit = if fast > u64::from(minutes) {
                         "outside the window"
                     } else if slow > u64::from(minutes) {
-                        "only faster scenarios fit"
+                        "excluded because the slower estimate exceeds your limit"
                     } else {
                         "fits the estimated window"
                     };
-                    let comparison=benchmark.map(|target|{
+                    let comparison=benchmark.filter(|_| slow <= u64::from(minutes)).map(|target|{
                         let headroom=i128::from(gross)-target;
                         if headroom>0{format!("Beats the high estimate only if sold in time with costs below {headroom} Cr.")}else{"Even the base payout cannot beat the high estimate.".into()}
                     }).unwrap_or_default();
@@ -390,19 +650,26 @@ impl Conversation {
                     lines.push("Exobiology · no comparable regional payout available locally. Check the search coverage and previously collected species.".into());
                 }
             }
+            let mut mine_found = false;
             for mine in report
                 .mining
                 .iter()
                 .filter_map(|m| m.window(game, &intent, u64::from(minutes), benchmark, biology))
                 .take(3)
             {
+                mine_found = true;
                 lines.push(mine);
+            }
+            if !mine_found && intent.allows(Domain::Mining) {
+                lines.push("Mining · no verified laser/refinery, free hold and matching ring/buyer combination. Check fitted equipment and refresh local quotes.".into());
             }
         }
         let mut offer = None;
         if let Some(pick) = selected {
             let index = order.iter().position(|r| r == &pick)?;
-            let (_, choice, detail) = candidates.swap_remove(index);
+            let trip = candidates.swap_remove(index);
+            let detail = format!("{name} · {}", trip.brief());
+            let choice = trip.choice;
             if self.leader.as_ref() == Some(&choice) && leader.as_ref() != Some(&choice) {
                 return None;
             }
@@ -419,7 +686,14 @@ impl Conversation {
                 system
             ));
             if choice.matches_income_draft(&review) && review.validate().is_ok() {
-                lines.push(choice.journal_conditions().into());
+                lines = vec![format!("Proposed mission · {scope}"), detail.clone()];
+                lines.extend(
+                    choice
+                        .preview_steps()
+                        .enumerate()
+                        .map(|(i, s)| format!("Step {} · {s}", i + 1)),
+                );
+                evidence.push(choice.journal_conditions().into());
                 lines.push("Pending approval only. Accept mission activates a new income objective and switches away from your current one.".into());
                 self.preview = Some(Preview {
                     choice,
@@ -433,17 +707,10 @@ impl Conversation {
             }
         }
         if order.is_empty() {
-            lines.push(
-                "No supported net winner. These research observations may fail the time, equipment or cost checks above."
-                    .into(),
-            );
-            for o in plan.ranked_opportunities().into_iter().take(5) {
-                lines.push(format!("{} {}", o.line(), plan.comparison_line(o)));
-            }
-            if plan.ranked_opportunities().is_empty() {
-                lines.push(report.public_summary());
-            }
+            lines.push("No supported trip fits the verified conditions. Check equipment, prices and time coverage in Evidence.".into());
+            evidence.push(report.public_summary());
         }
+        self.evidence = evidence;
         if !order.is_empty() && offer.is_none() {
             lines.push("Choose a displayed trip with “Preview option 1” or “Select mining”. A preview changes no saved objective.".into());
         }
@@ -486,6 +753,22 @@ fn pick(q: &str, order: &[(Domain, String)]) -> Option<Result<(Domain, String), 
 }
 
 impl AssistantService {
+    pub(crate) fn income_recommendation(
+        &self,
+        game: &nexus_model::GameState,
+    ) -> Option<(String, String)> {
+        let turn = self.income.as_ref()?;
+        let key = turn.key.as_ref()?;
+        turn.cache.fresh_income_report(key)?;
+        if turn.origin != game.location.system
+            || turn.hull != game.aboard()
+            || game.awaiting_loadout
+        {
+            return None;
+        }
+        turn.summary.clone()
+    }
+
     pub(crate) fn prepare_income_market(
         &mut self,
         ctx: &egui::Context,
@@ -640,11 +923,37 @@ impl AssistantService {
                     | "make a mission"
                     | "make that a mission"
             ));
-        let start = broad(&q).filter(|_| {
-            self.income.is_none() || !(q.contains("current ship") || q.contains("mining or"))
-        });
+        let (base, refinements) = refinements(&q);
+        let q = if !refinements.is_empty()
+            && (broad(&base).is_some()
+                || !comparison_domains(&base).is_empty()
+                || base == "compare income"
+                || self.income.is_some() && economic_followup(&base))
+        {
+            base
+        } else {
+            q
+        };
+        let compare = comparison_domains(&q);
+        let start = broad(&q)
+            .or_else(|| {
+                (!compare.is_empty() || q == "compare income" && !refinements.is_empty())
+                    .then_some(None)
+            })
+            .filter(|_| self.income.is_none());
         if best && self.income.is_none() {
             self.record_native(question,"No current ranked trip. Ask for an income comparison before selecting the best option.".into(),vec![],Instant::now());
+            return true;
+        }
+        if self.income.is_some() && matches!(q.as_str(), "reset income" | "start over with income")
+        {
+            self.income = None;
+            self.record_native(
+                question,
+                "Income conditions cleared. Ask for a new comparison.".into(),
+                vec![],
+                Instant::now(),
+            );
             return true;
         }
         if start.is_none() && self.income.is_none() {
@@ -669,16 +978,21 @@ impl AssistantService {
             );
             return true;
         };
+        if let Some(Some(place)) = broad(&q)
+            && !place.eq_ignore_ascii_case(&game.location.system)
+        {
+            self.record_native(question,format!("Your current journal location is {}. Confirm the requested system on arrival before comparing local income.",game.location.system),vec![],now);
+            return true;
+        }
         self.hosted_mission = None;
         self.mission_anchor = None;
-        let mut turn = if let Some(place) = start {
-            if place.is_some_and(|p| !p.eq_ignore_ascii_case(&game.location.system)) {
-                self.record_native(question,format!("Your current journal location is {}. Confirm the requested system on arrival before comparing local income.",game.location.system),vec![],now);
-                return true;
-            }
+        let mut turn = if start.is_some() {
             Conversation {
                 preview: None,
                 previous: None,
+                summary: None,
+                evidence: vec![],
+                focus: vec![],
                 leader: None,
                 refresh: None,
                 wait_market: false,
@@ -723,7 +1037,7 @@ impl AssistantService {
                             "The candidate or evidence changed. Ask “What would earn more?” to refresh before selecting.".into(), None
                         )),
                 };
-                self.record_native(question, answer, vec![], now);
+                self.record_native(question, answer, prior.evidence.clone(), now);
                 if draft.is_none() {
                     prior.preview = None;
                 }
@@ -770,11 +1084,38 @@ impl AssistantService {
                 if !prior.conditions.iter().any(|s| s == "no combat") {
                     prior.conditions.push("no combat".into());
                 }
+            } else if let Some(activity) = [
+                "no ",
+                "avoid ",
+                "exclude ",
+                "without ",
+                "i don't want to do ",
+                "i do not want to do ",
+            ]
+            .iter()
+            .find_map(|p| q.strip_prefix(p))
+            .filter(|s| {
+                !s.is_empty()
+                    && s.split_whitespace().all(|w| {
+                        matches!(w, "and" | "or") || Domain::ALL.iter().any(|d| d.mentioned(w))
+                    })
+            }) {
+                let clause = format!("no {activity}");
+                if !prior.conditions.contains(&clause) {
+                    prior.conditions.push(clause);
+                }
+            } else if q == "use my fleet" {
+                prior.ship = None;
             } else if let Some(name) = q
                 .strip_prefix("use my ")
                 .or_else(|| q.strip_prefix("what about my "))
             {
-                prior.ship = (name != "current ship").then(|| name.into());
+                prior.ship = Some(name.into());
+            } else if matches!(
+                q.as_str(),
+                "use my fleet" | "compare my fleet" | "use any ship" | "use the fleet"
+            ) {
+                prior.ship = None;
             } else if q == "use current ship"
                 || q == "what would be most profitable with my current ship"
             {
@@ -784,22 +1125,43 @@ impl AssistantService {
                 "find something closer" | "something closer" | "closer"
             ) {
                 prior.radius = (prior.radius / 2).max(1);
-            } else if !matches!(
-                q.as_str(),
-                "would i make more money mining or doing exobiology"
-                    | "compare mining and exobiology"
-                    | "mining or exobiology"
-                    | "would i make more money mining or exobiology"
-                    | "which pays more, mining or exobiology"
-                    | "what would earn more"
-                    | "what pays more"
-                    | "refresh income"
-                    | "compare again"
-            ) {
+            } else if compare.is_empty()
+                && broad(&q).is_none()
+                && !economic_followup(&q)
+                && !matches!(
+                    q.as_str(),
+                    "would i make more money mining or doing exobiology"
+                        | "compare mining and exobiology"
+                        | "mining or exobiology"
+                        | "would i make more money mining or exobiology"
+                        | "which pays more, mining or exobiology"
+                        | "what would earn more"
+                        | "what pays more"
+                        | "refresh income"
+                        | "compare again"
+                )
+            {
+                self.income = Some(prior);
                 return false;
             }
             prior
         };
+        for clause in refinements {
+            if !turn.conditions.contains(&clause) {
+                turn.conditions.push(clause);
+            }
+        }
+        if q.contains("current ship") {
+            turn.ship = Some(
+                game.aboard()
+                    .map_or_else(|| "current ship".into(), |id| id.to_string()),
+            );
+        }
+        if !compare.is_empty() || !matches!(q.as_str(), "refresh income" | "compare again") {
+            turn.focus = compare;
+        }
+        turn.summary = None;
+        turn.evidence.clear();
         turn.hull = game.aboard();
         turn.previous = turn.order.first().cloned();
         turn.refresh = None;
@@ -919,6 +1281,7 @@ impl AssistantService {
         turn.pending = None;
         self.status = None;
         if let Some(last) = self.exchanges.last_mut() {
+            last.native_evidence = turn.evidence.clone();
             last.answer = Some(Ok(answer));
             if let Some(usage) = &mut last.usage {
                 usage.elapsed = started.elapsed();
@@ -1022,6 +1385,13 @@ mod tests {
             );
         }
         submit(&mut s, &m, "Use my current ship");
+        assert!(!s.busy() && !s.pending_trip());
+        assert!(s.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().contains("Board your ship"));
+        let ts = m.active().unwrap().location.last_arrival;
+        let line = r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"MaxJumpRange":20.0,"Rebuy":300,"Modules":[{"Slot":"Slot02","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
+        m.apply(&nexus_journal::EventCtx { ts:Timestamp(ts.0+1), name:"Loadout", line, live:false },
+            &nexus_journal::Event::parse("Loadout",line).unwrap(), &mut nexus_model::Alerts::disabled());
+        submit(&mut s, &m, "Use my current ship");
         let draft = s
             .income
             .as_ref()
@@ -1060,7 +1430,48 @@ mod tests {
     }
 
     #[test]
+    fn hosted_trade_result_uses_checked_prices_and_pads() {
+        use serde_json::json;
+        let mut data = json!({"capital_cr":600000, "free_cargo_t":226,"station_search_pad":"M",
+            "routes":[{"commodity":"Copper","tonnes":226,"hop_ly":3,"profit_per_trip":1,
+            "buy_at":{"station":"Alpha","system":"A","system_address":1,"market_id":1,"max_pad":"M",
+                "price":2312,"stock":250,"distance_ly":1,"age_hours":0.1},
+            "sell_at":{"station":"Beta","system":"B","system_address":2,"market_id":2,"max_pad":"L",
+                "price":15292,"demand":300,"distance_ly":2,"age_hours":0.2}}]});
+        let answer = |data: &serde_json::Value| {
+            trade_answer(&[Turn::ToolResult {
+                call_id: "route".into(),
+                name: "trade_routes".into(),
+                content: data.to_string(),
+                is_error: false,
+            }])
+        };
+        assert!(answer(&data).contains("2,933,480"));
+        data["routes"][0]["sell_at"]["max_pad"] = json!("S");
+        assert!(!answer(&data).contains("2,933,480"));
+        data["routes"][0]["sell_at"]["max_pad"] = json!("M");
+        data["free_cargo_t"] = json!(225);
+        assert!(!answer(&data).contains("2,933,480"));
+        let (q, clauses) =
+            refinements("compare exploration and trading within 35 minutes without mining");
+        assert_eq!(clauses, ["no mining", "within 35 minutes"]);
+        assert_eq!(
+            comparison_domains(&q),
+            [Domain::Trading, Domain::Exploration]
+        );
+    }
+
+    #[test]
     fn colonia_gameplay_dispatch_and_mission_controls() {
+        replay_income(false);
+    }
+
+    #[test]
+    fn simulated_hosted_colonia_conversation() {
+        replay_income(true);
+    }
+
+    fn replay_income(hosted: bool) {
         use serde_json::{Value, json};
         struct LocalData(bool);
         impl ToolHost for LocalData {
@@ -1074,9 +1485,9 @@ mod tests {
                         json!({"capital_cr": 448000000, "free_cargo_t": 226, "routes":[{
                             "commodity":"Silver", "commodity_symbol":"silver", "tonnes":226,"hop_ly":2,
                             "buy_at":{"station":"Jaques Station", "system":"Colonia", "system_address":12345,
-                                "market_id":50, "observed_unix":now-60,"price":100,"stock":226,"age_hours":0.02,"distance_ly":0},
+                                "market_id":50, "observed_unix":now-60,"price":2312,"stock":226,"age_hours":0.02,"distance_ly":0},
                             "sell_at":{"station":"Fixture Buyer", "system":"Nearby", "system_address":2,
-                                "market_id":70, "observed_unix":now-60,"price":19100,"demand":226,"age_hours":0.02,"distance_ly":2}
+                                "market_id":70, "observed_unix":now-60,"price":15292,"demand":226,"age_hours":0.02,"distance_ly":2}
                         }]}),
                     ),
                     "mining_hotspots" if args["commodity"] == "Platinum" => Ok(json!({
@@ -1104,9 +1515,15 @@ mod tests {
         memory.objectives[0].draft = goal::interpret("Maximize income").unwrap();
         let original = memory.clone();
         let mut s = AssistantService::default();
-        s.sync_scope(&AiSettings::default(), &m);
+        let mut settings = AiSettings::default();
+        if hosted {
+            settings.provider = ProviderKind::OpenAi;
+            settings.model = "gpt-5.4-mini".into();
+            settings.openai_enabled = true;
+        }
+        s.sync_scope(&settings, &m);
         let t = m.active().unwrap().location.last_arrival.0;
-        let line = r#"{"Ship":"type11","ShipID":7,"CargoCapacity":256,"MaxJumpRange":20.0,"Rebuy":3000000,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0},{"Slot":"Slot02","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
+        let line = r#"{"Ship":"lakonminer","ShipID":7,"CargoCapacity":256,"MaxJumpRange":20.0,"Rebuy":3000000,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningToolV2_Fixed_Large","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0},{"Slot":"Slot02","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
         m.apply(
             &nexus_journal::EventCtx {
                 ts: Timestamp(t + 1),
@@ -1130,6 +1547,15 @@ mod tests {
         );
         let g = m.active_mut().unwrap();
         g.fleet.current_mut().unwrap().type_name = "Type-11 Prospector".into();
+        let mut stored = g.fleet.current().unwrap().clone();
+        stored.id = 8;
+        stored.name = "Hauler Eight".into();
+        stored.ship_type = "cutter".into();
+        stored.type_name = "Imperial Cutter".into();
+        stored.cargo_capacity = 512;
+        stored.location.market_id = Some(50);
+        stored.location.system = Some("Colonia".into());
+        g.fleet.ships.insert(8, stored);
         g.cmdr.credits = 451000000;
         g.history.credit_sample(Timestamp(t + 2), g.cmdr.credits);
         g.inventory.cargo.updated = Timestamp(t + 2);
@@ -1208,12 +1634,62 @@ mod tests {
                 .as_ref()
                 .unwrap();
             assert!(text.contains("226 t") && text.contains("Silver"), "{text}");
+            assert!(
+                text.contains("2,933,480")
+                    && text.contains("522,512")
+                    && text.contains("3,455,992"),
+                "{text}"
+            );
+            assert_eq!(text.contains("Hauler Eight"), i < 3, "{text}");
+            if i < 3 {
+                assert!(
+                    text.contains("482 t free") && text.contains("same station"),
+                    "{text}"
+                );
+            }
+            let turn = s.income.as_ref().unwrap();
+            let game = m.active().unwrap();
+            let draft = turn.draft(game).unwrap();
+            let intent = IncomeIntent::from_draft(&draft).unwrap();
+            assert_eq!(intent.ship.as_deref(), (i >= 3).then_some("7"));
+            assert_eq!(intent.minutes, (i >= 1).then_some(45));
+            assert_eq!(intent.allows(Domain::Combat), i < 2);
+            assert!(
+                [
+                    Domain::Mining,
+                    Domain::Exobiology,
+                    Domain::Exploration,
+                    Domain::Trading
+                ]
+                .into_iter()
+                .all(|d| intent.allows(d))
+            );
+            if i == 4 {
+                assert!(text.contains("Mining vs Exobiology"));
+            }
+            let dashboard = s.income_recommendation(game).unwrap();
+            assert!(dashboard.0.contains(turn.order[0].0.label()));
+            assert!(dashboard.1.contains("2,933,480") || i == 0);
+            assert!(text.contains("226 t available") && text.contains("30 t aboard"));
+            if hosted {
+                let mem = preview_memory(game, draft).unwrap();
+                let evidence =
+                    AssessmentEvidence::capture(&m, true).with_searches(Some(&turn.cache));
+                let context =
+                    crate::assistant::executive::hosted_income_context((&mem, 1), evidence)
+                        .unwrap();
+                crate::assistant::executive::simulate_income(
+                    context,
+                    &turn.order[0].1,
+                    intent.minutes,
+                );
+            }
             if i >= 1 {
                 assert!(
                     text.contains("Conditional exobiology")
                         && text.contains("45 minutes")
-                        && text.contains("15 t")
-                        && text.contains("287956"),
+                        && text.contains("11 t")
+                        && text.contains("287,956"),
                     "{text}"
                 );
             }
@@ -1224,6 +1700,15 @@ mod tests {
         for label in ["Modify", "Cancel", "Accept mission"] {
             ask(&mut s, "Create a mission for the best option.");
             assert!(s.pending_trip(), "{:?}", s.exchanges.last().unwrap().answer);
+            let turn = s.income.as_ref().unwrap();
+            let preview = turn.preview.as_ref().unwrap();
+            assert_eq!(preview.choice.opportunity_id(), turn.order[0].1);
+            assert!(preview.detail.contains("2,933,480"));
+            assert!(preview.detail.contains("12–33 min"), "{}", preview.detail);
+            let intent = IncomeIntent::from_draft(&preview.draft).unwrap();
+            assert_eq!(intent.minutes, Some(45));
+            assert_eq!(intent.ship.as_deref(), Some("7"));
+            assert!(!intent.allows(Domain::Combat));
             assert!(s.objective_offer.is_none());
             let mut screen = crate::interaction::Screen::new(950., 720.);
             let mut input = String::new();

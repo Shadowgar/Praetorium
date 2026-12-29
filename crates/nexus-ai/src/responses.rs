@@ -320,7 +320,7 @@ mod tests {
             session_spend_usd: Some(0.50),
             ..UsageLimits::default()
         }).with_pricing(true, Some(TokenRates {
-            input_usd_per_million: 0.75,
+            cached_usd_per_million: Some(0.075), input_usd_per_million: 0.75,
             output_usd_per_million: 4.50,
         }))
     }

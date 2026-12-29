@@ -60,7 +60,7 @@ impl Survey {
                     if let Some(limit) = limit {
                         let scenario = crate::objectives::valuation::survey(&lead, search.kind, jump,
                             observed(lead.species_names().len()))?;
-                        if scenario.total[1] > limit { return None; }
+                        if scenario.total[1].saturating_add(if search.kind == Kind::Cartography { 6 } else { 10 }) > limit { return None; }
                     }
                     Some(lead)
                 })
@@ -91,7 +91,7 @@ impl Survey {
                 origin:search.origin().to_owned(),radius:search.radius,requested_radius:search.asked,requested_at:search.requested_at()});
         }
         if let (Some(origin), Some(range)) = (current, jump) {
-            options.itinerary = options.circuit(origin, range, limit, fuel, observed);
+            options.itinerary = options.circuit(origin, range, limit.map(|m| m.saturating_sub(10)), fuel, observed);
         }
         // Keep the best mapping and biology leads visible when one category
         // would otherwise consume the entire shortlist.

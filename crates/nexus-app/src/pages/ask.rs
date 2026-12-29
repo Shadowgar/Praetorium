@@ -73,7 +73,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
         return setup(ui, st, ai, svc);
     }
     let cfg = ai.provider();
-    let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), cfg.is_ready(), media);
+    let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), ai.is_ready(), media);
     if st.context_open {
         let colors = crate::theme::workspace_colors();
         let dialog = egui::Modal::new(egui::Id::new("ask-general-context"))
@@ -105,7 +105,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     ui.strong("General Ask · Select records");
                     if !gs.last_event.is_zero() { ui.small(format!("Journal · {}", gs.last_event.to_local_string("%d %b %Y, %H:%M:%S"))); }
                     ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
-                    if cfg.is_ready() && !cfg.tools_enabled() {
+                    if ai.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
                     }
                     super::dashboard::context_spacing(ui);
@@ -293,6 +293,7 @@ pub(super) fn provider_settings(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings
                     ui.end_row();
                 }
             });
+            widgets::footnote(ui, "Hosted requests require OpenAI gpt-5.4-mini with Low or Medium reasoning. Local models require loopback.");
             if !ai.model.trim().is_empty() && !ai.provider().known_tool_support() {
                 if ui.checkbox(&mut ai.confirmed_tool_support, "This model supports function calling").changed() {
                     action = AskAction::SettingsChanged;
@@ -405,6 +406,7 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
                 ai.token_rates = estimate.then(TokenRates::default);
                 changed = true;
             }
+            let cached = ai.effective_rates().and_then(|r| r.cached_usd_per_million);
             if let Some(rates) = &mut ai.token_rates {
                 ui.horizontal(|ui| {
                     ui.label("USD / million input tokens");
@@ -414,7 +416,15 @@ fn budget_settings(ui: &mut Ui, ai: &mut AiSettings, (requests, tools): (usize, 
                     ui.label("USD / million output tokens");
                     changed |= ui.add(egui::DragValue::new(&mut rates.output_usd_per_million).range(0.0..=10_000.0).speed(0.01)).changed();
                 });
-                widgets::footnote(ui, "Enter both rates. Estimates apply flat rates to reported tokens and exclude billing adjustments.");
+                ui.horizontal(|ui| {
+                    ui.label("USD / million cached input tokens");
+                    let mut rate = cached.unwrap_or(rates.input_usd_per_million);
+                    if ui.add(egui::DragValue::new(&mut rate).range(0.0..=rates.input_usd_per_million.max(0.0)).speed(0.001)).changed() {
+                        rates.cached_usd_per_million = Some(rate);
+                        changed = true;
+                    }
+                });
+                widgets::footnote(ui, "Reported cache hits use the cached rate. Missing cache counts use full input price. Output includes reasoning.");
             }
         }
     });
@@ -532,8 +542,8 @@ pub(crate) fn mission_chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut Ask
     context: &str, media: &crate::game_media::Catalogue,
 ) -> AskAction {
     let cfg = ai.provider();
-    widgets::footnote(ui, &provider_context(ai.provider, cfg.is_ready(), !cfg.tools_enabled()));
-    conversation(ui, svc, st, cfg.is_ready(), !cfg.tools_enabled(), Some(context), media, None)
+    widgets::footnote(ui, &provider_context(ai.provider, ai.is_ready(), !cfg.tools_enabled()));
+    conversation(ui, svc, st, ai.is_ready(), !cfg.tools_enabled(), Some(context), media, None)
 }
 
 fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: bool, text_only: bool,

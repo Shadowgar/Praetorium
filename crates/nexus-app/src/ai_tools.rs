@@ -381,7 +381,9 @@ impl NexusTools {
                 ship.loadout_ts >= gs.cmdr.last_login
                     && gs.inventory.cargo.updated >= gs.cmdr.last_login
                     && !gs.inventory.cargo.updated.is_zero()
-                    && !ship.loadout_ts.is_zero()
+                    && !ship.loadout_ts.is_zero() && !gs.awaiting_loadout
+                    && ship.loadout_ts <= gs.last_event && gs.inventory.cargo.updated <= gs.last_event
+                    && gs.inventory.cargo.total() >= 0
             }).map(|ship| {
                 i64::from(ship.cargo_capacity).saturating_sub(gs.inventory.cargo.total()).max(0)
             }),
@@ -656,13 +658,18 @@ impl NexusTools {
                 .ok_or("The owned ship has no verified cargo loadout.")?;
             let known = nexus_data::ships::known_pad_size(&ship.ship_type);
             let note = known.is_none().then_some("Owned hull pad unknown. Searching confirmed large pads as a conservative bound.");
-            Some((i64::from(ship.cargo_capacity), nexus_data::ships::search_pad(&ship.ship_type), ship.max_jump_range, note))
+            let carried = game.inventory.cargo.total();
+            if me.free_cargo.is_none() || carried >= i64::from(ship.cargo_capacity) {
+                return Err("Refresh cargo and verify the transfer fits the stored ship.".into());
+            }
+            Some((i64::from(ship.cargo_capacity) - carried, nexus_data::ships::search_pad(&ship.ship_type), ship.max_jump_range, note))
         } else { None };
         let pad = owned.as_ref().map_or(me.pad, |(_, pad, _, _)| Some(*pad));
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
         let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
-        if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
-            cargo = free.clamp(1, 5_000);
+        if owned.is_none() && (arg_bool(a, "fit_current_ship") == Some(true) || a.get("cargo_t").is_none()) {
+            cargo = me.free_cargo.filter(|n| *n > 0)
+                .ok_or("No verified free hold. Check current cargo and loadout.")?.min(5_000);
         }
         if let Some((capacity, _, _, _)) = owned {
             cargo = capacity.clamp(1, 5_000);
@@ -671,6 +678,13 @@ impl NexusTools {
             Some(value) => Some(value.as_i64().filter(|credits| *credits >= 0).ok_or("capital_cr must be a nonnegative integer.")?),
             None => me.trade_capital,
         };
+        let capital = if owned.is_some() || arg_bool(a, "fit_current_ship") == Some(true) {
+            let model = self.model_in_scope()?;
+            let gs = model.active().ok_or("No commander loaded.")?;
+            let ship = a["scenario_owned_ship"].as_u64().and_then(|id| gs.fleet.ships.get(&id)).or_else(|| gs.fleet.current());
+            let available = me.trade_capital.zip(ship).map(|(balance, s)| balance.saturating_sub(s.rebuy.max(0)).max(0));
+            available.map(|balance| balance.min(capital.unwrap_or(balance)))
+        } else { capital };
         let q = TradeQuery {
             origin,
             radius_ly: arg_f64(a, "radius_ly").unwrap_or(40.0),
@@ -684,7 +698,8 @@ impl NexusTools {
             limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(6).clamp(1, 20),
             ..Default::default()
         };
-        let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        let mut routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        routes.retain(|r| route_pads_fit(pad, r.from.max_pad, r.to.max_pad));
         let model = (self.caller == Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
         let local = model.as_ref().and_then(|model| model.active());
         let docked = local.filter(|game| game.location.docked)
@@ -692,14 +707,15 @@ impl NexusTools {
         let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { None } else { me.free_cargo }, "capital_cr": q.capital, "station_search_pad": pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { Some(cargo) } else { me.free_cargo }, "capital_cr": q.capital, "station_search_pad": pad.map(String::from),
             "landing_pad": pad.filter(|_| owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note).is_none()).map(String::from),
             "station_search_pad_note": owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note),
             "scenario_jump_ly": owned.map(|(_, _, jump, _)| jump),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
-                "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
-                "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
+                "purchase_cr": r.units.checked_mul(r.buy_price), "revenue_cr": r.units.checked_mul(r.sell_price),
+                "buy_at": { "max_pad": r.from.max_pad, "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
+                "sell_at": { "max_pad": r.to.max_pad, "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
                 "observed_delivery_times_s": docked.filter(|id| owned.is_none() && *id == r.from.market_id)
                     .and_then(|_| recent_delivery_times(local?, r.from.market_id, r.to.market_id)),
@@ -838,7 +854,8 @@ impl NexusTools {
         Ok(json!({
             "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near, "station_search_pad_note": me.pad_note,
             "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
-            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
+            "best_sell_prices": sells.iter().filter(|h| route_pads_fit(me.pad, h.max_pad, h.max_pad))
+                .map(|h| json!({ "max_pad":h.max_pad, "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
         }))
     }
@@ -2183,7 +2200,22 @@ fn excerpt(text: &str, query: &str, cap: usize) -> (String, bool) {
     (out, true)
 }
 
-/// The last word on length: a reply still over the caller's budget is cut, and says so. No tool should need it.
+pub(crate) fn route_pads_fit(required: Option<char>, pickup: Option<char>, sale: Option<char>) -> bool {
+    let size = |pad| match pad { Some('S') => 1, Some('M') => 2, Some('L') => 3, _ => 0 };
+    let need = size(required);
+    need > 0 && size(pickup) >= need && size(sale) >= need
+}
+
+#[test]
+fn income_route_checks_both_pads_in_size_order() {
+    for (ship, a, b, fits) in [('M','M','L',true),('S','L','M',true),('L','M','L',false),
+        ('M','L','S',false), ('L','L','L',true), ('M','?','M',false)] {
+        assert_eq!(route_pads_fit(Some(ship),Some(a),Some(b)), fits);
+    }
+    assert!(!route_pads_fit(Some('S'),Some('L'),None));
+}
+
+/// Flag oversized replies before returning them to a caller.
 fn within(v: Value, budget: usize) -> Value {
     let len = json_len(&v);
     if len <= budget {

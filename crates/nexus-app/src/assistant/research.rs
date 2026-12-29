@@ -1,3 +1,5 @@
+mod fleet;
+pub(super) use fleet::roles as fitted_roles;
 use std::cell::RefCell;
 use std::time::Duration;
 use crate::ai_tools::NexusTools;
@@ -13,6 +15,7 @@ use crate::objectives::goal::{IncomeDomain, IncomeIntent};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
+    pub(super) fleet: Vec<fleet::Alternative>,
     lines: Vec<String>,
     frontier_readiness_at: Option<String>,
     pub(super) regional_status: Vec<String>,
@@ -24,13 +27,13 @@ pub(crate) struct Report {
 impl Report {
     #[cfg(test)]
     pub(crate) fn trade_fixture(value: &Value) -> Self {
-        Self { lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(),
+        Self { fleet: Vec::new(), lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(),
             trades: vec![TradeOpportunity::read(value, 20, Some(20_000)).unwrap()], mining: Vec::new() }
     }
 
     #[cfg(test)]
     pub(crate) fn mining_fixture(data: &Value) -> Self {
-        Self { lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(), trades: Vec::new(),
+        Self { fleet: Vec::new(), lines: Vec::new(), frontier_readiness_at: None, regional_status: Vec::new(), regional: Vec::new(), trades: Vec::new(),
             mining: vec![MiningLead::read(data, data["hotspots"].as_array().unwrap().iter(),
                 data["best_sell_prices"].as_array().unwrap().iter()).unwrap()] }
     }
@@ -150,6 +153,9 @@ impl<'a> DecisionEvidence<'a> {
                 *detail = json!(&text[..text.floor_char_boundary(text.len().min(430))]);
             }
         }
+        if let Some(best) = self.report.fleet.first() {
+            baseline["stored_ship_check"] = json!(best.summary());
+        }
         packet["research"] = baseline;
         let maximum = nexus_ai::agent::MAX_QUESTION_BYTES;
         for optional in ["mission", "shared_preferences"] {
@@ -217,6 +223,12 @@ impl<'a> DecisionEvidence<'a> {
             ("exploration", IncomeDomain::Exploration), ("exobiology", IncomeDomain::Exobiology),
         ] {
             if !intent.allows(domain) { continue; }
+            // Timed decisions can only cite projected, feasible trips.
+            if intent.minutes.is_some() {
+                result[key] = json!(self.context.offers.iter().find(|o| self.context.can_accept(&o.id)
+                    && o.outcome.starts_with(domain.label())).map_or("No verified complete trip in this window.", |o| o.outcome.as_str()));
+                continue;
+            }
             let line = match domain {
                 IncomeDomain::Trading => trade(),
                 IncomeDomain::Mining => self.report.mining.first().map_or_else(
@@ -259,6 +271,9 @@ impl<'a> DecisionEvidence<'a> {
             expansion_issue = Some("Wider Spansh research needs verified coordinates in a live game session.");
         }
         let mut leads = searches.iter().flat_map(|search| search.leads.iter().map(move |lead| (search, lead)))
+            .filter(|(search,lead)| self.context.income.as_ref().is_some_and(|i| i.permits_target(&lead.system)
+                && i.minutes.is_none_or(|limit| valuation::survey(lead,search.kind,self.jump,None)
+                    .is_some_and(|s| s.total[1] + if cartography {6} else {10} <= u64::from(limit)))))
             .filter(|(_, lead)| lead.distance.is_some()
                 && self.context.survey_available(&lead.system, &lead.body, !cartography)).collect::<Vec<_>>();
         leads.sort_by_cached_key(|(search,lead)|std::cmp::Reverse(
@@ -299,7 +314,18 @@ impl<'a> DecisionEvidence<'a> {
             "requires_verification": true, "expansion_issue": expansion_issue, "operating_costs": "Only after-fuel rates deduct estimated fuel. Refit, transfers and other costs remain unknown."}))
     }
 
+    fn intent_fits_trade(&self, route: &TradeOpportunity, jump: Option<f64>) -> bool {
+        self.context.income.as_ref().is_some_and(|intent| {
+            intent.minutes.is_none_or(|limit| route.cycle_estimate(jump)
+                .is_some_and(|([_,slow],_,_)| slow + 6 <= u64::from(limit)))
+                && route.delivery_market.as_ref().is_some_and(|m| intent.permits_target(&m.system))
+        })
+    }
+
     fn expanded_trade(&self, ship: Option<u64>) -> Result<Value, String> {
+        if ship.is_some() && self.context.income.as_ref().is_some_and(|i| i.ship.is_some()) {
+            return Err("The commander restricted the ship.".into());
+        }
         if ship.is_some_and(|id| !self.owned.borrow().contains(&id)) {
             return Err("Read the fleet first and use a reported owned ship with a recorded cargo loadout.".into());
         }
@@ -310,7 +336,7 @@ impl<'a> DecisionEvidence<'a> {
         let answer = self.tools.call("trade_routes", &args)?;
         let jump = if ship.is_some() { answer["scenario_jump_ly"].as_f64() } else { self.jump };
         let condition = if ship.is_some() {
-            "Conditional on transferring or reaching and switching ships, with an empty hold. Transfer, preparation and operating costs are unverified."
+            "Conditional on transferring or reaching and switching ships, after transferring current cargo. Transfer, preparation and operating costs are unverified."
         } else {
             "Check both quotes before buying."
         };
@@ -319,6 +345,7 @@ impl<'a> DecisionEvidence<'a> {
                 stop["distance_ly"].as_f64().is_some_and(|ly| (0.0..=f64::from(radius)).contains(&ly))
             })).filter_map(|row| TradeOpportunity::read(row, answer["free_cargo_t"].as_i64().unwrap_or(0), answer["capital_cr"].as_i64()))
             .collect::<Vec<_>>();
+        routes.retain(|route| route.load_covered && self.intent_fits_trade(route, jump));
         routes.sort_by_key(|route| std::cmp::Reverse(route.margin));
         let rows = routes.iter().filter(|route| route.pickup_market.as_ref().zip(route.delivery_market.as_ref())
             .is_some_and(|(pickup, destination)| pickup.id != 0 && destination.id != 0
@@ -339,7 +366,8 @@ impl<'a> DecisionEvidence<'a> {
         if !intent.unresolved.is_empty() {
             return Vec::new();
         }
-        let mut queries = vec!["comparison", "fleet", "capital"];
+        let mut queries = vec!["comparison", "capital"];
+        if intent.ship.is_none() { queries.push("fleet"); }
         queries.extend(["outfitting", "shipyard"]);
         if intent.allows(IncomeDomain::Exploration) {
             queries.extend(["cartographics", "exploration", "expanded_exploration"]);
@@ -541,6 +569,7 @@ pub(super) struct Research<'a> {
     results: RefCell<Vec<(IncomeDomain, String)>>,
     trades: RefCell<Vec<TradeOpportunity>>,
     mining: RefCell<Vec<MiningLead>>,
+    fleet: Vec<fleet::Alternative>,
     readiness: Option<Value>,
 }
 
@@ -548,11 +577,14 @@ impl<'a> Research<'a> {
     pub(super) fn new(tools: &'a dyn ToolHost, context: &'a DecisionContext, journal_position: bool) -> Option<Self> {
         Some(Self {
             tools, context, intent: context.income.as_ref()?, system: context.system_name(),
-            journal_position, results: RefCell::new(Vec::new()), trades: RefCell::new(Vec::new()), mining: RefCell::new(Vec::new()), readiness: None,
+            journal_position, results: RefCell::new(Vec::new()), trades: RefCell::new(Vec::new()), mining: RefCell::new(Vec::new()), fleet: Vec::new(), readiness: None,
         })
     }
 
     pub(super) fn with_readiness(mut self, tools: &NexusTools) -> Self {
+        if self.intent.unresolved.is_empty() && self.journal_position {
+            self.fleet = fleet::compare(tools, self.tools, self.intent, self.radius());
+        }
         if [IncomeDomain::Exploration, IncomeDomain::Mining].into_iter().any(|domain| self.permitted(domain)) {
             self.readiness = tools.income_readiness();
         }
@@ -672,6 +704,11 @@ impl<'a> Research<'a> {
         if !self.journal_position && domain != IncomeDomain::Exobiology {
             return "Verified coordinates are unavailable for a regional lookup.".into();
         }
+        let mut args = args;
+        if domain == IncomeDomain::Trading {
+            if let Some(limit) = self.intent.budget { args["capital_cr"] = json!(limit); }
+            args["limit"] = json!(3);
+        }
         let Ok(data) = self.tools.call(tool, &args) else {
             return "The local query was unavailable or exceeded its work budget.".into();
         };
@@ -725,7 +762,7 @@ impl<'a> Research<'a> {
             requested = [item];
             requested.as_slice()
         } else {
-            &["Platinum", "Painite", "Low Temperature Diamonds", "Monazite"][..]
+            &["Platinum", "Painite", "Low Temperature Diamonds", "Tritium", "Monazite"][..]
         };
         for &commodity in sample {
             let Ok(data) = self.tools.call("mining_hotspots", &json!({
@@ -740,12 +777,13 @@ impl<'a> Research<'a> {
             };
             let count = |key: &str| data[key].as_array().into_iter().flatten().filter(eligible).count();
             results.push(format!("{commodity} ({}/{} rings/buyers)", count("hotspots"), count("best_sell_prices")));
-            if let Some(lead) = MiningLead::read(
-                &data,
-                data["hotspots"].as_array().into_iter().flatten().filter(eligible),
-                data["best_sell_prices"].as_array().into_iter().flatten().filter(eligible),
-            ) {
-                self.mining.borrow_mut().push(lead);
+            for ring in data["hotspots"].as_array().into_iter().flatten().filter(eligible).take(4) {
+                for buyer in data["best_sell_prices"].as_array().into_iter().flatten().filter(eligible).take(3) {
+                    if let Some(lead) = MiningLead::read(&data, std::iter::once(ring), std::iter::once(buyer))
+                        && !self.mining.borrow().contains(&lead) {
+                        self.mining.borrow_mut().push(lead);
+                    }
+                }
             }
         }
         if results.is_empty() {
@@ -775,7 +813,8 @@ impl<'a> Research<'a> {
         }
         let frontier_readiness_at = self.readiness.as_ref()
             .and_then(|evidence| evidence["frontier_observed_at"].as_str()).map(str::to_owned);
-        Report { lines, frontier_readiness_at, regional_status: Vec::new(), regional: Vec::new(),
+        lines.extend(self.fleet.iter().map(|a| a.summary()));
+        Report { fleet: self.fleet.clone(), lines, frontier_readiness_at, regional_status: Vec::new(), regional: Vec::new(),
             trades: self.trades.borrow().clone(), mining: self.mining.borrow().clone() }
     }
 }
@@ -796,6 +835,7 @@ pub(crate) struct TradeOpportunity {
     tonnes: u64,
     pickup_ly: f64,
     delivery_leg_ly: f64,
+    buyer_ly: Option<f64>,
     gross: u64,
     capital: u64,
     margin: u64,
@@ -813,6 +853,15 @@ pub(crate) struct TradeOpportunity {
 }
 
 impl TradeOpportunity {
+    pub(super) fn verified_line(row:&Value, data:&Value) -> Option<String> {
+        let t = Self::read(row,data["free_cargo_t"].as_i64()?,data["capital_cr"].as_i64())?;
+        let pad = |v:&Value| v.as_str()?.chars().next();
+        if !t.load_covered || !crate::ai_tools::route_pads_fit(pad(&data["station_search_pad"]),pad(&row["buy_at"]["max_pad"]),pad(&row["sell_at"]["max_pad"])) {return None;}
+        let number = nexus_data::names::group_unsigned;
+        Some(format!("{} t {} · {} in {} to {} in {}. Buy for {} Cr, sell for {} Cr. Commodity margin {} Cr before expenses. Verify both quotes and access.",
+            t.tonnes,t.commodity,t.pickup,t.pickup_market?.system,t.delivery,t.delivery_market?.system,number(t.capital),number(t.gross),number(t.margin)))
+    }
+
     fn read(row: &Value, capacity: i64, credits: Option<i64>) -> Option<Self> {
         let tonnes = row["tonnes"].as_u64().filter(|value| *value > 0)?;
         let buy = &row["buy_at"];
@@ -840,6 +889,7 @@ impl TradeOpportunity {
             tonnes,
             pickup_ly: distance(&buy["distance_ly"])?,
             delivery_leg_ly: distance(&row["hop_ly"])?,
+            buyer_ly: distance(&sell["distance_ly"]),
             gross,
             capital,
             margin,
@@ -893,7 +943,7 @@ impl TradeOpportunity {
             || intent.radius.as_ref().is_some_and(|(ly,anchor)| {
                 anchor.as_ref().is_some_and(|name|!game.location.system.eq_ignore_ascii_case(name))
                     || self.pickup_ly>f64::from(*ly)
-                    || (delivery.address!=game.location.system_address && self.distance()>f64::from(*ly))
+                    || (delivery.address!=game.location.system_address && self.buyer_ly.unwrap_or_else(||self.distance())>f64::from(*ly))
             }) {return None;}
         let at_pickup = game.location.docked && game.location.system_address == pickup.address
             && game.location.station.as_ref().is_some_and(|station| station.market_id == pickup.id);
@@ -1054,7 +1104,7 @@ impl MiningEquipment {
         });
         Some(Self {
             observed_at: ship.loadout_ts,
-            laser: fitted("hpt_mininglaser_"),
+            laser: fitted("hpt_mininglaser_") || fitted("hpt_miningtoolv2_"),
             refinery: fitted("int_refinery_"),
         })
     }
@@ -1143,7 +1193,7 @@ impl MiningLead {
             || !intent.permits_target(&self.buyer.system) || !intent.matches_ship(Some(ship))
             || game.aboard()!=Some(ship.id) || game.location.in_srv || game.location.in_fighter || game.fleet.left_at.is_some()
             || intent.budget.is_some() // limpet spend unknown
-            || intent.minutes.is_some_and(|m|self.cycle(game).is_none_or(|(t,_,_,_)|t[1]>u64::from(m)))
+            || intent.minutes.is_some_and(|m|self.cycle(game).is_none_or(|(t,_,_,_)|t[1].saturating_add(15)>u64::from(m)))
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
             || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
             || cargo.updated.is_zero() || cargo.updated > game.last_event || cargo.updated < game.cmdr.last_login
@@ -1172,7 +1222,22 @@ impl MiningLead {
         let work = minutes.saturating_sub(fast + 5);
         let safe = minutes.saturating_sub(slow + 15);
         let mut line = format!("Conditional mining · {} in {} to {} · {} at {} Cr/t observed {} min ago. After preparation, travel and sale, {safe}–{work} min for collection. Hold and demand cap {limit} t before limpets. ",
-            self.source.station, self.source.system, self.buyer.station, self.commodity, self.gross, (now.0-self.quote_at.0)/60);
+            self.source.station, self.source.system, self.buyer.station, self.commodity, nexus_data::names::group_unsigned(self.gross), (now.0-self.quote_at.0)/60);
+        if work > 0 {
+            let number = nexus_data::names::group_unsigned;
+            if let Some(([lo,hi], count)) = game.mining.ring_minutes(ship.id,&self.source.system,&self.source.station,&self.symbol)
+                && lo > 0 && hi >= lo {
+                let low = limit.min(safe / hi);
+                let high = limit.min(work / lo);
+                line.push_str(&format!("Based on {count} recorded sessions, {low}–{high} t would gross {}–{} Cr before costs. ",
+                    number(self.gross.checked_mul(low)?),number(self.gross.checked_mul(high)?)));
+            } else {
+                let target = limit.min(10);
+                line.push_str(&format!("For example, {target} t would gross {} Cr before costs, requiring at least {:.1} t/h at the faster pace. ",
+                    number(self.gross.checked_mul(target)?), target as f64 * 60. / work as f64));
+            }
+            if safe == 0 { line.push_str("No collection time at the slower pace. Scenario only. "); }
+        }
         if work == 0 {
             line.push_str("No collection time remains.");
         } else if let Some(net) = benchmark {

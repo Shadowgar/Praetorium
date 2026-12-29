@@ -66,6 +66,7 @@ impl Selection {
 
 pub(in crate::pages::dashboard) struct View<'a> {
     gs: &'a GameState,
+    pub(in crate::pages::dashboard) income: Option<(String,String)>,
     memory: Option<&'a Memory>,
     pub(super) item: Option<&'a Objective>,
     mission: Option<&'a MissionView>,
@@ -107,6 +108,7 @@ impl<'a> View<'a> {
         ));
         Self {
             gs,
+            income: None,
             memory,
             item,
             mission,
@@ -254,6 +256,9 @@ impl<'a> View<'a> {
         }
     }
     fn decision(&self) -> (String, String) {
+        if self.live && self.mission.is_none() && let Some(summary) = &self.income {
+            return summary.clone();
+        }
         let Some(g) = self.advice else {
             return (self.empty().0.into(), self.empty().1.into());
         };
@@ -1110,11 +1115,12 @@ impl View<'_> {
                         ("Time and cost comparison",plan.map_or_else(|| UNKNOWN.into(), |p| p.comparison_line(item))),
                         ("Net income rate",plan.and_then(|p| p.net_hourly(&item.id))
                             .map_or_else(|| UNKNOWN.into(), |[lo, hi]|format!("Estimated {lo} to {hi} Cr/h after fuel"))),
-                        ("Readiness",known(&item.requires).into()),("Evidence",known(&item.evidence).into())] {
+                        ("Readiness",known(&item.requires).into())] {
                         heading(ui,c,key);
                         note(ui,c,value);
                         ui.add_space(7.);
                     }
+                    ui.collapsing("Candidate evidence", |ui| note(ui,c,known(&item.evidence)));
                 }else if let Some((_,Some((_,title,detail))))=choices.get(state.candidate){
                     heading(ui,c,title);
                     note(ui,c,detail);

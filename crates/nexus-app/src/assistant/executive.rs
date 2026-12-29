@@ -421,7 +421,7 @@ impl AssistantService {
                     .map(|limit| if limit.is_finite() { limit } else { 0.0 }),
                 ..ai.usage_limits
             },
-            rates: ai.token_rates.filter(|rates| {
+            rates: ai.effective_rates().filter(|rates| {
                 [rates.input_usd_per_million, rates.output_usd_per_million].into_iter()
                     .all(|rate| rate.is_finite() && rate > 0.0)
             }),
@@ -600,7 +600,7 @@ impl AssistantService {
             .collect();
         let packet = model_context.as_ref().and_then(|context| context.prompt(&notes, &history));
         let mut policy = QuestionPolicy::new(TaskClass::Planning, false, ai.usage_limits)
-            .with_pricing(cfg.kind != ProviderKind::Local, ai.token_rates);
+            .with_pricing(cfg.kind != ProviderKind::Local, ai.effective_rates());
         if ranking_report.is_some() {
             policy.requests = policy.requests.min(4);
             policy.tools = policy.tools.min(policy.requests.saturating_sub(1).saturating_mul(2).min(4));
@@ -633,7 +633,7 @@ impl AssistantService {
         let observed_jump = model.active().and_then(|game| game.fleet.current()).map(|ship| ship.max_jump_range);
         let mining_equipment = model.active().and_then(MiningEquipment::observed);
         let flight_context = context.clone();
-        let rates = ai.token_rates;
+        let rates = ai.effective_rates();
         let (publish_native, native_preview) = crossbeam_channel::bounded(1);
         let repaint = ctx.clone();
         let result = Job::spawn(ctx, move || {
@@ -708,13 +708,37 @@ impl AssistantService {
 }
 
 #[cfg(test)]
-pub(crate) use tests::colonia_decide;
+pub(crate) use tests::{colonia_decide, simulate_income};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::objectives::plan::{fixture_input, mapping_fixture};
     use nexus_ai::budget::UsageLimits;
+
+    pub(crate) fn simulate_income(context:DecisionContext, expected:&str, minutes:Option<u32>) {
+        use serde_json::json;
+        let policy = QuestionPolicy::new(TaskClass::Planning, false, UsageLimits::default())
+            .with_pricing(true, None);
+        let packet = context.prompt(&[], &[]).unwrap();
+        let data: Value = serde_json::from_str(&packet).unwrap();
+        assert_eq!(data["choices"][0]["id"], expected);
+        assert_eq!(data["choices"][0]["actionable"], true);
+        assert_eq!(context.income.as_ref().unwrap().minutes, minutes);
+        let session = SessionUsage::default();
+        let execute = |reply:Value| run_decision(
+            &Script(Some(reply.to_string())), &NoTools, packet.clone(), context.clone(),
+            &AtomicBool::new(false), Instant::now()+Duration::from_secs(2),
+            policy, &session, &mut QuestionUsage::default(), None);
+        let good = json!({"outcome":"actionable","candidate":expected,"basis":"estimate"});
+        let decision = execute(good.clone()).unwrap();
+        let ranking = decision.ranking().unwrap();
+        assert_eq!(ranking.primary,0);
+        assert_eq!(ranking.rationale(),context.offers[0].outcome);
+        let mut wrong = good;
+        wrong["margin_cr"] = json!(99999999);
+        assert!(matches!(execute(wrong),Err(PlanningIssue::Rejected(_))));
+    }
 
     pub(crate) fn colonia_decide(
         model: &Model,
@@ -1031,7 +1055,7 @@ mod tests {
             "sell_at":{"station":"B","price":200,"demand":2,"age_hours":1}
         }));
         let session = SessionUsage::default();
-        let rates = Some(TokenRates { input_usd_per_million: 1.0, output_usd_per_million: 1.0 });
+        let rates = Some(TokenRates { cached_usd_per_million: None, input_usd_per_million: 1.0, output_usd_per_million: 1.0 });
         let policy = QuestionPolicy::new(TaskClass::Planning, false, UsageLimits {
             session_spend_usd: Some(1.0), ..Default::default()
         }).with_pricing(true, rates);
@@ -1164,7 +1188,7 @@ mod tests {
         executive.observe_settings(PlanningSettings {
             allowed: true,
             limits: policy.limits,
-            rates: Some(TokenRates { input_usd_per_million: 0.75, output_usd_per_million: 4.50 }),
+            rates: Some(TokenRates { cached_usd_per_million: None, input_usd_per_million: 0.75, output_usd_per_million: 4.50 }),
         }, true, now);
         assert!(executive.planning_message().is_none());
         assert!(executive.should_rank(&context, true, true));

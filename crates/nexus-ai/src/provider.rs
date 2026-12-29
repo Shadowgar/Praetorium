@@ -232,7 +232,8 @@ impl ProviderConfig {
         let short = policy.class == TaskClass::Explanation;
         let reasoning_effort = match (self.kind, self.model.trim()) {
             // GPT-5.4 mini defaults to none and does not accept the older minimal setting.
-            (ProviderKind::OpenAi, "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17") if !short => Some("low"),
+            (ProviderKind::OpenAi, "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17") =>
+                Some(if policy.class == TaskClass::Planning { "medium" } else { "low" }),
             (ProviderKind::OpenAi, "gpt-5" | "gpt-5-mini" | "gpt-5-nano")
             | (ProviderKind::Gemini, "gemini-3.1-flash-lite") => {
                 Some(if policy.expanded { "medium" } else if short { "minimal" } else { "low" })

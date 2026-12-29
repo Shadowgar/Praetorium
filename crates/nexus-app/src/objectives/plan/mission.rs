@@ -361,6 +361,7 @@ pub(crate) struct Mission {
     executive: Option<ExecutiveDecision>,
     recent_sale: Option<Timestamp>,
     income_report: Option<String>,
+    projections: Vec<prospect::Trip>,
     trades: Vec<(super::super::mission::commerce::Trade, String)>,
     income_economics: Vec<(String, IncomeEconomics)>,
     pub(crate) exclusions: Vec<String>,
@@ -482,6 +483,7 @@ impl Mission {
     }
 
     pub(crate) fn duration(&self, id: &str) -> Option<[u64; 2]> {
+        if let Some(t) = self.projections.iter().find(|t| t.choice.opportunity_id() == id) { return Some(t.minutes); }
         self.income_economics
             .iter()
             .find(|(key, _)| key == id)?
@@ -505,6 +507,7 @@ impl Mission {
     }
 
     pub(crate) fn net_hourly(&self, id: &str) -> Option<[i128; 2]> {
+        if let Some(t) = self.projections.iter().find(|t| t.choice.opportunity_id() == id) { return t.hourly; }
         let e = &self.income_economics.iter().find(|(key, _)| key == id)?.1;
         if e.held_inventory || e.minutes.is_none() || e.rate.is_none() {
             return None;
@@ -514,6 +517,10 @@ impl Mission {
     }
 
     pub(crate) fn comparison_line(&self, offer: &Opportunity) -> String {
+        if let Some(t) = self.projections.iter().find(|t| t.choice.opportunity_id() == offer.id) {
+            return format!("{}–{} min including preparation and sale. {}",t.minutes[0],t.minutes[1],
+                if t.net.is_some() {"Estimated net includes fuel and operating allowances."} else {"Running costs remain unverified."});
+        }
         let economics = self.income_economics.iter().find(|(key, _)| key == &offer.id).map(|(_, e)| e);
         let duration = economics.and_then(|e| e.minutes)
             .map_or_else(|| "duration unknown".into(), |[fast, slow]| format!("{fast}-{slow} min"));
@@ -598,6 +605,9 @@ impl Mission {
         if let Some(context) = &self.decision_context
             && context.income.is_some()
         {
+            if context.income.as_ref().is_some_and(|i| i.minutes.is_some()) {
+                choices.retain(|c| context.can_accept(&c.opportunity_id()));
+            }
             let primary = self.strategic_advice().map(|advice| advice.primary);
             choices.sort_by_key(|choice| {
                 let key = choice.opportunity_id();
@@ -674,6 +684,7 @@ impl Mission {
             recent_sale: None,
             trades: Vec::new(),
             income_economics: Vec::new(),
+            projections: Vec::new(),
             exclusions: Vec::new(),
             income_report: DecisionContext::income(assessment, evidence)
                 .and_then(|context| evidence.searches?.income_report(&context)),
@@ -733,11 +744,11 @@ impl Mission {
                     if let Some(limit) = intent.minutes
                         && cycle
                             .as_ref()
-                            .is_none_or(|([_, slow], _, _)| *slow > u64::from(limit))
+                            .is_none_or(|([_, slow], _, _)| slow.saturating_add(6) > u64::from(limit))
                     {
                         let why = cycle.as_ref().map_or_else(
                             || "travel time unknown".into(),
-                            |([_, slow], _, _)| format!("up to {slow} min exceeds {limit} min"),
+                            |([_, slow], _, _)| format!("up to {slow} min plus 6 min preparation exceeds {limit} min"),
                         );
                         mission.exclusions.push(format!(
                             "{} to {} · {why}",
@@ -1163,6 +1174,43 @@ impl Mission {
             let mut choices = self.choices(&loc.system);
             choices.retain(Choice::valid);
             context.mission_ids = choices.iter().map(Choice::opportunity_id).collect();
+            // Project once against the unranked evidence before accepting a hosted ordering.
+            // Reuse the very same duration, readiness and net tests as Ask.
+            if let Some(intent) = context.income.clone() {
+                self.executive = None;
+                self.decision_context = Some(context);
+                let mut trips = Vec::new();
+                self.project_trips(evidence, &intent, None, None, false, &mut trips, &mut None);
+                context = self.decision_context.take().unwrap();
+                let rank = |id:&str| trips.iter().position(|t| t.choice.opportunity_id() == id);
+                context.offers.sort_by_key(|o| rank(&o.id).unwrap_or(usize::MAX));
+                for o in &mut context.offers {
+                    if let Some(i) = rank(&o.id) {
+                        o.outcome = trips[i].brief();
+                    }
+                }
+                if intent.minutes.is_some() {
+                    context.mission_ids.retain(|id| rank(id).is_some());
+                    context.offers.retain(|o| rank(&o.id).is_some());
+                }
+                context.projected_leader = trips.first().map(|t| t.choice.opportunity_id());
+                self.projections = trips;
+                if intent.minutes.is_some() {
+                    self.trades.retain(|(r,_)| context.can_accept(&r.key()));
+                    if let Some(survey) = &mut self.survey {
+                        survey.leads.retain(|l| context.can_accept(&l.opportunity().id));
+                        if survey.leads.is_empty() { self.survey = None; }
+                    }
+                }
+                if context.offers.is_empty() {
+                    self.refresh = "No complete trip fits the requested window with the verified equipment.";
+                    self.trades.clear();
+                    self.frontier.clear();
+                    self.selected = None;
+                    self.survey = None;
+                    return;
+                }
+            }
             self.executive = evidence.searches.and_then(|searches| searches.decision_for(&context));
             let primary = &context.offers[self.strategic_advice().map_or(0, |advice| advice.primary)];
             if self.strategic_advice().is_some() || primary.activity != OpportunityActivity::Map {
@@ -1495,13 +1543,7 @@ impl Mission {
             Some(ExecutiveDecision::Insufficient(gap)) => format!("{}\n{}", gap.message(), self.opportunity_summary()),
             _ => self.opportunity_summary(),
         };
-        self.income_report.as_ref().map_or_else(|| summary.clone(), |report| {
-            let ranked = self.decision_context.as_ref().is_some_and(|context| context.offers.len() > 1);
-            let explanation = if ranked && self.strategic_advice().is_none() {
-                "\nContinued activities and redemption come first. Among ready or conditional choices, compare the low end of supported credits per hour before operating costs, then distance to the first stop. Gross rewards and commodity margins without comparable durations are not ranked by raw payout."
-            } else { "" };
-            format!("{summary}{explanation}\n{report}")
-        })
+        summary
     }
 
     pub(super) fn vista_guidance(&self) -> Option<String> {
@@ -1520,6 +1562,9 @@ impl Mission {
             let primary = self.strategic_advice().map_or(&context.offers[0], |advice| &context.offers[advice.primary]);
             if primary.activity == OpportunityActivity::Map && self.selected.is_none() && self.strategic_advice().is_none() {
                 return format!("{} Review {} for its estimated added mapping value. {}", self.local_summary(), primary.destination, primary.outcome);
+            }
+            if self.projections.iter().any(|t| t.choice.opportunity_id() == primary.id) {
+                return primary.outcome.clone();
             }
             if self.strategic_advice().is_some() || self.recent_sale.is_some() || matches!(primary.activity, OpportunityActivity::Service | OpportunityActivity::Survey | OpportunityActivity::Trade | OpportunityActivity::Mining) || primary.activity == OpportunityActivity::Redeem && self.selected.is_none_or(|i| !matches!(self.candidates[i].id, CandidateId::Vista { .. })) {
                 let source = if self.strategic_advice().is_some() { "AI-assisted" } else { "Local" };

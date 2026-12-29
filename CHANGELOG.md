@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### Cognitive Core income planning
+
+- Keep time, ship and activity limits across follow-ups and compare complete trips using free cargo space, compatible pads, rebuy and the slower time estimate.
+- Compare stored fits conditionally and show mining yield scenarios and break-even quantities. Keep technical evidence separate from mission steps.
+- Limit hosted requests to GPT-5.4-mini with Low or Medium reasoning and price cached input separately.
+
 ### 0.1.0-alpha.34 | Reporting and provider reliability
 
 - Reconcile missing EDSM jumps with manual imports and saved receipts through a separate journal recovery command. Keep historical market and unsupported records local.

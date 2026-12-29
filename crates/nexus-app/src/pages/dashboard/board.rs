@@ -723,7 +723,8 @@ pub(crate) fn render(
     let panel_advice = advice.as_ref();
     #[cfg(debug_assertions)]
     let panel_advice = panel_advice.or(saved.as_ref());
-    let panel = goal::View::new(gs, memory, mission.as_ref(), panel_advice, proposal, live, context.access);
+    let mut panel = goal::View::new(gs, memory, mission.as_ref(), panel_advice, proposal, live, context.access);
+    panel.income = svc.income_recommendation(gs);
     b.goal.bind(&panel);
     #[cfg(debug_assertions)]
     if let Some(tab) = ui.data(|d| d.get_temp::<usize>(egui::Id::new("objective-preview"))) {

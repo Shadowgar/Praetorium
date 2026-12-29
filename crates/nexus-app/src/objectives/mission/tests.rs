@@ -1103,11 +1103,13 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         )
         .unwrap()
     };
+    let (too_short, _) = preview("Replan my income objective within 30 minutes ship 7 destination Fixture Buyer without combat");
+    assert!(too_short.contains("exceeds") && !too_short.contains("Buy 10 t Gold"),"{too_short}");
     let (review, draft) = preview(
-        "Replan my income objective within 30 minutes ship 7 destination Fixture Buyer without combat and propose an objective",
+        "Replan my income objective within 33 minutes ship 7 destination Fixture Buyer without combat and propose an objective",
     );
     assert!(
-        review.contains("Buy 10 t Gold") && review.contains("27 min"),
+        review.contains("Buy 10 t Gold") && review.contains("33 min"),
         "{review}"
     );
     let draft = draft.unwrap();
@@ -1119,7 +1121,7 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         );
     }
     assert_eq!(draft.description, memory.objectives[0].draft.description);
-    assert_eq!(intent.minutes, Some(30));
+    assert_eq!(intent.minutes, Some(33));
     assert_eq!(intent.destination.as_deref(), Some("fixture buyer"));
     for (text, why) in [
         ("Replan my income objective within 20 minutes", "exceeds"),

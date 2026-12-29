@@ -386,7 +386,7 @@ impl AssistantService {
     }
 
     fn prepare_exchange(&mut self) {
-        self.income = None;
+        if let Some(turn) = &mut self.income { turn.dismiss_preview(); }
         self.traders = None;
         self.exchange_serial = self.exchange_serial.wrapping_add(1);
         self.collect_stopped_usage();
@@ -476,12 +476,11 @@ impl AssistantService {
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(context.model))
             && context.model.verified_fid().is_some();
         let within_limit = trimmed.len() <= MAX_QUESTION_BYTES;
-        if within_limit && matches!(target, mission::Target::Ask)
+        if within_limit && (matches!(target, mission::Target::Ask) || self.income.is_some())
             && self.income_turn(trimmed, context, verified)
         {
             return;
         }
-        self.income = None;
         let gameplay = within_limit && native::gameplay(trimmed);
         if verified && within_limit && matches!(target, mission::Target::Ask)
             && crate::objectives::comparison::income_question(trimmed)
@@ -646,7 +645,7 @@ impl AssistantService {
         let text_only = !cfg.tools_enabled();
         let class = TaskClass::classify(&question);
         let mut policy = QuestionPolicy::new(class, allow_expanded && !text_only, ai.usage_limits)
-            .with_pricing(cfg.kind != ProviderKind::Local, ai.token_rates);
+            .with_pricing(cfg.kind != ProviderKind::Local, ai.effective_rates());
         if text_only {
             policy.requests = policy.requests.min(1);
             policy.tools = 0;
@@ -721,7 +720,7 @@ impl AssistantService {
         } else if !cfg.is_ready() {
             Some("Set up a model connection in Ask settings for questions that need a model.".into())
         } else if !model_service_allowed(crate::launch::local_only(), &cfg) {
-            Some("Model connections are unavailable in local-only mode.".into())
+            Some("Hosted Ask requires OpenAI GPT-5.4-mini. Local models require a loopback connection. Isolated sessions remain offline.".into())
         } else if prompt.len() > MAX_QUESTION_BYTES {
             Some(friendly(&AiError::Limit("question size (4 KiB including context)")))
         } else {
@@ -732,7 +731,7 @@ impl AssistantService {
         usage.policy = Some(policy);
         usage.model_budget = Some(model_budget);
         usage.text_fallback = error.is_none() && text_only && !explicit_text_only;
-        usage.rates = ai.token_rates;
+        usage.rates = ai.effective_rates();
         usage.elapsed = started.elapsed();
         self.exchanges.push(Exchange { question, mission: None, answer: error.map(Err), tools: Vec::new(), usage: Some(usage), usage_open: false, native_evidence: Vec::new(), presentation: Default::default(), stopped: false });
         if self.exchanges.last().is_some_and(|exchange| exchange.answer.is_some()) {
@@ -778,7 +777,12 @@ impl AssistantService {
             } else {
                 nexus_ai::SYSTEM_PROMPT
             };
-            let answer = nexus_ai::ask_with_budget(&backend, system, &host, &mut turns, prompt, &stop, deadline, policy, &session, |s| send(Event::Step(s)));
+            let mut answer = nexus_ai::ask_with_budget(&backend, system, &host, &mut turns, prompt, &stop, deadline, policy, &session, |s| send(Event::Step(s)));
+            if let Ok(response) = &mut answer && response.tools_used.iter().any(|name| name == "trade_routes") {
+                // A model can request evidence, but cannot set quantities, prices or margins.
+                response.text = income::trade_answer(&turns);
+                turns.clear();
+            }
             if scoped_followup && !answer.as_ref().is_ok_and(|a|
                 a.tools_used.iter().any(|t| t == crate::objectives::RETRIEVE))
             {
@@ -945,8 +949,12 @@ impl AssistantService {
     }
 }
 
-fn model_service_allowed(isolated: bool, cfg: &ProviderConfig) -> bool {
-    !isolated && cfg.destination().is_ok()
+pub(crate) fn model_service_allowed(isolated: bool, cfg: &ProviderConfig) -> bool {
+    !isolated && cfg.destination().is_ok_and(|dest| match cfg.kind {
+        ProviderKind::Local => dest.is_loopback(),
+        ProviderKind::OpenAi => matches!(cfg.model.trim(), "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17"),
+        _ => false,
+    })
 }
 
 fn available_memory(text_only: bool, selection: Option<Selection>, snapshot: impl FnOnce() -> Option<AskMemory>) -> Option<AskMemory> {
@@ -1004,7 +1012,11 @@ impl ToolHost for Guarded<'_> {
             self.memory.ok_or("Objective and memory access is off for this question.")?.call(name, args)
         } else {
             self.tools.validate_ask_args(name, args)?;
-            self.tools.call(name, args).and_then(|value| match self.selection {
+            let mut safe = args.clone();
+            if name == "trade_routes" {
+                safe["fit_current_ship"] = serde_json::json!(true);
+            }
+            self.tools.call(name, &safe).and_then(|value| match self.selection {
                 Some(selection) => selection.check_result(name, value),
                 None => Ok(value),
             })
@@ -1547,12 +1559,16 @@ mod tests {
     }
 
     #[test]
-    fn model_gate_preserves_configured_providers_and_blocks_isolated_sessions() {
+    fn model_gate_caps_hosted_requests_and_blocks_isolated_sessions() {
         use nexus_ai::ProviderKind::{Claude, Custom, Gemini, Local};
+        for (name, permitted) in [("gpt-5.4-mini", true), ("gpt-5.4", false), ("gpt-5.5", false)] {
+            let cfg = ProviderConfig::new(ProviderKind::OpenAi, String::new(), name.into());
+            assert_eq!(model_service_allowed(false, &cfg), permitted);
+        }
         for (kind, url, expected) in [
-            (Gemini, "", true), (Claude, "", true),
-            (Custom, "https://api.openai.com/v1", true),
-            (Local, "https://example.invalid/v1", true),
+            (Gemini, "", false), (Claude, "", false),
+            (Custom, "https://api.openai.com/v1", false),
+            (Local, "https://example.invalid/v1", false),
             (Local, "http://127.0.0.1:7/v1", true),
             (Custom, "http://example.invalid/v1", false),
             (Custom, "https://user:password@example.invalid/v1", false),

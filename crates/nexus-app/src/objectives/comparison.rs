@@ -473,7 +473,7 @@ pub(crate) fn answer(
     {
         return None;
     }
-    if !domains.is_empty() {
+    if !domains.is_empty() && terms.split_whitespace().any(|word| word == "only") {
         restrictions.push(format!("Only {}", domains.join(" or ")))
     }
     let draft = Draft {

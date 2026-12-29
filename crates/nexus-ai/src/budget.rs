@@ -102,7 +102,10 @@ impl TaskClass {
         ];
         let multiple_domains = domains.iter().filter(|domain| domain.iter().any(|word| words.contains(word))).nth(1).is_some();
         let planning = ["plan", "compare", "optimize", "strategy"].iter().any(|word| words.contains(word));
-        if Self::has_income_signal(question) || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
+        if Self::has_income_signal(question)
+            || words.iter().any(|w| matches!(*w,"engineering" | "engineer" | "optimise" | "optimize"))
+            || planning && words.iter().any(|w| matches!(*w,"fleet" | "ships" | "profit" | "income" | "routes" | "earnings" | "mission"))
+            || lower.contains("step by step") || lower.contains("trade-offs") || multiple_domains && planning {
             Self::Planning
         } else if lower.len() <= 180 && !multiple_domains && !planning
             && (lower.starts_with("define ") || lower.starts_with("explain the term ")
@@ -338,6 +341,8 @@ fn reserve(used: &AtomicUsize, limit: usize, label: &'static str) -> Result<(), 
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenRates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_usd_per_million: Option<f64>,
     pub input_usd_per_million: f64,
     pub output_usd_per_million: f64,
 }
@@ -349,7 +354,13 @@ impl TokenRates {
         {
             return None;
         }
-        let cost = (self.input_usd_per_million * usage.input_tokens? as f64
+        // Both detail counters are subsets. Missing cache coverage is charged conservatively.
+        let cached = usage.cached_tokens.unwrap_or(0);
+        let fresh = usage.input_tokens?.checked_sub(cached)?;
+        let discount = self.cached_usd_per_million.unwrap_or(self.input_usd_per_million);
+        if !discount.is_finite() || !(0.0..=self.input_usd_per_million).contains(&discount)
+            || usage.reasoning_tokens.unwrap_or(0) > usage.output_tokens? { return None; }
+        let cost = (self.input_usd_per_million * fresh as f64 + discount * cached as f64
             + self.output_usd_per_million * usage.output_tokens? as f64) / 1_000_000.0;
         cost.is_finite().then_some(cost)
     }
@@ -363,7 +374,7 @@ mod tests {
     #[test]
     fn hosted_budget_reserves_outstanding_and_incomplete_requests() {
         let session = SessionUsage::default();
-        let rates = TokenRates { input_usd_per_million: 5.0, output_usd_per_million: 10.0 };
+        let rates = TokenRates { cached_usd_per_million: None, input_usd_per_million: 5.0, output_usd_per_million: 10.0 };
         let mut policy = QuestionPolicy::new(TaskClass::Explanation, false, UsageLimits {
             session_spend_usd: Some(0.020), ..UsageLimits::default()
         }).with_pricing(true, Some(rates));
@@ -429,7 +440,7 @@ mod tests {
         for model in ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"] {
             let provider = ProviderConfig::new(ProviderKind::OpenAi, String::new(), model.into());
             assert!(provider.tools_enabled());
-            assert_eq!(provider.model_budget(standard).reasoning_effort, Some("low"));
+            assert_eq!(provider.model_budget(standard).reasoning_effort, Some("medium"));
             assert_eq!(provider.model_budget(standard).output_tokens, standard.output_tokens);
         }
         let gemini = ProviderConfig::new(ProviderKind::Gemini, String::new(), "gemini-2.5-flash".into());
@@ -447,8 +458,21 @@ mod tests {
     }
 
     #[test]
+    fn mini_cache_and_reasoning_are_subsets() {
+        let rates = TokenRates { cached_usd_per_million: Some(0.075), input_usd_per_million: 0.75, output_usd_per_million: 4.50 };
+        let usage = Usage { input_tokens: Some(1000), cached_tokens: Some(800), output_tokens: Some(200), reasoning_tokens: Some(150) };
+        assert_eq!(rates.estimate(usage), Some(0.00111));
+        assert_eq!(rates.estimate(Usage {cached_tokens:Some(1001), ..usage}), None);
+        let config = crate::ProviderConfig::new(crate::ProviderKind::OpenAi, String::new(), "gpt-5.4-mini".into());
+        for (q, effort) in [("Where am I?", "low"), ("Compare my fleet for profit","medium"), ("Engineer my FSD","medium")] {
+            let policy = QuestionPolicy::new(TaskClass::classify(q), false, UsageLimits::default());
+            assert_eq!(config.model_budget(policy).reasoning_effort, Some(effort));
+        }
+    }
+
+    #[test]
     fn core08_cost_requires_configured_rates_and_reported_counts() {
-        let rates = TokenRates { input_usd_per_million: 2.0, output_usd_per_million: 4.0 };
+        let rates = TokenRates { cached_usd_per_million: None, input_usd_per_million: 2.0, output_usd_per_million: 4.0 };
         let usage = Usage { input_tokens: Some(100), output_tokens: Some(50), ..Usage::default() };
         assert_eq!(rates.estimate(usage), Some(0.0004));
         assert_eq!(TokenRates::default().estimate(usage), None);

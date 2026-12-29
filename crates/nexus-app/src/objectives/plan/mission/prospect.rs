@@ -2,6 +2,75 @@
 use super::*;
 use crate::objectives::goal::IncomeDomain as D;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Trip {
+    pub(crate) domain: D,
+    pub(crate) choice: Choice,
+    pub(crate) detail: String,
+    pub(crate) minutes: [u64; 2],
+    pub(crate) net: Option<[i128; 2]>,
+    pub(crate) hourly: Option<[i128; 2]>,
+}
+
+fn amount(n: i128) -> String {
+    i64::try_from(n)
+        .map(nexus_data::names::group_digits)
+        .unwrap_or_else(|_| n.to_string())
+}
+
+impl Trip {
+    pub(crate) fn brief(&self) -> String {
+        let [lo, hi] = self.minutes;
+        let income = match self.net.zip(self.hourly) {
+            Some(([low, high], [a, b])) => format!(
+                "Estimated net {}–{} Cr · {}–{} Cr/h",
+                amount(low),
+                amount(high),
+                amount(a),
+                amount(b)
+            ),
+            None => "Conditional · net unknown".into(),
+        };
+        let task = match &self.choice.provenance {
+            Provenance::Trade { route: r } => {
+                let number = nexus_data::names::group_unsigned;
+                let work = if r.mining {
+                    "Check laser, refinery and limpets".into()
+                } else {
+                    format!(
+                        "Buy for {} Cr · margin {} Cr",
+                        number(r.quoted_cost),
+                        number(r.quoted_gross - r.quoted_cost)
+                    )
+                };
+                format!(
+                    "{} t {} · {} in {} to {} in {}. {work} · sale {} Cr",
+                    r.tonnes,
+                    r.commodity,
+                    r.pickup.station,
+                    r.pickup.system,
+                    r.delivery.station,
+                    r.delivery.system,
+                    number(r.quoted_gross)
+                )
+            }
+            _ => format!(
+                "{} · {}",
+                self.choice.destination(),
+                if self.domain == D::Exobiology {
+                    "Verify DSS, Artemis, sampler and Vista access"
+                } else {
+                    "Verify DSS and Cartographics access"
+                }
+            ),
+        };
+        format!(
+            "{} · {lo}–{hi} min including preparation and sale. {income}. {task}.",
+            self.domain.label()
+        )
+    }
+}
+
 #[derive(Debug)]
 struct Projection {
     minutes: [u64; 2],
@@ -30,7 +99,13 @@ fn project(
         cycle[0].checked_add(prep[0]).ok_or("invalid duration")?,
         cycle[1].checked_add(prep[1]).ok_or("invalid duration")?,
     ];
-    if cycle[0] == 0 || fast > slow || slow > 525600 || budget.net[0] > budget.net[1] {
+    if cycle[0] == 0
+        || cycle[0] > cycle[1]
+        || prep[0] > prep[1]
+        || fast > slow
+        || slow > 525600
+        || budget.net[0] > budget.net[1]
+    {
         return Err("unusable time or value range");
     }
     if intent.minutes.is_some_and(|m| slow > u64::from(m)) {
@@ -124,7 +199,7 @@ impl Mission {
         reserve: Option<u64>,
         selected: Option<D>,
         approved: bool,
-        order: &mut Vec<(D, Choice, String)>,
+        order: &mut Vec<Trip>,
         benchmark: &mut Option<i128>,
     ) -> Vec<String> {
         let Some(game) = evidence.game().filter(|_| evidence.verified_arrival()) else {
@@ -146,6 +221,7 @@ impl Mission {
                 "net Cr/h"
             }
         )];
+        let mut projections = std::collections::HashMap::new();
         let mut ranked = Vec::new();
         let mut gaps = Vec::new();
         let mut conditional = Vec::new();
@@ -379,6 +455,7 @@ impl Mission {
                         o.action.trim_end_matches('.'),
                         o.requires.trim_end_matches('.')
                     );
+                    projections.insert(o.id.clone(), (p.minutes, p.net, p.hourly));
                     Ok((
                         if intent.minutes.is_some() {
                             p.net
@@ -417,7 +494,15 @@ impl Mission {
         }
         *benchmark = ranked.first().filter(|r| r.1[0] > 0).map(|r| r.1[1]);
         for (i, (d, rate, detail, choice)) in ranked.iter().enumerate() {
-            order.push((*d, (*choice).clone(), detail.clone()));
+            let (minutes, net, hourly) = projections[&choice.opportunity_id()];
+            order.push(Trip {
+                domain: *d,
+                choice: (*choice).clone(),
+                detail: detail.clone(),
+                minutes,
+                net: Some(net),
+                hourly: Some(hourly),
+            });
             if i == 0 {
                 lines.push(if ranked.iter().all(|(_,r,_,_)| r[1]<=0) {
                     "Even the best supported scenario has no upside. Refresh evidence before committing.".into()
@@ -478,7 +563,23 @@ impl Mission {
                 }
             }
             for (d, _, detail, choice) in conditional {
-                order.push((d, choice.clone(), detail.clone()));
+                let Some([lo, hi]) = self
+                    .income_economics
+                    .iter()
+                    .find(|(id, _)| *id == choice.opportunity_id())
+                    .and_then(|(_, e)| e.minutes)
+                else {
+                    continue;
+                };
+                let prep = preparation(d);
+                order.push(Trip {
+                    domain: d,
+                    choice: choice.clone(),
+                    detail: detail.clone(),
+                    minutes: [lo + prep[0], hi + prep[1]],
+                    net: None,
+                    hourly: None,
+                });
                 lines.push(format!("{}. {} · {detail}", order.len(), d.label()));
                 if selected == Some(d) && !approved {
                     lines.push(format!("Proposed mission · {} · preview only. Check missing expenses, range and funding before approval.",choice.destination()));
@@ -492,7 +593,7 @@ impl Mission {
             }
         }
         lines.extend(gaps);
-        if selected.is_some() && !order.iter().any(|r| Some(r.0) == selected) {
+        if selected.is_some() && !order.iter().any(|r| Some(r.domain) == selected) {
             lines.push(
                 "No supported projection for the selected activity. No mission proposed.".into(),
             );
@@ -531,6 +632,10 @@ fn expenses_time_loss_and_opportunity_cost() {
     );
     assert!(gap(row.hourly, [10, 70], false).contains("20 Cr/h"));
     assert!(gap(row.hourly, [-20, 40], false).contains("overlap"));
+    intent.minutes = Some(45);
+    assert!(project([48, 122], [4, 10], fuel, Costs::Trip(1), 0, 400, &intent).is_err());
+    assert!(project([20, 36], [4, 10], fuel, Costs::Trip(1), 0, 400, &intent).is_err());
+    assert!(project([20, 35], [4, 10], fuel, Costs::Trip(1), 0, 400, &intent).is_ok());
     intent.minutes = Some(59);
     assert!(run(&intent, Costs::Trip(1), 400).is_err());
     intent.minutes = Some(60);

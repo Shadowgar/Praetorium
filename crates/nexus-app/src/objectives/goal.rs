@@ -297,7 +297,7 @@ impl IncomeDomain {
         }
     }
 
-    pub(super) fn mentioned(self, phrase: &str) -> bool {
+    pub(crate) fn mentioned(self, phrase: &str) -> bool {
         phrase.split(|ch: char| !ch.is_alphabetic()).any(|word| match self {
             Self::Trading => matches!(word, "trade" | "trading" | "hauling"),
             Self::Mining => matches!(word, "mine" | "mining"),
