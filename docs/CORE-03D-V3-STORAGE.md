@@ -27,6 +27,12 @@ Explicitly accept one concrete survey/local activity after revalidation. Preserv
 
 Alpha.8 reads alpha.7 V3 mission checkpoints. Once alpha.8 saves a measured mission, alpha.7 cannot read that scope because its reader expects the original checkpoint encoding. Both versions use the same V3 SQL schema. Before using alpha.8 on a production profile, the owner must decide how to retain a verified alpha.7-compatible recovery point. Returning to that point requires an owner-authorized offline recovery with both executables closed. Preserve the newer database separately and account for newer progress before choosing to restore the earlier state.
 
+## Mining checkpoints after Alpha.35
+
+Development builds can read the earlier three-field and four-field V3 checkpoints. The five-field mining checkpoint adds the current extraction balance, sales, losses and replay evidence. Alpha.35 cannot resume it. On a disposable migrated profile, the installed Alpha.35 offline reader accepted the earlier database, then refused both recovery and rollback after the new checkpoint was saved. The database stayed byte-for-byte unchanged. The development reader resumed partial progress and restored the completed V3 mission after a V2 export.
+
+Keep the complete newer profile and its receipts together. Do not reset the database or remove checkpoint fields to make an older executable open it. Returning to an earlier production profile requires a separately approved recovery point. No production downgrade was performed.
+
 ## Offline commands
 
 Run the executable with `--objective-storage <operation> <absolute-profile-directory>` while both executables are closed. Exercise the procedure on a disposable profile. Production use is subject to a separate owner decision.

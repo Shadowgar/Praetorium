@@ -1,5 +1,6 @@
 //! Immutable approved equipment intent, with separately observed progress.
 use super::*;
+pub(crate) mod itinerary;
 use nexus_model::GameState;
 use serde::{Deserialize, Serialize};
 pub(crate) const PREFIX: &str = "[Praetorium outfitting v1]\n";
@@ -16,6 +17,8 @@ struct Part {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Order {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub(crate) journey: Option<itinerary::Journey>,
     hull: String,
     ship: Option<u64>,
     baseline: Vec<u8>,
@@ -78,6 +81,7 @@ impl Order {
             })
             .collect();
         let order = Self {
+            journey: None,
             hull: h.symbol.clone(),
             ship,
             baseline: Self::signature(base),
@@ -138,6 +142,10 @@ impl Order {
         nexus_update::sha256_bytes(&[plan.to_loadout().to_string().as_bytes()]).to_vec()
     }
     pub(crate) fn still_applicable(&self, game: &GameState) -> bool {
+        if let Some(j)=&self.journey && (j.quoted_market!=game.location.station.as_ref().filter(|_|game.location.docked).map(|s|s.market_id)
+            || j.storage_time!=game.fleet.stored_modules_updated.0 || j.stock_time!=itinerary::current_stock(game)) {return false;}
+        if self.journey.is_some() && (self.live_plan(game).is_none() || game.fleet.measurements.pending_craft.is_some()
+            || game.fleet.current_ship_id!=self.ship) {return false;}
         if self.since != 0
             || game.awaiting_loadout
             || game.fitting_changed
@@ -228,7 +236,7 @@ impl Order {
                 }
             }
             if let Some(effect) = &p.effect
-                && installed.and_then(|m| m.experimental.as_ref()) != Some(effect)
+                && !installed.and_then(|m| m.experimental.as_ref()).is_some_and(|x| x.eq_ignore_ascii_case(effect))
             {
                 let Some(x) = nexus_data::engineering::experimental(effect) else {
                     return self.materials.clone();
@@ -346,7 +354,7 @@ impl Order {
                 .count();
             notes.push(format!("{installed}/{} changed slots match the item. Power, engineering and balance checked separately.",changed().count()));
         }
-        if !self.materials.is_empty() || !requirements.is_empty() {
+        if self.journey.is_none() && (!self.materials.is_empty() || !requirements.is_empty()) {
             if requirements.is_empty() {
                 notes.push(
                     "Requested engineering recorded. Check final loadout and balance.".into(),
@@ -398,7 +406,7 @@ impl Order {
         for part in self
             .parts
             .iter()
-            .filter(|p| p.full_roll && !requirements.is_empty())
+            .filter(|p| self.journey.is_none() && p.full_roll && !requirements.is_empty())
         {
             if let Some((bp, g)) = &part.blueprint
                 && let Some(b) = nexus_data::engineering::blueprint_for(&part.item, bp)
@@ -450,6 +458,9 @@ impl Order {
                 ));
             }
         }
+        if let Some(journey)=self.itinerary(game) {
+            notes.insert(0,journey);
+        }
         Ok((build, needs, notes.join("\n")))
     }
     fn labels(&self) -> Vec<String> {
@@ -476,6 +487,9 @@ impl Order {
             labels.push("Acquire and launch a Nomad from the fitted vessel bay".into());
         }
         labels.push("Verify the full approved loadout and remaining rebuy reserve".into());
+        if let Some(system)=self.journey.as_ref().and_then(|j|j.home.as_ref()){
+            labels.push(format!("Return to {system} after fitting"));
+        }
         labels
     }
     pub(crate) fn requirements(&self) -> String {
@@ -685,6 +699,14 @@ impl Order {
                     .trade_capital()
                     .is_some_and(|c| c >= ship.rebuy && c as u64 >= self.reserve),
         );
+        if let Some(home)=self.journey.as_ref().and_then(|j|j.home.as_ref()){
+            flags.push(flags.iter().all(|v|*v) && game.journal_arrival_in_session
+                && game.location.last_arrival.0>self.since
+                && game.location.last_arrival>=game.fitting_changed
+                && game.location.last_arrival<=game.last_event
+                && game.location.system.eq_ignore_ascii_case(home)
+                && !game.location.hyperspace && game.aboard()==Some(ship.id));
+        }
         let changed = self.evidence != ship.loadout_ts.0
             || steps.iter().zip(&flags).any(|(s, v)| s.done != *v);
         self.ship = Some(ship.id);

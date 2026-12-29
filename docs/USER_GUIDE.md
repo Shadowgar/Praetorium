@@ -16,6 +16,14 @@ Mining proposals check the refinery and powered tools. Surface and subsurface Tr
 
 The development version reserves matching cargo already aboard. It credits new refining at the approved ring and records actual gross sales at the approved buyer separately. Replace ejected or transferred tonnes as needed. If cargo records disagree, check the hold and journal before reviewing a replacement. A replacement starts a fresh lot only after approval. Earlier receipts stay in mission history.
 
+### Planning a Type-11 mining refit
+
+Board the intended ship and refresh Loadout, Materials and Stored Modules. Ask **Optimize my Type-11 for mining and tell me the fastest way to complete the engineering.** You can specify **minimum cost**, **minimum travel** or **return to origin**. This plan keeps installed equipment, uses compatible empty slots for laser mining tools and targets Charge Enhanced G5 with Super Conduits. Review the effect on any existing engineering before saving. Use **Modify plan in Ask** to revise the request or **Cancel** to discard it.
+
+In **Fleet → Where to buy**, check donor ships and transfer quotes. Use **Find stations** for selected purchases and expand **Combined itinerary**. Review individual legs in Navigation. Fastest is an estimate based on jump count and station approach. Verify fuel, stock, pad, access, discounts and any remote blueprint pin in game. Trader families are inferred from station economies. A missing quote or gathering destination requires a separate check.
+
+Open **Engineering → Active mining refit** for remaining materials and **Where to get it** searches. Exchanges use one shared inventory. The roll count is an estimate. After a purchase, exchange or craft, refresh the journal evidence before following the next step. Objectives checks the later loadout, experimental effect and rebuy balance. Optional return travel requires a journal arrival.
+
 ## Working in short windows
 
 In the development build, System and Navigation tabs stay above the scrolling details. Close stays in the footer. Hover over a shortened Watch button for the full warning. In Help, expand Keyboard shortcuts if the list is folded.

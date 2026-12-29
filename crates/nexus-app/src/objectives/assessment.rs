@@ -195,6 +195,7 @@ pub(crate) struct Assessment<'a> {
     pub(crate) revision: i64,
     pub(crate) progress: Option<AssessedProgress>,
     next: NextStep<'a>,
+    refit_step: Option<String>,
     pub(crate) balance: Option<BalanceEvidence>,
     pub(crate) guidance: Option<Guidance>,
 }
@@ -362,6 +363,10 @@ pub(crate) fn assess<'a>(
         objective,
         revision,
         progress,
+        refit_step: if matches!(next,NextStep::Checklist(_)) {
+            objective.draft.fitting.as_ref().and_then(|o|o.itinerary(game))
+                .and_then(|s|s.lines().next().map(str::to_owned))
+        } else {None},
         next,
         balance,
         guidance,
@@ -478,6 +483,7 @@ impl Assessment<'_> {
     }
 
     pub(crate) fn next_text(&self) -> String {
+        if let Some(step)=&self.refit_step {return step.clone()}
         if let Some(guidance) = &self.guidance {
             return guidance.text(&self.objective.draft);
         }

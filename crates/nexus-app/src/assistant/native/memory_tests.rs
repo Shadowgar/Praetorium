@@ -790,3 +790,43 @@ fn m302_compound_ask_and_journal_recalculation() {
     replay_line(&mut model, &loadout.replace("10:02","10:07").replace("ID\":7","ID\":8"));
     assert!(report(&model).contains("approved ship"));
 }
+
+#[test]
+fn integrated_mining_type11_reopens_and_replans() {
+    use nexus_data::fitting::{Plan,hull};
+    let mut model=model_with_evidence(Some(200_000_000),true);
+    let mut raw=Plan::stock(hull("lakonminer").unwrap()).to_loadout();
+    raw["ShipID"]=7.into();
+    raw["Rebuy"]=1_000_000.into();
+    raw["event"]="Loadout".into();
+    raw["timestamp"]="2026-01-02T10:02:00Z".into();
+    raw["ShipName"]="Test Prospector".into();
+    replay_line(&mut model,&raw.to_string());
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:03:00Z","event":"Materials","Raw":[],"Manufactured":[{"Name":"chemicalstorageunits","Count":283}],"Encoded":[]}"#);
+    let q="Optimize my Type-11 for mining and tell me the fastest way to complete the engineering.";
+    let mut svc=AssistantService::default();
+    svc.sync_scope(&AiSettings::default(),&model);
+    assert!(svc.dispatch_native(q,&model,true,None));
+    let text=svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().clone();
+    let proposal=svc.objective_offer(&model,std::time::Instant::now()).unwrap_or_else(||panic!("{text}")).0.draft.clone();
+    assert!(text.contains("Verify") && text.contains("access") && text.contains("Weapon recharge"),"{text}");
+    let saved=crate::objectives::reopen_engineering(proposal);
+    let draft=&saved.objective(saved.active.unwrap()).unwrap().draft;
+    let order=draft.fitting.as_ref().unwrap();
+    let before=order.itinerary(model.active().unwrap()).unwrap();
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#);
+    let after=order.itinerary(model.active().unwrap()).unwrap();
+    assert_ne!(before,after,"{after}");
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:15Z","event":"MaterialTrade","Paid":{"Category":"Manufactured","Material":"chemicalstorageunits","Quantity":6},"Received":{"Category":"Manufactured","Material":"chemicalprocessors","Quantity":1}}"#);
+    assert_eq!(model.active().unwrap().inventory.materials.count("chemicalprocessors"),1);
+    assert_eq!(model.active().unwrap().inventory.materials.count("chemicalstorageunits"),277);
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:30Z","event":"ModuleBuy","ShipID":7,"BuyPrice":1250,"BuyItem":"int_refinery_size1_class1"}"#);
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("Loadout"));
+    raw["timestamp"]="2026-01-02T10:04:45Z".into();
+    replay_line(&mut model,&raw.to_string());
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("1250 Cr"));
+    assert!(!order.confirmed(&draft.steps,model.active().unwrap()));
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:05:00Z","event":"EngineerCraft","BlueprintName":"PowerDistributor_HighFrequency","Level":3}"#);
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("Loadout"));
+    assert!(!order.confirmed(&draft.steps,model.active().unwrap()));
+}

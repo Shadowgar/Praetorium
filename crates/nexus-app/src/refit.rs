@@ -301,6 +301,7 @@ fn material_name(symbol: &str) -> String {
 }
 use nexus_data::outfitting::slot_display as slot_name;
 mod order;
+pub(crate) use order::itinerary::{Stop,trader_stops};
 pub(crate) use order::{Order, PREFIX};
 fn score(f: &Figures, r: Role) -> f64 {
     match r {

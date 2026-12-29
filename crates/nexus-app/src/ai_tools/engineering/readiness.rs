@@ -56,6 +56,13 @@ fn replay(
     Some(left)
 }
 
+pub(crate) fn valid_batch(stock:&HashMap<String,i64>,trades:&[TradeSuggestion],need:&[(String,u32)])->bool {
+    let Some(left)=replay(stock,trades) else{return false};
+    let mut reserved=HashMap::<&str,i64>::new();
+    for (s,n) in need { *reserved.entry(s).or_default()+=i64::from(*n); }
+    reserved.into_iter().all(|(s,n)|left.get(s).copied().unwrap_or_default()>=n.min(stock.get(s).copied().unwrap_or_default()))
+}
+
 fn alternatives(gs: &GameState, need: &[(String, u32)], out: &mut Vec<String>) {
     let inv = holdings(gs);
     let mut options = Vec::new();
@@ -369,6 +376,9 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
 }
 
 pub(crate) fn progress(d: &Draft, ev: AssessmentEvidence<'_>) -> Option<String> {
+    if let Some(order)=d.fitting.as_ref() && order.journey.is_some(){
+        return order.itinerary(ev.game()?);
+    }
     if d.title != TITLE {
         return None;
     }
@@ -415,7 +425,8 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
         | "what's the fastest way to engineer my distributor" | "how can i engineer my power distributor"
         | "what is the fastest way to engineer my power distributor");
     let type11 = q.contains("type-11") || q.contains("type 11");
-    if !(fastest || q.contains("charge enhanced") && q.contains("super conduits") && q.contains("g5")
+    let integrated=type11 && q.contains("mining") && q.contains("engineer") && (q.contains("optimize") || q.contains("optimise"));
+    if !(integrated || fastest || q.contains("charge enhanced") && q.contains("super conduits") && q.contains("g5")
         || type11
             && q.contains("engineer")
             && q.contains("mining")
@@ -435,6 +446,18 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
             "Board the Type-11 Prospector and refresh Loadout before planning.".into(),
             None,
         ));
+    }
+    if integrated {
+        if ev.mapping_ship().is_none(){return Some(("Refresh your active Loadout before planning.".into(),None))}
+        return Some(match crate::refit::Order::mining_order(gs,&q,&find_blueprint(Some(MODULE),"Charge Enhanced").ok()?.symbol,
+            &find_experimental(MODULE,"Super Conduits").ok()?.symbol){
+            Ok(draft)=>{
+                let order=draft.fitting.as_ref()?;
+                let text=format!("{}\n{}\nReview before approval. No changes made.",draft.description,order.itinerary(gs)?);
+                (text,Some(draft))
+            }
+            Err(reason)=>(reason,None),
+        });
     }
     let (mut text, ready) = match calculate(ev) {
         Ok(r) => r,

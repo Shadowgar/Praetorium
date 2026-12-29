@@ -162,6 +162,10 @@ impl Ship {
 
 #[derive(Debug, Clone, Default)]
 pub struct StoredModuleInfo {
+    /// Quote applies only at the market where StoredModules was observed.
+    pub quoted_at: u64,
+    pub transfer_cost: Option<u64>,
+    pub transfer_seconds: Option<u64>,
     pub name: String,
     pub name_localised: Option<String>,
     pub system: Option<String>,
@@ -476,6 +480,9 @@ impl Fleet {
             .items
             .iter()
             .map(|i| StoredModuleInfo {
+                quoted_at: m.market_id,
+                transfer_cost: i.transfer_cost.and_then(|v| v.try_into().ok()),
+                transfer_seconds: i.transfer_time.and_then(|v| v.try_into().ok()),
                 name: i.name.trim_start_matches('$').trim_end_matches(';').trim_end_matches("_name").to_ascii_lowercase(),
                 name_localised: i.name_localised.clone(),
                 system: i.star_system.clone().or_else(|| Some(m.star_system.clone())),

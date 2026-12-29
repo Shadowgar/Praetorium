@@ -163,7 +163,7 @@ impl AssistantService {
                 self.record_native(question,if rows.is_empty(){"No matching local evidence.".into()}else{rows.join("\n")},Vec::new(),started);
                 return true;
             }
-            if let Some((text,draft))=crate::refit::answer(question,model){
+            if !(question.to_ascii_lowercase().contains("mining") && question.to_ascii_lowercase().contains("engineer")) && let Some((text,draft))=crate::refit::answer(question,model){
                 self.record_native(question,text,Vec::new(),started);
                 self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
                 return true;
@@ -209,7 +209,7 @@ impl AssistantService {
                 let id=check.objective.id;
                 lines.push(check.objective.draft.title.clone());
                 if let Some(order)=&check.objective.draft.fitting {
-                    lines.push(order.requirements());
+                    lines.push(model.active().and_then(|g|order.itinerary(g)).unwrap_or_else(||order.requirements()));
                 }else if let Some(recovery)=memory.mission_recovery(id) {
                     lines.extend(recovery.lines());
                 }else if memory.has_current_mission(id){

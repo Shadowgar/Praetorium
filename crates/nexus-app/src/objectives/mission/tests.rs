@@ -1291,6 +1291,21 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     drop(legacy);
     offline(profile, StorageAction::Migrate).unwrap();
     offline(profile, StorageAction::MigrateV3).unwrap();
+    // Optional offline compatibility probe. The executable only sees the
+    // disposable migrated fixture, never the ordinary commander profile.
+    let probe = |newer: bool| {
+        let Some(exe) = std::env::var_os("PRAETORIUM_TEST_ALPHA35") else {return};
+        let original = fs::read(&db).unwrap();
+        for op in if newer { &["recover-v3","rollback-v3"][..] } else { &["recover-v3"][..] } {
+            let result = std::process::Command::new(&exe)
+                .args(["--objective-storage",op]).arg(profile).output().unwrap();
+            assert_eq!(result.status.code(), Some(if newer {2} else {0}), "{op} {result:?}");
+            assert_eq!(fs::read(&db).unwrap(),original,"older reader changed the fixture");
+        }
+    };
+    drop(_lock);
+    probe(false);
+    let _lock=crate::lock_instance(profile).unwrap();
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
         store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
             Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
@@ -1352,7 +1367,24 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     assert!(v.action.unwrap().contains("Refine 1 t more"));
     assert_eq!(v.gross_sale,Some(170000));
     drop(store);
+    drop(_lock);
+    probe(true);
+    let _lock=crate::lock_instance(profile).unwrap();
+    // Alpha.35 verifies every mission at startup before writing or projecting V3.
+    // Its untagged cursor decoder must reject this newer checkpoint in full.
+    {
+        let conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let bytes:Vec<u8>=conn.query_row("SELECT cursor FROM mission_plan",[],|r|r.get(0)).unwrap();
+        type Legacy=(Cursor,Option<Cursor>,Option<Cursor>);
+        type Measured=(Cursor,Option<Cursor>,Option<Cursor>,Value);
+        assert!(serde_json::from_slice::<Legacy>(&bytes).is_err());
+        assert!(serde_json::from_slice::<Measured>(&bytes).is_err());
+        let checkpoint:Value=serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(checkpoint[4]["gross"],170000);
+        assert_eq!(checkpoint[4]["lost"],3);
+    }
     let mut store=ProfileStore::open(&db).unwrap();
+    assert_eq!(update(&mut store,&journal,None).memory.missions,loss.memory.missions);
     journal.write("F100", 10, json!({"event":"SupercruiseExit","SystemAddress":10,"Body":"Fixture A Ring"}));
     journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum","timestamp":"2026-12-03T17:00:08Z"}));
     journal.write("F100", 2, json!({"event":"Docked","SystemAddress":2,"MarketID":70,"StationName":"Buyer Port"}));

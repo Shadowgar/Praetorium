@@ -3,7 +3,7 @@
 //! with the material-trader swaps that cover what's short (`nexus_data::trader`), as the Blueprint planner works it out.
 
 mod readiness;
-pub(crate) use readiness::{proposal, progress, pad_fits};
+pub(crate) use readiness::{proposal, progress, pad_fits, valid_batch};
 
 use super::{NexusTools, arg_f64, arg_str, fit, r1, strip_nulls};
 use nexus_data::commodities::name_key;

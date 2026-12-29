@@ -255,7 +255,38 @@ pub(crate) fn order_needs(build:&Build,game:&nexus_model::GameState,target:Optio
     }
     let fresh=!fleet.stored_modules_updated.is_zero() && fleet.stored_modules_updated>=game.cmdr.last_login
         && fleet.stored_modules_updated>game.fitting_changed && fleet.stored_modules_updated<=game.last_event;
-    Ok(collect_needs(build,fleet,Some(target),fresh))
+    let mut needs=collect_needs(build,fleet,Some(target),fresh);
+    let market=game.location.station.as_ref().filter(|s|game.location.docked && s.market_id!=0).map(|s|s.market_id);
+    for n in needs.iter_mut().filter(|n| n.group!=Group::Hull && !n.retired()) {
+        let mut alternatives=Vec::new();
+        if fresh {
+            for m in fleet.stored_modules.iter().filter(|m|m.name.eq_ignore_ascii_case(&n.symbol) && !m.hot) {
+                let at=m.system.as_deref().unwrap_or("unknown system");
+                if m.in_transit {alternatives.push(format!("Transfer pending from {at}. Refresh storage before buying.")); n.buy=false;}
+                else if m.engineering.is_some(){alternatives.push(format!("Check modification in {at} before reuse."));}
+                else if market.is_some() && m.market_id==market {alternatives.push("Retrieve here at no transfer cost".into());}
+                else if let (Some(fee),Some(sec))=(m.transfer_cost,m.transfer_seconds)
+                    && market==Some(m.quoted_at) && fleet.stored_modules_updated>=game.location.last_arrival {
+                    let price=fitting::module(&n.symbol).map_or(String::new(),|v|format!(" vs {:.0} Cr catalogue",v.cost));
+                    alternatives.push(format!("From {at} · {fee} Cr, {} min{price}",sec.div_ceil(60)));
+                } else {alternatives.push(format!("From {at} · check transfer fee and time here"));}
+            }
+        }
+        if !n.had {
+            let mut donors=fleet.ships.values().filter(|s|Some(s.id)!=target && !s.hot && !s.loadout_ts.is_zero()
+                && s.modules.iter().any(|m|m.item.eq_ignore_ascii_case(&n.symbol) && m.engineering.is_none() && m.health>0.))
+                .map(|s|format!("{}{}",s.display_name(),where_is(s,fleet))).collect::<Vec<_>>();
+            donors.sort();
+            if !donors.is_empty(){
+                n.buy=false;
+                alternatives.push(format!("Check donor {} before buying. Confirm replacement and storage first.",donors.join(", ")));
+            }
+        }
+        if !alternatives.is_empty(){
+            n.note=Some(n.note.take().into_iter().chain(alternatives).collect::<Vec<_>>().join(" · "));
+        }
+    }
+    Ok(needs)
 }
 fn collect_needs(build:&Build,fleet:&Fleet,target:Option<Option<u64>>,storage:bool)->Vec<Need>{
     let ship_name = ships::ship_name(&build.ship);
@@ -314,7 +345,7 @@ fn collect_needs(build:&Build,fleet:&Fleet,target:Option<Option<u64>>,storage:bo
             continue;
         }
         let fitted = owned.map_or(0, |s| s.modules.iter().filter(|m| m.item == n.symbol).count()) as u32;
-        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| storage && m.name.eq_ignore_ascii_case(&n.symbol) && (target.is_none() || !m.hot && !m.in_transit)).collect();
+        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| storage && m.name.eq_ignore_ascii_case(&n.symbol) && (target.is_none() || !m.hot && !m.in_transit && m.engineering.is_none())).collect();
         let mut places: Vec<&str> = stored.iter().filter_map(|m| m.system.as_deref()).collect();
         places.sort_unstable();
         places.dedup();

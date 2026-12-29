@@ -1214,7 +1214,13 @@ impl NexusApp {
                         self.page=Page::Fleet;
                     }
                     if !current {ui.label("Equipment or available credits changed. Request a fresh fitting comparison.");}
-                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander)
+                    if from_commander && offer.draft.fitting.as_ref().is_some_and(|o|o.journey.is_some())
+                        && ui.button("Modify plan in Ask").clicked() {
+                        if let Some(exchange)=self.assistant.exchanges.last(){
+                            self.ask_ui.input=exchange.question.clone();
+                        }
+                        self.assistant.dismiss_objective_offer();
+                    } else if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander)
                         && (!accept || current) {
                         use crate::objectives::Command;
                         let draft = offer.draft.clone();
@@ -1289,9 +1295,34 @@ impl NexusApp {
             }
             Page::Engineering => {
                 let sources = pages::where_to_get::Sources { db: self.market.db.as_ref(), spansh: &self.spansh, rt: self.rt.handle() };
+                let mut refit_goto=None;
+                if let Some((memory,_))=self.objectives.local_snapshot(&model)
+                    && let Some(order)=memory.active.and_then(|id|memory.objective(id)).and_then(|obj|obj.draft.fitting.as_ref())
+                    && order.journey.is_some(){
+                    ui.collapsing("Active mining refit",|ui|{
+                        egui::ScrollArea::vertical().max_height(165.).show(ui,|ui|{
+                            if let Some(text)=order.itinerary(gs){ui.label(text);}
+                            for (symbol,n) in order.shortages(gs) {
+                                ui.push_id(("refit",&symbol),|ui|{
+                                    ui.horizontal_wrapped(|ui|{
+                                        ui.label(format!("{} × {n}",nexus_data::materials::display_name(&symbol)));
+                                        self.eng.get_list.button(ui,&symbol);
+                                    });
+                                    if self.eng.get_list.is_open(&symbol){
+                                        refit_goto=self.eng.get_list.panel(ui,gs,&sources,&symbol);
+                                    }
+                                });
+                            }
+                            if ui.button("Review equipment and routes").clicked(){
+                                self.fleet.review_order(order,gs);
+                                self.page=Page::Fleet;
+                            }
+                        });
+                    });
+                }
                 let (changed, goto) = pages::engineering::show(ui, gs, &mut self.eng, &mut self.settings.wishlist, &mut self.settings.engineering, &sources);
                 settings_changed |= changed;
-                market_goto = goto;
+                market_goto = refit_goto.or(goto);
             }
             Page::Fleet => {
                 if let Some((memory,_))=self.objectives.local_snapshot(&model)
@@ -1299,6 +1330,7 @@ impl NexusApp {
                     && ui.button("Review purchases for active fitting objective").clicked(){
                     self.fleet.review_order(order,gs);
                 }
+                self.fleet.update_traders(ui,gs,self.market.db.as_ref());
                 if let Some(action) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
                     match action {
                         pages::fleet::FleetAction::PlotTo(s) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),

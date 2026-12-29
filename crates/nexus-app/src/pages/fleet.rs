@@ -48,6 +48,22 @@ impl FleetUi {
             Err(e)=>self.buy.error=Some(e),
         }
     }
+    pub(crate) fn update_traders(&mut self,ui:&Ui,gs:&GameState,db:Option<&nexus_galaxy::GalaxyDb>){
+        if self.tab!=Tab::Buy || !self.buy.review.as_ref().is_some_and(|(o,_)|o.journey.is_some()){return}
+        let st=&mut self.buy;
+        let key=gs.fleet.current().and_then(|ship|Some((gs.location.system_address,nexus_data::ships::known_pad_size(&ship.ship_type)?,gs.location.last_arrival)));
+        if key!=st.trader_key || gs.location.hyperspace || !gs.journal_arrival_in_session {
+            st.trader_job=Slot::default();
+            st.trader_key=None;
+        }
+        if st.trader_key.is_none() && !gs.location.hyperspace && gs.journal_arrival_in_session
+            && let (Some(db),Some(origin),Some((_,pad,_)))=(db.cloned(),gs.location.star_pos,key){
+            st.trader_key=key;
+            st.trader_job.run(ui.ctx(),move||Ok(crate::refit::trader_stops(&db,origin,pad)));
+        }
+        st.trader_job.tick_result();
+    }
+
     pub fn retire_commander_results(&mut self) {
         self.selected = None;
         self.buy = BuyUi::default();
@@ -125,6 +141,8 @@ type Found = Result<Outcome, String>;
 
 /// Where to buy: one ship or module, or a build and its shopping list; the searches and what they found.
 struct BuyUi {
+    trader_job:Slot<Result<Vec<crate::refit::Stop>,String>>,
+    trader_key:Option<(u64,char,nexus_journal::Timestamp)>,
     reset_scroll: bool,
     mode: Mode,
     /// One ship or module: what's typed, and what was picked.
@@ -163,6 +181,8 @@ impl Default for BuyUi {
             one_request: None,
             paste: String::new(),
             error: None,
+            trader_job:Slot::default(),
+            trader_key:None,
             reset_scroll: false,
             review: None,
             build: None,
@@ -956,6 +976,25 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
         });
         ui.add_space(8.0);
         action = found(ui, &st.job, st.request.as_ref());
+        if let Some((order,_))=&st.review && order.journey.is_some(){
+            ui.collapsing("Combined itinerary · review stops",|ui|{
+                let stock=st.job.last.as_ref().and_then(|r|r.as_ref().ok()).zip(st.request.as_ref().map(|(q,_)|q));
+                if stock.is_none() && wanted>0 {ui.label("Use Find stations to include quoted purchases before the trader legs.");}
+                let traders=st.trader_job.last.as_ref().and_then(|v|v.as_ref().ok()).map_or(&[][..],Vec::as_slice);
+                if let Some((note,stops))=order.destinations(gs,traders,stock){
+                    let mut from=gs.location.star_pos.unwrap_or_default();
+                    for (i,s) in stops.iter().enumerate(){
+                        let distance=from.into_iter().zip(s.pos).map(|(a,b)|(a-b).powi(2)).sum::<f64>().sqrt();
+                        from=s.pos;
+                        ui.label(format!("{}. {} · {} · {:.1} ly · {}",i+1,s.name,s.system,distance,s.action));
+                        if ui.button(format!("Review leg {} to {} in Navigation",i+1,s.system)).clicked(){
+                            action=Some(FleetAction::PlotTo(s.system.clone()));
+                        }
+                    }
+                    footnote(ui,&note);
+                }else{ui.label("Refresh the intended ship and current location.");}
+            });
+        }
         ui.add_space(6.0);
         footnote(
             ui,
