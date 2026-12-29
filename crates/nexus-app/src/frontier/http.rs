@@ -201,7 +201,7 @@ impl Api {
             .map_err(|_| Error::Network)?;
         match res.status().as_u16() {
             200 => {}
-            400 => {
+            400 | 401 => {
                 #[derive(Deserialize)]
                 struct OAuthError {
                     error: String,
@@ -211,13 +211,9 @@ impl Api {
                     .is_ok_and(|message| message.error == "invalid_grant");
                 return Err(if revoked {
                     Error::AuthorizationExpired
-                } else {
-                    Error::AuthorizationRejected
-                });
-            }
-            401 => {
-                return Err(if previous.is_some() {
-                    Error::AuthorizationExpired
+                } else if previous.is_some() {
+                    // A client refusal alone does not establish revocation.
+                    Error::Provider
                 } else {
                     Error::AuthorizationRejected
                 });
@@ -271,8 +267,7 @@ impl Api {
             .map_err(|_| Error::Network)?;
         match res.status().as_u16() {
             200 => {}
-            401 if session.expires <= Instant::now() => return Err(Error::RefreshRequired),
-            401 => return Err(Error::AuthorizationExpired),
+            401 => return Err(Error::RefreshRequired),
             _ => return Err(response_error(&res)),
         }
         let identity: Identity = decode(res, MAX_TOKEN).await?;

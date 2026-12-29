@@ -1476,7 +1476,7 @@ impl NexusApp {
         let status = pages::accounts::StatusView {
             receipts: crate::sync::UploadService::ALL.map(|s| self.sync.receipts(s, name.as_deref().unwrap_or(""), None)),
             eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, isolated),
-            eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
+            eddn_feed: self.market.feed_summary().map(|(_, line)| line),
             uplink: if commander_ready { self.sync.status() } else { Default::default() },
             commander_ready,
             live_upload_source: !isolated && commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
@@ -1491,7 +1491,7 @@ impl NexusApp {
             })
         }).inner;
         if changed {
-            {
+            if status.live_upload_source {
                 let model=self.core.model.read();
                 self.settings.accounts.bind_sharing(self.objectives.ask_scope(&model),true);
             }
@@ -2133,6 +2133,7 @@ impl eframe::App for NexusApp {
     fn on_exit(&mut self) {
         // Close open batches; whatever the rate limits hold back stays queued on disk.
         self.sync.flush();
+        self.frontier.finish_refresh();
         // A normal exit: the next start has nothing to report.
         if self.shot.is_none() {
             crate::notices::clean_exit(&self.data_dir);

@@ -68,7 +68,7 @@ impl Error {
     fn label(self) -> &'static str {
         match self {
             Self::AuthorizationDenied => "Authorization was declined",
-            Self::AuthorizationExpired => "Authorization expired or was revoked",
+            Self::AuthorizationExpired => "Frontier rejected the grant. Reconnect to renew authorization",
             Self::AuthorizationRejected => "Frontier rejected authorization. Try Connect again",
             Self::Backoff(_) => "Frontier requested a cooldown",
             Self::Browser => "Could not open the Frontier sign-in page",
@@ -374,10 +374,12 @@ impl Cache {
             matches!(status, Evidence::Confirmed | Evidence::Supplemental)
                 .then_some((observation, source_time))
         };
-        let (profile, at) = snapshot(Endpoint::Profile)?;
-        let Payload::Profile(data) = &profile.payload else {
-            return None;
-        };
+        // A market or carrier observation has its own lifetime. An unavailable
+        // profile must not erase a separately verified dock or carrier reading.
+        let profile = snapshot(Endpoint::Profile).and_then(|(obs, at)| match &obs.payload {
+            Payload::Profile(data) => Some((data, at, obs.received)),
+            _ => None,
+        });
         // Station summaries require the currently docked journal station to match.
         let dock = local
             .location
@@ -405,17 +407,20 @@ impl Cache {
             }
             _ => None,
         });
+        if profile.is_none() && market.is_none() && outfitting.is_none() && carrier.is_none() {
+            return None;
+        }
         Some(serde_json::json!({
             "source": "Frontier Companion API",
             "galaxy": if scope.galaxy == Galaxy::Live { "Live" } else { "Legacy" },
-            "source_timestamp": at.to_iso(),
-            "retrieved_at": profile.received.to_iso(),
+            "source_timestamp": profile.map(|(_,at,_)| at.to_iso()),
+            "retrieved_at": profile.map(|(_,_,at)| at.to_iso()),
             "status": "supplemental",
-            "owned_ship_count": data.fleet_size(),
+            "owned_ship_count": profile.and_then(|(data,_,_)| data.fleet_size()),
             "docked_market": market,
             "docked_shipyard": outfitting,
             "fleet_carrier": carrier,
-            "active_ship_module_count": data.ship.as_ref().filter(|ship| ship.id.is_some() && ship.id == local.fleet.current_ship_id).and_then(|ship| ship.module_count()),
+            "active_ship_module_count": profile.and_then(|(data,_,_)| data.ship.as_ref()).filter(|ship| ship.id.is_some() && ship.id == local.fleet.current_ship_id).and_then(|ship| ship.module_count()),
         }))
     }
 }
@@ -485,6 +490,7 @@ pub(crate) struct Frontier {
     disconnected: bool,
     auth_issue: Option<Error>,
     job: Option<Job<ResultOf>>,
+    refreshing: bool,
     busy: &'static str,
     limits: Limits,
     due: HashMap<Endpoint, Instant>,
@@ -517,6 +523,7 @@ impl Frontier {
             disconnected: false,
             auth_issue,
             job: None,
+            refreshing: false,
             busy: "",
             limits: Limits::default(),
             due: HashMap::default(),
@@ -550,6 +557,20 @@ impl Frontier {
                 self.disk(Operation::Load, "Loading Frontier credentials", ctx);
             }
         }
+        // A temporary file lock during replacement must not leave startup
+        // permanently stuck in the missing-credential state.
+        if !self.busy() && self.scope.is_some() && self.auth_issue == Some(Error::Credential)
+            && matches!(self.stored, Stored::Missing) && !self.needs_save
+            && let Some(until) = self.limits.auth
+        {
+            let delay = until.saturating_duration_since(Instant::now());
+            if delay.is_zero() {
+                self.auth_issue = None;
+                self.disk(Operation::Load, "Retrying protected sign-in", ctx);
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
         while let Some((generation, reply)) = self
             .credentials
             .as_ref()
@@ -564,6 +585,7 @@ impl Frontier {
             return;
         };
         self.job = None;
+        self.refreshing = false;
         match result {
             Ok(ResultOf::Token(Ok(token), follow)) => {
                 // The provider may already have invalidated the old refresh token.
@@ -596,6 +618,7 @@ impl Frontier {
                 if Self::terminal(issue) {
                     self.clear(Some(issue), ctx);
                 } else {
+                    if issue == Error::RefreshRequired { self.pending = None; }
                     self.limits.backoff(Some(issue), Instant::now());
                     self.defer_auth(Error::VerificationPending);
                 }
@@ -758,6 +781,23 @@ impl Frontier {
         self.change_scope(None);
     }
 
+    // An update may close the window between rotation and the next UI poll.
+    // Finish this bounded exchange while the runtime and profile lock are alive.
+    pub(crate) fn finish_refresh(&mut self) {
+        if !self.refreshing { return; }
+        let Some(mut job) = self.job.take() else { return };
+        let until = Instant::now() + Duration::from_secs(13);
+        while Instant::now() < until {
+            if let Some(result) = job.poll_outcome() {
+                if let Ok(ResultOf::Token(Ok(token), _)) = result {
+                    self.disk(Operation::Save(token.refresh), "Saving renewal", &egui::Context::default());
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn change_scope(&mut self, scope: Option<Scope>) {
         self.retire_operations();
         self.pending = None;
@@ -784,6 +824,7 @@ impl Frontier {
     }
 
     fn retire_operations(&mut self) {
+        self.refreshing = false;
         self.job = None;
         self.disk_generation = self.disk_generation.wrapping_add(1);
         self.disk_busy = false;
@@ -845,6 +886,7 @@ impl Frontier {
             | Reply::Saved(Err(issue))
             | Reply::Cleared(Err(issue), _) => {
                 self.defer_auth(issue);
+                ctx.request_repaint_after(Duration::from_secs(5));
             }
         }
     }
@@ -955,6 +997,7 @@ impl Frontier {
         self.invalidate_access();
         self.auth_issue = None;
         self.limits.auth = Some(now + Duration::from_secs(5));
+        self.refreshing = true;
         self.busy = "Refreshing Frontier authorization";
         self.job = Some(Job::spawn_async(ctx, rt, async move {
             ResultOf::Token(api.refresh(&refresh).await, follow)

@@ -13,6 +13,38 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod policy;
+pub(crate) fn recover(profile: &Path) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::io::BufRead;
+    use sha2::{Digest, Sha256};
+    ensure!(!crate::launch::local_only() && std::env::var_os(crate::launch::DATA_HOME).is_none());
+    let file = profile.join("settings.json");
+    let digest = || std::fs::read(&file).map(Sha256::digest).ok();
+    let before = digest().context("settings")?;
+    let (mut settings, problem) = crate::settings::Settings::load(profile);
+    ensure!(problem.is_none() && settings.journal_dir.is_none());
+    let dir = nexus_journal::default_journal_dir().context("journal")?.canonicalize()?;
+    let files = nexus_journal::list_journal_files(&dir)?;
+    let mut identity = None;
+    for journal in files.iter().rev() {
+        ensure!(journal.path.symlink_metadata()?.is_file());
+        for line in std::io::BufReader::new(std::fs::File::open(&journal.path)?).lines() {
+            let line = line?;
+            let Some(ev) = nexus_uplink::json::parse_object(&line) else { continue };
+            if ev.get("event").and_then(serde_json::Value::as_str) == Some("LoadGame") {
+                let value = |k: &str| ev.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+                identity = Some((value("FID").context("FID")?,value("Commander").context("commander")?));
+            }
+        }
+        if identity.is_some() { break }
+    }
+    let (fid, owner) = identity.context("identity")?;
+    ensure!(fid.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+    settings.accounts.bind_sharing(Some((&fid,dir.to_str().context("source")?)),false);
+    let cfg = config(&settings.accounts);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    rt.block_on(nexus_uplink::service::history::recover(profile,&dir,&fid,&owner,cfg,|| digest()==Some(before)))
+}
 use policy::config_with;
 pub(crate) use policy::{Approval, UploadService, UploadState};
 

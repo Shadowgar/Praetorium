@@ -42,6 +42,8 @@ impl Frontier {
                     });
                     if fixture.is_some() {
                         widgets::footnote(ui, "Synthetic connection preview. Frontier requests are disabled.");
+                    } else if crate::launch::offline() {
+                        widgets::footnote(ui, "Offline check. Saved sign-in is unchanged. Renewal resumes on normal launch.");
                     } else if connected && self.busy() {
                         widgets::footnote(ui, self.status());
                     }

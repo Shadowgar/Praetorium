@@ -85,11 +85,26 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
     let mode = report.mode.label();
     g.content(|ui| {
         footnote(ui,&format!("Outbound | {mode} | consent {} | {} queued | {} failed",if acc.upload_consent[service as usize]{"yes"}else{"no"},transport.queued,transport.failed));
+        if let Some(at) = transport.rules_checked {
+            let age = nexus_journal::Timestamp::now().0.saturating_sub(at.0);
+            let state = if (0..21600).contains(&age) { "current" } else { "refresh required before sending" };
+            footnote(ui, &format!("Provider event list checked {} ? {state}", at.to_iso()));
+        }
+        if let Some(summary) = &transport.history {
+            footnote(ui, summary);
+        }
+        if transport.unresolved > 0 {
+            footnote(ui, &format!("{} unresolved. Automatic resend blocked.", transport.unresolved));
+        }
+        if transport.enabled && !transport.transmitting && transport.queued == 0
+            && transport.paused.is_none() && (transport.last_error.is_none() || transport.recovered) {
+            footnote(ui, "Waiting for eligible gameplay.");
+        }
         if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }
         ui.push_id(service.name(),|ui|ui.collapsing("Transmission evidence",|ui|{
             footnote(ui,endpoint);
             if let Some(id)=crate::archive::source(service.name()){
-                footnote(ui,&format!("Source {id} · {} · {mode} · {}",service.name(),if transport.last_success.is_some(){"receipt available"}else{"no confirmation this run"}));
+                footnote(ui,&format!("Source {id} · {} · {mode} · {}",service.name(),if transport.last_success.is_some(){"receipt available"}else{"no retained confirmation"}));
             }
             let rows=&status.receipts[service as usize];
             if rows.is_empty(){footnote(ui,"No retained evidence for this commander.");}
@@ -106,7 +121,9 @@ fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: 
         && status.live_upload_source
         && !crate::launch::local_only()
     {
-        g.switch(consent, "Allow sharing for this commander and source", "Persists across restarts for this account and mode. Eligible live events only. Switching off revokes recovery of pending uploads.")
+        g.switch(consent, "Allow sharing for this commander and source", "Persists across restarts and upgrades for this account and mode. History requires a separate recovery request. Switching off revokes recovery of pending uploads.")
+    } else if !status.live_upload_source {
+        false
     } else {
         std::mem::take(consent)
     }
@@ -121,7 +138,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             let sent = service.acknowledgement(s.sent);
-            badge(ui, &sent, pal::good());
+            badge(ui, &format!("This run ? {sent}"), if s.sent > 0 { pal::good() } else { pal::dim() });
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::cyan());
             }
@@ -230,8 +247,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                 group(ui, |g| {
                     if status.commander_ready {
                         changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
-                        g.content(|ui| footnote(ui, status.eddn_reception.label()));
                     }
+                    g.content(|ui| footnote(ui, status.eddn_reception.label()));
                     if let Some(f) = &status.eddn_feed {
                         g.content(|ui| {
                             ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::cyan()));

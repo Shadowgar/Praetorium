@@ -72,9 +72,9 @@ impl EdsmItem {
     }
 }
 
-/// Is `name` on the discard list? (`Docked` is always kept, as EDMC does.)
+/// Provider exclusions and the local privacy floor both apply.
 pub fn is_discarded(list: &std::collections::HashSet<String>, name: &str) -> bool {
-    name != "Docked" && list.contains(name)
+    matches!(name, "SendText" | "ReceiveText" | "Screenshot" | "Fileheader" | "Commander") || list.contains(name)
 }
 
 /// Adds EDSM's transient state fields (`null` when unknown).
@@ -215,9 +215,10 @@ mod tests {
     }
 
     #[test]
-    fn discard_list_keeps_docked() {
+    fn discard_list_respects_provider_and_private_events() {
         let set: std::collections::HashSet<String> = ["Docked", "Music"].iter().map(|s| s.to_string()).collect();
-        assert!(!is_discarded(&set, "Docked"));
+        assert!(is_discarded(&set, "Docked"));
+        assert!(is_discarded(&set, "SendText"));
         assert!(is_discarded(&set, "Music"));
         assert!(DEFAULT_DISCARD.contains(&"FSSSignalDiscovered"));
         assert!(!DEFAULT_DISCARD.contains(&"FSDJump"));

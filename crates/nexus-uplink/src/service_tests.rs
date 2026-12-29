@@ -197,6 +197,10 @@ fn eddn_repeated_403_stops_until_settings_change() {
     assert_eq!(h.transport.requests().len(), 3, "stopped after three 403s");
     assert!(h.uplink().status().eddn.paused.is_some());
     h.uplink().set_config(eddn_cfg());
+    h.settle();
+    assert_eq!(h.transport.requests().len(), 3, "reapplying identical settings must not bypass refusal");
+    h.uplink().set_config(UplinkConfig { eddn_paused:true, ..eddn_cfg() });
+    h.uplink().set_config(eddn_cfg());
     assert!(h.wait_for(|r| r.len() >= 4), "resumes after a settings change");
 }
 
@@ -1348,4 +1352,24 @@ fn failed_receipt_commit_keeps_claim_and_cache_loss_recovers_from_sqlite() {
         h.uplink().flush();h.settle();
         assert!(h.transport.requests().is_empty());
     }
+}
+
+#[test]
+fn edsm_unavailable_discard_list_holds_pending_until_restart_with_verified_rules() {
+    let mut cfg=edsm_cfg();
+    cfg.grants[1]="fixture-list".into();
+    let transport=RecordingTransport::new(|_|Ok(HttpResponse::new(503,"")));
+    let mut h=Harness::new(cfg.clone(),transport);
+    h.session();
+    h.uplink().flush();
+    assert!(h.wait_for(|_| h.uplink().status().edsm.paused.is_some()));
+    assert!(h.transport.requests().iter().all(|r| r.url == edsm::DISCARD_URL && r.method == Method::Get));
+    h.restart(cfg.clone(),RecordingTransport::simulated());
+    h.uplink().flush();
+    assert!(h.wait_for(|_| h.uplink().status().edsm.sent==2));
+    h.restart(cfg,RecordingTransport::simulated());
+    let status=h.uplink().status().edsm;
+    assert_eq!(status.sent,0);
+    assert!(status.last_success.is_some());
+    assert_eq!(status.queued,0);
 }

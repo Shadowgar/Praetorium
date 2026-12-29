@@ -177,6 +177,12 @@ impl Ledger {
             self.rows.pop_front();
         }
     }
+    pub fn last_success(&self) -> Option<Timestamp> {
+        self.rows.iter().rev().find(|r| matches!(r.state.as_str(),
+            "accepted" | "gateway accepted" | "batch accepted / individual unknown"))
+            .map(|r| Timestamp(r.recorded))
+    }
+
     pub fn acknowledged(&self, key: &Key) -> bool {
         self.rows.iter().rev().any(|r| {
             &r.key == key

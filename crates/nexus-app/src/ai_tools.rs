@@ -1231,6 +1231,7 @@ impl NexusTools {
                 None
             }
             Err(e) => {
+                catalog_missing = !e.contains("conflict");
                 notes.push(format!("Spansh is unavailable ({e}): physics and signals only from local data."));
                 None
             }

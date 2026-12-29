@@ -97,7 +97,7 @@ Phase 01E passed the locked Windows application build, strict workspace Clippy a
 
 The independent version and changelog correction were integrated at the owner's direction after the final hosted application run was cancelled. Earlier verification applies to the preceding source, not the entire consolidated revision. Full acceptance of the consolidated version and native packaging remains open.
 
-Production uploads and updates, hosted AI and other unapproved service operations are disabled. Isolated runs also block protected game-file operations. Native device-loss recovery, independent review, cross-platform runtime, live-service acceptance, signing, packaging and distribution remain open. There is no public production release.
+EDDN, EDSM and EDAstro reporting require commander-specific grants. See [Accounts and recovery](docs/USER_GUIDE.md) for the separate EDSM history command. Inara application approval and public updates remain pending. Isolated runs also block protected game-file operations. Native device-loss recovery, independent review, cross-platform runtime, live-service acceptance, signing, packaging and distribution remain open. There is no public production release.
 
 ## Acknowledgments and licensing
 

@@ -303,6 +303,8 @@ mod tests {
             "Market Daedalus · Sol (1 commodities)"
         );
         assert!(snap.last_message_unix_ms.is_some());
+        again["message"]["timestamp"] = json!("2026-10-12T09:29:10Z");
+        assert_eq!(d.handle_frame(&zlib(&again)).len(), 1);
     }
 
     #[test]

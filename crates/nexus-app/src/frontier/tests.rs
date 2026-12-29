@@ -847,3 +847,36 @@ fn outage_undated_frontier_reply_cannot_retimestamp_an_observation() {
     reading.set(Ok(profile));
     assert!(reading.issue.is_none());
 }
+
+#[cfg(windows)]
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn upgrade_close_drains_rotation_and_client_refusal_does_not_revoke() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "refresh_token=fixture-before", 200,
+            r#"{"access_token":"fixture-a","refresh_token":"fixture-after","expires_in":3600,"token_type":"bearer"}"#),
+        reply("POST /token ", "refresh_token=fixture-after", 401, "proxy error"),
+    ]).await;
+    let dir=credential_fixture();
+    let model=commander_at(Timestamp::now());
+    let scope=scope(&model);
+    let store=Store::new(&dir,&scope);
+    store.save(&scope,"fixture-before").unwrap();
+    let ctx=egui::Context::default();
+    let rt=tokio::runtime::Handle::current();
+    let path=Path::new("test-journals");
+    let mut first=Frontier::new(dir.clone(),true);
+    first.api=Some(api.clone());
+    drive(&mut first,&model,path,&ctx).await;
+    first.refresh(None,&ctx,&rt);
+    first.finish_refresh();
+    drop(first);
+    assert!(matches!(store.load(&scope),Ok(Stored::Refresh(v)) if v.as_str()=="fixture-after"));
+    let mut next=Frontier::new(dir,true);
+    next.api=Some(api);
+    drive(&mut next,&model,path,&ctx).await;
+    next.refresh(None,&ctx,&rt);
+    drive(&mut next,&model,path,&ctx).await;
+    assert_eq!(next.auth_issue,Some(Error::Provider));
+    assert!(matches!(store.load(&scope),Ok(Stored::Refresh(v)) if v.as_str()=="fixture-after"));
+    server.await.unwrap();
+}

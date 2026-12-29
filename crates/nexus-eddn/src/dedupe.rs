@@ -15,6 +15,13 @@ pub(crate) fn message_key(envelope: &Value) -> u64 {
     let mut h = FxHasher::default();
     if let Some(s) = envelope.get("$schemaRef").and_then(Value::as_str) {
         h.write(s.as_bytes());
+        // Keep distinct observation minutes for station snapshots. An old
+        // relay copy must not suppress a fresh observation at the same price.
+        if (s.contains("/commodity/") || s.contains("/outfitting/") || s.contains("/shipyard/"))
+            && let Some(minute) = envelope["message"]["timestamp"].as_str().and_then(|t| t.get(..16))
+        {
+            h.write(minute.as_bytes());
+        }
     }
     h.write_u8(0xff);
     match envelope.get("message") {

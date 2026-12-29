@@ -470,13 +470,17 @@ impl NexusTools {
         filter: Option<&str>,
         notes: &mut Vec<String>,
     ) -> Result<Vec<Value>, String> {
-        if self.caller != Caller::Ask || crate::launch::local_only() || p.name.is_empty() {
+        if p.name.is_empty() {
             return Ok(Vec::new());
         }
-        let (answer, at) = cached(format!("edsm:{}:{}", p.id64, p.name.to_lowercase()), || {
+        let key = format!("edsm:{}:{}", p.id64, p.name.to_lowercase());
+        let (answer, at) = if self.caller != Caller::Ask || crate::launch::local_only() {
+            let Some(hit) = CATALOG.lock().get(&key, Instant::now()) else { return Ok(Vec::new()) };
+            hit
+        } else { cached(key, || {
             self.run_online(SPANSH_TIMEOUT, edsm(&p.name, Some(p.id64)))
                 .unwrap_or(Answer::Unavailable("EDSM timeout".into()))
-        });
+        }) };
         let rows = match answer {
             Answer::Bodies(rows) => rows,
             Answer::Unavailable(reason) => {
@@ -533,10 +537,10 @@ impl NexusTools {
         &self,
         p: &Place,
     ) -> Result<Option<(Arc<SpanshSystem>, String)>, String> {
-        if crate::launch::local_only() {
-            return Err("local only".into());
-        }
-        let (answer, at) = cached(format!("dump:{}", p.id64), || {
+        let key = format!("dump:{}", p.id64);
+        let (answer, at) = if crate::launch::local_only() || self.caller == Caller::LocalAsk {
+            CATALOG.lock().get(&key, Instant::now()).ok_or("no fresh cached dump")?
+        } else { cached(key, || {
             match self.run_online(SPANSH_TIMEOUT, self.spansh.checked_dump(p.id64)) {
                 Ok(Ok((d, pos))) => Answer::Dump(
                     Arc::new(SpanshSystem::from_dump(&d, pos)),
@@ -551,7 +555,7 @@ impl NexusTools {
                 }
                 _ => Answer::Unavailable("throttled or offline".into()),
             }
-        });
+        }) };
         match answer {
             Answer::Dump(d, observed) if agrees(&d, &p.name, p.pos) => Ok(Some((
                 d,

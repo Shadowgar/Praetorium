@@ -189,6 +189,10 @@ fn main() -> eframe::Result {
         }
     };
     let owns_profile = _instance.is_some();
+    if launch_args.iter().any(|arg| arg == "--recover-journals") {
+        let ok = owns_profile && launch_args.len() == 1 && sync::recover(&data_dir).is_ok();
+        std::process::exit(if ok { 0 } else { 2 });
+    }
     let log_file = std::fs::OpenOptions::new().create(true).append(true).open(data_dir.join("praetorium.log")).ok();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
     match log_file {

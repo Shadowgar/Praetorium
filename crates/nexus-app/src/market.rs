@@ -209,7 +209,7 @@ impl MarketService {
 
     pub fn eddn_reception(&self, listen: bool, isolated: bool) -> EddnReception {
         EddnReception::resolve(listen, isolated, self.db.is_some(),
-            self.eddn.as_ref().map(|handle| handle.stats().is_connected()))
+            self.eddn.as_ref().filter(|handle| handle.is_running()).map(|handle| handle.stats().is_connected()))
     }
 
     /// (connected, messages per minute) while the feed is on; cheap enough for every frame.
@@ -228,6 +228,11 @@ impl MarketService {
             nexus_data::names::group_digits(s.total_messages as i64),
             nexus_data::names::group_digits(s.stored as i64)
         );
+        if s.connected && s.messages_per_minute == 0 {
+            line.push_str(" ? waiting for community messages");
+        } else if s.connected {
+            line.push_str(" ? receiving community data");
+        }
         if !s.connected
             && let Some(e) = &s.last_error
         {

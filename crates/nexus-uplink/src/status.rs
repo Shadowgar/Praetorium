@@ -8,6 +8,9 @@ use serde::Serialize;
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ServiceStatus {
     pub transmitting: bool,
+    pub unresolved: usize,
+    pub history: Option<String>,
+    pub rules_checked: Option<Timestamp>,
     /// Enabled in the configuration (and credentials present where required).
     pub enabled: bool,
     /// Messages/events waiting in the persistent queue.
@@ -96,7 +99,7 @@ impl Counters {
 
     pub fn retire(&self) {
         let mut s = self.inner.lock();
-        *s = ServiceStatus { sent: s.sent, failed: s.failed, ..ServiceStatus::default() };
+        *s = ServiceStatus::default();
     }
 
     pub fn snapshot(&self, enabled: bool, queued: usize) -> ServiceStatus {

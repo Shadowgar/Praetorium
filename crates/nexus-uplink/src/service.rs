@@ -10,6 +10,9 @@
 //!        EDAstro sender (accepted events only, batches ≤ 50, ≥ 10 s apart)
 //! ```
 
+#[path = "history.rs"]
+pub mod history;
+
 use crate::config::{UplinkConfig, fingerprint, is_prerelease};
 use crate::context::UploadContext;
 use crate::eddn::{self, EddnBuilder, EddnMessage, EddnOptions, Schema};
@@ -149,6 +152,7 @@ enum Input {
 
 /// Queue + wake-up + counters of one service.
 struct Service<T> {
+    history: Mutex<Option<String>>,
     ledger: Mutex<Ledger>,
     file: &'static str,
     capacity: usize,
@@ -189,12 +193,14 @@ impl<T: Serialize + DeserializeOwned + Evidence> Service<T> {
         let mut queue=if bound {DiskQueue::open(path,capacity)} else {DiskQueue::detached(path,capacity)};
         let mut ledger=Ledger::open(Some(base.join(format!("{file}.receipts"))));
         queue.restore_receipts(&mut ledger);
-        Self{file,dir,capacity,queue:Mutex::new(queue),
+        let history = std::fs::read_to_string(base.join("history.txt")).ok().filter(|s| s.len() < 600);
+        Self{history:Mutex::new(history),file,dir,capacity,queue:Mutex::new(queue),
             ledger:Mutex::new(ledger),
             notify:Notify::new(),counters:Counters::default(),flush:AtomicBool::new(false)}
     }
     fn rebind(&self,cfg:&UplinkConfig){
         let next=Self::new(Some(&self.dir),self.file,self.capacity,cfg);
+        *self.history.lock()=next.history.into_inner();
         *self.queue.lock()=next.queue.into_inner();
         *self.ledger.lock()=next.ledger.into_inner();
         self.flush.store(false,Ordering::Relaxed);
@@ -203,7 +209,11 @@ impl<T: Serialize + DeserializeOwned + Evidence> Service<T> {
     fn status(&self,enabled:bool)->ServiceStatus{
         let q=self.queue.lock();
         let mut s=self.counters.snapshot(enabled,q.len());
-        if q.degraded || self.ledger.lock().degraded{
+        let ledger = self.ledger.lock();
+        s.unresolved = q.uncertain;
+        s.history = self.history.lock().clone();
+        s.last_success = s.last_success.or_else(|| ledger.last_success());
+        if q.degraded || ledger.degraded{
             s.last_error=Some("Local queue or receipt storage unavailable. Check disk space and permissions.".into());
             s.recovered=false;
         }else if q.uncertain>0{
@@ -588,12 +598,13 @@ impl Uplink {
             self.shared.inara_check.store(new_key.is_some(), Ordering::Relaxed);
             self.shared.inara_check_now.store(new_key.is_some(), Ordering::Relaxed);
         }
+        if *current == cfg { return; }
         // Cancelling an in-flight operation cannot prove rejection. Reload claims as unknown.
         self.shared.eddn.queue.lock().cancel_claims();
         self.shared.edsm.queue.lock().cancel_claims();
         self.shared.inara.queue.lock().cancel_claims();
         self.shared.edastro.queue.lock().cancel_claims();
-        if *current != cfg {
+        {
             *self.shared.admit_since.lock() = Some(std::time::Instant::now());
             let identity=current.software()!=cfg.software();
             if identity || current.grants[0]!=cfg.grants[0] || current.eddn!=cfg.eddn || current.eddn_force_test()!=cfg.eddn_force_test(){self.shared.eddn.rebind(&cfg);}
@@ -666,13 +677,19 @@ impl Uplink {
         let cfg = s.config.read();
         UplinkStatus {
             eddn: s.eddn.status(cfg.eddn_enabled()),
-            edsm: s.edsm.status(cfg.edsm_enabled()),
+            edsm: ServiceStatus {
+                rules_checked: s.edsm_discard.read().fetched,
+                ..s.edsm.status(cfg.edsm_enabled())
+            },
             inara: ServiceStatus {
                 account: s.inara_account.lock().clone(),
                 checking: cfg.inara_enabled() && s.inara_check.load(Ordering::Relaxed),
                 ..s.inara.status(cfg.inara_enabled())
             },
-            edastro: s.edastro.status(cfg.edastro_enabled()),
+            edastro: ServiceStatus {
+                rules_checked: s.edastro_accepting.read().fetched,
+                ..s.edastro.status(cfg.edastro_enabled())
+            },
         }
     }
 
@@ -910,7 +927,7 @@ impl Processor {
             if let Some(creds) = self.cfg.edsm_sending()
                 && (!allowed
                     || !creds.journal_commander().eq_ignore_ascii_case(owner.trim())
-                    || edsm::is_discarded(&self.shared.edsm_discard.read().set, name))
+                    || { let list = self.shared.edsm_discard.read(); list.is_fresh() && edsm::is_discarded(&list.set, name) })
             {
                 self.shared.edsm.ledger.lock().record(
                     Key::new(owner, raw.ts, &Value::Object(ev.clone()), false),
@@ -930,7 +947,7 @@ impl Processor {
         let shared = self.shared.clone();
         if allowed
             && let (Some(creds), Some(cmdr)) = (self.cfg.edsm_sending().cloned(), cmdr.as_ref())
-            && !edsm::is_discarded(&shared.edsm_discard.read().set, name)
+            && { let list = shared.edsm_discard.read(); !list.is_fresh() || !edsm::is_discarded(&list.set, name) }
         {
             if game_build.trim().is_empty() {
                 shared.edsm.counters.error("EDSM requires a live game build");
@@ -986,13 +1003,19 @@ impl Processor {
 
     fn on_companion(&mut self, c: &Companion, ctx: &UploadContext) {
         let now = Timestamp::now();
-        if let Some(stub) = self.stub.take() {
+        // Status and other unrelated sidecars can arrive between the journal
+        // stub and its inventory. They cannot complete or consume that stub.
+        if self.stub.as_ref().is_some_and(|s| c.kind() == s.kind)
+            && let Some(stub) = self.stub.take()
+        {
             let mut item = stub.item;
-            if c.kind() == stub.kind
-                && (c.timestamp().0 - stub.ts.0).abs() <= 2
-                && let Some(file) = companion_text(c).and_then(parse_object)
+            if ctx.fid == stub.ctx.fid && ctx.cmdr == stub.ctx.cmdr
+                && c.timestamp().0.abs_diff(stub.ts.0) <= 2
+                && let Some(mut file) = companion_text(c).and_then(parse_object)
+                && file.get("event").and_then(Value::as_str) == Some(item.event.as_str())
             {
                 // EDMC sends the companion file in place of the stub event.
+                file.insert("timestamp".into(), json!(stub.ts.to_iso()));
                 item.json = Value::Object(edsm::with_transient_fields(&file, &stub.ctx)).to_string();
             }
             self.shared.edsm.push(item);
@@ -1222,7 +1245,7 @@ async fn refresh_list(shared: &Shared, epoch: u64, list: &RwLock<EventList>, url
     if !shared.active_epoch(epoch) { return; }
     let events: Option<Vec<String>> = match res {
         Ok(r) if r.is_success() => serde_json::from_str::<Vec<String>>(&r.body).ok()
-            .filter(|v| url == edastro::ACCEPTING_URL || !v.is_empty()),
+            .filter(|v| !v.is_empty()),
         Ok(r) => {
             tracing::debug!(url, status = r.status, "uplink: list fetch failed");
             None
@@ -1232,7 +1255,7 @@ async fn refresh_list(shared: &Shared, epoch: u64, list: &RwLock<EventList>, url
             None
         }
     };
-    if let Some(events) = events {
+    if let Some(events) = events.filter(|names| !names.is_empty() && names.iter().all(|n| !n.trim().is_empty())) {
         let now = Timestamp::now();
         if let Some(path) = shared.list_cache_path(cache_file)
             && let Ok(text) = serde_json::to_string(&ListCache { fetched: now, events: events.clone() })
@@ -1343,7 +1366,7 @@ async fn run_eddn(shared: Arc<Shared>) {
         {
             let _authority = shared.config.read();
             if !shared.active_epoch(epoch) { continue; }
-            if res.is_err(){svc.unknown(&ids);continue;}
+            if res.is_err(){svc.unknown(&ids);gate.retry(&EDDN_BACKOFF, &svc.counters, "Delivery unknown. Pausing new sends.".into());continue;}
             match res {
                 Ok(resp) if resp.is_success() => {
                     if !svc.batch(&ids,"gateway accepted",Some(resp.status),false){continue;}
@@ -1380,7 +1403,7 @@ async fn run_eddn(shared: Arc<Shared>) {
                         svc.queue.lock().update(id, |it| it.attempts = attempts);
                     }
                     gate.retry(&EDDN_BACKOFF, &svc.counters, reason);
-                    svc.retry(&ids,gate.remaining());
+                    if attempts < EDDN_MAX_ATTEMPTS { svc.retry(&ids,gate.remaining()); }
                 }
             }
         }
@@ -1416,7 +1439,14 @@ async fn run_edsm(shared: Arc<Shared>) {
             continue;
         }
         refresh_list(&shared, epoch, &shared.edsm_discard, edsm::DISCARD_URL, "edsm-discard.json").await;
-        let discard = shared.edsm_discard.read().set.clone();
+        let discard = {
+            let list = shared.edsm_discard.read();
+            if !list.is_fresh() {
+                gate.pause(timing().list_retry, &svc.counters, "EDSM discard list unavailable. Queue retained.".into());
+                continue;
+            }
+            list.set.clone()
+        };
         let fp = fingerprint(&[&creds.commander_name, &creds.api_key]);
         let now = Timestamp::now();
         let batch: Vec<(u64, EdsmItem)> = {
@@ -1841,6 +1871,20 @@ async fn run_edastro(shared: Arc<Shared>) {
         let _authority = shared.config.read();
         if !shared.active_epoch(epoch) { continue; }
         if res.is_err(){svc.unknown(&ids);continue;}
+        if let Ok(response) = &res {
+            if response.status == 429 {
+                let delay = Duration::from_secs(edsm::rate_limit_wait(response, now).unwrap_or(300));
+                svc.retry(&ids, delay);
+                gate.pause(delay, &svc.counters, "EDAstro rate limit".into());
+                continue;
+            }
+            if matches!(response.status, 400 | 401 | 403 | 413 | 422) {
+                if svc.batch(&ids,"rejected batch",Some(response.status),false) {
+                    svc.counters.failed(ids.len() as u64, format!("EDAstro HTTP {}",response.status));
+                }
+                continue;
+            }
+        }
         let success=res.as_ref().is_ok_and(|r|r.is_success());
         let res = res.map_err(|e| e.0).and_then(|r| edastro::classify_response(&r));
         match res {
@@ -1864,7 +1908,9 @@ async fn run_edastro(shared: Arc<Shared>) {
                     if !svc.batch(&exhausted,"dropped retries",None,false){continue;}
                     svc.counters.failed(exhausted.len() as u64, "EDAstro retries exhausted");
                 }
-                gate.retry(&EDASTRO_BACKOFF, &svc.counters, "EDAstro temporary failure".into());svc.retry(&ids,gate.remaining());
+                gate.retry(&EDASTRO_BACKOFF, &svc.counters, "EDAstro temporary failure".into());
+                let retry: Vec<_> = ids.into_iter().filter(|id| !exhausted.contains(id)).collect();
+                if !retry.is_empty() { svc.retry(&retry,gate.remaining()); }
             }
         }
     }

@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.34 | Reporting and provider reliability
+
+- Reconcile missing EDSM jumps with manual imports and saved receipts through a separate journal recovery command. Keep historical market and unsupported records local.
+- Show retained acknowledgements, unresolved submissions and event list freshness in Accounts & Sync. Preserve queued work across temporary list failures.
+- Finish Frontier refresh rotation on normal shutdown and retry temporary credential access failures. Preserve independently verified station and carrier evidence during profile outages.
+- Refresh EDDN station observations across minutes and use cached Spansh and EDSM evidence in local queries.
+
 ### 0.1.0-alpha.33 | Ask mission approval, trip comparisons and cockpit status
 
 - Keep income follow-ups in the native planner, compare complete trips within the requested time and show conditional mining and biology thresholds.

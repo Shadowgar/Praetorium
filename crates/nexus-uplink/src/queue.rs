@@ -605,6 +605,13 @@ impl<T: Serialize + DeserializeOwned> DiskQueue<T> {
             }
         }
     }
+    pub fn delivery(&self, token: &str) -> rusqlite::Result<String> {
+        self.db.as_ref().ok_or(rusqlite::Error::InvalidQuery)?.query_row(
+            "SELECT coalesce((SELECT state FROM decisions WHERE token=?1 ORDER BY id DESC LIMIT 1),
+                (SELECT CASE WHEN claimed=2 THEN 'held' ELSE 'pending' END FROM pending WHERE token=?1),'unknown')",
+            [token], |row| row.get(0))
+    }
+
     pub fn restore_receipts(&mut self, ledger: &mut crate::ledger::Ledger) {
         if self.db.is_none() {
             return;
