@@ -1570,6 +1570,52 @@ mod tests {
         assert!(matches!(saved.review(), Action::Open(Page::Objectives)));
     }
     #[test]
+    fn m1_supporting_links_preserve_companion_and_contract_scope() {
+        use std::cell::Cell;
+        let (mut model, mut memory) = mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let before = memory.clone();
+        let game = model.active_mut().unwrap();
+        game.missions.active.insert(42, nexus_model::missions::Mission {
+            id: 42,
+            title: "Cargo contract".into(),
+            cargo_delivered: 3,
+            cargo_total: 9,
+            reward: Some(9000),
+            ..Default::default()
+        });
+        let m = memory.current_mission(1).unwrap();
+        let g = guidance(memory.objective(1).unwrap(), Some(&m), None);
+        let v = View::new(game, Some(&memory), Some(&m), Some(&g), None, true, Access::Editable);
+        let mut screen = Screen::new(1100., 1000.);
+        let mut selection = Selection::default();
+        let target = Cell::new(Section::Objective);
+        let page = Cell::new(None);
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            let mut action = None;
+            let mut next = Section::Objective;
+            v.inspect(false, ui, LayoutSpec(c), &mut selection, &mut next, &mut action);
+            if next != Section::Objective { target.set(next); }
+            if let Some(Action::Open(p)) = action { page.set(Some(p)); }
+        };
+        screen.settle(&mut draw);
+        for (label, section) in [
+            ("Activity ↗",Section::Current), ("Navigation ↗",Section::Route),
+            ("Ship ↗",Section::Ship), ("Connections ↗",Section::Connections),
+        ] {
+            screen.click(label, &mut draw);
+            assert!(target.replace(Section::Objective) == section);
+        }
+        screen.rect("3 / 9 delivered");
+        let link = screen.text.iter().rev().find(|(s,_,_,_)| s.starts_with("Mission")).unwrap().1;
+        screen.click_at(link.center(), &mut draw);
+        assert!(page.get() == Some(Page::Missions));
+        assert_eq!(memory, before);
+        assert!(m.gross_sale.is_none());
+    }
+
+    #[test]
     fn objective_accepted_blocked_and_ledger() {
         let (model, mut memory) = mapping_fixture();
         let gs = model.active().unwrap();
