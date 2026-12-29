@@ -308,6 +308,11 @@ impl Instrument {
 
     pub(in crate::pages::dashboard) fn comparison(mut self, plan: Option<&crate::objectives::plan::PlanProposal>, buyers: &[crate::finder::Buyer]) -> Self {
         if self.mode == Docked && let Some(mission) = plan.and_then(|p| p.mission.as_ref()) {
+            for item in &mut self.items {
+                if let Some(title) = item.key.as_deref().and_then(|id| mission.cargo_title(id)) {
+                    item.name = title;
+                }
+            }
             let rates: Vec<_> = self.items.iter().map(|item| mission.hourly(item.key.as_deref()?)).collect();
             if let Some(&(basis, _)) = rates.iter().flatten().next() {
                 let comparable = rates.iter().flatten().all(|r| r.0 == basis) && self.axis.is_none();
@@ -349,7 +354,7 @@ impl Instrument {
             self.items = buyers.iter().map(|b| {
                 let q = &b.quote;
                 let distance = q.distance_ly.map_or_else(|| "Distance unknown".into(), |d| format!("{d:.1} ly"));
-                let mut item = Item::new(&q.station, format!("{} · {} Cr/t · {} min ago", b.good, q.price, b.age / 60),
+                let mut item = Item::new(format!("{} · {}", b.good, q.station), format!("{} · {} Cr/t · {} min ago", q.system, q.price, b.age / 60),
                     format!("{} t", q.quantity), if q.quantity < b.held { "Partial" } else { "Full quantity" })
                     .evidence(format!("{} · {distance} · market {} · pad {} · {} · {} t held · estimated gross {} Cr · quoted at Unix {}",
                         q.system, q.market_id, q.max_pad.unwrap_or('?'), if q.is_carrier { "Carrier reported open" } else { "Verify docking" }, b.held, b.gross, q.updated_unix));
@@ -487,6 +492,22 @@ impl Instrument {
             }
             Travel => {
                 self.summary = at(0);
+                if gs.approaching().is_none() {
+                    self.summary = "Local flight".into();
+                    self.source = "Journal".into();
+                    self.aside = "No active destination".into();
+                    self.note = "Choose a destination in Navigation to see arrival checks.".into();
+                    self.items.push(Item::new("Current system", &gs.location.system, "", "Journal"));
+                    if let Some(station) = &gs.departure {
+                        self.items.push(Item::new("Departed from", station, "", "Undocked"));
+                    }
+                    if !gs.session.start.is_zero() {
+                        self.items.push(Item::new("Session distance", format!("{:.1} ly", gs.session.distance_ly),
+                            format!("{} jumps", gs.session.jumps), "Journal"));
+                    }
+                    self.records = self.items.iter().map(|i| format!("{} · {} {}", i.name, i.sub, i.value)).collect();
+                    return;
+                }
                 self.source = "Route context".into();
                 self.note =
                     "Confirm arrival in the journal. Navigation owns the route sequence.".into();
@@ -1686,11 +1707,21 @@ mod targeted_review {
         };
         let combined = v.comparison(None, &[buyer]);
         assert_eq!(combined.items.len(), 3);
+        assert!(combined.items[0].name.contains("gold"));
         assert!(matches!(combined.items[0].graphic, Graphic::Bar(1., Some(0.375))));
         assert!(matches!(combined.items[1].graphic, Graphic::Bar(0.5, Some(0.375))));
         assert!(combined.items[0].evidence.contains("estimated gross 600 Cr"));
         assert!(combined.items[2].caution);
         assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
+    }
+
+    #[test]
+    fn local_flight_uses_departure_without_arrival_prompts() {
+        let mut gs = GameState::default();
+        gs.departure = Some("Origin".into());
+        let v = view(&gs, Travel);
+        assert!(v.items.iter().any(|i| i.sub == "Origin"));
+        assert!(!v.records.iter().any(|r| r.contains("unverified")));
     }
 
     #[test]

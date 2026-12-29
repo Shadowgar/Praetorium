@@ -479,6 +479,11 @@ fn replay_and_follow(
                             }
                             continue;
                         }
+                        // Recover switches on startup without replaying old balances or location.
+                        if let Companion::Status(st) = &c && st.timestamp < m.last_event {
+                            status.write().cockpit.observe(&m, st, decision, Timestamp::now());
+                            continue;
+                        }
                         let live = observed_live && c.timestamp() >= live_from;
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply_companion(&c, live, target)) {
@@ -640,9 +645,7 @@ impl SnapshotScope {
             {
                 return SnapshotStatus::Unknown;
             }
-            if ts < model.last_event {
-                return SnapshotStatus::Stale;
-            }
+            // The cockpit tracker verifies session, vehicle and ship boundaries separately.
         } else {
             let Some((announced, cleared)) = self.announced.get(&kind).copied() else { return SnapshotStatus::Unknown };
             if cleared || ts < announced {

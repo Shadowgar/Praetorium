@@ -807,7 +807,9 @@ fn four_domain_projection_and_selected_mission_are_read_only() {
     assert!(
         automatic.contains("limpet spend")
             && automatic.contains("Proposed mission")
-            && automatic.contains("199620"),
+            && automatic.contains("refine 20 t Platinum")
+            && automatic.contains("3999620")
+            && automatic.contains("117–145 min"),
         "{automatic}"
     );
     let gear = &mut model.active_mut().unwrap().inventory;

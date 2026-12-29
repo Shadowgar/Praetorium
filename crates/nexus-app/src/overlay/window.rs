@@ -507,7 +507,13 @@ impl Overlay {
             Some(c) => (c.rect.size(), c.rect.min.to_vec2()),
             None => (canvas, Vec2::ZERO),
         };
-        (self.position(ctx, prefs, canvas).map(|p| p + offset), size, offset)
+        let pos = self.position(ctx, prefs, canvas).map(|p| {
+            let root = ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
+                .filter(|v| v.minimized != Some(true) && v.focused == Some(true))
+                .and_then(|v| v.inner_rect));
+            root.map_or(p, |r| clear_header(p, canvas, r)) + offset
+        });
+        (pos, size, offset)
     }
 
     /// Moves the window to `pos` (points) when that's somewhere new, and notes when.
@@ -617,9 +623,28 @@ impl Overlay {
     }
 }
 
+// Use a transient offset, preserving the commander's saved game position.
+fn clear_header(mut pos: Pos2, canvas: Vec2, root: Rect) -> Pos2 {
+    let header = Rect::from_min_size(root.min, Vec2::new(root.width(), 96.));
+    if Rect::from_min_size(pos, canvas).intersects(header) {
+        pos.y = header.bottom() + 6.;
+    }
+    pos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_clears_only_intersecting_header() {
+        let root = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.));
+        let size = Vec2::new(400., 100.);
+        assert!(clear_header(Pos2::ZERO, size, root).y > 96.);
+        for p in [Pos2::new(1300., 0.), Pos2::new(0., 200.)] {
+            assert_eq!(clear_header(p, size, root), p);
+        }
+    }
 
     #[test]
     fn the_canvas_goes_to_the_top_of_the_monitor() {

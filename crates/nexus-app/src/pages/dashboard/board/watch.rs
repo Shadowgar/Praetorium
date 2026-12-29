@@ -127,6 +127,16 @@ fn copy(a: &Notice) -> (&'static str, &'static str, &'static str) {
             "Earlier journal events cannot establish current conditions.",
             "Journal · live coverage unavailable",
         ),
+        "Outstanding fine" | "Outstanding bounty" => (
+            "Journal liability with no matching full payment.",
+            "Check the issuing faction and available services. Missing journal history may affect this balance.",
+            "Journal · CommitCrime and recorded payments",
+        ),
+        "Check legal status" => (
+            "The cockpit reports a local legal condition.",
+            "Check the current jurisdiction before docking.",
+            "Status · LegalState",
+        ),
         "Ship telemetry unverified" => (
             "Current ship readings unavailable.",
             "Missing readings cannot confirm safe flight.",
@@ -636,6 +646,8 @@ fn policy(ui: &mut Ui, c: Colors) {
 pub(super) fn detail(
     ui: &mut Ui,
     c: Colors,
+    gs: &GameState,
+    source: &Source,
     b: &mut Board,
     items: &[Notice],
     status: &str,
@@ -702,7 +714,20 @@ pub(super) fn detail(
         .show(ui, |ui| match b.watch_tab {
             1 => register(ui, c, b, items, status),
             2 => policy(ui, c),
-            _ => attention(ui, c, b, items, status, dest),
+            _ => {
+                if let Source::Reading { data, .. } = source && let Some(state) = &data.legal_state {
+                    ui.label(format!("Reported legal state · {state} · {}", data.timestamp));
+                }
+                if !gs.liabilities.is_empty() {
+                    ui.strong("Unsettled in available journal records");
+                    for debt in gs.liabilities.iter().rev() {
+                        ui.label(egui::RichText::new(debt.label()).color(c.secondary));
+                    }
+                    ui.label("Check Transactions for the issuer. For fines, check the local authority contact. For bounties, verify eligibility and consequences before using Interstellar Factors or handing yourself in.");
+                    ui.separator();
+                }
+                attention(ui, c, b, items, status, dest)
+            },
         });
     if tall {
         ui.add_space(7.);

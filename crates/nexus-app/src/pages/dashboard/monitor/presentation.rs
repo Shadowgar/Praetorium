@@ -181,7 +181,7 @@ pub(in crate::pages::dashboard) fn summary(
     media: &Catalogue,
 ) -> bool {
     let snapshot = sample(gs, source);
-    let st = current(&snapshot);
+    let st = snapshot.instruments();
     let retained = st.is_none();
     let (values, free) = condition(gs, &snapshot);
     if let Source::Reading {
@@ -200,7 +200,7 @@ pub(in crate::pages::dashboard) fn summary(
     let w = ui.available_width();
     let tall = h >= 410.;
     ui.spacing_mut().item_spacing = vec2(10., if tall { 6. } else { 3. });
-    let context = scope(gs, st);
+    let context = if matches!(snapshot, State::Recorded(..)) { "Last known" } else { scope(gs, st) };
     let Some(s) = gs.fleet.current() else {
         line(ui, "Ship identity unavailable", 14., pal::text());
         caption(ui, context);

@@ -482,6 +482,11 @@ impl Mission {
         None
     }
 
+    pub(crate) fn cargo_title(&self, id: &str) -> Option<String> {
+        let (route, _) = self.trades.iter().find(|(route, _)| route.key() == id)?;
+        Some(format!("{} · {} t · {}", route.commodity, route.tonnes, if route.mining { "Mine" } else { "Trade" }))
+    }
+
     pub(crate) fn duration(&self, id: &str) -> Option<[u64; 2]> {
         if let Some(t) = self.projections.iter().find(|t| t.choice.opportunity_id() == id) { return Some(t.minutes); }
         self.income_economics
@@ -802,7 +807,7 @@ impl Mission {
                             ..Default::default()
                         };
                         let mut line = candidate.line_for(game);
-                        if let Some((minutes, rate, budget, basis)) = candidate.cycle(game) {
+                        if let Some((minutes, rate, budget, basis)) = candidate.cycle(game, route.tonnes) {
                             if spend_block(game, intent, 0, budget).is_some() {
                                 continue;
                             }
@@ -985,15 +990,15 @@ impl Mission {
             action: route.instructions(),
             evidence: summary.replacen("Trade lead · ", "", 1),
             outcome: if route.mining {
-                format!("{} Cr quoted for one tonne. Check acquisition time, limpet costs and actual yield.",
-                    nexus_data::names::group_unsigned(route.quoted_gross))
+                format!("{1} Cr quoted for {0} t. Check acquisition time, limpet costs and actual yield.",
+                    route.tonnes, nexus_data::names::group_unsigned(route.quoted_gross))
             } else {
                 format!("{} Cr estimated commodity margin. {} Cr needed for {} t.",
                     nexus_data::names::group_unsigned(route.quoted_gross - route.quoted_cost),
                     nexus_data::names::group_unsigned(route.quoted_cost), route.tonnes)
             },
             requires: if route.mining {
-                "Verify the ring and the buyer. The quote applies if one tonne is refined and sold"
+                "Verify the ring and the buyer. The quote applies if the full target is refined and sold"
             } else {
                 "Check the live pickup quote and hold, then sell the same cargo at the named market"
             }.into(),

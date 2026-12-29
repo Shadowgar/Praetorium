@@ -1148,7 +1148,7 @@ impl MiningLead {
     ) -> Option<Self> {
         use crate::objectives::mission::commerce::Market;
         let symbol = data["commodity_symbol"].as_str()?;
-        // This is a one-tonne laser-mining proof. Core-only deposits remain research leads.
+        // Only laser mining is supported here. Core-only deposits remain research leads.
         let suitable_ring = match symbol {
             "platinum" | "painite" => "Metallic",
             "tritium" | "lowtemperaturediamond" | "lowtemperaturediamonds" => "Icy",
@@ -1193,7 +1193,6 @@ impl MiningLead {
             || !intent.permits_target(&self.buyer.system) || !intent.matches_ship(Some(ship))
             || game.aboard()!=Some(ship.id) || game.location.in_srv || game.location.in_fighter || game.fleet.left_at.is_some()
             || intent.budget.is_some() // limpet spend unknown
-            || intent.minutes.is_some_and(|m|self.cycle(game).is_none_or(|(t,_,_,_)|t[1].saturating_add(15)>u64::from(m)))
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
             || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
             || cargo.updated.is_zero() || cargo.updated > game.last_event || cargo.updated < game.cmdr.last_login
@@ -1201,10 +1200,18 @@ impl MiningLead {
         {
             return None;
         }
+        let mut limit = self.demand.min(5000).min(u64::try_from(i64::from(ship.cargo_capacity).checked_sub(cargo.total())?).ok()?);
+        if let Some(minutes) = intent.minutes {
+            let slow = self.overhead(ship.max_jump_range)?[1];
+            let ([_, hi], _) = game.mining.ring_minutes(ship.id, &self.source.system, &self.source.station, &self.symbol)?;
+            limit = limit.min(u64::from(minutes).saturating_sub(slow + 15).checked_div(hi)?);
+        }
+        let tonnes = intent.mining_tonnes.unwrap_or(limit);
+        if tonnes == 0 || tonnes > limit { return None; }
         let route = Trade {
             pickup: self.source.clone(), delivery: self.buyer.clone(), symbol: self.symbol.clone(),
-            commodity: self.commodity.clone(), tonnes: 1, ship_id: ship.id, quoted_cost: 0,
-            quoted_gross: self.gross, oldest_quote_at: self.quote_at, travel_to_pickup: true, mining: true,
+            commodity: self.commodity.clone(), tonnes, ship_id: ship.id, quoted_cost: 0,
+            quoted_gross: self.gross.checked_mul(tonnes)?, oldest_quote_at: self.quote_at, travel_to_pickup: true, mining: true,
         };
         route.valid().then_some(route)
     }
@@ -1275,7 +1282,7 @@ impl MiningLead {
 
     pub(crate) fn cycle(
         &self,
-        game: &nexus_model::GameState,
+        game: &nexus_model::GameState, tonnes: u64,
     ) -> Option<([u64; 2], [u64; 2], Option<valuation::Budget>, String)> {
         let ship = game.fleet.current()?;
         let ([lo, hi], count) = game.mining.ring_minutes(
@@ -1290,11 +1297,12 @@ impl MiningLead {
         let a = self.ring_from_origin_ly;
         let b = self.buyer_from_origin_ly;
         let [fast, slow] = self.overhead(jump)?;
-        let t = [lo.checked_add(fast)?, hi.checked_add(slow)?];
-        let gross = self.gross.checked_mul(60)?;
+        let t = [lo.checked_mul(tonnes)?.checked_add(fast)?, hi.checked_mul(tonnes)?.checked_add(slow)?];
+        let proceeds = self.gross.checked_mul(tonnes)?;
+        let gross = proceeds.checked_mul(60)?;
         let fuel = valuation::Fuel::capture(game).and_then(|f| {
-            let near = f.trade(self.gross, t, [a, (a - b).abs()], jump)?;
-            let far = f.trade(self.gross, t, [a, a + b], jump)?;
+            let near = f.trade(proceeds, t, [a, (a - b).abs()], jump)?;
+            let far = f.trade(proceeds, t, [a, a + b], jump)?;
             Some(valuation::Budget {
                 fuel: [near.fuel[0], far.fuel[1]],
                 net: [far.net[0], near.net[1]],

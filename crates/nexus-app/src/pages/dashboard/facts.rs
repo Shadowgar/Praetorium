@@ -220,7 +220,7 @@ pub(super) fn intelligence(
                 );
                 rows.push("Station services unverified before arrival".into());
             } else {
-                rows.push("Arrival target unverified".into());
+                rows.push(format!("Local flight · {}", gs.location.system));
             }
             if !gs.session.start.is_zero() {
                 rows.push(format!(

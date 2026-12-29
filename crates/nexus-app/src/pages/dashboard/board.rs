@@ -106,6 +106,15 @@ fn queue(
             page,
         })
     };
+    for (bounty, title) in [(false, "Outstanding fine"), (true, "Outstanding bounty")] {
+        if gs.liabilities.iter().any(|debt| debt.bounty == bounty) {
+            add("Immediate", title, "Check Transactions and the issuing faction’s authority contact before docking.", Page::Logbook);
+        }
+    }
+    if monitor::observed_status(source).and_then(|s| s.legal_state.as_deref())
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "wanted" | "hostile" | "illicitcargo" | "speeding" | "reckless")) {
+        add("Immediate", "Check legal status", "Review the cockpit legal state and local restrictions.", Page::Logbook);
+    }
     if gs.neutron_warning().is_some() {
         add("Immediate", if live { "Neutron star ahead" } else { "Recorded neutron transit" },
             "Check the jump destination and approach in Navigation.", Page::Navigation);
@@ -124,7 +133,10 @@ fn queue(
         };
         add("Immediate", text, response, page);
     }
-    if !live || !verified {
+    let quiet_snapshot = matches!(source, Source::Reading {
+        retained: Some("No recent update"), process: Some(true), ..
+    });
+    if !live || (!verified && !quiet_snapshot) {
         add(
             "Before action",
             if !live {
@@ -389,13 +401,16 @@ impl Placement {
             let (section, rect) = plan.tiles[i];
             let last = rect.bottom() >= lower_edge - 1.;
             let limit = match section {
+                Section::ActivityView if last && self.mode == Travel => continue,
                 Section::ActivityView => self.activity,
                 Section::Route => self.route,
+                Section::Environment if last && self.mode == Travel => continue,
                 Section::Environment if last => 168.,
                 Section::Ship if last && self.mode == Combat => 549.,
                 Section::Ship if last && !self.status => 425.,
                 Section::Ship if last => 563.,
                 Section::Ship if self.mode == Docked => 373.,
+                Section::Objective if last && self.mode == Travel => continue,
                 Section::Objective if last => self.goal.max(162.),
                 _ => continue,
             };
@@ -984,7 +999,7 @@ pub(crate) fn render(
         system: sys.height(ui),
         activity: instrument.height() + if p.hints { 50. } else { 0. },
         route: route.summary_limit().min(337.),
-        status: monitor::observed_status(source).is_some(),
+        status: matches!(source, Source::Reading { .. }) || monitor::observed_status(source).is_some(),
     };
     let fit = if p.locked == Some(arrangement) {
         // Older preferences only stored an activity. Seed them on first display.
@@ -1039,7 +1054,7 @@ pub(crate) fn render(
                 &[("Fleet", Page::Fleet)],
             ),
             _ => (
-                instruments::title(shown, rect.width()),
+                if shown == Travel && gs.approaching().is_none() { "LOCAL FLIGHT" } else { instruments::title(shown, rect.width()) },
                 instruments::glyph(shown),
                 &[(shown.page().label(), shown.page())],
             ),
@@ -1285,7 +1300,7 @@ pub(crate) fn render(
                 ui.spacing_mut().button_padding = egui::vec2(8., 5.);
                 let inspecting = matches!(section, Section::ActivityView | Section::Current);
                 if section == Section::Watch {
-                    watch::detail(ui, colors, b, &alerts, &status, &mut destination, &mut next, &mut close, was_closed);
+                    watch::detail(ui, colors, gs, source, b, &alerts, &status, &mut destination, &mut next, &mut close, was_closed);
                     // Back restores the detail's scroll ID and starts the next Watch visit on the queue.
                     if next != section {
                         b.watch_tab = 0;
@@ -2218,6 +2233,23 @@ mod tests {
         assert_eq!(gs.session.jumps, 1);
         assert!(gs.neutron_warning().is_none());
         assert!(queue(&gs, &Source::Offline, true, &Connections::default(), None).iter().all(|i| i.text != "Neutron star ahead"));
+    }
+
+    #[test]
+    fn legal_watch_priority_and_quiet_docked_status() {
+        let mut gs = GameState::default();
+        gs.liabilities.push(nexus_model::state::Liability {
+            faction: "Fixture".into(), offense: "recklessFlying".into(), location: "Port".into(),
+            at: Timestamp(100), bounty: false, incurred: 1000, remaining: 1000,
+        });
+        let source = Source::Reading {
+            data: std::sync::Arc::new(nexus_journal::companion::Status {
+                flags: nexus_journal::companion::flags::DOCKED, ..Default::default()
+            }), received: Timestamp(100), process: Some(true), retained: Some("No recent update"),
+        };
+        let notices = queue(&gs, &source, true, &Connections::default(), None);
+        assert!(notices.iter().any(|a| a.text == "Outstanding fine" && a.severity == "Immediate"));
+        assert!(!notices.iter().any(|a| a.text == "Ship telemetry unverified"));
     }
 
     #[test]

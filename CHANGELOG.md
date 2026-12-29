@@ -4,7 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-### Cognitive Core income planning
+### 0.1.0-alpha.35 | Gameplay monitoring and Cognitive Core
+
+- Recover same-session cockpit readings on startup. Retain dated switch and power observations across unrelated journal entries.
+- Show reported fines and bounties in Operational Watch and reconcile attributable journal payments. High-priority spoken alerts respect existing voice controls.
+- Track approved quantities through refining, delivery and partial market sales. Keep sale receipts separate from extraction.
+- Protect the focused dashboard header, identify the departure station and trade goods, and show local flight information without a plotted destination.
 
 - Keep time, ship and activity limits across follow-ups and compare complete trips using free cargo space, compatible pads, rebuy and the slower time estimate.
 - Compare stored fits conditionally and show mining yield scenarios and break-even quantities. Keep technical evidence separate from mission steps.

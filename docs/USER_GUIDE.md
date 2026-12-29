@@ -1,5 +1,13 @@
 # Praetorium — user guide
 
+## Gameplay monitoring in Alpha.35
+
+Open the ship card to inspect headlights, landing gear, shields, night vision, cargo scoop, mass lock and available power allocations. Last known values include an observation time. After 30 seconds they no longer trigger current cockpit warnings. A vehicle or commander change requires fresh evidence.
+
+Open Operational Watch for recorded offenses, issuers, places, times and outstanding amounts. These entries depend on available journal history. A reported legal state is a separate observation. Check Transactions and the issuing authority before travelling. Fines and bounties incurred do not count as spending until the journal reports payment. Unattributed payments may leave entries unresolved. The existing spoken-alert switch, mute and minimum priority control voice announcements at High priority.
+
+Without a route the travel card shows local flight and session information. The departure station comes from Undocked. A system signal alone cannot establish proximity. Hover over shortened instrument lines for full text.
+
 ## Working in short windows
 
 In the development build, System and Navigation tabs stay above the scrolling details. Close stays in the footer. Hover over a shortened Watch button for the full warning. In Help, expand Keyboard shortcuts if the list is folded.
@@ -64,7 +72,7 @@ Ask **Show mission context** for your recorded ship, cargo, fuel, balance and he
 
 After research, ask **What are the alternatives?** and **Review the recommended mission**. The latter checks the current top option, even if earlier conversation mentioned another destination. Review the named target, route, prerequisites and steps in Objectives before accepting. To pick a different option, select it there. If a plan is already running, review replacement separately. A suggested plan never starts from chat alone.
 
-- **Create a mining mission for Platinum** proposes a mining-only income goal. The current mining proof covers one tonne from a supported ring to a qualified buyer. Check actual equipment and access. Hotspots give no measured yield.
+- **Create a mining mission for Platinum** proposes a mining-only income goal. Use **Create a mining mission for 3 t Platinum** to request a specific quantity. Review the proposed tonnage, ring and buyer before accepting. Without an explicit quantity the proposal uses free capacity and demand, limited by conservative historical yield for timed requests. Reserve space for limpets. Start with none of the target commodity aboard. Stay on the approved ship and refine at the chosen ring. Partial progress survives reopening. Dock at the named market and sell the approved quantity in one or more transactions. Gross receipts exclude costs. Conflicting cargo evidence can block attribution. Check actual equipment and access. Hotspots give no measured yield.
 - **Acquire 200 t of Tritium and deliver it to my fleet carrier** drafts a manual objective with acquisition and delivery steps. Record the cumulative delivered tonnes after checking the transfer. Carrying cargo, selling elsewhere and refueling a carrier are different activities.
 - When comparing survey work, check the full catalog estimate against the remaining species and the age of the observation. Gross hourly scenarios assume a round trip and redemption. First-logged credits stay conditional. The journal sale determines realized proceeds.
 

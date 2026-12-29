@@ -365,7 +365,7 @@ pub fn after(
                 Event::parse(name, &line).unwrap_or(Event::Other),
             "Touchdown" if has_body_id(&line, "BodyID") => Event::parse(name, &line).unwrap_or(Event::Other),
             "SellExplorationData" | "MultiSellExplorationData" => Event::parse(name, &line).unwrap_or(Event::Other),
-            "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
+            "Cargo" | "CargoTransfer" | "Died" | "SellOrganicData" | "MarketBuy" | "MarketSell" | "MiningRefined"
             | "Docked" | "LoadGame" | "Loadout" | "SupercruiseEntry" | "SupercruiseExit" | "CollectCargo" | "EjectCargo" => Event::parse(name, &line).unwrap_or(Event::Other),
             _ => Event::Other,
         };
@@ -391,9 +391,9 @@ pub fn after(
             itemized_sale,
             cartographic_sale: matches!(name, "SellExplorationData" | "MultiSellExplorationData"),
             cargo_uncertainty: matches!(name,
-                "Died" | "Resurrect" | "ShipyardSwap" | "ShipyardBuy" | "CargoTransfer"
+                "Died" | "Resurrect" | "ShipyardSwap" | "ShipyardBuy"
                 | "CargoDepot" | "ColonisationContribution")
-                || matches!(name, "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout" | "CollectCargo" | "EjectCargo"
+                || matches!(name, "Cargo" | "CargoTransfer" | "MarketBuy" | "MarketSell" | "MiningRefined" | "LoadGame" | "Loadout" | "CollectCargo" | "EjectCargo"
                    | "SupercruiseEntry" | "SupercruiseExit")
                    && matches!(event, Event::Other),
             financial: Financial::classify(name, &line, &event, itemized_sale),

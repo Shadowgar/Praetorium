@@ -449,6 +449,13 @@ pub(in crate::pages::dashboard) fn line_at(ui: &Ui, at: egui::Pos2, w: f32, text
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, w);
     job.wrap.max_rows = 1;
     let g = ui.painter().layout_job(job);
+    if g.elided {
+        let rect = Rect::from_min_size(at - vec2(0., g.size().y / 2.), g.size());
+        if ui.rect_contains_pointer(rect) {
+            ui.interact(rect, ui.id().with(("full-line", at.x.to_bits(), at.y.to_bits())), egui::Sense::hover())
+                .on_hover_text(text);
+        }
+    }
     ui.painter()
         .galley(at - vec2(0., g.size().y / 2.), g, color);
 }

@@ -3068,6 +3068,7 @@ journal_events! {
     BuyDrones => CreditFlow,
     SellDrones => CreditFlow,
     RestockVehicle => CreditFlow,
+    PayLegacyFines => CreditFlow,
     PayFines => CreditFlow,
     PayBounties => CreditFlow,
     // exploration

@@ -1,6 +1,10 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## RECOVERY-01 · Alpha.31 development
+## RECOVERY-01 · Alpha.35 development
+
+The consolidated Windows build includes the Cognitive Core income planner, cockpit observations, legal notifications and quantity-based mining missions. See the [user guide](docs/USER_GUIDE.md) for journal coverage and payment limitations. Integrated M1 and RECOVERY-01 remain open on HOLD.
+
+## Historical RECOVERY-01 · Alpha.31 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.
 
@@ -64,7 +68,7 @@ The alpha.16 Dashboard is under active development in [draft PR #69](https://git
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.31` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.35` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 

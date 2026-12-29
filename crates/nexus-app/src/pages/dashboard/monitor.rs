@@ -95,7 +95,7 @@ fn switches(st: &Status) -> [(&'static str, &'static str); 14] {
                 "Up"
             },
         ),
-        ("Ship lights", on(st.has(f::LIGHTS_ON))),
+        ("Headlights", on(st.has(f::LIGHTS_ON))),
         ("Night vision", on(st.has(f::NIGHT_VISION))),
         ("Flight assist", on(!st.has(f::FLIGHT_ASSIST_OFF))),
         (
@@ -188,7 +188,6 @@ fn snapshot_label(state: &State<'_>) -> String {
 }
 
 impl<'a> State<'a> {
-    #[cfg(test)]
     fn instruments(&self) -> Option<&'a Status> {
         match self {
             Self::Observed(st) | Self::Recorded(st, _) => Some(st),

@@ -299,7 +299,7 @@ impl Choice {
             Activity::SurveyAndSample => "Survey, map and analyse a species",
             Activity::Mapping => "Map this body",
             Activity::Trade => "Buy and deliver cargo",
-            Activity::Mining => "Mine and deliver one tonne",
+            Activity::Mining => "Mine and deliver cargo",
         }
     }
 
@@ -318,8 +318,16 @@ impl Choice {
         };
         self.valid() && draft.criterion==super::Criterion::OngoingIncome && draft.steps.is_empty()
             && IncomeIntent::from_draft(draft).is_some_and(|i| i.unresolved.is_empty()
+                && i.mining_tonnes.is_none_or(|n| matches!(&self.provenance, Provenance::Trade { route } if route.mining && route.tonnes == n))
                 && i.destination.as_ref().is_some_and(|s|s.eq_ignore_ascii_case(self.system_name()))
                 && D::ALL.into_iter().all(|d|i.allows(d)==(d==domain)))
+    }
+
+    fn full_quantity(&self, task: Task, evidence: &Evidence) -> bool {
+        if let Provenance::Trade { route } = &self.provenance && matches!(task, Task::Acquire | Task::Sell) {
+            return evidence.observation.commerce.is_some_and(|r| r.tonnes == route.tonnes);
+        }
+        true
     }
 
     pub(crate) fn journal_conditions(&self)->&'static str {
@@ -468,6 +476,15 @@ impl Memory {
                 task => {
                     let label = plan.step_label(task);
                     match route {
+                        Some(route) if route.mining && matches!(task, Task::Acquire | Task::Sell) => {
+                            let count = step.evidence.last().and_then(|e| e.observation.commerce).map_or(0, |r| r.tonnes);
+                            let remaining = route.tonnes.saturating_sub(count);
+                            if task == Task::Acquire {
+                                format!("Refined {count}/{} t {}. Refine {remaining} t more at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system)
+                            } else {
+                                format!("Sold {count}/{} t {}. Sell {remaining} t more at {} in {}.", route.tonnes, route.commodity, route.delivery.station, route.delivery.system)
+                            }
+                        }
                         Some(route) if matches!(task, Task::Deliver | Task::Sell) => format!(
                             "{label}. Sell {} t {} at {} in {}.", route.tonnes, route.commodity,
                             route.delivery.station, route.delivery.system),
@@ -685,7 +702,7 @@ impl Accepted {
             let expected_time = step
                 .evidence
                 .last()
-                .filter(|e| step.completes(e.kind, self.choice.collection()))
+                .filter(|e| step.completes(e.kind, self.choice.collection()) && self.choice.full_quantity(step.task, e))
                 .map(|e| e.at);
             valid &= step.completed_at == expected_time;
             if step.task != Task::Sample {
@@ -721,7 +738,44 @@ impl Accepted {
             return Ok(());
         }
         let candidate = if let Provenance::Trade { route } = &self.choice.provenance {
-            let candidate = route.evidence(event, step.task);
+            if route.mining && event.scoped {
+                use nexus_journal::events::Event;
+                let matching = |name: &str| nexus_galaxy::normalize_symbol(name) == route.symbol;
+                let recorded = |task| self.steps.iter().find(|s| s.task == task)
+                    .and_then(|s| s.evidence.last()?.observation.commerce).map_or(0, |r| r.tonnes);
+                let held = recorded(Task::Acquire).saturating_sub(recorded(Task::Sell));
+                // Inventory can disprove attribution. Never count it as extraction.
+                if let Event::Cargo(cargo) = &event.event && cargo.vessel.eq_ignore_ascii_case("ship") {
+                    if let Some(items) = &cargo.inventory {
+                        let actual = items.iter().filter(|item| matching(&item.name))
+                            .map(|item| i128::from(item.count)).sum::<i128>();
+                        if actual != i128::from(held) { return Err("Cargo attribution needs verification.".into()); }
+                    } else if i128::from(cargo.count) < i128::from(held) {
+                        return Err("Cargo below verified extraction.".into());
+                    }
+                }
+                if step.task == Task::Acquire && let Event::EjectCargo(cargo) = &event.event
+                    && matching(&cargo.kind) && let Some(count) = cargo.count.and_then(|n| u64::try_from(n).ok())
+                    && count > 0 && count <= held {
+                    let progress = &mut self.steps[position].evidence;
+                    if count == held {
+                        progress.clear();
+                    } else if let Some(receipt) = progress.last_mut().and_then(|e| e.observation.commerce.as_mut()) {
+                        receipt.tonnes -= count;
+                    }
+                    return Ok(());
+                }
+            }
+            let mut candidate = route.evidence(event, step.task);
+            // Keep a cumulative receipt at the latest covered cursor. Reopening the
+            // profile resumes at that cursor without a per-tonne evidence limit.
+            if route.mining && let Some(next) = candidate.as_mut()
+                && let Some(previous) = step.evidence.last().and_then(|e| e.observation.commerce)
+                && let Some(receipt) = next.observation.commerce.as_mut() {
+                receipt.tonnes = previous.tonnes.checked_add(receipt.tonnes)
+                    .filter(|n| *n <= route.tonnes).ok_or("Sale exceeds attributable cargo.")?;
+                receipt.total = previous.total.checked_add(receipt.total).ok_or("Sale total overflow.")?;
+            }
             if candidate.is_none() && (event.scoped || event.unowned) && route.disrupts(event, step.task) {
                 return Err("Cargo attribution needs verification.".into());
             }
@@ -768,8 +822,12 @@ impl Accepted {
             return Err("The mission reached its evidence limit.".into());
         }
         let (kind, at) = (evidence.kind, evidence.at);
+        let full = self.choice.full_quantity(step.task, &evidence);
+        if matches!(step.task, Task::Acquire | Task::Sell) {
+            step.evidence.clear();
+        }
         step.evidence.push(evidence);
-        if step.completes(kind, collection) {
+        if full && step.completes(kind, collection) {
             step.completed_at = Some(at);
         }
         if self.steps.iter().all(|step| step.completed_at.is_some()) {
@@ -914,6 +972,11 @@ impl Accepted {
                 StepState::Pending
             };
             let mut lines = Vec::new();
+            if let Provenance::Trade { route } = &self.choice.provenance && route.mining
+                && let Some(receipt) = step.evidence.last().and_then(|e| e.observation.commerce)
+                && receipt.tonnes > 0 {
+                lines.push(format!("{} {}/{} t {}", if step.task == Task::Acquire {"Refined"} else {"Sold"}, receipt.tonnes, route.tonnes, route.commodity));
+            }
             let state = if let Some(at) = step.completed_at {
                 format!("Verified {}", at.to_local_string("%d %b %Y, %H:%M:%S"))
             } else if let Some(last) = step.evidence.last()

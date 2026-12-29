@@ -74,6 +74,25 @@ impl ObjectiveFacts {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Liability {
+    pub faction: String,
+    pub offense: String,
+    pub location: String,
+    pub at: Timestamp,
+    pub bounty: bool,
+    pub incurred: i64,
+    pub remaining: i64,
+}
+
+impl Liability {
+    pub fn label(&self) -> String {
+        let amount = nexus_data::names::group_unsigned(self.remaining as u64);
+        format!("{} · {} Cr · {} · {} · {} · {}", if self.bounty {"Bounty"} else {"Fine"},
+            amount, self.faction, self.offense, self.location, self.at)
+    }
+}
+
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
@@ -130,6 +149,8 @@ pub struct GameState {
     pub at_main_menu: bool,
     pub journal_login_in_session: bool,
     pub journal_arrival_in_session: bool,
+    pub departure: Option<String>,
+    pub liabilities: Vec<Liability>,
     pub legal_state: Option<String>,
     // Retain provenance only for commodities whose observed hold consists entirely of refined cargo.
     refined_cargo: BTreeMap<String, i64>,
@@ -325,6 +346,9 @@ impl GameState {
         // a crash, which writes nothing).
         if !matches!(event, Event::LoadGame(_) | Event::Fileheader(_)) {
             self.history.played(ts);
+        }
+        if matches!(ctx.name, "Location" | "LoadGame" | "Docked" | "SupercruiseEntry" | "FSDJump" | "StartJump" | "CarrierJump" | "Died" | "Shutdown") {
+            self.departure = None;
         }
         match event {
             Event::Fileheader(h) => {
@@ -632,6 +656,7 @@ impl GameState {
             }
             Event::Undocked(u) => {
                 self.location.on_undocked();
+                self.departure = Some(station_display_name(&u.station_name, u.station_name_localised.as_deref()).to_string()).filter(|s| !s.trim().is_empty());
                 self.feed(ts, "Undocked", format!("Undocked from {}", station_display_name(&u.station_name, u.station_name_localised.as_deref())));
             }
             Event::DockingDenied(d) => {
@@ -923,8 +948,23 @@ impl GameState {
             }
             Event::BuyDrones(c) => self.money(ts, LedgerCategory::Ammo, -c.total_cost.unwrap_or(0), "Limpets"),
             Event::SellDrones(c) => self.money(ts, LedgerCategory::Ammo, c.total_sale.unwrap_or(0), "Limpets sold"),
-            Event::PayFines(c) | Event::PayBounties(c) => {
-                self.money(ts, LedgerCategory::Fines, -c.amount.unwrap_or(0), "Fines/bounties paid");
+            Event::PayFines(c) | Event::PayBounties(c) | Event::PayLegacyFines(c) => {
+                let mut paid = c.amount.unwrap_or_default().max(0);
+                self.money(ts, LedgerCategory::Fines, -paid, "Fines/bounties paid");
+                let bounty = matches!(event, Event::PayBounties(_));
+                let issuer = c.faction.as_deref().map(str::trim).filter(|f| !f.is_empty());
+                let all = matches!(event, Event::PayFines(_)) && c.all_fines == Some(true);
+                // Legacy and unallocated payments cannot identify a particular modern debt.
+                if paid > 0 && !matches!(event, Event::PayLegacyFines(_)) {
+                    for item in &mut self.liabilities {
+                        if item.at > ts || item.bounty != bounty ||
+                            !issuer.map_or(all, |f| f.eq_ignore_ascii_case(&item.faction)) { continue; }
+                        let applied = paid.min(item.remaining);
+                        item.remaining -= applied;
+                        paid -= applied;
+                    }
+                    self.liabilities.retain(|item| item.remaining > 0);
+                }
             }
 
             // ---------------------------------------------------------------- exploration
@@ -1480,6 +1520,24 @@ impl GameState {
             Event::CommitCrime(c) => {
                 let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: None };
                 self.bgs.on_crime(c, ts, &here);
+                for (bounty, amount) in [(false, c.fine), (true, c.bounty)] {
+                    let Some(amount) = amount.filter(|n| *n > 0) else { continue };
+                    let loc = &self.location;
+                    let mut location = loc.system.clone();
+                    if loc.docked && let Some(s) = &loc.station {
+                        location.push_str(&format!(" / {}", s.display_name()));
+                    } else if let Some(name) = &self.departure {
+                        location.push_str(&format!(" / departing {name}"));
+                    }
+                    let item = Liability {
+                        faction: if c.faction.trim().is_empty() { "Unknown issuer".into() } else { c.faction.trim().into() },
+                        offense: c.crime_type.clone(), location, at: ts, bounty, incurred: amount, remaining: amount
+                    };
+                    alerts.push_with(|| Alert::new(ts, AlertKind::Commander, Priority::High, item.label())
+                        .detail("Check Transactions and local authority services for settlement.")
+                        .speak(format!("{} incurred. {amount} credits. {}", if bounty {"Bounty"} else {"Fine"}, item.faction)));
+                    self.liabilities.push(item);
+                }
             }
             Event::Statistics(s) => {
                 self.cmdr.observe_statistics(s, ts);
@@ -1955,6 +2013,12 @@ impl GameState {
             && self.history.credit_adjusted_at.is_none_or(|at|st.timestamp>at) {
             self.cmdr.credits = b;
             self.history.credit_sample(st.timestamp, b);
+        }
+        if live && let Some(state) = st.legal_state.as_deref()
+            && !state.is_empty() && self.legal_state.as_deref() != Some(state)
+            && !state.eq_ignore_ascii_case("clean") {
+            alerts.push_with(|| Alert::new(st.timestamp, AlertKind::Commander, Priority::High,
+                format!("Legal status · {state}")).speak(format!("Legal status {state}")));
         }
         if st.legal_state.is_some() {
             self.legal_state = st.legal_state.clone();
@@ -2580,6 +2644,24 @@ mod ed_4500_tests {
         let (ts, name) = nexus_journal::raw::scan_line(line).expect("event header");
         let event = Event::parse(name, line).expect("event");
         model.apply(&EventCtx { ts, name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn legal_watch_separates_liabilities_from_payments() {
+        let mut m = Model::default();
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:02Z","event":"Commander","Name":"Alpha","FID":"F1"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:03Z","event":"Undocked","StationName":"Jaques Station"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:04Z","event":"CommitCrime","CrimeType":"recklessFlying","Faction":"A","Fine":1000,"Bounty":200}"#);
+        let debts = &m.active().unwrap().liabilities;
+        assert_eq!(debts.len(),2);
+        assert!(debts[0].label().contains("1,000 Cr") && debts[0].location.contains("Jaques"));
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:05Z","event":"PayFines","Faction":"B","Amount":1000}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:06Z","event":"PayFines","Faction":"A","Amount":300}"#);
+        assert_eq!(m.active().unwrap().liabilities[0].remaining,700);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:07Z","event":"PayFines","AllFines":true,"Amount":700}"#);
+        assert!(m.active().unwrap().liabilities[0].bounty);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:08Z","event":"PayBounties","Faction":"A","Amount":200}"#);
+        assert!(m.active().unwrap().liabilities.is_empty());
     }
 
     #[test]

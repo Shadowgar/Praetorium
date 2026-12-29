@@ -495,12 +495,8 @@ impl<'a> View<'a> {
             "ls",
             1,
         );
-        let station = self.scan.and_then(|s| {
-            s.signals
-                .iter()
-                .rev()
-                .find(|r| r.is_station && r.ts >= l.last_arrival)
-        });
+        // A system signal is not a proximity measurement.
+        let station = self.g.departure.as_deref().filter(|_| !l.supercruise && !l.docked);
         self.summary = vec![
             field(
                 "Current target body",
@@ -508,8 +504,8 @@ impl<'a> View<'a> {
                 Normal,
             ),
             field(
-                "Local station",
-                station.map_or("Not confirmed", |r| &r.name),
+                "Departure station",
+                station.unwrap_or("Not confirmed"),
                 Muted,
             ),
             distance.clone(),

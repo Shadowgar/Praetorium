@@ -714,6 +714,9 @@ impl Conversation {
         if !order.is_empty() && offer.is_none() {
             lines.push("Choose a displayed trip with “Preview option 1” or “Select mining”. A preview changes no saved objective.".into());
         }
+        if let Some(debt) = game.liabilities.last() {
+            lines.push(format!("Before departure, check local access and settlement in Transactions. Latest unresolved journal entry · {}", debt.label()));
+        }
         self.order = order;
         Some((lines.join("\n"), offer))
     }

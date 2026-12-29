@@ -102,7 +102,6 @@ fn eligible(gs: &GameState, st: &Status, start: Timestamp, now: Timestamp) -> bo
         && !start.is_zero()
         && st.timestamp > start
         && st.timestamp > gs.fleet.measurements.since
-        && st.timestamp > gs.last_event
         && st.timestamp <= now
 }
 
@@ -154,12 +153,6 @@ impl Tracker {
         }) {
             self.invalidate(at, "Awaiting cockpit update");
             return true;
-        } else if self
-            .sample
-            .as_ref()
-            .is_some_and(|s| at >= s.status.timestamp)
-        {
-            self.interrupted = Some("Newer journal activity");
         }
         false
     }
@@ -223,16 +216,6 @@ impl Tracker {
             self.invalidate(st.timestamp, "Session unverified");
             return false;
         };
-        // A repeated read after an unrelated journal event cannot verify a new
-        // state. Preserve the original sample and receipt for historical display.
-        if self.sample.as_ref().is_some_and(|s| s.scope == scope && s.status.timestamp == st.timestamp)
-            && model.active().is_some_and(|gs| vehicle(gs).is_none()
-                && st.timestamp > gs.fleet.measurements.since && st.timestamp <= gs.last_event)
-            && st.timestamp > self.boundary && self.retired != Some((scope.source, scope.generation))
-        {
-            self.interrupted = Some("Newer journal activity");
-            return false;
-        }
         if st.timestamp <= self.boundary
             || self.retired == Some((scope.source, scope.generation))
             || model
@@ -373,8 +356,6 @@ mod tests {
             |g| g.fleet.left_at = Some(Default::default()),
             |g| g.fleet.current_ship_id = None,
             |g| g.fleet.measurements.since = Timestamp(100),
-            |g| g.last_event = Timestamp(100),
-            |g| g.last_event = Timestamp(101),
         ];
         for change in cases {
             let mut other = sample();
@@ -449,12 +430,16 @@ mod tests {
     fn fixed_dashboard_continuity() {
         let (mut m, mut t, mut st) = setup();
         m.active_mut().unwrap().last_event = Timestamp(104);
+        let mut startup = Tracker::default();
+        startup.observe(&m, &st, SnapshotStatus::Current, Timestamp(105));
+        assert!(matches!(view(&startup, &m, 105), Source::Reading { retained: None, .. }));
+        assert!(matches!(view(&startup, &m, 135), Source::Reading { retained: Some(_), .. }));
         t.journal(&m, "ReceiveText", Timestamp(104));
         t.observe(&m, &st, SnapshotStatus::Current, Timestamp(105));
         assert!(matches!(
             view(&t, &m, 105),
             Source::Reading {
-                retained: Some(_),
+                retained: None,
                 ..
             }
         ));

@@ -58,7 +58,7 @@ impl Trade {
                 self.pickup.id == 0 && self.pickup.address != 0 && self.travel_to_pickup
                     && validate_text(&self.pickup.system, MAX_TEXT, true).is_ok()
                     && validate_text(&self.pickup.station, MAX_TEXT, true).is_ok()
-                    && self.tonnes == 1 && self.quoted_cost == 0
+                    && (1..=5_000).contains(&self.tonnes) && self.quoted_cost == 0
             } else {
                 self.pickup.valid() && self.pickup.id != self.delivery.id
                     && (1..=5_000).contains(&self.tonnes) && self.quoted_cost > 0
@@ -84,15 +84,16 @@ impl Trade {
 
     pub fn key(&self) -> String {
         if self.mining {
-            return format!("mine/{}/{}/{}/{}", self.pickup.address, self.pickup.station, self.delivery.id, self.symbol);
+            let key = format!("mine/{}/{}/{}/{}", self.pickup.address, self.pickup.station, self.delivery.id, self.symbol);
+            return if self.tonnes == 1 { key } else { format!("{key}/{}", self.tonnes) };
         }
         format!("trade/{}/{}/{}/{}", self.pickup.id, self.delivery.id, self.symbol, self.tonnes)
     }
 
     pub fn instructions(&self) -> String {
         if self.mining {
-            return format!("Enter {} in {}, refine 1 t {}, then dock and sell at {} in {}.",
-                self.pickup.station, self.pickup.system, self.commodity, self.delivery.station, self.delivery.system);
+            return format!("Enter {} in {}, refine {} t {}, then dock and sell at {} in {}.",
+                self.pickup.station, self.pickup.system, self.tonnes, self.commodity, self.delivery.station, self.delivery.system);
         }
         let first = if self.travel_to_pickup { "Dock at the pickup station and check its live market. " } else { "" };
         format!("{first}Buy {} t {} at {} in {}, then dock and sell at {} in {}.",
@@ -153,8 +154,12 @@ impl Trade {
         })
     }
 
+    fn quantity(&self, tonnes: u64) -> bool {
+        tonnes == self.tonnes || self.mining && (1..self.tonnes).contains(&tonnes)
+    }
+
     fn transaction(&self, market: u64, count: i64, price: i64, total: i64) -> Option<Receipt> {
-        let tonnes = u64::try_from(count).ok().filter(|count| *count == self.tonnes)?;
+        let tonnes = u64::try_from(count).ok().filter(|count| self.quantity(*count))?;
         let total = u64::try_from(total).ok().filter(|total| *total > 0)?;
         (i64::try_from(tonnes).ok()?.checked_mul(price)? == i64::try_from(total).ok()?)
             .then_some(Receipt { market, total, tonnes })
@@ -165,9 +170,9 @@ impl Trade {
         match task {
             Task::Pickup => self.pickup.matches(observed.system, receipt.market) && receipt.tonnes == 0 && receipt.total == 0,
             Task::Acquire => self.pickup.matches(observed.system, receipt.market)
-                && receipt.tonnes == self.tonnes && if self.mining { receipt.total == 0 } else { receipt.total > 0 },
+                && self.quantity(receipt.tonnes) && if self.mining { receipt.total == 0 } else { receipt.total > 0 },
             Task::Deliver => self.delivery.matches(observed.system, receipt.market) && receipt.tonnes == 0 && receipt.total == 0,
-            Task::Sell => self.delivery.matches(observed.system, receipt.market) && receipt.tonnes == self.tonnes && receipt.total > 0,
+            Task::Sell => self.delivery.matches(observed.system, receipt.market) && self.quantity(receipt.tonnes) && receipt.total > 0,
             _ => false,
         }
     }
@@ -175,12 +180,16 @@ impl Trade {
     pub(super) fn disrupts(&self, event: &super::journal::Observation, task: Task) -> bool {
         let matching = |kind: &str| nexus_galaxy::normalize_symbol(kind) == self.symbol;
         event.cargo_uncertainty || match &event.event {
+            Event::CargoTransfer(c) => !self.mining || c.transfers.is_empty()
+                || c.transfers.iter().any(|item| item.kind.is_empty() || matching(&item.kind)),
             Event::MarketBuy(buy) => matching(&buy.kind),
             Event::MarketSell(sell) => matching(&sell.kind),
             Event::MiningRefined(refined) => matching(&refined.kind),
             Event::CollectCargo(cargo) | Event::EjectCargo(cargo) => matching(&cargo.kind) || cargo.kind.is_empty(),
-            Event::LoadGame(login) => login.ship_id != Some(self.ship_id) || self.mining && task == Task::Acquire,
-            Event::SupercruiseEntry(_) | Event::SupercruiseExit(_) | Event::FSDJump(_)
+            Event::LoadGame(login) => login.ship_id != Some(self.ship_id),
+            Event::SupercruiseExit(exit) if self.mining && task == Task::Acquire =>
+                exit.system_address != self.pickup.address || !exit.body.as_ref().is_some_and(|b| b.eq_ignore_ascii_case(&self.pickup.station)),
+            Event::FSDJump(_)
             | Event::Docked(_) | Event::CarrierJump(_) => self.mining && task == Task::Acquire,
             Event::Loadout(loadout) => loadout.ship_id != self.ship_id,
             _ => false,

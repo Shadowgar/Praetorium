@@ -58,6 +58,16 @@ pub(crate) fn work_order(text: &str) -> Option<Draft> {
         .strip_prefix("mine ")
         .or_else(|| line.strip_prefix("create a mining mission for "))
     {
+        if let Some(index) = item.find(|c: char| !c.is_ascii_digit() && c != ',')
+            && let Some(n @ 1..=5000) = whole_number(&item[..index])
+            && let Some(ore) = ["tonnes of ", "tons of ", "tonnes ", "tons ", "t of ", "t "]
+                .iter().find_map(|prefix| item[index..].trim_start().strip_prefix(prefix))
+            && matches!(ore, "platinum" | "painite" | "low temperature diamonds" | "tritium")
+        {
+            let mut draft = mining(text, Some(ore));
+            draft.constraints.push_str(&format!(". Mine quantity {n}"));
+            return Some(draft);
+        }
         if matches!(
             item,
             "platinum" | "painite" | "low temperature diamonds" | "tritium"

@@ -341,6 +341,9 @@ impl<'a> Context<'a> {
                     && input.mission_choices(plan).contains(&choice)
                 {
                     lines.push(format!("Current ranked option for review at {}. {}. {}",choice.preview_system_name(),primary.evidence,primary.outcome));
+                    if let Some(debt) = game.liabilities.last() {
+                        lines.push(format!("Check local access and settlement before departure. Unresolved journal entry · {}", debt.label()));
+                    }
                     lines.extend(choice.preview_steps());
                     blocks.push(Block::Action(Action::OpenObjective(id)));
                     lines.push("Confirm the destination and accept the matching plan in Objectives. Nothing has been accepted yet.".into());

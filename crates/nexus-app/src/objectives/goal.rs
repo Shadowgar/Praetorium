@@ -310,6 +310,7 @@ impl IncomeDomain {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IncomeIntent {
+    pub(crate) mining_tonnes: Option<u64>,
     pub(crate) commodity: Option<String>,
     pub(crate) reported_system: Option<String>,
     pub(crate) stay_in: Option<String>,
@@ -411,6 +412,12 @@ impl IncomeIntent {
             return;
         }
 
+        if conditions && let Some(n @ 1..=5000) = clause.strip_prefix("mine quantity ").and_then(|v| v.parse::<u64>().ok())
+            && self.mining_tonnes.is_none() {
+            self.mining_tonnes = Some(n);
+            self.required.push(IncomeDomain::Mining);
+            return;
+        }
         if conditions && let Some(item) = clause.strip_prefix("mine commodity ")
             && matches!(item, "tritium" | "platinum" | "painite" | "low temperature diamonds")
             && self.commodity.is_none()

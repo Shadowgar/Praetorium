@@ -1238,7 +1238,7 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     event(&mut model, arrived + 1, "Loadout",
         r#"{"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0}]}"#);
     model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrived + 1);
-    let goal = crate::objectives::goal::interpret("Create a mining mission for Platinum").unwrap();
+    let goal = crate::objectives::goal::interpret("Create a mining mission for 3 t Platinum").unwrap();
     memory.objectives[0].draft = goal.clone();
     let gameplay = AssessmentEvidence::capture(&model, true);
     let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else { panic!("active fixture") };
@@ -1301,11 +1301,22 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     let view = accepted.memory.mission_view(id).unwrap();
     let action = view.action.as_deref().unwrap();
     assert!(action.starts_with("Enter the mining ring."), "{action}");
-    assert!(action.contains("Enter Fixture A Ring in Fixture Ring, refine 1 t Platinum"), "{action}");
+    assert!(action.contains("Enter Fixture A Ring in Fixture Ring, refine 3 t Platinum"), "{action}");
     assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
     assert!(view.rewards.is_empty(), "{:?}", view.rewards);
     journal.write("F100", 10, json!({"event":"SupercruiseExit","SystemAddress":10,"Body":"Fixture A Ring","BodyType":"PlanetaryRing"}));
     journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum"}));
+    journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Gold"}));
+    journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum"}));
+    journal.write("F100", 10, json!({"event":"EjectCargo","Type":"Platinum","Count":1}));
+    journal.write("F100", 10, json!({"event":"Cargo","Vessel":"Ship","Count":2,"Inventory":[{"Name":"Gold","Count":1},{"Name":"Platinum","Count":1}]}));
+    let partial = update(&mut store, &journal, None);
+    assert!(partial.memory.mission_view(id).unwrap().action.unwrap().contains("1/3 t"));
+    assert!(partial.memory.missions[0].steps[1].completed_at.is_none());
+    drop(store);
+    let mut store = ProfileStore::open(&db).unwrap();
+    journal.write("F100", 10, json!({"event":"LoadGame","ShipID":7,"FID":"F100"}));
+    for _ in 0..2 { journal.write("F100", 10, json!({"event":"MiningRefined","Type":"Platinum"})); }
     let refined = update(&mut store, &journal, None);
     assert!(refined.memory.missions[0].steps[1].completed_at.is_some());
     drop(store);
@@ -1313,11 +1324,16 @@ fn researched_mining_mission_runs_and_survives_offline_rollback_and_restore() {
     assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
     journal.write("F100", 2, json!({"event":"Docked","SystemAddress":2,"MarketID":70,"StationName":"Buyer Port"}));
     journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"platinum","Count":1,"SellPrice":170000,"TotalSale":170000}));
+    journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"gold","Count":2,"SellPrice":10,"TotalSale":20}));
+    let part = update(&mut store, &journal, None);
+    assert!(part.memory.mission_view(id).unwrap().action.unwrap().contains("Sold 1/3 t"));
+    assert_eq!(part.memory.mission_view(id).unwrap().gross_sale, Some(170000));
+    journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"platinum","Count":2,"SellPrice":160000,"TotalSale":320000}));
     let settled = update(&mut store, &journal, None);
     assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
-    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("170,000 Cr gross"));
+    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("490,000 Cr gross"));
     assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
-        "Journal mining sale · 170,000 Cr gross. Operating costs are unverified.",
+        "Journal mining sale · 490,000 Cr gross. Operating costs are unverified.",
     ]);
     drop(store);
 
