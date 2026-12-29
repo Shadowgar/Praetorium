@@ -778,7 +778,7 @@ impl<'a> Research<'a> {
             let count = |key: &str| data[key].as_array().into_iter().flatten().filter(eligible).count();
             results.push(format!("{commodity} ({}/{} rings/buyers)", count("hotspots"), count("best_sell_prices")));
             for ring in data["hotspots"].as_array().into_iter().flatten().filter(eligible).take(4) {
-                for buyer in data["best_sell_prices"].as_array().into_iter().flatten().filter(eligible).take(3) {
+                for buyer in data["best_sell_prices"].as_array().into_iter().flatten().filter(eligible).take(8) {
                     if let Some(lead) = MiningLead::read(&data, std::iter::once(ring), std::iter::once(buyer))
                         && !self.mining.borrow().contains(&lead) {
                         self.mining.borrow_mut().push(lead);
@@ -995,7 +995,7 @@ impl TradeOpportunity {
             quoted_gross: self.gross,
             oldest_quote_at: nexus_journal::Timestamp(oldest),
             travel_to_pickup: !at_pickup,
-            mining: false,
+            mining: false, reserved: 0, carrier:false, limpets:None, method:Default::default(),
         };
         route.valid().then_some(route)
     }
@@ -1085,28 +1085,142 @@ pub(super) struct MiningEquipment {
     observed_at: nexus_journal::Timestamp,
     laser: bool,
     refinery: bool,
+    abrasion: bool,
+    subsurface: bool,
+    seismic: bool,
+    pulse: bool,
+    prospector: bool,
+    collector: bool,
+}
+
+/// Recheck volatile launch conditions when a preview is accepted or replaced.
+pub(crate) fn can_start_mining(
+    route: &crate::objectives::mission::commerce::Trade,
+    game: &nexus_model::GameState,
+    now: nexus_journal::Timestamp,
+) -> bool {
+    use crate::objectives::mission::commerce::Method;
+    let Some(ship) = game.fleet.current() else {
+        return false;
+    };
+    let Some(fit) = MiningEquipment::observed(game) else {
+        return false;
+    };
+    let cargo = &game.inventory.cargo;
+    let tools = match route.method {
+        Method::Laser => fit.laser,
+        Method::Core => fit.seismic && fit.abrasion && fit.pulse && fit.prospector,
+        Method::Subsurface => fit.subsurface && fit.prospector,
+        Method::Surface => fit.abrasion && fit.prospector,
+    };
+    let Ok(drones) = u64::try_from(cargo.count("drones")) else {
+        return false;
+    };
+    let extra = route.limpets.unwrap_or_default().saturating_sub(drones);
+    route.current_quote(now)
+        && tools
+        && fit.refinery
+        && game.aboard() == Some(route.ship_id)
+        && ship.id == route.ship_id
+        && !game.location.in_fighter
+        && !cargo.updated.is_zero()
+        && cargo.updated >= game.cmdr.last_login
+        && cargo.updated <= game.last_event
+        && u64::try_from(cargo.count(&route.symbol)) == Ok(route.reserved)
+        && u64::try_from(i64::from(ship.cargo_capacity) - cargo.total())
+            .is_ok_and(|free| free >= route.tonnes.saturating_add(extra))
 }
 
 impl MiningEquipment {
     pub(super) fn observed(game: &nexus_model::GameState) -> Option<Self> {
         let ship = game.fleet.current()?;
-        if game.awaiting_loadout || ship.loadout_ts.is_zero() || ship.loadout_ts < game.cmdr.last_login
-            || ship.loadout_ts < game.fleet.measurements.since || ship.loadout_ts > game.last_event
+        if game.awaiting_loadout
+            || ship.loadout_ts.is_zero()
+            || ship.loadout_ts < game.cmdr.last_login
+            || ship.loadout_ts < game.fleet.measurements.since
+            || ship.loadout_ts > game.last_event
             || ship.modules.is_empty()
-            || game.location.on_foot || game.location.in_taxi || game.location.in_srv || game.location.multicrew
+            || game.location.on_foot
+            || game.location.in_taxi
+            || game.location.in_srv
+            || game.location.multicrew
             || game.fleet.left_at.is_some()
         {
             return None;
         }
-        let fitted = |prefix: &str| ship.modules.iter().any(|module| {
-            module.on && module.health.is_finite() && module.health > 0.0
-                && module.item.to_ascii_lowercase().starts_with(prefix)
-        });
-        Some(Self {
+        Some(Self::for_ship(ship))
+    }
+
+    pub(in crate::assistant) fn for_ship(ship: &nexus_model::fleet::Ship) -> Self {
+        let fitted = |prefix: &str| {
+            ship.modules.iter().any(|module| {
+                module.on
+                    && module.health.is_finite()
+                    && module.health > 0.0
+                    && module.item.to_ascii_lowercase().starts_with(prefix)
+            })
+        };
+        let multi = fitted("int_multidronecontrol_mining") || fitted("int_multidronecontrol_universal");
+        Self {
             observed_at: ship.loadout_ts,
             laser: fitted("hpt_mininglaser_") || fitted("hpt_miningtoolv2_"),
             refinery: fitted("int_refinery_"),
-        })
+            abrasion: fitted("hpt_mining_abrblstr"),
+            subsurface: fitted("hpt_mining_subsurfdispmisle"),
+            seismic: fitted("hpt_mining_seismchrg"),
+            pulse: fitted("hpt_mrascanner_"),
+            prospector: multi || fitted("int_dronecontrol_prospector"),
+            collector: multi || fitted("int_dronecontrol_collection"),
+        }
+    }
+
+    pub(in crate::assistant) fn methods(self) -> String {
+        let mut methods = Vec::new();
+        if self.laser {
+            methods.push("laser");
+        }
+        if self.abrasion {
+            methods.push("surface abrasion");
+        }
+        if self.subsurface {
+            methods.push("subsurface displacement");
+        }
+        if self.seismic && self.abrasion {
+            methods.push("core cracking and abrasion");
+        } else if self.seismic {
+            methods.push("seismic charges without abrasion");
+        }
+        if self.pulse {
+            methods.push("pulse wave analyser");
+        }
+        if self.prospector {
+            methods.push("prospector");
+        }
+        if self.collector {
+            methods.push("collector");
+        }
+        if self.refinery {
+            methods.push("refinery");
+        }
+        if methods.is_empty() {
+            return "no verified active mining equipment".into();
+        }
+        methods.join(", ")
+    }
+
+    pub(in crate::assistant) fn gaps(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.laser, "mining laser"),
+            (self.refinery, "refinery"),
+            (self.prospector, "prospector"),
+            (self.collector, "collector"),
+        ]
+        .into_iter()
+        .filter_map(|(present, name)| (!present).then_some(name))
+    }
+
+    pub(in crate::assistant) fn laser_score(self) -> (bool, u8) {
+        (self.ready(), u8::from(self.prospector) + u8::from(self.collector))
     }
 
     fn ready(self) -> bool {
@@ -1125,7 +1239,9 @@ impl MiningEquipment {
             (true, false) => "a refinery",
             _ => "a mining laser or refinery",
         };
-        format!("The current journal loadout does not verify {equipment} as enabled and functional. Check the fit and module status before departure.")
+        format!(
+            "The current journal loadout does not verify {equipment} as enabled and functional. Check the fit and module status before departure."
+        )
     }
 }
 
@@ -1136,10 +1252,14 @@ pub(crate) struct MiningLead {
     symbol: String,
     commodity: String,
     quote_at: nexus_journal::Timestamp,
-    demand:u64,
+    demand: u64,
     gross: u64,
     ring_from_origin_ly: f64,
     buyer_from_origin_ly: f64,
+    core: bool,
+    carrier: bool,
+    ring_at: Option<nexus_journal::Timestamp>,
+    dock_quote: Option<Value>,
 }
 
 impl MiningLead {
@@ -1148,23 +1268,27 @@ impl MiningLead {
     ) -> Option<Self> {
         use crate::objectives::mission::commerce::Market;
         let symbol = data["commodity_symbol"].as_str()?;
-        // Only laser mining is supported here. Core-only deposits remain research leads.
+        // Keep core recommendations separate from laser extraction histories.
+        let core = symbol == "monazite";
         let suitable_ring = match symbol {
+            "monazite" => "Rocky",
             "platinum" | "painite" => "Metallic",
             "tritium" | "lowtemperaturediamond" | "lowtemperaturediamonds" => "Icy",
             _ => return None,
         };
-        let (source, ring_from_origin_ly) = rings.filter(|ring| {
+        let (source, ring_from_origin_ly, ring_at) = rings.filter(|ring| {
             ring["ring_type"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case(suitable_ring))
         }).filter_map(|ring| {
             let station = ring["ring"].as_str()?;
             Some((Market {
                 system: ring["system"].as_str()?.into(), station: station.into(),
                 address: ring["system_address"].as_u64().filter(|id| *id > 0)?, id: 0,
-            }, ring["distance_ly"].as_f64()?))
+            }, ring["distance_ly"].as_f64().filter(|v| *v>=0.)?,
+                ring["observed_unix"].as_i64().filter(|t|*t>0).map(nexus_journal::Timestamp)))
         }).next()?;
-        let (buyer, buyer_from_origin_ly, gross, demand, quote_at) = buyers.filter(|buyer| {
-            buyer["fleet_carrier"].as_bool() == Some(false) && buyer["demand"].as_u64().is_some_and(|demand| demand >= 1)
+        let (buyer, buyer_from_origin_ly, gross, demand, quote_at, carrier, dock_quote) = buyers.filter(|buyer| {
+            (buyer["fleet_carrier"].as_bool() == Some(false) ||
+                buyer["fleet_carrier"] == true && buyer["docking_access"]["status"] == "open") && buyer["demand"].as_u64().is_some_and(|demand| demand >= 1)
         }).filter_map(|buyer| {
             let market = Market {
                 system: buyer["system"].as_str()?.into(), station: buyer["station"].as_str()?.into(),
@@ -1172,10 +1296,60 @@ impl MiningLead {
             };
             market.valid().then_some((market, buyer["distance_ly"].as_f64()?,
                 buyer["price"].as_u64().filter(|price| *price > 0)?,
-                buyer["demand"].as_u64()?, nexus_journal::Timestamp(buyer["observed_unix"].as_i64()?)))
+                buyer["demand"].as_u64()?, nexus_journal::Timestamp(buyer["observed_unix"].as_i64()?),
+                buyer["fleet_carrier"].as_bool()?,buyer.get("frontier_quote").filter(|q|q.is_object()).cloned()))
         }).next()?;
         Some(Self { source, buyer, symbol: symbol.into(), commodity: data["commodity"].as_str()?.into(),
-            quote_at, gross, demand, ring_from_origin_ly, buyer_from_origin_ly })
+            quote_at, gross, demand, ring_from_origin_ly, buyer_from_origin_ly, core, carrier, ring_at, dock_quote })
+    }
+
+    // A conflicting current observation invalidates the whole estimate,
+    // including its hourly rate. Never substitute a price only in the preview.
+    pub(crate) fn buyer_matches(&self,game:&nexus_model::GameState,now:nexus_journal::Timestamp,allow_frontier:bool,tonnes:u64) -> bool {
+        if !game.location.docked || !game.location.station.as_ref().is_some_and(|s|s.market_id==self.buyer.id) {return true}
+        if let Some(m)=game.market.as_ref().filter(|m|m.market_id==self.buyer.id
+            && m.timestamp>=game.location.last_arrival && m.timestamp>=self.quote_at && m.timestamp<=now) {
+            return m.items.iter().any(|i|i.symbol()==self.symbol && u64::try_from(i.sell_price)==Ok(self.gross)
+                && i.demand.is_some_and(|d|d>=tonnes as i64))
+        }
+        !allow_frontier || self.dock_quote.as_ref().is_none_or(|q| {
+            if q["market_id"].as_u64()!=Some(self.buyer.id) || !q["observed_at"].as_str().and_then(nexus_journal::Timestamp::parse)
+                .is_some_and(|at|at>=self.quote_at && at>=game.location.last_arrival && (0..900).contains(&now.0.saturating_sub(at.0))) {return true}
+            q["sell_price"].as_u64()==Some(self.gross) && q["demand"].as_u64().is_some_and(|d|d>=tonnes)
+        })
+    }
+
+    fn method(&self, fit: MiningEquipment) -> Option<crate::objectives::mission::commerce::Method> {
+        use crate::objectives::mission::commerce::Method;
+        if !fit.refinery {return None}
+        if self.core {
+            return (fit.seismic && fit.abrasion && fit.pulse && fit.prospector).then_some(Method::Core);
+        }
+        if fit.laser {return Some(Method::Laser)}
+        // A hotspot cannot establish which individual rock has an accessible deposit.
+        if self.symbol=="tritium" && fit.prospector {
+            if fit.subsurface {return Some(Method::Subsurface)}
+            if fit.abrasion {return Some(Method::Surface)}
+        }
+        None
+    }
+
+    fn supply_rate(&self, game:&nexus_model::GameState) -> Option<(u64,u64)> {
+        let id=game.fleet.current_ship_id?;
+        let mut samples=0;
+        let mut rate=(0u64,1u64);
+        for run in game.mining.history.iter().rev().filter(|s| s.ship_id==Some(id) && !s.surface
+            && (s.cracked>0)==self.core && s.system.eq_ignore_ascii_case(&self.source.system)
+            && s.body.as_deref().is_some_and(|b|b.eq_ignore_ascii_case(&self.source.station))).take(12) {
+            let tonnes=u64::from(run.by_symbol.get(&self.symbol).copied().unwrap_or(0));
+            let used=run.limpets.values().map(|&n|u64::from(n)).sum::<u64>();
+            if tonnes==0 || used==0 {continue}
+            if u128::from(used)*u128::from(rate.1)>u128::from(rate.0)*u128::from(tonnes) {
+                rate=(used,tonnes);
+            }
+            samples+=1;
+        }
+        (samples>=2).then_some(rate)
     }
 
     pub(crate) fn route(
@@ -1194,24 +1368,35 @@ impl MiningLead {
             || game.aboard()!=Some(ship.id) || game.location.in_srv || game.location.in_fighter || game.fleet.left_at.is_some()
             || intent.budget.is_some() // limpet spend unknown
             || !(0..72 * 3600).contains(&now.0.checked_sub(self.quote_at.0)?)
-            || !MiningEquipment::observed(game).is_some_and(MiningEquipment::ready)
+            || self.carrier && now.0.checked_sub(self.quote_at.0)? >= 3600
             || cargo.updated.is_zero() || cargo.updated > game.last_event || cargo.updated < game.cmdr.last_login
-            || cargo.count(&self.symbol) != 0 || i64::from(ship.cargo_capacity) <= cargo.total()
+            || cargo.count(&self.symbol) < 0 || i64::from(ship.cargo_capacity) <= cargo.total()
         {
             return None;
         }
+        let method=self.method(MiningEquipment::observed(game)?)?;
+        let rate=self.supply_rate(game);
+        let aboard=u64::try_from(cargo.count("drones")).ok()?;
+        let free=u64::try_from(i64::from(ship.cargo_capacity)-cargo.total()).ok()?;
+        let allowance=|n:u64| rate.and_then(|(used,output)|used.checked_mul(n).map(|k| k.div_ceil(output)));
         let mut limit = self.demand.min(5000).min(u64::try_from(i64::from(ship.cargo_capacity).checked_sub(cargo.total())?).ok()?);
+        if rate.is_some() {
+            // Reserve only additional launch stock. Never assume drones are expended.
+            while limit>0 && allowance(limit)?.saturating_sub(aboard)>free-limit {limit-=1;}
+        }
         if let Some(minutes) = intent.minutes {
+            if method != crate::objectives::mission::commerce::Method::Laser {return None;}
             let slow = self.overhead(ship.max_jump_range)?[1];
             let ([_, hi], _) = game.mining.ring_minutes(ship.id, &self.source.system, &self.source.station, &self.symbol)?;
             limit = limit.min(u64::from(minutes).saturating_sub(slow + 15).checked_div(hi)?);
         }
         let tonnes = intent.mining_tonnes.unwrap_or(limit);
-        if tonnes == 0 || tonnes > limit { return None; }
+        if tonnes == 0 || tonnes > limit || !self.buyer_matches(game,now,false,tonnes) { return None; }
         let route = Trade {
             pickup: self.source.clone(), delivery: self.buyer.clone(), symbol: self.symbol.clone(),
+            method, carrier:self.carrier, limpets:allowance(tonnes),
             commodity: self.commodity.clone(), tonnes, ship_id: ship.id, quoted_cost: 0,
-            quoted_gross: self.gross.checked_mul(tonnes)?, oldest_quote_at: self.quote_at, travel_to_pickup: true, mining: true,
+            quoted_gross: self.gross.checked_mul(tonnes)?, oldest_quote_at: self.quote_at, travel_to_pickup: true, mining: true, reserved: u64::try_from(cargo.count(&self.symbol)).ok()?,
         };
         route.valid().then_some(route)
     }
@@ -1222,17 +1407,19 @@ impl MiningLead {
         let mut scenario = intent.clone();
         scenario.minutes = None;
         let now = nexus_journal::Timestamp::now();
-        self.route(game, &scenario, now)?;
+        let approved=self.route(game, &scenario, now)?;
+        if !self.buyer_matches(game,now,true,approved.tonnes) {return None}
         let ship = game.fleet.current()?;
-        let limit = self.demand.min(u64::try_from(i64::from(ship.cargo_capacity) - game.inventory.cargo.total()).ok()?);
+        let limit = approved.tonnes;
         let [fast, slow] = self.overhead(ship.max_jump_range)?;
         let work = minutes.saturating_sub(fast + 5);
         let safe = minutes.saturating_sub(slow + 15);
-        let mut line = format!("Conditional mining · {} in {} to {} · {} at {} Cr/t observed {} min ago. After preparation, travel and sale, {safe}–{work} min for collection. Hold and demand cap {limit} t before limpets. ",
+        let mut line = format!("Conditional mining · {} in {} to {} · {} at {} Cr/t observed {} min ago. After preparation, travel and sale, {safe}–{work} min for collection. Planned limit {limit} t. ",
             self.source.station, self.source.system, self.buyer.station, self.commodity, nexus_data::names::group_unsigned(self.gross), (now.0-self.quote_at.0)/60);
+        line.push_str(&format!("{} ", approved.preparation()));
         if work > 0 {
             let number = nexus_data::names::group_unsigned;
-            if let Some(([lo,hi], count)) = game.mining.ring_minutes(ship.id,&self.source.system,&self.source.station,&self.symbol)
+            if approved.method==crate::objectives::mission::commerce::Method::Laser && let Some(([lo,hi], count)) = game.mining.ring_minutes(ship.id,&self.source.system,&self.source.station,&self.symbol)
                 && lo > 0 && hi >= lo {
                 let low = limit.min(safe / hi);
                 let high = limit.min(work / lo);
@@ -1285,6 +1472,7 @@ impl MiningLead {
         game: &nexus_model::GameState, tonnes: u64,
     ) -> Option<([u64; 2], [u64; 2], Option<valuation::Budget>, String)> {
         let ship = game.fleet.current()?;
+        if self.method(MiningEquipment::observed(game)?)? != crate::objectives::mission::commerce::Method::Laser { return None; }
         let ([lo, hi], count) = game.mining.ring_minutes(
             ship.id,
             &self.source.system,
@@ -1297,6 +1485,7 @@ impl MiningLead {
         let a = self.ring_from_origin_ly;
         let b = self.buyer_from_origin_ly;
         let [fast, slow] = self.overhead(jump)?;
+        let outbound=valuation::travel_minutes(a,jump)?;
         let t = [lo.checked_mul(tonnes)?.checked_add(fast)?, hi.checked_mul(tonnes)?.checked_add(slow)?];
         let proceeds = self.gross.checked_mul(tonnes)?;
         let gross = proceeds.checked_mul(60)?;
@@ -1315,7 +1504,8 @@ impl MiningLead {
             [gross / t[1], gross / t[0]],
             fuel,
             format!(
-                "{count} prior same-ship ring sessions · {lo}-{hi} min/t plus travel and 8-24 min approaches and sale. Verify hotspot, limpets and route. Method and future yield unverified."
+                "{count} prior same-ship ring sessions · outbound {}–{} min, extraction {}–{} min at {lo}–{hi} min/t, buyer leg {}–{} min, approaches and sale 8–24 min. Verify hotspot, limpets and route. Future yield unverified.",
+                outbound[0]/2,outbound[1]/2,lo*tonnes,hi*tonnes,fast-outbound[0]/2-8,slow-outbound[1]/2-24
             ),
         ))
     }
@@ -1327,20 +1517,79 @@ impl MiningLead {
     }
 
     fn line(&self, equipment: Option<MiningEquipment>) -> String {
-        let readiness = equipment.map_or_else(
+        let readiness = if self.core {
+            format!("Core target. Verify fissures, seismic ammunition, abrasion blaster, pulse wave analyser, prospector and refinery. Recorded fit · {}.",
+                equipment.map_or_else(|| "unknown".into(), MiningEquipment::methods))
+        } else if let Some(fit)=equipment && !fit.laser && self.method(fit).is_some() {
+            format!("{} · verify a matching deposit in the ring before extraction. Laser history excluded.",fit.methods())
+        } else { equipment.map_or_else(
             || "Mining equipment is unverified. Check for an enabled, functional mining laser and refinery.".into(),
             MiningEquipment::describe,
-        );
-        format!("{} in {}, {} ({:.1} ly). Buyer {} in {} ({:.1} ly). {} Cr quoted gross per tonne at {}. Yield, costs and duration unknown. {readiness}",
+        ) };
+        let access=if self.carrier { "Mobile carrier · verify current location and public docking before departure." } else { "Verify docking and live demand." };
+        let scan=self.ring_at.map_or_else(|| "date unknown".into(),|t| t.to_iso());
+        format!("{} in {}, {} ({:.1} ly). Buyer {} in {} ({:.1} ly). {} Cr quoted gross per tonne at {}. Yield, costs and duration unknown. Demand {} t. Ring report {scan}. {access} {readiness}",
             self.commodity, self.source.station, self.source.system, self.ring_from_origin_ly, self.buyer.station,
             self.buyer.system, self.buyer_from_origin_ly, nexus_data::names::group_unsigned(self.gross),
-            self.quote_at.to_iso())
+            self.quote_at.to_iso(), self.demand)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mining_methods_supplies_and_carrier_access() {
+        use crate::objectives::mission::commerce::Method;
+        use nexus_journal::Timestamp;
+        let (mut model,_,_)=crate::pages::exobio::evidence::colonia_fixture(false);
+        let ts=model.active().unwrap().location.last_arrival.0+1;
+        let modules=["Hpt_Mining_SeismChrgWarhd_Fixed_Medium","Hpt_Mining_AbrBlstr_Fixed_Small",
+            "Hpt_Mining_SubSurfDispMisle_Fixed_Medium","Int_Refinery_Size2_Class1","Int_MultiDroneControl_Mining_Size3_Class1",
+            "Hpt_MRAScanner_Size0_Class1"].iter().enumerate().map(|(i,name)|
+                json!({"Slot":format!("Slot{i}"),"Item":name,"On":true,"Health":1.0})).collect::<Vec<_>>();
+        let line=json!({"Ship":"sidewinder","ShipID":7,"CargoCapacity":20,"Modules":modules}).to_string();
+        model.apply(&nexus_journal::EventCtx{ts:Timestamp(ts),name:"Loadout",line:&line,live:false},
+            &nexus_journal::Event::parse("Loadout",&line).unwrap(),&mut nexus_model::Alerts::disabled());
+        let g=model.active_mut().unwrap();
+        g.inventory.cargo.updated=Timestamp(ts);
+        let fit=MiningEquipment::observed(g).unwrap();
+        assert!(fit.methods().contains("subsurface") && fit.methods().contains("core cracking"));
+        let now=Timestamp::now();
+        let data=json!({"commodity_symbol":"monazite","commodity":"Monazite"});
+        let ring=json!({"ring":"A Ring","system":"Origin","system_address":10,"ring_type":"Rocky","distance_ly":1.});
+        let mut buyer=json!({"station":"Carrier","system":"Buyer","system_address":2,"market_id":42,
+            "fleet_carrier":true,"price":12000,"observed_unix":now.0-60,"distance_ly":4.,"demand":50});
+        let read=|b:&Value| MiningLead::read(&data,std::iter::once(&ring),std::iter::once(b));
+        assert!(read(&buyer).is_none());
+        buyer["docking_access"]=json!({"status":"open"});
+        let lead=read(&buyer).unwrap();
+        assert_eq!(lead.method(fit),Some(Method::Core));
+        let mut icy=lead.clone();
+        icy.core=false;
+        icy.symbol="tritium".into();
+        assert_eq!(icy.method(fit),Some(Method::Subsurface));
+        assert_eq!(icy.method(MiningEquipment{subsurface:false,..fit}),Some(Method::Surface));
+        assert!(lead.method(MiningEquipment{pulse:false,..fit}).is_none());
+        for _ in 0..2 {
+            let mut run=nexus_model::mining::MiningSession{system:"Origin".into(),body:Some("A Ring".into()),ship_id:Some(7),cracked:1,..Default::default()};
+            run.by_symbol.insert("monazite".into(),10);
+            run.limpets.insert("prospector".into(),5);
+            g.mining.history.push(run);
+        }
+        let intent=IncomeIntent::default();
+        let route=lead.route(g,&intent,now).unwrap();
+        assert_eq!((route.tonnes,route.limpets),(13,Some(7)));
+        assert!(lead.route(g,&intent,Timestamp(now.0+3600)).is_none());
+        assert!(lead.cycle(g,13).is_none());
+        g.location.docked=true;
+        g.location.station.get_or_insert_default().market_id=42;
+        let mut conflicting=lead.clone();
+        conflicting.dock_quote=Some(json!({"observed_at":now.to_iso(),"market_id":42,"demand":1,"sell_price":12000}));
+        assert!(!conflicting.buyer_matches(g,now,true,13));
+        assert!(conflicting.buyer_matches(g,now,false,13));
+    }
 
     #[test]
     fn mining_strategy_evidence_requires_current_enabled_equipment() {

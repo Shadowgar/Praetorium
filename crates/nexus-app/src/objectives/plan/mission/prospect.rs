@@ -35,7 +35,7 @@ impl Trip {
             Provenance::Trade { route: r } => {
                 let number = nexus_data::names::group_unsigned;
                 let work = if r.mining {
-                    "Check laser, refinery and limpets".into()
+                    r.preparation()
                 } else {
                     format!(
                         "Buy for {} Cr · margin {} Cr",

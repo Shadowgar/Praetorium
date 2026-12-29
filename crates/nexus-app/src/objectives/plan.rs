@@ -182,6 +182,13 @@ impl<'a> PlanInput<'a> {
         };
         let evidence = AssessmentEvidence::capture(self.model, self.live).with_searches(self.searches);
         let Some(game) = evidence.game() else { return Vec::new() };
+        if let super::mission::Provenance::Trade { route } = &plan.choice.provenance && route.mining {
+            return Mission::generate(&assessment, evidence)
+                .map(|m| m.choices(&game.location.system)).unwrap_or_default().into_iter()
+                .filter(|choice| matches!(&choice.provenance, super::mission::Provenance::Trade {route:r}
+                    if r.mining && r.symbol==route.symbol && r.tonnes==route.tonnes && r!=route) && choice.valid())
+                .take(3).collect();
+        }
         Mission::generate_excluding(&assessment, evidence, Some(plan))
             .map(|mission| mission.choices(&game.location.system))
             .unwrap_or_default()

@@ -419,7 +419,7 @@ impl IncomeIntent {
             return;
         }
         if conditions && let Some(item) = clause.strip_prefix("mine commodity ")
-            && matches!(item, "tritium" | "platinum" | "painite" | "low temperature diamonds")
+            && matches!(item, "tritium" | "platinum" | "painite" | "low temperature diamonds" | "monazite")
             && self.commodity.is_none()
         {
             self.commodity = Some(item.into());

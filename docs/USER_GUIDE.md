@@ -8,6 +8,14 @@ Open Operational Watch for recorded offenses, issuers, places, times and outstan
 
 Without a route the travel card shows local flight and session information. The departure station comes from Undocked. A system signal alone cannot establish proximity. Hover over shortened instrument lines for full text.
 
+## Mining and refits in development after Alpha.35
+
+Ask **What is the best ship I own for platinum mining?** to compare recorded laser fits, available hold, rebuy and access. **How can I improve my Type-11?** checks installed equipment. Verify a stored ship after boarding. **What is the fastest way to engineer my distributor?** checks recorded materials and workshop access. Review any proposed order before approving. A workshop visit alone cannot confirm the finished fit.
+
+Mining proposals check the refinery and powered tools. Surface and subsurface Tritium deposits and Monazite cores need confirmation at the rock. Timed routes require suitable laser extraction history. Check limpet stock yourself when no history supports an allowance. Recheck demand and docking before departure. Public carrier quotes expire after one hour and station quotes after 72 hours.
+
+The development version reserves matching cargo already aboard. It credits new refining at the approved ring and records actual gross sales at the approved buyer separately. Replace ejected or transferred tonnes as needed. If cargo records disagree, check the hold and journal before reviewing a replacement. A replacement starts a fresh lot only after approval. Earlier receipts stay in mission history.
+
 ## Working in short windows
 
 In the development build, System and Navigation tabs stay above the scrolling details. Close stays in the footer. Hover over a shortened Watch button for the full warning. In Help, expand Keyboard shortcuts if the list is folded.
@@ -72,7 +80,7 @@ Ask **Show mission context** for your recorded ship, cargo, fuel, balance and he
 
 After research, ask **What are the alternatives?** and **Review the recommended mission**. The latter checks the current top option, even if earlier conversation mentioned another destination. Review the named target, route, prerequisites and steps in Objectives before accepting. To pick a different option, select it there. If a plan is already running, review replacement separately. A suggested plan never starts from chat alone.
 
-- **Create a mining mission for Platinum** proposes a mining-only income goal. Use **Create a mining mission for 3 t Platinum** to request a specific quantity. Review the proposed tonnage, ring and buyer before accepting. Without an explicit quantity the proposal uses free capacity and demand, limited by conservative historical yield for timed requests. Reserve space for limpets. Start with none of the target commodity aboard. Stay on the approved ship and refine at the chosen ring. Partial progress survives reopening. Dock at the named market and sell the approved quantity in one or more transactions. Gross receipts exclude costs. Conflicting cargo evidence can block attribution. Check actual equipment and access. Hotspots give no measured yield.
+- **Create a mining mission for Platinum** proposes a mining-only income goal. Use **Create a mining mission for 3 t Platinum** to request a specific quantity. Review the proposed tonnage, ring and buyer before accepting. Without an explicit quantity the proposal uses free capacity and demand, limited by conservative historical yield for timed requests. Reserve space for limpets. On installed Alpha.35, start with none of the target commodity aboard. Stay on the approved ship and refine at the chosen ring. Partial progress survives reopening. Dock at the named market and sell the approved quantity in one or more transactions. Gross receipts exclude costs. Conflicting cargo evidence can block attribution. Check actual equipment and access. Hotspots give no measured yield.
 - **Acquire 200 t of Tritium and deliver it to my fleet carrier** drafts a manual objective with acquisition and delivery steps. Record the cumulative delivered tonnes after checking the transfer. Carrying cargo, selling elsewhere and refueling a carrier are different activities.
 - When comparing survey work, check the full catalog estimate against the remaining species and the age of the observation. Gross hourly scenarios assume a round trip and redemption. First-logged credits stay conditional. The journal sale determines realized proceeds.
 

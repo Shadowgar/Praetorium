@@ -692,7 +692,7 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
             return;
         }
         if let Some((order,_))=&st.review {
-            let stops=order.workshops();
+            let stops=order.pending_workshops(gs);
             if !stops.is_empty(){
                 ui.collapsing("Workshop route options",|ui|{
                     footnote(ui,"Choose one workshop after sourcing. Check rank, permit, materials and experimental access first. Navigation previews the route.");

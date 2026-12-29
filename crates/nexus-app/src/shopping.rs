@@ -254,7 +254,7 @@ pub(crate) fn order_needs(build:&Build,game:&nexus_model::GameState,target:Optio
         return Err("Refresh the intended hull and its loadout before reviewing purchases.".into());
     }
     let fresh=!fleet.stored_modules_updated.is_zero() && fleet.stored_modules_updated>=game.cmdr.last_login
-        && fleet.stored_modules_updated>game.fitting_changed;
+        && fleet.stored_modules_updated>game.fitting_changed && fleet.stored_modules_updated<=game.last_event;
     Ok(collect_needs(build,fleet,Some(target),fresh))
 }
 fn collect_needs(build:&Build,fleet:&Fleet,target:Option<Option<u64>>,storage:bool)->Vec<Need>{
@@ -314,7 +314,7 @@ fn collect_needs(build:&Build,fleet:&Fleet,target:Option<Option<u64>>,storage:bo
             continue;
         }
         let fitted = owned.map_or(0, |s| s.modules.iter().filter(|m| m.item == n.symbol).count()) as u32;
-        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| storage && m.name == n.symbol).collect();
+        let stored: Vec<_> = fleet.stored_modules.iter().filter(|m| storage && m.name.eq_ignore_ascii_case(&n.symbol) && (target.is_none() || !m.hot && !m.in_transit)).collect();
         let mut places: Vec<&str> = stored.iter().filter_map(|m| m.system.as_deref()).collect();
         places.sort_unstable();
         places.dedup();

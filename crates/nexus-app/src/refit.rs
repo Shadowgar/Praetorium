@@ -344,6 +344,11 @@ fn search_with_rebuy(
     recorded: Option<i64>,
     r: &Request,
 ) -> Vec<Candidate> {
+    search_with_storage(h,base,owned,recorded,r,&[])
+}
+
+fn search_with_storage(h:&Hull, base:&Plan, owned:bool, recorded:Option<i64>, r:&Request,
+    storage:&[&nexus_model::fleet::StoredModuleInfo]) -> Vec<Candidate> {
     if !r.unresolved.is_empty() || pad(h.pad) > r.pad {
         return vec![];
     }
@@ -543,9 +548,11 @@ fn search_with_rebuy(
             continue;
         }
         let cost = if owned {
+            let mut stock=storage.to_vec();
             plan.fitted
                 .iter()
                 .filter(|m| base.module_in(&m.slot).is_none_or(|old| old.item != m.item))
+                .filter(|m| take_stored(&mut stock,&m.item).is_none())
                 .filter_map(|m| fit::module(&m.item))
                 .map(|m| m.cost)
                 .sum()
@@ -578,6 +585,76 @@ fn search_with_rebuy(
 fn covered(c: &Candidate, credits: Option<i64>) -> bool {
     credits.and_then(|v| u64::try_from(v).ok()).is_some_and(|available|
         (c.cost.ceil() as u64).checked_add(c.reserve).is_some_and(|total| total <= available))
+}
+
+/// Only complete, reproducible journal fits can become tracked orders.
+pub(crate) fn distributor_order(
+    game: &nexus_model::GameState,
+    blueprint: &str,
+    effect: &str,
+) -> Option<Draft> {
+    let ship = game.fleet.current()?;
+    let h = fit::hull(&ship.ship_type)?;
+    let raw: serde_json::Value = serde_json::from_str(ship.loadout_json.as_deref()?).ok()?;
+    if raw["ShipID"].as_u64() != Some(ship.id)
+        || ship.rebuy <= 0
+        || game.awaiting_loadout
+        || raw["Modules"]
+            .as_array()?
+            .iter()
+            .any(|m| !m["On"].is_boolean() || m["Priority"].as_u64().is_none_or(|n| n > 4))
+    {
+        return None;
+    }
+    let base = Plan::from_loadout(&raw)?;
+    if base.hull != h.symbol || base.fitted.iter().any(|m| m.goal.is_some()) {
+        return None;
+    }
+    let mut plan = base.clone();
+    let part = plan
+        .fitted
+        .iter_mut()
+        .find(|p| p.slot.eq_ignore_ascii_case("PowerDistributor"))?;
+    let mut goal = Goal::new(blueprint, 5);
+    goal.experimental = Some(effect.into());
+    if fit::goal_figures(&part.item, &goal).is_empty() {
+        return None;
+    }
+    part.goal = Some(goal);
+    let fig = fit::figures(&plan)?;
+    let best = Candidate {
+        plan,
+        fig,
+        cost: 0.,
+        reserve: ship.rebuy as u64,
+        journal_reserve: true,
+    };
+    let mut d = Order::build_draft(
+        h,
+        Some(ship.id),
+        &base,
+        &best,
+        None,
+        false,
+        "Keep installed equipment. Verify workshop access, gather remaining materials, then apply only missing distributor grades and Super Conduits.",
+    );
+    let order = d.fitting.as_ref()?;
+    if !order.still_applicable(game) || order.remaining(Some(&base)).is_empty() {
+        return None;
+    }
+    d.title = "Engineer the fitted power distributor".into();
+    d.validate().ok()?;
+    Some(d)
+}
+
+fn take_stored<'a>(
+    stock: &mut Vec<&'a nexus_model::fleet::StoredModuleInfo>,
+    item: &str,
+) -> Option<&'a nexus_model::fleet::StoredModuleInfo> {
+    let i = stock.iter().position(|m| {
+        m.name.eq_ignore_ascii_case(item) && !m.hot && !m.in_transit && m.engineering.is_none()
+    })?;
+    Some(stock.remove(i))
 }
 
 pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
@@ -666,7 +743,12 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     }
     rows.push(format!("Required minimums · {:.1} t cargo · {:.0} seats · {:.1} ly max · {:.1} ly laden · {:.0} m/s. Ceiling including rebuy {}.",r.cargo,r.seats,r.range,r.laden,r.speed,r.budget.map_or_else(||"unspecified".into(),|b|format!("{b:.0} Cr"))));
     rows.push(format!("Projection only · minimum boost {:.0} m/s · shield {:.0} MJ. Confirm installed modules in Fleet.",r.boost,r.shield));
-    let mut candidates = search_with_rebuy(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r);
+    let stored_at=gs.fleet.stored_modules_updated;
+    let current_stock=stored_at>gs.fitting_changed && stored_at>=gs.cmdr.last_login && stored_at<=gs.last_event;
+    let market=gs.location.station.as_ref().filter(|s|gs.location.docked && s.market_id!=0).map(|s|s.market_id);
+    let mut stock=gs.fleet.stored_modules.iter().filter(|m|current_stock && market.is_some() && m.market_id==market
+        && loadout.is_some() && owned.is_some_and(|s|gs.aboard()==Some(s.id))).collect::<Vec<_>>();
+    let mut candidates = search_with_storage(h, &base, loadout.is_some(), owned.map(|s| s.rebuy), &r,&stock);
     let credits=gs.trade_capital();
     // Stable partition keeps the role ranking within each affordability group.
     candidates.sort_by_key(|c| !covered(c,credits));
@@ -718,6 +800,14 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
             .is_none_or(|old| old.item != part.item)
             && let Some(m) = fit::module(&part.item)
         {
+            if take_stored(&mut stock,&part.item).is_some() {
+                rows.push(format!("Retrieve {} from local storage. No purchase budgeted.",component(&part.slot,&part.item)));
+                continue;
+            }
+            if let Some(other)=gs.fleet.stored_modules.iter().find(|s|s.name.eq_ignore_ascii_case(&part.item)) {
+                rows.push(format!("Check stored {} in {} before buying. Verify transfer, modifications and availability. Estimate retains catalogue cost.",component(&part.slot,&part.item),other.system.as_deref().unwrap_or("an unverified system")));
+                continue;
+            }
             rows.push(format!(
                 "Source {} · catalogue {:.0} Cr. Check Fleet → Where to buy for stock.",
                 component(&part.slot, &part.item),
@@ -757,7 +847,8 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
             ));
         }
     }
-    let materials = fit::goal_materials(&best.plan);
+    let order_draft=Order::draft(h,owned.map(|s|s.id),&base,best,&r,text);
+    let materials=order_draft.fitting.as_ref().map(|o|o.remaining(loadout.as_ref())).unwrap_or_default();
     let mat = &gs.inventory.materials;
     if !materials.is_empty() {
         rows.push(format!(
@@ -783,7 +874,7 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     rows.push(format!("Options ranked within the tested fits. Funds including rebuy {}. Verify availability, unlocks and transfer costs. No purchases performed.",if funded{"covered by recorded balance"}else{"insufficient or unknown"}));
     let has_change = best.plan != base || owned.is_none() || r.lander;
     let offer = (!missing_owned && funded && has_change && !(r.lander && r.budget.is_some()))
-        .then(|| Order::draft(h, owned.map(|s| s.id), &base, best, &r, text))
+        .then_some(order_draft)
         .filter(|draft| draft.validate().is_ok());
     if r.lander && r.budget.is_some() {
         rows.push(
@@ -796,6 +887,51 @@ pub fn answer(text: &str, model: &Model) -> Option<(String, Option<Draft>)> {
     }
     Some((rows.join("\n"), offer))
 }
+#[test]
+fn distributor_uses_verified_order_and_requires_effect() {
+    use nexus_journal::Timestamp;
+    let mut game=nexus_model::GameState::default();
+    let mut raw=Plan::stock(fit::hull("python").unwrap()).to_loadout();
+    raw["ShipID"]=7.into();
+    raw["Rebuy"]=1_000_000.into();
+    let mut ship=nexus_model::fleet::Ship::new(7,"python");
+    ship.rebuy=1_000_000;
+    ship.loadout_ts=Timestamp(10);
+    ship.loadout_json=Some(raw.to_string());
+    game.fleet.current_ship_id=Some(7);
+    game.fleet.ships.insert(7,ship);
+    game.history.credit_samples.push((Timestamp(10),20_000_000));
+    game.cmdr.credits=20_000_000;
+    let bp="PowerDistributor_HighFrequency";
+    let effect="special_powerdistributor_fast";
+    let mut draft=distributor_order(&game,bp,effect).unwrap();
+    let mut order=draft.fitting.take().unwrap();
+    order.since=15;
+    game.last_event=Timestamp(30);
+    game.history.credit_observed_at=Timestamp(30);
+    for (i,quality,experimental,expected) in [(20,0.5,effect,false),(21,1.0,"",false),(22,1.0,effect,true)] {
+        let module=raw["Modules"].as_array_mut().unwrap().iter_mut().find(|m|m["Slot"].as_str().unwrap().eq_ignore_ascii_case("PowerDistributor")).unwrap();
+        module["Engineering"]=serde_json::json!({"BlueprintName":bp,"Level":5,"Quality":quality,"ExperimentalEffect":experimental});
+        let ship=game.fleet.current_mut().unwrap();
+        ship.loadout_ts=Timestamp(i);
+        ship.loadout_json=Some(raw.to_string());
+        order.observe(&mut draft.steps,&game);
+        assert_eq!(order.confirmed(&draft.steps,&game),expected,"{i} {:?}",draft.steps);
+    }
+    assert!(order.pending_workshops(&game).is_empty());
+    assert!(distributor_order(&game,bp,effect).is_none());
+}
+
+#[test]
+fn local_storage_is_allocated_once() {
+    let mut module=nexus_model::fleet::StoredModuleInfo{name:"test".into(),..Default::default()};
+    let mut stock=vec![&module];
+    assert!(take_stored(&mut stock,"Test").is_some());
+    assert!(take_stored(&mut stock,"Test").is_none());
+    module.in_transit=true;
+    assert!(take_stored(&mut vec![&module],"test").is_none());
+}
+
 #[test]
 fn structured_requests_and_limits() {
     let r = parse(

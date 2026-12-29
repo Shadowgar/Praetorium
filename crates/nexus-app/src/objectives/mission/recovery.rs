@@ -7,6 +7,7 @@ use nexus_model::exploration::Body;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
     JournalGap,
+    MiningChanged,
     LocationUnverified,
     OriginChanged,
     ReturnToTarget,
@@ -21,6 +22,7 @@ enum Reason {
 impl Reason {
     fn guidance(self) -> &'static str {
         match self {
+            Self::MiningChanged => "Check the approved ship, hold, equipment and buyer quote. A replacement starts a new lot and retains prior receipts in history. Review quantities and timing before approving.",
             Self::JournalGap => {
                 "Journal coverage could not be verified. Review a replacement once the current journal and a suitable destination are verified."
             }
@@ -102,6 +104,7 @@ pub(in crate::objectives) struct Inputs {
     balance: Option<(i64, Timestamp, bool)>,
     bodies: Vec<BodyInput>,
     searches: u64,
+    mining_observation: Option<(Timestamp,Timestamp,Timestamp,u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -118,7 +121,7 @@ struct BodyInput {
 
 impl Inputs {
     pub fn capture(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Self> {
-        if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
+        if plan.choice.activity == Activity::Trade || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
             return None;
         }
         let task = plan
@@ -141,7 +144,19 @@ impl Inputs {
                         .eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
             })
         });
-        let reason = if plan.state == Lifecycle::Blocked {
+        let reason = if let Provenance::Trade { route } = &plan.choice.provenance {
+            let outstanding=route.tonnes.saturating_sub(plan.extraction.as_ref().map_or(0,|p|p.sold));
+            let changed_market=game.market.as_ref().filter(|m| m.market_id==route.delivery.id
+                && m.timestamp>route.oldest_quote_at && m.timestamp<=Timestamp::now())
+                .is_some_and(|m| !m.items.iter().any(|item|item.symbol()==route.symbol
+                    && item.demand.is_some_and(|d|d>=outstanding as i64)
+                    && u64::try_from(item.sell_price).ok().and_then(|v|v.checked_mul(route.tonnes))==Some(route.quoted_gross)));
+            let changed = game.fleet.current_ship_id!=Some(route.ship_id)
+                || changed_market || !route.current_quote(Timestamp::now())
+                || game.fleet.current().is_some_and(|s| !s.modules.iter().any(|m|
+                    m.on && m.health>0. && m.item.to_ascii_lowercase().starts_with("int_refinery_")));
+            (plan.state==Lifecycle::Blocked || changed).then_some(Reason::MiningChanged)
+        } else if plan.state == Lifecycle::Blocked {
             Some(Reason::JournalGap)
         } else if !here {
             // Hyperspace is ordinary travel. Wait until the next location record.
@@ -220,13 +235,16 @@ impl Inputs {
                 .map(BodyInput::from)
                 .collect(),
             searches: evidence.searches.map_or(0, |searches| searches.revision()),
+            mining_observation: (reason==Reason::MiningChanged).then(||(
+                game.inventory.cargo.updated,game.fleet.current().map_or(Timestamp::ZERO,|s|s.loadout_ts),
+                game.market.as_ref().map_or(Timestamp::ZERO,|m|m.timestamp),Timestamp::now().0.max(0) as u64/60)),
         })
     }
 
     pub fn recommend(&self, choices: impl FnOnce() -> Vec<Choice>) -> Recovery {
         let limit_reached = self.plan == MAX_PLANS;
         let choices = if self.system.is_some()
-            && self.scanner == Some(true)
+            && (self.reason==Reason::MiningChanged || self.scanner == Some(true))
             && !limit_reached
             && !matches!(
                 self.reason,
@@ -301,6 +319,8 @@ impl Accepted {
     }
 
     pub(in crate::objectives) fn same_destination(&self, choice: &Choice) -> bool {
+        if let (Provenance::Trade {route:a},Provenance::Trade {route:b})=(&self.choice.provenance,&choice.provenance)
+            && a.mining && b.mining {return a==b;}
         self.choice
             .target
             .named(&choice.target.system, &choice.target.body)

@@ -753,6 +753,9 @@ fn m302_compound_ask_and_journal_recalculation() {
     let loadout = r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipID":7,"MaxJumpRange":30.0,"Modules":[{"Slot":"PowerDistributor","Item":"Int_PowerDistributor_Size7_Class5","On":true,"Health":1.0,"Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0}}]}"#;
     let unmodified = loadout.replace(r#","Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0}"#, "");
     replay_line(&mut model, &unmodified);
+    let answer=crate::ai_tools::engineering::proposal("What is the fastest way to engineer my distributor?",
+        AssessmentEvidence::capture(&model,true)).unwrap();
+    assert!(answer.0.contains("The Dweller") && answer.0.contains("Charge Enhanced") && answer.1.is_none());
     let question = "Help me engineer my Type-11 for mining. Check my current modules, engineers and materials. Calculate what I need, find feasible acquisition options, compare routes and prepare a mission for my approval.";
     let mut service = AssistantService::default();
     service.sync_scope(&AiSettings::default(), &model);

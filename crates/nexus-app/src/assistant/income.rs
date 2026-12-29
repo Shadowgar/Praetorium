@@ -215,6 +215,9 @@ fn broad(q: &str) -> Option<Option<&str>> {
         "what is most profitable with my current ship",
         "could i make more money doing something else",
         "how can i make the most money using my fleet",
+        "which of my ships will make the most money",
+        "which of my ships would make the most money",
+        "which ship in my fleet will earn the most",
         "would i make more money mining or doing exobiology",
         "what's the fastest way for me to make money",
         "what is the fastest way for me to make money",
@@ -661,7 +664,7 @@ impl Conversation {
                 lines.push(mine);
             }
             if !mine_found && intent.allows(Domain::Mining) {
-                lines.push("Mining · no verified laser/refinery, free hold and matching ring/buyer combination. Check fitted equipment and refresh local quotes.".into());
+                lines.push("Mining · no verified mining fit, free hold and matching ring/buyer combination. Check fitted equipment and refresh local quotes.".into());
             }
         }
         let mut offer = None;
@@ -1455,6 +1458,7 @@ mod tests {
         data["routes"][0]["sell_at"]["max_pad"] = json!("M");
         data["free_cargo_t"] = json!(225);
         assert!(!answer(&data).contains("2,933,480"));
+        assert_eq!(broad("which of my ships will make the most money in colonia"),Some(Some("colonia")));
         let (q, clauses) =
             refinements("compare exploration and trading within 35 minutes without mining");
         assert_eq!(clauses, ["no mining", "within 35 minutes"]);

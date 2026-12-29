@@ -133,6 +133,10 @@ impl AssistantService {
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
         if verified && within_limit {
+            if let Some(gs)=model.active() && let Some(text)=mining_fleet(question, gs) {
+                self.record_native(question,text,Vec::new(),started);
+                return true;
+            }
             if let Some((text, draft)) = crate::objectives::comparison::answer(
                 question,
                 AssessmentEvidence::capture(model, live).with_searches(searches),
@@ -455,6 +459,177 @@ pub(super) fn is_fleet_roster(question: &str) -> bool {
     classify(question) == Some(Fact::Fleet)
 }
 
+fn mining_fleet(question: &str, gs: &nexus_model::GameState) -> Option<String> {
+    use super::research::MiningEquipment;
+    let q = question.trim().trim_end_matches(['?', '.']).to_lowercase();
+    let improve = q
+        .strip_prefix("how can i improve my ")
+        .or_else(|| q.strip_prefix("how do i improve my "));
+    if improve.is_none()
+        && !matches!(
+            q.as_str(),
+            "what is the best ship i own for platinum mining"
+                | "what's the best ship i own for platinum mining"
+                | "which of my ships is best for platinum mining"
+                | "which of my ships is best for mining"
+                | "what is my best mining ship"
+        )
+    {
+        return None;
+    }
+    let current = |at: Timestamp| !at.is_zero() && at >= gs.cmdr.last_login && at <= gs.last_event;
+    let cargo = &gs.inventory.cargo;
+    let occupied = current(cargo.updated).then(|| cargo.total()).filter(|n| *n >= 0);
+    let funds = gs
+        .trade_capital()
+        .filter(|_| current(gs.history.credit_observed_at));
+    let market = gs
+        .location
+        .station
+        .as_ref()
+        .filter(|s| gs.location.docked && s.market_id != 0)
+        .map(|s| s.market_id);
+    let mut ships = Vec::new();
+    for s in gs.fleet.ships.values() {
+        if let Some(target) = improve {
+            let alias = target.replace('-', " ");
+            if !s.name.eq_ignore_ascii_case(target)
+                && !s.type_name.eq_ignore_ascii_case(target)
+                && !(alias == "type 11" && s.ship_type.eq_ignore_ascii_case("lakonminer"))
+                && !(target == "current ship" && gs.fleet.current_ship_id == Some(s.id))
+            {
+                continue;
+            }
+        }
+        let fit = MiningEquipment::for_ship(s);
+        let (laser, support) = fit.laser_score();
+        let aboard = gs.aboard() == Some(s.id);
+        let transit = s.location.in_transit_at(Timestamp::now());
+        let local = aboard
+            || (!transit
+                && market.is_some()
+                && s.location.market_id == market
+                && s.location
+                    .system
+                    .as_ref()
+                    .is_none_or(|n| n.eq_ignore_ascii_case(&gs.location.system)));
+        let known = !s.loadout_ts.is_zero()
+            && s.loadout_ts <= gs.last_event
+            && !s.modules.is_empty()
+            && (!aboard || current(s.loadout_ts) && !gs.awaiting_loadout);
+        let free = occupied
+            .filter(|_| known)
+            .map(|n| i64::from(s.cargo_capacity) - n);
+        let covered = funds.filter(|_| s.rebuy > 0).map(|n| n >= s.rebuy);
+        let usable = known && laser && free.is_some_and(|n| n > 0) && covered != Some(false) && !transit;
+        let key = (
+            usable,
+            known && laser,
+            local,
+            support,
+            covered == Some(true),
+            free,
+            aboard,
+            std::cmp::Reverse(s.id),
+        );
+        let position = if aboard {
+            "aboard"
+        } else if transit {
+            "transfer pending"
+        } else if local {
+            "same station, switch and verify cargo"
+        } else {
+            "verify travel or transfer"
+        };
+        let space = free.map_or_else(
+            || "hold unverified".into(),
+            |n| {
+                if n < 0 {
+                    format!("cargo exceeds capacity by {} t", -n)
+                } else {
+                    format!("{n} t free after transfer")
+                }
+            },
+        );
+        let reserve = covered.map_or_else(
+            || "rebuy coverage unknown".into(),
+            |ok| {
+                format!(
+                    "{} Cr rebuy {}",
+                    nexus_data::names::group_unsigned(s.rebuy as u64),
+                    if ok { "covered" } else { "shortfall" }
+                )
+            },
+        );
+        let equipment = if known {
+            fit.methods()
+        } else {
+            "refresh Loadout in Outfitting".into()
+        };
+        let mut row = format!(
+            "{} · {position} · {}. {equipment}. {space}, {reserve}.",
+            ship_label(s),
+            ship_location(gs, s, Timestamp::now())
+        );
+        if known {
+            let mods = s
+                .modules
+                .iter()
+                .filter_map(|m| {
+                    let e = m.engineering.as_ref()?;
+                    Some(format!(
+                        "{} G{}",
+                        nexus_data::engineering::blueprint_name(&m.item, &e.blueprint),
+                        e.level
+                    ))
+                })
+                .take(4)
+                .collect::<Vec<_>>();
+            if !mods.is_empty() {
+                row.push_str(&format!(" Installed · {}.", mods.join(", ")));
+            }
+            if improve.is_some() {
+                if laser && support == 2 {
+                    row.push_str(" Keep the mining tools. Check sustained distributor recharge and laden range before changing modules.");
+                } else if s.ship_type.eq_ignore_ascii_case("lakonminer") || laser {
+                    for need in fit.gaps() {
+                        row.push_str(&format!(
+                            " Check {need} power, health and storage before sourcing."
+                        ));
+                    }
+                } else {
+                    row.push_str(" Specify a refit goal such as laden range, cargo or boost for a projected comparison.");
+                }
+            }
+        }
+        ships.push((key, row));
+    }
+    if ships.is_empty() {
+        return Some(
+            "No matching owned ship is recorded. Refresh Stored Ships and Loadout before comparing fits."
+                .into(),
+        );
+    }
+    ships.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let headline = if improve.is_some() {
+        "Recorded fit and upgrade checks"
+    } else if ships[0].0.0 {
+        "Best recorded laser fit first · local access, limpet support, rebuy and free capacity"
+    } else {
+        "No verified usable laser fit. Check equipment, cargo and rebuy."
+    };
+    Some(format!(
+        "{headline}\n{}\nStored fits are conditional. Verify equipment after boarding and reserve space for limpets. Yield and transfer costs remain unverified.",
+        ships
+            .into_iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, (_, row))| format!("{}. {row}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+
 fn fleet_roster(state: &nexus_model::GameState, roster: &mut Vec<u64>) -> String {
     use std::fmt::Write;
     let mut ships: Vec<_> = state.fleet.ships.values().collect();
@@ -570,6 +745,26 @@ pub(super) mod tests {
         assert!(model.active().unwrap().awaiting_loadout);
         replay_line(&mut model,load);
         assert!(!model.active().unwrap().awaiting_loadout);
+    }
+
+    #[test]
+    fn mining_fleet_uses_equipment_and_verifies_rebuy() {
+        let mut model=model_with_evidence(Some(1_000_000),true);
+        replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipName":"Miner","ShipID":7,"Rebuy":300,"CargoCapacity":40,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0}]}"#);
+        let gs=model.active_mut().unwrap();
+        gs.inventory.cargo.updated=gs.last_event;
+        let mut large=gs.fleet.current().unwrap().clone();
+        large.id=8;
+        large.modules.clear();
+        large.cargo_capacity=300;
+        large.name="Freighter".into();
+        gs.fleet.ships.insert(8,large);
+        let question="What is the best ship I own for platinum mining?";
+        let text=mining_fleet(question,gs).unwrap();
+        assert!(text.contains("40 t free") && text.find("ID 7")<text.find("ID 8"),"{text}");
+        assert!(mining_fleet("How can I improve my Type-11?",gs).unwrap().contains("prospector"));
+        gs.fleet.ships.get_mut(&7).unwrap().rebuy=2_000_000;
+        assert!(mining_fleet(question,gs).unwrap().contains("shortfall"));
     }
 
     #[test]

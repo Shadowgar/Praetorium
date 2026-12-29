@@ -43,6 +43,13 @@ impl Order {
         r: &Request,
         text: &str,
     ) -> Draft {
+        Self::build_draft(h,ship,base,best,r.budget,r.lander,text)
+    }
+
+    pub(super) fn build_draft(
+        h: &Hull, ship: Option<u64>, base: &Plan, best: &Candidate,
+        budget: Option<f64>, lander: bool, text: &str,
+    ) -> Draft {
         let parts = best
             .plan
             .fitted
@@ -80,8 +87,8 @@ impl Order {
             materials: fit::goal_materials(&best.plan),
             price: best.cost.ceil() as u64,
             reserve: best.reserve,
-            ceiling: r.budget.map(|b| b.floor() as u64),
-            nomad: r.lander,
+            ceiling: budget.map(|b| b.floor() as u64),
+            nomad: lander,
             hatch: Some((best.plan.hatch, best.plan.hatch_priority)),
             new_hull: ship.is_none(),
             since: 0,
@@ -103,7 +110,7 @@ impl Order {
             order
                 .ceiling
                 .map_or_else(|| "unspecified".into(), |v| format!("{v} Cr")),
-            if r.lander {
+            if lander {
                 " Nomad vehicle price excluded."
             } else {
                 ""
@@ -291,6 +298,18 @@ impl Order {
         stops.into_iter().collect()
     }
 
+    pub(crate) fn pending_workshops(&self,game:&GameState)->Vec<(String,String)> {
+        if self.remaining(self.live_plan(game).as_ref()).is_empty(){return Vec::new()}
+        let mut stops=self.workshops();
+        stops.sort_by_key(|(name,_)| {
+            let record=nexus_data::engineering::engineer_by_name(name);
+            let rank=game.cmdr.unlocked_engineers().find(|e|e.name.eq_ignore_ascii_case(name)).and_then(|e|e.rank);
+            let distance=record.zip(game.location.star_pos).map_or(u64::MAX,|(e,pos)|(100.*e.distance_to(pos)) as u64);
+            (rank!=Some(5),rank.is_none(),distance)
+        });
+        stops
+    }
+
     pub(crate) fn shopping(
         &self,
         game: &GameState,
@@ -314,6 +333,9 @@ impl Order {
             "{target} · original estimate {} Cr plus {} Cr reserve",
             self.price, self.reserve
         )];
+        for n in needs.iter().filter(|n| n.note.is_some() && n.group!=crate::shopping::Group::Hull) {
+            notes.push(format!("{} · {}",n.name,n.note.as_deref().unwrap_or_default()));
+        }
         let plan = self.live_plan(game);
         let requirements = self.remaining(plan.as_ref());
         let mat = &game.inventory.materials;
@@ -444,7 +466,11 @@ impl Order {
             );
         }
         if self.parts.iter().any(|p| p.full_roll) {
-            labels.push("Engineer the drive · G5 increased range, fully rolled".into());
+            if self.parts.iter().any(|p|p.full_roll && p.slot.eq_ignore_ascii_case("PowerDistributor")) {
+                labels.push("Verify Charge Enhanced G5 at full quality and Super Conduits on the distributor".into());
+            } else {
+                labels.push("Engineer the drive · G5 increased range, fully rolled".into());
+            }
         }
         if self.nomad {
             labels.push("Acquire and launch a Nomad from the fitted vessel bay".into());
@@ -599,7 +625,8 @@ impl Order {
                 blueprint
                     && (m.on, m.priority) == p.power
                     && (p.full_roll || p.retained_engineering == m.engineering)
-                    && p.effect == m.experimental
+                    && (p.effect == m.experimental || p.full_roll && p.effect.as_deref().zip(m.experimental.as_deref())
+                        .is_some_and(|(a,b)|a.eq_ignore_ascii_case(b)))
                     && (!p.full_roll
                         || m.engineering.as_ref().is_some_and(|e| {
                             e["Level"].as_u64() == p.blueprint.as_ref().map(|(_, g)| u64::from(*g))

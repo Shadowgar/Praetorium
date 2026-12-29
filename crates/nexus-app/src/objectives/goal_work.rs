@@ -62,7 +62,7 @@ pub(crate) fn work_order(text: &str) -> Option<Draft> {
             && let Some(n @ 1..=5000) = whole_number(&item[..index])
             && let Some(ore) = ["tonnes of ", "tons of ", "tonnes ", "tons ", "t of ", "t "]
                 .iter().find_map(|prefix| item[index..].trim_start().strip_prefix(prefix))
-            && matches!(ore, "platinum" | "painite" | "low temperature diamonds" | "tritium")
+            && matches!(ore, "platinum" | "painite" | "low temperature diamonds" | "tritium" | "monazite")
         {
             let mut draft = mining(text, Some(ore));
             draft.constraints.push_str(&format!(". Mine quantity {n}"));
@@ -70,7 +70,7 @@ pub(crate) fn work_order(text: &str) -> Option<Draft> {
         }
         if matches!(
             item,
-            "platinum" | "painite" | "low temperature diamonds" | "tritium"
+            "platinum" | "painite" | "low temperature diamonds" | "tritium" | "monazite"
         ) {
             return Some(mining(text, Some(item)));
         }

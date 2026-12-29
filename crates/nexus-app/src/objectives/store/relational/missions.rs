@@ -213,6 +213,7 @@ fn apply_batch(plan: &mut Accepted, events: impl IntoIterator<Item = journal::Ob
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Checkpoint {
+    Extraction(Cursor, Option<Cursor>, Option<Cursor>, Option<Track>, crate::objectives::mission::extraction::Progress),
     Measured(Cursor, Option<Cursor>, Option<Cursor>, Track),
     Legacy(Cursor, Option<Cursor>, Option<Cursor>),
 }
@@ -312,7 +313,12 @@ pub(super) fn read(
         let owner = memory.objective(objective).ok_or(Error::DamagedScope)?;
         let target: Target = load(row, "destination")?;
         let (provenance, activity): (Provenance, Activity) = load(row, "provenance")?;
+        let mut extraction = None;
         let (cursor, paused_at, sample_floor, outcome) = match load(row, "cursor")? {
+            Checkpoint::Extraction(cursor, pause, floor, outcome, progress) => {
+                extraction = Some(progress);
+                (cursor, pause, floor, outcome)
+            }
             Checkpoint::Measured(cursor, pause, floor, outcome) => (cursor, pause, floor, Some(outcome)),
             Checkpoint::Legacy(cursor, pause, floor) => (cursor, pause, floor, None),
         };
@@ -328,7 +334,7 @@ pub(super) fn read(
                 activity,
                 estimate: outcome.as_ref().and_then(|track| track.estimate.clone()),
             },
-            outcome,
+            outcome, extraction,
             activation: load(row, "activation")?,
             cursor,
             paused_at,
@@ -474,10 +480,12 @@ pub(super) fn write(
         plan.validate().map_err(Error::Rejected)?;
         let objective = Unsigned(plan.objective);
         let checkpoint = (&plan.cursor, &plan.paused_at, &plan.sample_floor);
-        let checkpoint = match &plan.outcome {
+        let checkpoint = if let Some(progress) = &plan.extraction {
+            bytes(&(checkpoint.0, checkpoint.1, checkpoint.2, &plan.outcome, progress))?
+        } else { match &plan.outcome {
             Some(track) => bytes(&(checkpoint.0, checkpoint.1, checkpoint.2, track))?,
             None => bytes(&checkpoint)?,
-        };
+        }};
         tx.execute(
             "INSERT INTO mission_plan VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(scope_id, objective_id, plan_id) DO UPDATE SET

@@ -839,7 +839,7 @@ impl NexusTools {
         let spots = db
             .hotspots_near(&HotspotQuery { origin, signal: commodity.clone(), max_distance_ly: Some(radius), min_count: 1, limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(6).clamp(1, 15) })
             .map_err(|e| e.to_string())?;
-        let sells = db
+        let mut sells = db
             .search_commodity(&CommodityQuery {
                 commodity: commodity.clone(),
                 mode: TradeMode::SellToStation,
@@ -847,15 +847,38 @@ impl NexusTools {
                 max_distance_ly: Some(radius * 2.0),
                 min_pad: me.pad,
                 max_age_hours: Some(72.0),
-                limit: 3,
+                include_carriers: true,
+                open_carriers_only: true,
+                limit: 8,
                 ..Default::default()
             })
             .map_err(|e| e.to_string())?;
+        // Recheck mobile markets after resolving the indexed hits. A carrier
+        // may have moved or changed access since its price was published.
+        let now=nexus_journal::Timestamp::now().0;
+        sells.retain(|h| {
+            if !h.is_carrier {return true}
+            (0..3600).contains(&now.saturating_sub(h.updated_unix))
+                && db.station(h.market_id).ok().flatten().is_some_and(|s|
+                    s.is_carrier && s.system_id64.is_some() && s.system_id64==h.system_id64
+                    && s.name.eq_ignore_ascii_case(&h.station)
+                    && s.market_updated_unix==h.updated_unix
+                    && nexus_galaxy::CarrierAccess::allows_public_docking(true,s.carrier_docking_access.as_deref()))
+        });
+        let symbol=db.commodity_symbol(&commodity);
+        let model=(self.caller==Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
+        let frontier=self.frontier.as_ref().map(|cache|cache.read());
+        let dock_quote=|market_id| {
+            let m=model.as_deref()?;
+            let g=m.active()?;
+            if !g.location.docked || g.location.station.as_ref()?.market_id!=market_id {return None}
+            frontier.as_ref()?.research_quote(m,market_id,symbol.as_deref()?)
+        };
         Ok(json!({
-            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near, "station_search_pad_note": me.pad_note,
+            "commodity": commodity, "commodity_symbol": symbol, "near": near, "station_search_pad_note": me.pad_note,
             "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
             "best_sell_prices": sells.iter().filter(|h| route_pads_fit(me.pad, h.max_pad, h.max_pad))
-                .map(|h| json!({ "max_pad":h.max_pad, "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
+                .map(|h| json!({ "frontier_quote":dock_quote(h.market_id), "max_pad":h.max_pad, "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
         }))
     }

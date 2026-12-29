@@ -96,7 +96,7 @@ pub struct ObjectiveService {
     read_only: bool,
     journal: Option<Arc<RwLock<JournalIndex>>>,
     more_journal: bool,
-    recovery_observed: Option<(i64, Observation, bool, u64)>,
+    recovery_observed: Option<(i64, Observation, bool, u64, i64, Option<Timestamp>)>,
     recovery_inputs: Option<RecoveryInputs>,
     recommendations: super::plan::Recommendations,
     recovery: Option<Recovery>,
@@ -268,7 +268,8 @@ impl ObjectiveService {
         let (Some(binding), Some(snapshot)) = (&self.binding, &mut self.snapshot) else {
             return;
         };
-        let observed = (snapshot.revision, Observation::capture(model), live, searches.revision());
+        let observed = (snapshot.revision, Observation::capture(model), live, searches.revision(),
+            Timestamp::now().0/60, model.active().and_then(|g|g.market.as_ref().map(|m|m.timestamp)));
         if self.recovery_observed == Some(observed) {
             return;
         }
@@ -391,12 +392,23 @@ impl ObjectiveService {
             if self.more_journal || model.active().is_none_or(|g| !order.confirmed(&obj.draft.steps,g)){return false;}
             recovery_observation=Some((model.events_applied, AssessmentEvidence::capture(model,true).aboard_mapping_ship()));
         }
+        if let Command::ReplaceMission(_, _, choice) | Command::AcceptMission(_, choice)
+            | Command::ApproveIncomeTrip { choice, .. } = &command
+            && let super::mission::Provenance::Trade { route } = &choice.provenance
+            && route.mining
+            && model.active().is_none_or(|game| {
+                !crate::assistant::research::can_start_mining(route, game, Timestamp::now())
+            })
+        {
+            return false;
+        }
         if let Command::ReplaceMission(id, plan, choice) = &command {
             let offered = self.recovery.as_ref().is_some_and(|recovery| {
                 recovery.objective == *id && recovery.plan == *plan && recovery.choices.contains(choice)
             });
             if !offered || self.more_journal
-                || self.recovery_observed.is_none_or(|(saved, observed, live, _)| {
+                || self.recovery_observed.is_none_or(|(saved, observed, live, _, _, market)| {
+                    market != model.active().and_then(|g|g.market.as_ref().map(|m|m.timestamp)) ||
                     saved != revision || !live || observed != Observation::capture(model)
                 })
             {

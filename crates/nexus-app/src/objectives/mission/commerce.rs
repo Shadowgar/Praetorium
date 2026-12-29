@@ -41,6 +41,14 @@ pub(crate) struct Trade {
     pub travel_to_pickup: bool,
     #[serde(default)]
     pub mining: bool,
+    #[serde(default)]
+    pub reserved: u64,
+    #[serde(default)]
+    pub carrier: bool,
+    #[serde(default)]
+    pub limpets: Option<u64>,
+    #[serde(default)]
+    pub method: Method,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +59,34 @@ pub(super) struct Receipt {
     pub tonnes: u64,
 }
 
+#[derive(Default,Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub(crate) enum Method {
+    #[default]
+    Laser,
+    Core,
+    Subsurface,
+    Surface,
+}
+
 impl Trade {
+    pub fn current_quote(&self, now: Timestamp) -> bool {
+        let lifetime=if self.carrier {3600} else {72*3600};
+        (0..lifetime).contains(&now.0.saturating_sub(self.oldest_quote_at.0))
+    }
+
+    pub fn preparation(&self) -> String {
+        let tools=match self.method {
+            Method::Laser=>"Check laser and refinery",
+            Method::Core=>"Check seismic charges, abrasion blaster, pulse wave analyser, prospector and refinery",
+            Method::Subsurface=>"Check displacement missiles, prospector and refinery",
+            Method::Surface=>"Check surface deposits, abrasion blaster, prospector and refinery",
+        };
+        let supplies=self.limpets.map_or_else(||"limpet requirement unknown".into(),
+            |n|format!("allow {n} limpets from recorded usage"));
+        let buyer=if self.carrier {" Confirm carrier location and public docking."} else {""};
+        format!("{tools} · {supplies}.{buyer}")
+    }
+
     pub fn valid(&self) -> bool {
         self.delivery.valid() && self.ship_id != 0
             && (if self.mining {
@@ -92,7 +127,10 @@ impl Trade {
 
     pub fn instructions(&self) -> String {
         if self.mining {
-            return format!("Enter {} in {}, refine {} t {}, then dock and sell at {} in {}.",
+            let reserve = if self.reserved == 0 { String::new() } else {
+                format!(" Keep {} t of existing {} separate.", self.reserved, self.commodity)
+            };
+            return format!("Enter {} in {}, refine {} t {}, then dock and sell at {} in {}.{reserve}",
                 self.pickup.station, self.pickup.system, self.tonnes, self.commodity, self.delivery.station, self.delivery.system);
         }
         let first = if self.travel_to_pickup { "Dock at the pickup station and check its live market. " } else { "" };
@@ -180,6 +218,7 @@ impl Trade {
     pub(super) fn disrupts(&self, event: &super::journal::Observation, task: Task) -> bool {
         let matching = |kind: &str| nexus_galaxy::normalize_symbol(kind) == self.symbol;
         event.cargo_uncertainty || match &event.event {
+            Event::CargoDepot(c) => !self.mining || c.cargo_type.as_deref().is_none_or(matching),
             Event::CargoTransfer(c) => !self.mining || c.transfers.is_empty()
                 || c.transfers.iter().any(|item| item.kind.is_empty() || matching(&item.kind)),
             Event::MarketBuy(buy) => matching(&buy.kind),

@@ -176,7 +176,7 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
     };
     let bp = find_blueprint(Some(MODULE), "Charge Enhanced")?;
     let x = find_experimental(MODULE, "Super Conduits")?;
-    let mut out = vec![
+    let mut out:Vec<String> = vec![
         TITLE.into(),
         "Proposed for sustained recharge at a capacity cost. Check mining laser draw and reserves before accepting.".into(),
         format!(
@@ -185,7 +185,9 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
             ship.id,
             ship.modules.len(),
             nexus_data::ships::known_pad_size(&ship.ship_type).unwrap_or('?'),
-            fitted_row(m)
+            m.engineering.as_ref().map_or_else(|| format!("{} · unmodified",display_name(&m.item)),
+                |e|format!("{} · {} G{} · {:.0}% · {}",display_name(&m.item),eng::blueprint_name(&m.item,&e.blueprint),
+                    e.level,e.quality*100.,e.experimental.as_deref().unwrap_or("no experimental recorded")))
         ),
     ];
     out.push(format!(
@@ -199,6 +201,19 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
     ));
     if let Some(text) = ev.resources() {
         out.push(text)
+    }
+    if let Some(raw) = ship.loadout_json.as_deref().and_then(|v|serde_json::from_str(v).ok())
+        && let Some(mut plan) = nexus_data::fitting::Plan::from_loadout(&raw)
+        && let Some(before)=nexus_data::fitting::figures(&plan)
+        && let Some(part)=plan.fitted.iter_mut().find(|part|part.slot.eq_ignore_ascii_case(&m.slot)) {
+        let mut goal=nexus_data::fitting::Goal::new(&bp.symbol,5);
+        goal.experimental=Some(x.symbol.clone());
+        if !nexus_data::fitting::goal_figures(&part.item,&goal).is_empty() {
+            part.goal=Some(goal);
+            if let Some(after)=nexus_data::fitting::figures(&plan) {
+                out.push(format!("Weapon capacitor · installed {:.1} MJ, projected {:.1} MJ. Recharge {:.1} to {:.1} MJ/s at the same pips. Engine capacitor · installed {:.1} MJ, projected {:.1} MJ.",before.wep.capacity,after.wep.capacity,before.wep.recharge,after.wep.recharge,before.engines_capacity,after.engines_capacity));
+            }
+        }
     }
     out.push(format!(
         "Fitted modules - {}",
@@ -295,6 +310,7 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
     }
     out.push("Prefer unlocked rank 5, then other unlocked workshops, then distance. Actual route, permits, refuelling, time and credit cost unverified.".into());
     if let Some((first, _)) = engineers.first() {
+        out.insert(1, format!("1. Check access at {} in {} before travelling. 2. Collect missing materials or use one exchange plan. 3. Visit {} for remaining grades and the experimental effect. 4. Verify the new loadout.", first.base, first.system, first.name));
         if !unlocked(gs, first) {
             out.push("No G5 workshop access confirmed. Verify unlocks first.".into());
         } else if gs.cmdr.engineers[&first.id].rank != Some(5) {
@@ -395,8 +411,11 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
             None,
         ));
     }
+    let fastest=matches!(q.trim().trim_end_matches(['?','.']), "what is the fastest way to engineer my distributor"
+        | "what's the fastest way to engineer my distributor" | "how can i engineer my power distributor"
+        | "what is the fastest way to engineer my power distributor");
     let type11 = q.contains("type-11") || q.contains("type 11");
-    if !(q.contains("charge enhanced") && q.contains("super conduits") && q.contains("g5")
+    if !(fastest || q.contains("charge enhanced") && q.contains("super conduits") && q.contains("g5")
         || type11
             && q.contains("engineer")
             && q.contains("mining")
@@ -421,7 +440,16 @@ pub(crate) fn proposal(q: &str, ev: AssessmentEvidence<'_>) -> Option<(String, O
         Ok(r) => r,
         Err(reason) => return Some((reason, None)),
     };
+    if fastest {
+        text.insert_str(0,"For sustained recharge, compare Charge Enhanced G5 with Super Conduits. Prioritize verified access and held materials. Travel time depends on your route.\n");
+    }
     let draft = if ready && q.contains("mission") {
+        if let Some(order)=crate::refit::distributor_order(gs, &find_blueprint(Some(MODULE),"Charge Enhanced").ok()?.symbol,
+            &find_experimental(MODULE,"Super Conduits").ok()?.symbol) {
+            text.push_str("\nReview the ship-bound order. A later matching loadout, experimental effect and rebuy reserve are required for completion.");
+            return Some((text,Some(order)));
+        }
+        text.push_str("\nA fully verifiable fitting order is unavailable. This checklist requires manual confirmation.");
         let d = Draft {
             title: TITLE.into(),
             constraints: binding(gs)?,

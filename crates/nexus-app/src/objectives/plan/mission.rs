@@ -800,6 +800,7 @@ impl Mission {
             if let Some(report) = searches.fresh_income_report(key) {
                 for candidate in &report.mining {
                     if let Some(route) = candidate.route(game, intent, now)
+                        && candidate.buyer_matches(game,now,evidence.allow_frontier,route.tonnes)
                         && !mission.trades.iter().any(|(existing, _)| existing.key() == route.key())
                     {
                         let mut metrics = IncomeEconomics {

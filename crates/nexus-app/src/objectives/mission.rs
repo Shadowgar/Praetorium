@@ -4,6 +4,7 @@ use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod commerce;
+pub(in crate::objectives) mod extraction;
 pub(super) mod journal;
 pub(super) mod outcome;
 pub(super) mod recovery;
@@ -219,6 +220,7 @@ pub(super) struct Accepted {
     pub state: Lifecycle,
     pub steps: Vec<Step>,
     pub outcome: Option<outcome::Track>,
+    pub extraction: Option<extraction::Progress>,
 }
 
 const CARGO_ATTRIBUTION_INTERRUPTED: &str =
@@ -344,6 +346,7 @@ impl Choice {
         self.tasks().iter().map(|task| {
             if let Provenance::Trade { route } = &self.provenance {
                 match task {
+                    Task::Pickup if route.mining => return format!("{} Travel to {} in {}. Keep {} t of existing {} separate.",route.preparation(),route.pickup.station,route.pickup.system,route.reserved,route.commodity),
                     Task::Pickup => return format!("Travel to {} in {}.", route.pickup.station, route.pickup.system),
                     Task::Acquire if route.mining => return format!("Extract and refine {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
                     Task::Acquire => return format!("Confirm stock and buy {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
@@ -479,6 +482,9 @@ impl Memory {
                         Some(route) if route.mining && matches!(task, Task::Acquire | Task::Sell) => {
                             let count = step.evidence.last().and_then(|e| e.observation.commerce).map_or(0, |r| r.tonnes);
                             let remaining = route.tonnes.saturating_sub(count);
+                            if task == Task::Acquire && let Some(p) = &plan.extraction && !p.in_ring {
+                                return format!("Return to {} in {}. Refine {remaining} t more {}. {} t sold, {} t retained for delivery.", route.pickup.station, route.pickup.system, route.commodity, p.sold, p.held);
+                            }
                             if task == Task::Acquire {
                                 format!("Refined {count}/{} t {}. Refine {remaining} t more at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system)
                             } else {
@@ -493,12 +499,15 @@ impl Memory {
                     }
                 }
             }),
+            Lifecycle::Blocked if let Some(route) = route && route.mining => Some(format!(
+                "Progress paused. Compare {} in the ship hold with Transactions and the last verified sale. Check the approved ship and journal coverage. Review a fresh replacement in Objectives before accepting a restart.", route.commodity)),
             Lifecycle::Blocked if route.is_some() => Some(CARGO_ATTRIBUTION_INTERRUPTED.into()),
             Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices.".into()),
             _ => None,
         };
         let timeline = plan.timeline();
-        let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
+        let mut progress: Vec<_> = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
+        if let Some(p) = &plan.extraction { progress.insert(0, p.line()); }
         let (acquisition_cost, gross_sale) = route.map(|r| plan.commercial_amounts(r)).unwrap_or_default();
         let (rewards, settlement) = match route {
             Some(route) => (plan.commercial_receipts(route), Settlement::default()),
@@ -630,6 +639,7 @@ impl Accepted {
             state: Lifecycle::Running,
             steps,
             outcome: None,
+            extraction: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -643,6 +653,7 @@ impl Accepted {
             && self.definition.steps.is_empty()
             && self.definition.validate().is_ok()
             && self.choice.valid()
+            && self.extraction.as_ref().is_none_or(|p| p.valid(self))
             && self.activation.valid()
             && self.cursor.valid()
             && self.activation.order() <= self.cursor.order()
@@ -718,7 +729,7 @@ impl Accepted {
 
     pub fn apply(&mut self, event: &journal::Observation) -> Outcome<()> {
         // A replayed observation cannot advance another step or resurrect a retired plan.
-        if self.state != Lifecycle::Running || self.steps.iter().flat_map(|s| &s.evidence)
+        if self.state != Lifecycle::Running || event.cursor.order() <= self.cursor.order() || self.steps.iter().flat_map(|s| &s.evidence)
             .any(|seen| seen.locator.order() >= event.cursor.order()) {
             return Ok(());
         }
@@ -737,45 +748,11 @@ impl Accepted {
         {
             return Ok(());
         }
+        if let Provenance::Trade { route } = &self.choice.provenance && route.mining {
+            return self.apply_extraction(event, &route.clone());
+        }
         let candidate = if let Provenance::Trade { route } = &self.choice.provenance {
-            if route.mining && event.scoped {
-                use nexus_journal::events::Event;
-                let matching = |name: &str| nexus_galaxy::normalize_symbol(name) == route.symbol;
-                let recorded = |task| self.steps.iter().find(|s| s.task == task)
-                    .and_then(|s| s.evidence.last()?.observation.commerce).map_or(0, |r| r.tonnes);
-                let held = recorded(Task::Acquire).saturating_sub(recorded(Task::Sell));
-                // Inventory can disprove attribution. Never count it as extraction.
-                if let Event::Cargo(cargo) = &event.event && cargo.vessel.eq_ignore_ascii_case("ship") {
-                    if let Some(items) = &cargo.inventory {
-                        let actual = items.iter().filter(|item| matching(&item.name))
-                            .map(|item| i128::from(item.count)).sum::<i128>();
-                        if actual != i128::from(held) { return Err("Cargo attribution needs verification.".into()); }
-                    } else if i128::from(cargo.count) < i128::from(held) {
-                        return Err("Cargo below verified extraction.".into());
-                    }
-                }
-                if step.task == Task::Acquire && let Event::EjectCargo(cargo) = &event.event
-                    && matching(&cargo.kind) && let Some(count) = cargo.count.and_then(|n| u64::try_from(n).ok())
-                    && count > 0 && count <= held {
-                    let progress = &mut self.steps[position].evidence;
-                    if count == held {
-                        progress.clear();
-                    } else if let Some(receipt) = progress.last_mut().and_then(|e| e.observation.commerce.as_mut()) {
-                        receipt.tonnes -= count;
-                    }
-                    return Ok(());
-                }
-            }
-            let mut candidate = route.evidence(event, step.task);
-            // Keep a cumulative receipt at the latest covered cursor. Reopening the
-            // profile resumes at that cursor without a per-tonne evidence limit.
-            if route.mining && let Some(next) = candidate.as_mut()
-                && let Some(previous) = step.evidence.last().and_then(|e| e.observation.commerce)
-                && let Some(receipt) = next.observation.commerce.as_mut() {
-                receipt.tonnes = previous.tonnes.checked_add(receipt.tonnes)
-                    .filter(|n| *n <= route.tonnes).ok_or("Sale exceeds attributable cargo.")?;
-                receipt.total = previous.total.checked_add(receipt.total).ok_or("Sale total overflow.")?;
-            }
+            let candidate = route.evidence(event, step.task);
             if candidate.is_none() && (event.scoped || event.unowned) && route.disrupts(event, step.task) {
                 return Err("Cargo attribution needs verification.".into());
             }
@@ -884,6 +861,7 @@ impl Accepted {
             if self.state == Lifecycle::Blocked {
                 lines.push(CARGO_ATTRIBUTION_INTERRUPTED.into());
             }
+            if let Some(p) = &self.extraction { lines.push(p.line()); }
             lines.extend(self.progress_lines());
             return lines;
         }
@@ -896,6 +874,9 @@ impl Accepted {
     }
 
     fn commercial_amounts(&self, route: &commerce::Trade) -> (Option<u64>, Option<u64>) {
+        if route.mining && let Some(progress) = &self.extraction {
+            return (None, (progress.gross > 0).then_some(progress.gross));
+        }
         let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
         let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
         let cost = if route.mining { None } else { cash.next() };

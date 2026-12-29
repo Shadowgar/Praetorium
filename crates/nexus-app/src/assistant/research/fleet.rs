@@ -52,6 +52,9 @@ pub(in crate::assistant) fn roles(ship: &Ship) -> String {
             "mining tool, refinery needed"
         });
     }
+    if has("hpt_mining_subsurfdispmisle") { roles.push("subsurface displacement"); }
+    if has("hpt_mining_abrblstr") { roles.push("surface abrasion"); }
+    if has("hpt_mrascanner_") { roles.push("pulse wave analyser"); }
     if has("hpt_mining_seismchrg") {
         roles.push("seismic charges");
     }
