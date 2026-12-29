@@ -4,6 +4,13 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.36 | Mining, acquisition and engineering
+
+- Track new extraction, cargo losses and partial sales across sessions. Review replacement mining proposals when conditions change.
+- Compare recorded mining fits, supplies, buyer demand and carrier access.
+- Plan refits for six roles with equipment sourcing, material exchanges, gathering leads and workshop routes. Confirm transfer arrival and completed engineering from journal evidence.
+- Prepare an isolated Alpha.35 fallback from a migrated V3 profile using the [offline procedure](docs/CORE-03D-V3-STORAGE.md#preparing-a-separate-alpha35-fallback-in-development).
+
 ### 0.1.0-alpha.35 | Gameplay monitoring and Cognitive Core
 
 - Recover same-session cockpit readings on startup. Retain dated switch and power observations across unrelated journal entries.
