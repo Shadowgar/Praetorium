@@ -473,7 +473,9 @@ pub(crate) fn answer(
     {
         return None;
     }
-    if !domains.is_empty() && terms.split_whitespace().any(|word| word == "only") {
+    // Named comparison operands define the candidate set. General income
+    // requests and explicit exclusions alone leave the other activities open.
+    if !domains.is_empty() {
         restrictions.push(format!("Only {}", domains.join(" or ")))
     }
     let draft = Draft {
@@ -728,6 +730,33 @@ pub(crate) fn answer(
         lines.push("Review the income objective first. Compare current candidates on Dashboard and explicitly approve a mission separately.".into())
     }
     Some((lines.join("\n"), proposal.then_some(draft)))
+}
+
+#[test]
+fn explicit_income_comparison_intersects_time_and_exclusions() {
+    let (model, _) = super::plan::mapping_fixture();
+    let query = |q| {
+        let (_, draft) = answer(
+            q,
+            super::assessment::AssessmentEvidence::capture(&model, true),
+            None,
+        )
+        .unwrap();
+        IncomeIntent::from_draft(&draft.unwrap()).unwrap()
+    };
+    let narrow = query(
+        "Compare mining and trading and exploration within 2 hours without exploration and propose an objective",
+    );
+    assert_eq!(narrow.minutes, Some(120));
+    for domain in Domain::ALL {
+        assert_eq!(
+            narrow.allows(domain),
+            matches!(domain, Domain::Mining | Domain::Trading)
+        );
+    }
+    let broad = query("Compare income within 45 minutes and propose an objective");
+    assert_eq!(broad.minutes, Some(45));
+    assert!(Domain::ALL.into_iter().all(|d| broad.allows(d)));
 }
 
 #[test]

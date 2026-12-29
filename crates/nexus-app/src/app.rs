@@ -935,22 +935,70 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
+        let pending_review = self.objectives.memory(&model).and_then(|m|m.pending_plan.as_ref())
+            .is_some_and(|plan|plan.native || conversation_memory_enabled(&self.settings.ai,&self.objectives,&model));
+        if matches!(page, Page::Objectives | Page::Navigation) && pending_review
+            && ui.button("Review pending proposal in Ask").clicked() {
+            self.page = Page::Ask;
+        }
         if matches!(page, Page::Navigation | Page::Exploration | Page::Exobiology | Page::Mining | Page::Market) {
             if let Some(memory) = self.objectives.memory(&model)
                 && let Some(id) = memory.active
             {
                 if let Some(view) = memory.current_mission(id) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("Accepted mission · {}", view.status));
-                        if let Some(action) = view.action { ui.label(action); }
-                    });
-                } else if let Some(sale) = memory.pending_sale(id) {
-                    ui.label(sale);
-                } else if let Some(plan) = self.objectives.plan_input(&model, live)
-                    .and_then(|p| p.with_searches(&self.exo.search_evidence).recommendation(id))
-                    && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
-                {
-                    ui.label(format!("Proposed · {} · {} · Review in Objectives", g.target, g.action));
+                    if page == Page::Navigation {
+                        if let Some(link) = pages::navigation::mission_strip(ui, &view, &self.nav) {
+                            match link {
+                                pages::navigation::MissionLink::Prepare(leg) => {
+                                    if let Some(current) = self.objectives.local_memory(&model) {
+                                        self.nav.prepare_mission_leg(current, &leg);
+                                    }
+                                }
+                                pages::navigation::MissionLink::Evidence => {
+                                    if !self.objective_ui.has_draft() {
+                                        self.objective_ui.select_for_review(id);
+                                    }
+                                    self.page = Page::Objectives;
+                                }
+                            }
+                        }
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Accepted mission / {}", view.status));
+                            if let Some(action) = view.action {
+                                ui.label(action);
+                            }
+                        });
+                    }
+                } else {
+                    if page == Page::Navigation
+                        && let Some(view) = memory.mission_view(id).filter(|v| v.historical)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Mission history / {}", view.status));
+                            ui.label(view.journal_summary());
+                            if ui.button("Review evidence").clicked() {
+                                if !self.objective_ui.has_draft() {
+                                    self.objective_ui.select_for_review(id);
+                                }
+                                self.page = Page::Objectives;
+                            }
+                        });
+                    }
+                    if let Some(sale) = memory.pending_sale(id) {
+                        ui.label(sale);
+                    } else if let Some(plan) =
+                        self.objectives.plan_input(&model, live).and_then(|p| {
+                            p.with_searches(&self.exo.search_evidence)
+                                .recommendation(id)
+                        })
+                        && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
+                    {
+                        ui.label(format!(
+                            "Proposed · {} · {} · Review in Objectives",
+                            g.target, g.action
+                        ));
+                    }
                 }
             }
         }
@@ -1014,6 +1062,7 @@ impl NexusApp {
                     });
                 }
                 let previous = self.settings.dashboard.clone();
+                self.board.pending_review = pending_review;
                 self.board.sidebar_collapsed = self.appearance.collapsed;
                 let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
                 let destination = pages::dashboard::render(
@@ -1034,10 +1083,30 @@ impl NexusApp {
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
                         }
+                        pages::dashboard::Action::PrepareLeg(leg) => {
+                            if self
+                                .objectives
+                                .local_memory(&model)
+                                .is_some_and(|m| self.nav.prepare_mission_leg(m, &leg))
+                            {
+                                self.page = Page::Navigation;
+                            } else {
+                                self.notices.push(crate::notices::Notice {
+                                    title:"Mission target unavailable", text:"Review the current journal step before preparing Navigation.".into(),
+                                    closable:true, action:None,
+                                });
+                            }
+                        }
                         pages::dashboard::Action::Open(destination) => self.page = destination,
                         pages::dashboard::Action::Ask(question) => {
                             use crate::assistant::mission::Target;
-                            let target = active.filter(|_| !self.board.general).map_or(Target::Ask, |objective| Target::Objectives(Some(objective.id)));
+                            let discussing_pending =
+                                pending_review && self.assistant.discusses_plan(&question);
+                            let target = active
+                                .filter(|_| !self.board.general && !discussing_pending)
+                                .map_or(Target::Ask, |objective| {
+                                    Target::Objectives(Some(objective.id))
+                                });
                             ask_submission = Some((question, false, target));
                         }
                         pages::dashboard::Action::Voice | pages::dashboard::Action::Context => {}
@@ -1063,7 +1132,9 @@ impl NexusApp {
                         }
                         pages::dashboard::Action::Review(id) => {
                             if memory.is_some_and(|m| m.objective(id).is_some()) {
-                                self.objective_ui.select_for_review(id);
+                                if !self.objective_ui.has_draft() {
+                                    self.objective_ui.select_for_review(id);
+                                }
                                 self.page = Page::Objectives;
                             }
                         }
@@ -1087,6 +1158,21 @@ impl NexusApp {
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
+                if let Some(memory) = memory
+                    && let Some(id) = memory
+                        .active
+                        .filter(|id| objective.is_some_and(|o| o.id == *id))
+                    && let Some(leg) = memory.current_mission(id).and_then(|v| v.leg)
+                    && ui
+                        .button(format!("Prepare Navigation / {}", leg.system))
+                        .clicked()
+                    && self
+                        .objectives
+                        .local_memory(&model)
+                        .is_some_and(|current| self.nav.prepare_mission_leg(current, &leg))
+                {
+                    self.page = Page::Navigation;
+                }
                 let inspector = widgets::inspector_limit(ui.available_width(), 580.0, 420.0, 600.0);
                 let narrow = inspector.is_none();
                 if narrow {

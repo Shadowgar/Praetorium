@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Follow the accepted mission from Dashboard to the local Navigation planner and check journal evidence in Objectives. Pending Ask proposals stay separate.
+- Limit explicit income comparisons to the requested activities, duration and exclusions.
+- Prepare separate compatible Alpha.36 and Alpha.35 profile copies while retaining pending proposals in the upgraded original.
+
 - Keep a pending Ask proposal across follow-ups, editing, navigation and local restarts. Review alternatives separately and recheck commander evidence before saving. Authorized model follow-ups can use a bounded excerpt of the proposal.
 
 ### 0.1.0-alpha.36 | Mining, acquisition and engineering

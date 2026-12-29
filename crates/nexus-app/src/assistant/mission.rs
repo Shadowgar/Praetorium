@@ -326,6 +326,10 @@ impl<'a> Context<'a> {
             lines.push(if view.historical {
                 format!("Mission history · {}", view.status)
             } else { view.status.clone() });
+            if let Some(leg) = &view.leg {
+                lines.push(format!("Next stop / {} / {}", leg.target(), leg.task));
+            }
+            lines.push(view.journal_summary());
         }
         let proposal = self.plan.filter(|_| active && !running).and_then(|p| p.recommendation(id));
         let generate = || proposal.as_ref()?.mission.as_ref();

@@ -283,6 +283,16 @@ impl Records<'_> {
                 *next = Section::Watch;
             }
             let before_tabs = ui.cursor().top();
+            let fixed_summary = max_height >= 550.
+                && width >= 800.
+                && goal
+                    .as_ref()
+                    .is_some_and(|(view, _)| view.item.is_some_and(|o| o.draft.title.len() <= 100));
+            if fixed_summary && let Some((view, _)) = &goal {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(margin as i8, 0))
+                    .show(ui, |ui| view.summary(ui, LayoutSpec(c)));
+            }
             // Measure the wrapped controls before sizing the scrollable record.
             let tab_row: Option<(&[&str], &mut usize)> = if let Some((_, state)) = &mut system {
                 Some((&system::TABS, &mut state.tab))
@@ -360,7 +370,7 @@ impl Records<'_> {
                         return;
                     }
                     if let Some((view, state)) = goal {
-                        view.inspect(ui, layout, state, next, destination);
+                        view.inspect(fixed_summary, ui, layout, state, next, destination);
                         return;
                     }
                     if let Some(panel) = environment {

@@ -23,6 +23,7 @@ pub(crate) struct Preferences {
 #[derive(Default)]
 pub(crate) struct Board {
     pub general: bool,
+    pub(crate) pending_review: bool,
     // Frame-local edit of the shell's appearance preference.
     pub sidebar_collapsed: Option<bool>,
     managing_favorites: bool,
@@ -276,6 +277,8 @@ fn layout(
                     Route => if mode == Travel { 323. } else { 185. },
                     Environment => 161.,
                     Ship => if remaining == 3 { 255. } else { 373. },
+                    ActivityView if mode == Trade && remaining == 2 && order[i+1] == Objective =>
+                        (rest.height() - 94. - row_gap).max(170.),
                     ActivityView => (rest.height() - if order[i+1] == Objective { goal.max(243.) + row_gap } else { 161. + row_gap }).max(170.),
                     _ => unreachable!(),
                 };
@@ -284,6 +287,7 @@ fn layout(
                     (_, 4) => (0.21,0.27),
                     (_, 3) => (0.26,0.40),
                     (Environment, _) => (0.27,0.43),
+                    (ActivityView, 2) if mode == Trade => (0.46,0.88),
                     (ActivityView, _) => (0.46,0.76),
                     (Objective, _) if goal <= 162. => (0.20,0.42),
                     (Route, _) if mode == Travel => (0.44,0.62),
@@ -402,6 +406,14 @@ impl Placement {
             let last = rect.bottom() >= lower_edge - 1.;
             let limit = match section {
                 Section::ActivityView if last && self.mode == Travel => continue,
+                Section::ActivityView
+                    if self.mode == Trade
+                        && plan.tiles.get(i + 1).is_some_and(|(next, r)| {
+                            *next == Section::Objective && r.left() == rect.left()
+                        }) =>
+                {
+                    self.activity.max(265.)
+                }
                 Section::ActivityView => self.activity,
                 Section::Route => self.route,
                 Section::Environment if last && self.mode == Travel => continue,
@@ -411,6 +423,14 @@ impl Placement {
                 Section::Ship if last => 563.,
                 Section::Ship if self.mode == Docked => 373.,
                 Section::Objective if last && self.mode == Travel => continue,
+                Section::Objective
+                    if last
+                        && self.mode == Trade
+                        && i > 0
+                        && plan.tiles[i - 1].0 == Section::ActivityView =>
+                {
+                    94.
+                }
                 Section::Objective if last => self.goal.max(162.),
                 _ => continue,
             };
@@ -814,6 +834,8 @@ pub(crate) fn render(
         b.layout = Some(p.locked.unwrap_or(mode));
     }
     let arrangement = b.layout.unwrap_or(mode);
+    panel.trade_summary = arrangement == Trade;
+    panel.pending = b.pending_review && memory.is_some_and(|m|m.pending_plan.is_some());
     let sys = system::View::new(gs, live, crate::launch::isolated(), matches!(mode, Survey | Sampling));
     let colors = connections.colors.unwrap_or_else(||crate::app::shell::foundation::Colors::new(ui.ctx().theme(),Default::default(),p.contrast));
     let env = environment::View::new(gs, &sys, mode, live, replay, source);
@@ -1770,6 +1792,33 @@ mod tests {
         assert_eq!(chat.x_range(), idle.tiles[2].1.x_range());
         assert_eq!(chat.bottom(), multiline.ask.top() - 9.);
         assert!(make(62., false, false).tiles == idle.tiles);
+    }
+
+    #[test]
+    fn m1_trade_summary_preserves_market_and_composer() {
+        let placement = Placement {
+            mode: Trade,
+            environment: true,
+            compact_order: false,
+            goal: 300.,
+            system: 220.,
+            activity: 219.,
+            route: 155.,
+            status: true,
+        };
+        for (width, height) in [(960., 535.), (1220., 700.), (1720., 960.)] {
+            let layout = placement.compose(
+                Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
+                52.,
+                false,
+                false,
+            );
+            let tile = |section| layout.tiles.iter().find(|p| p.0 == section).unwrap().1;
+            let objective = tile(Section::Objective);
+            let market = tile(Section::ActivityView);
+            assert!(market.height() > objective.height() && market.bottom() < objective.top());
+            assert!(objective.height() <= 94.1 && objective.bottom() < layout.ask.top());
+        }
     }
 
     #[test]

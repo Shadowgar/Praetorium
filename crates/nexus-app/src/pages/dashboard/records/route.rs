@@ -1121,6 +1121,26 @@ impl View<'_> {
             ui.horizontal_wrapped(|ui| links(ui, dest));
             ui.add_space(6.);
         }
+        if state.tab == 0
+            && let Some(view) = mission.filter(|m| !m.historical)
+        {
+            if let Some(leg) = &view.leg {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!(
+                        "Accepted mission / {} / {}",
+                        leg.target(),
+                        leg.task
+                    ));
+                    if action(ui, c, "Use mission system") {
+                        *dest = Some(Action::PrepareLeg(leg.clone()));
+                    }
+                });
+            } else {
+                system::note(ui, c, &view.status);
+            }
+            system::note(ui, c, view.journal_summary());
+            ui.add_space(6.);
+        }
         match state.tab {
             0 => paired(ui, |ui, i| self.itinerary(ui, l, state, advice, mission, i)),
             1 => self.refuel(ui, l),
@@ -1428,6 +1448,15 @@ impl View<'_> {
                 } else {
                     UNK.into()
                 },
+            ),
+            ("Session jumps", self.g.session.jumps.to_string()),
+            (
+                "Systems visited",
+                self.g.session.systems_visited.to_string(),
+            ),
+            (
+                "Distance travelled",
+                format!("{:.1} ly", self.g.session.distance_ly),
             ),
             ("Visited history", "Only matched locations verified".into()),
             ("Missed waypoints", "Not assessed".into()),

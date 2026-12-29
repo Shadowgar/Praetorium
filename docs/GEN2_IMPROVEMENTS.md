@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 | Integrated M1 after Alpha.36 | OPEN - HOLD
+
+Source only. Ask, Dashboard, Navigation and Objectives share the active mission's next unverified step and journal summary. Planner handoff rechecks the objective and mission revision. Trade has a compact summary and the objective inspector keeps identity above the tabs where space permits. Named income comparisons narrow the research set. Older readers require [separate fallback profiles](CORE-03D-V3-STORAGE.md#pending-proposals-and-older-readers). Native replay and isolated storage checks do not establish live gameplay or full parity.
+
 ## RECOVERY-01 | Proposal continuity after Alpha.36 | OPEN - HOLD
 
 Ask retains a structured pending draft and native explanation in commander and source scoped objective storage. Follow-ups use bounded proposal context only with tool access and memory sharing. Proposal exchanges stay outside model replay. Decisions use revision checks and the same local transaction as objective creation. Mission approval still requires fresh research. This change applies to Praetorium's native Ask path. Live provider behavior, gameplay and native dual parity remain unverified.

@@ -240,7 +240,27 @@ pub(crate) struct Settlement {
     pub net_rate: Option<String>,
 }
 
+/// The next unverified task in an accepted plan. Never infer a leg from
+/// a recommendation, the current location or the companion route cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MissionLeg {
+    pub objective: Id,
+    pub version: (u8, i64),
+    pub system: String,
+    pub site: String,
+    pub task: &'static str,
+}
+
+impl MissionLeg {
+    pub(crate) fn target(&self) -> String {
+        format!("{} / {}", self.system, self.site)
+    }
+}
+
 pub(crate) struct MissionView {
+    pub leg: Option<MissionLeg>,
+    pub confirmed: usize,
+    pub last_confirmed: Option<(&'static str, Timestamp)>,
     pub settlement: Settlement,
     pub destination: String,
     pub blocked: bool,
@@ -258,6 +278,20 @@ pub(crate) struct MissionView {
     pub analyses: Vec<(String, Timestamp)>,
     pub finish_early: bool,
     pub collection: Option<String>,
+}
+
+impl MissionView {
+    pub(crate) fn journal_summary(&self) -> String {
+        let mut line = format!(
+            "Journal {}/{} steps verified",
+            self.confirmed,
+            self.timeline.len()
+        );
+        if let Some((label, at)) = self.last_confirmed {
+            line.push_str(&format!(" / {label} / {}", at.to_iso()));
+        }
+        line
+    }
 }
 
 impl Target {
@@ -513,7 +547,48 @@ impl Memory {
             Some(route) => (plan.commercial_receipts(route), Settlement::default()),
             None => outcome::statement(plan),
         };
+        let leg = next
+            .filter(|_| {
+                plan.state == Lifecycle::Running
+                    && self.active == Some(id)
+                    && self
+                        .objective(id)
+                        .is_some_and(|o| o.status == super::Status::Running)
+            })
+            .map(|step| {
+                let (system, site) = if let Some(route) = route {
+                    let stop = if matches!(step.task, Task::Pickup | Task::Acquire) {
+                        &route.pickup
+                    } else {
+                        &route.delivery
+                    };
+                    (stop.system.clone(), stop.station.clone())
+                } else {
+                    (
+                        plan.choice.target.system.clone(),
+                        plan.choice.target.body.clone(),
+                    )
+                };
+                MissionLeg {
+                    objective: id,
+                    version: (plan.id, plan.revision),
+                    system,
+                    site,
+                    task: plan.step_label(step.task),
+                }
+            });
         Some(MissionView {
+            leg,
+            confirmed: plan
+                .steps
+                .iter()
+                .filter(|s| s.completed_at.is_some())
+                .count(),
+            last_confirmed: plan
+                .steps
+                .iter()
+                .rev()
+                .find_map(|s| Some((plan.step_label(s.task), s.completed_at?))),
             rewards,
             settlement,
             acquisition_cost,

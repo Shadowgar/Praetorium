@@ -88,7 +88,10 @@ fn guidance(o: &Objective, mission: Option<&MissionView>, cached: Option<&Guidan
                 .action
                 .clone()
                 .unwrap_or_else(|| "Review the next step in Objectives.".into()),
-            target: m.destination.clone(),
+            target: m
+                .leg
+                .as_ref()
+                .map_or_else(|| m.destination.clone(), |leg| leg.target()),
             reason: m.collection.clone().unwrap_or_default(),
         };
     }
@@ -403,6 +406,7 @@ pub enum Action {
     Ask(String),
     OpenConversation,
     Review(crate::objectives::Id),
+    PrepareLeg(crate::objectives::mission::MissionLeg),
     Preview(crate::objectives::Id, crate::objectives::mission::Choice),
     Context,
     Voice,

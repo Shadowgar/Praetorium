@@ -837,6 +837,10 @@ fn show_objective(
                 widgets::footnote(ui, change);
             }
             if let Some(view) = current_mission {
+                if let Some(leg)=&view.leg {
+                    ui.strong(format!("Next stop / {}",leg.target()));
+                }
+                widgets::footnote(ui,&view.journal_summary());
                 super::response::recommendation(ui, &Recommendation {
                     title: view.status.clone(), text: view.action.clone().unwrap_or_default(),
                 });

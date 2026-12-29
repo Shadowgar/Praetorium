@@ -339,6 +339,26 @@ impl NavUi {
         }
     }
 
+    /// Explicit, local planner prefill only. A changed mission must be reviewed again.
+    pub(crate) fn prepare_mission_leg(
+        &mut self,
+        memory: &crate::objectives::Memory,
+        requested: &crate::objectives::mission::MissionLeg,
+    ) -> bool {
+        if memory.active != Some(requested.objective)
+            || requested.system.trim().is_empty()
+            || memory
+                .current_mission(requested.objective)
+                .and_then(|m| m.leg)
+                .as_ref()
+                != Some(requested)
+        {
+            return false;
+        }
+        self.prepare_destination(&requested.system);
+        true
+    }
+
     pub(crate) fn prepare_destination(&mut self, system: &str) {
         self.exit_workshop();
         self.retire_pending_plot();
@@ -570,6 +590,50 @@ fn phase02_fuel_counts_distinguish_unknown_from_non_scoopable() {
         scoopable: 2, non_scoopable: 3, unknown: 2, longest_non_scoopable: 2,
     });
     assert_eq!(fuel_evidence(&route[3..5]), FuelEvidence { unknown: 2, ..Default::default() });
+}
+
+pub(crate) enum MissionLink {
+    Prepare(crate::objectives::mission::MissionLeg),
+    Evidence,
+}
+
+/// The mission, local planner and game route remain independent.
+pub(crate) fn mission_strip(
+    ui: &mut Ui,
+    view: &crate::objectives::mission::MissionView,
+    nav: &NavUi,
+) -> Option<MissionLink> {
+    let mut result = None;
+    ui.horizontal_wrapped(|ui| {
+        if let Some(leg) = &view.leg {
+            ui.strong(format!("Mission / {}", leg.target()));
+            ui.label(leg.task);
+            if nav.planner == Planner::Exact && nav.to.eq_ignore_ascii_case(&leg.system) {
+                widgets::footnote(ui, "In planner / verify the game route");
+            } else if ui.button("Use mission system").clicked() {
+                result = Some(MissionLink::Prepare(leg.clone()));
+            }
+        } else {
+            ui.strong(&view.status);
+        }
+        if ui.button("Review evidence").clicked() {
+            result = Some(MissionLink::Evidence);
+        }
+    });
+    ui.collapsing(view.journal_summary(), |ui| {
+        if let Some(action) = &view.action {
+            ui.label(action);
+        }
+        if let Some(plan) = nav.planned.as_ref().filter(|p| !p.complete())
+            && let Some(end) = plan.remaining().last()
+        {
+            ui.label(format!("Companion route ends at {}", end.system));
+        }
+        for receipt in &view.rewards {
+            ui.label(receipt);
+        }
+    });
+    result
 }
 
 /// Returns true if a setting changed. `carrier` is the carrier the fleet carrier planner uses, for

@@ -34,7 +34,7 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     }
     let result = (|| {
         let [flag, operation, path] = args else {
-            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest|initialize-v3|migrate-v3|recover-v3|rollback-v3|restore-v3|prepare-alpha35> <absolute-profile-directory>.".into());
+            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest|initialize-v3|migrate-v3|recover-v3|rollback-v3|restore-v3|prepare-alpha35|prepare-alpha36> <absolute-profile-directory>.".into());
         };
         if flag != "--objective-storage" {
             return Err("Run the objective storage command on its own.".into());
@@ -49,6 +49,7 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
             Some("migrate-v3") => StorageAction::MigrateV3,
             Some("recover-v3") => StorageAction::RecoverV3,
             Some("rollback-v3") => StorageAction::RollbackV3,
+            Some("prepare-alpha36") => StorageAction::PrepareAlpha36,
             Some("prepare-alpha35") => StorageAction::PrepareAlpha35,
             Some("restore-v3") => StorageAction::RestoreV3,
             _ => return Err("Unknown objective storage command.".into()),

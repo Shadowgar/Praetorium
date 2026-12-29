@@ -33,6 +33,14 @@ Development builds can read the earlier three-field and four-field V3 checkpoint
 
 Keep the complete newer profile and its receipts together. Do not reset the database or remove checkpoint fields to make an older executable open it. Returning to an earlier production profile requires a separately approved recovery point. No production downgrade was performed.
 
+## Pending proposals and older readers
+
+Once a newer build has saved the pending proposal schema, even an empty table can prevent older readers opening the store. A V2 export alone does not remove that schema. Close the app and preserve the full profile and recovery files. Keep every copy private under the same account. Never point an older reader at the upgraded original.
+
+For Alpha.36 use the newer executable with `--objective-storage prepare-alpha36 <absolute-profile-directory>`. Verify the published `.alpha36-fallback` sibling with Alpha.36 using `--objective-storage recover-v3 <absolute-fallback-directory>` for V3. Use only that sibling for the older process with `PRAETORIUM_HOME` and `--offline`. Preserve any unfinished staging directory and stop on error. For Alpha.35 follow the migrated-profile procedure below.
+
+Both preparations omit pending proposals from the isolated copy, including affected V3 recovery snapshots. The newer executable checks the copied recovery chain and updates affected snapshot hashes before publication. The original keeps the proposal, mission records and recovery chain. Resume with the newer executable on the original. Keep any edits in the fallback separately. There is no automatic merge.
+
 ## Preparing a separate Alpha.35 fallback in development
 
 Use this procedure only on a closed, authorized profile originally migrated from V2. A fresh V3 profile needs its own verified earlier backup. Use a private local directory with enough free space for the entire profile and recovery generations. The copy includes private records and may include credentials. Keep it under the same account and access controls.
@@ -48,6 +56,8 @@ Run the executable with `--objective-storage <operation> <absolute-profile-direc
 
 | Operation | Effect |
 | --- | --- |
+| `prepare-alpha36` | Prepare an isolated Alpha.36 sibling without the pending proposal extension. |
+| `prepare-alpha35` | Prepare a separate Alpha.35 V2 sibling from a migrated V3 profile as described above. |
 | `initialize-v3` | Initialize an explicitly selected empty objective profile with its own V3 receipt. |
 | `migrate-v3` | Convert a verified V2 profile. Retain a hash-verified V2 copy and leave the CORE-01 receipts and backup in place. |
 | `recover-v3` | Verify the current operation receipt and finish interrupted preparation or publication for the recorded generation. It can also recover a recognized active database. |

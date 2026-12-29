@@ -76,7 +76,7 @@ impl AssistantService {
         None
     }
 
-    pub(super) fn discusses_plan(&self, question: &str) -> bool {
+    pub(crate) fn discusses_plan(&self, question: &str) -> bool {
         let q = question.to_lowercase();
         if self.objective_offer.is_none()
             || [

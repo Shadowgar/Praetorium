@@ -78,6 +78,7 @@ pub(super) struct Conversation {
     summary: Option<(String, String)>,
     evidence: Vec<String>,
     focus: Vec<Domain>,
+    comparison_scope: Vec<Domain>,
     leader: Option<crate::objectives::mission::Choice>,
     refresh: Option<String>,
     wait_market: bool,
@@ -353,6 +354,14 @@ impl Conversation {
         let mut d = goal::interpret("Maximize income").map_err(|_| "Income request unavailable")?;
         let mut clauses = self.conditions.clone();
         clauses.extend(self.shared.iter().cloned());
+        // Intersect named operands with existing exclusions and ship constraints.
+        if !self.comparison_scope.is_empty() {
+            for domain in Domain::ALL {
+                if !self.comparison_scope.contains(&domain) {
+                    clauses.push(format!("no {}", domain.label()));
+                }
+            }
+        }
         clauses.push(format!("within {} ly", self.radius));
         if let Some(name) = &self.ship {
             if name == "current ship" {
@@ -567,6 +576,8 @@ impl Conversation {
                     "{} leads this comparison on the conservative estimate.",
                     compared[0].domain.label()
                 )
+            } else if !self.comparison_scope.is_empty() {
+                "No reliable net winner within the requested comparison.".into()
             } else {
                 "No reliable net winner between these activities. The overall ranking still includes your other allowed activities.".into()
             };
@@ -1003,6 +1014,7 @@ impl AssistantService {
                 summary: None,
                 evidence: vec![],
                 focus: vec![],
+                comparison_scope: vec![],
                 leader: None,
                 refresh: None,
                 wait_market: false,
@@ -1173,6 +1185,13 @@ impl AssistantService {
                 game.aboard()
                     .map_or_else(|| "current ship".into(), |id| id.to_string()),
             );
+        }
+        if q.starts_with("compare ") && !compare.is_empty() {
+            turn.comparison_scope.clone_from(&compare);
+        } else if !matches!(q.as_str(), "refresh income" | "compare again")
+            && (broad(&q).is_some() || q == "compare income" || !compare.is_empty())
+        {
+            turn.comparison_scope.clear();
         }
         if !compare.is_empty() || !matches!(q.as_str(), "refresh income" | "compare again") {
             turn.focus = compare;
@@ -1350,6 +1369,47 @@ mod tests {
         panic!("native lookup did not complete");
     }
     const QUESTION: &str = "What's the fastest way for me to make money in Colonia?";
+
+    #[test]
+    fn m1_named_comparison_and_broad_income_research() {
+        let (m, _, _) = colonia_fixture(false);
+        let mut s = AssistantService::default();
+        s.sync_scope(&AiSettings::default(), &m);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let intent = |s: &AssistantService| {
+            IncomeIntent::from_draft(
+                &s.income
+                    .as_ref()
+                    .unwrap()
+                    .draft(m.active().unwrap())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        submit(
+            &mut s,
+            &m,
+            "Compare mining and trading within 35 minutes without combat",
+        );
+        let narrow = intent(&s);
+        assert_eq!(narrow.minutes, Some(35));
+        for d in Domain::ALL {
+            assert_eq!(
+                narrow.allows(d),
+                matches!(d, Domain::Trading | Domain::Mining)
+            );
+        }
+        wait(&mut s, &m, &rt);
+        submit(&mut s, &m, "Refresh income");
+        assert!(!intent(&s).allows(Domain::Exploration));
+        wait(&mut s, &m, &rt);
+        submit(&mut s, &m, QUESTION);
+        let broad = intent(&s);
+        assert!(broad.allows(Domain::Exobiology) && broad.allows(Domain::Exploration));
+        assert!(!broad.allows(Domain::Combat));
+        assert_eq!(broad.minutes, Some(35));
+        s.stop();
+    }
 
     #[test]
     fn independent_lookup_followups_stop_and_ship_scope() {

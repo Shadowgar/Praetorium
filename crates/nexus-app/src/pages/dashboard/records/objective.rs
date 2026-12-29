@@ -66,6 +66,8 @@ impl Selection {
 
 pub(in crate::pages::dashboard) struct View<'a> {
     gs: &'a GameState,
+    pub(in crate::pages::dashboard) pending: bool,
+    pub(in crate::pages::dashboard) trade_summary: bool,
     pub(in crate::pages::dashboard) income: Option<(String,String)>,
     memory: Option<&'a Memory>,
     pub(super) item: Option<&'a Objective>,
@@ -108,6 +110,8 @@ impl<'a> View<'a> {
         ));
         Self {
             gs,
+            pending: false,
+            trade_summary: false,
             income: None,
             memory,
             item,
@@ -120,7 +124,7 @@ impl<'a> View<'a> {
             identity,
         }
     }
-    pub(in crate::pages::dashboard) fn options(&self) -> Vec<&Opportunity> {
+    pub(in crate::pages::dashboard) fn options(&self) -> Vec<&'a Opportunity> {
         self.proposal
             .and_then(|p| p.mission.as_ref())
             .map(|p| p.ranked_opportunities())
@@ -256,7 +260,11 @@ impl<'a> View<'a> {
         }
     }
     fn decision(&self) -> (String, String) {
-        if self.live && self.mission.is_none() && let Some(summary) = &self.income {
+        if self.live
+            && self.item.is_none()
+            && self.mission.is_none()
+            && let Some(summary) = &self.income
+        {
             return summary.clone();
         }
         let Some(g) = self.advice else {
@@ -300,6 +308,15 @@ impl<'a> View<'a> {
             return UNKNOWN.into();
         };
         let c = &o.draft.criterion;
+        if c.target() == 0
+            && let Some(m) = self.mission.filter(|m| !m.historical)
+        {
+            return format!(
+                "{} of {} mission steps verified",
+                m.confirmed,
+                m.timeline.len()
+            );
+        }
         if c.target() == 0 {
             return "Ongoing · no fixed target".into();
         }
@@ -388,6 +405,10 @@ impl View<'_> {
             .interact(r, ui.id().with("Active objective"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (decision, reason) = self.decision();
+        let leg = self
+            .mission
+            .filter(|m| !m.historical && !m.suspended && !m.blocked)
+            .and_then(|m| m.leg.as_ref());
         let info = format!(
             "Active objective · {} · {} · {} · {} · {} · {}",
             self.item.map_or("", |o| o.draft.title.as_str()),
@@ -430,7 +451,17 @@ impl View<'_> {
             bold(if small { 11. } else { 12. }),
             c.text,
         );
-        if show_link {
+        if show_link && self.pending {
+            if button(
+                ui,
+                Rect::from_center_size(pos2(x + w - 52., y), vec2(104., head - 2.)),
+                c,
+                "Review Ask",
+                false,
+            ) {
+                *dest = Some(Action::Open(Page::Ask));
+            }
+        } else if show_link {
             line_at(
                 ui,
                 pos2(x + w - 106., y),
@@ -536,6 +567,21 @@ impl View<'_> {
             );
         }
         let extra = if wrap_title { 14. } else { 0. };
+        if self.trade_summary && remaining < 95. {
+            let hint = leg.map_or_else(
+                || decision.clone(),
+                |leg| format!("{} / {}", leg.target(), leg.task),
+            );
+            line_at(
+                ui,
+                pos2(x, y + 39.),
+                w,
+                &hint,
+                bold(12.),
+                if warn { c.warn } else { c.muted },
+            );
+            return open;
+        }
         let full = remaining >= 215. + extra;
         let context = remaining >= 126.;
         let mut top = y + 27. + extra;
@@ -562,7 +608,9 @@ impl View<'_> {
             top += 17.;
         }
         let bottom = r.bottom() - 5.;
-        let show_ledger = remaining >= 198. && self.mission.is_some_and(|m| !m.historical);
+        // Trade keeps a decision summary. The full ledger stays in Results.
+        let show_ledger =
+            !self.trade_summary && remaining >= 198. && self.mission.is_some_and(|m| !m.historical);
         let show_progress = remaining >= 148.;
         let foot = if show_ledger {
             75.
@@ -610,7 +658,7 @@ impl View<'_> {
         }
         let controls = dh >= 57.;
         let (primary, section, tab) = self.primary();
-        let secondary = if tab == 2 { "Review plan" } else { "Review alternatives" };
+        let secondary = if leg.is_some() { "Use mission system" } else if tab == 2 { "Review plan" } else { "Review alternatives" };
         let min_width = |label: &str| widgets::line_width(ui, label, bold(11.))
             + 2. * ui.spacing().button_padding.x + 5.;
         let first = min_width(primary);
@@ -619,9 +667,10 @@ impl View<'_> {
         let stacked = !paired && frame.bottom() - at >= 90.;
         let end = frame.bottom() - if stacked { 63. } else if controls { 34. } else { 2. };
         let mut text = child(ui, area(dx, at, dw, (end - at).max(1.)));
+        let compact = leg.map(|leg| format!("{} / {}", leg.target(), leg.task));
         wrapped(
             &mut text,
-            &decision,
+            compact.as_deref().unwrap_or(&decision),
             if dh < 70. {
                 12.
             } else if dh >= 116. {
@@ -629,7 +678,13 @@ impl View<'_> {
             } else {
                 14.
             },
-            if end - at >= 56. { 2 } else { 1 },
+            if leg.is_some() && end - at >= 66. {
+                3
+            } else if end - at >= 41. {
+                2
+            } else {
+                1
+            },
             c.text,
         );
         let space = end - text.cursor().min.y;
@@ -641,6 +696,12 @@ impl View<'_> {
                 if space >= 29. { 2 } else { 1 },
                 c.muted,
             );
+        }
+        if end - text.cursor().min.y >= 36.
+            && let Some(m) = self.mission.filter(|m| !m.historical)
+        {
+            text.add_space(4.);
+            wrapped(&mut text, &m.journal_summary(), 11., 2, c.accent);
         }
         if controls {
             let by = frame.bottom() - 30.;
@@ -657,8 +718,12 @@ impl View<'_> {
                 else { area(dx + width + 6., by, (dw - width - 6.).min(155.), 25.) },
                 c, secondary, false)
             {
-                state.tab = if plan { 1 } else { 2 };
-                open = Some(Section::Objective)
+                if let Some(leg) = leg {
+                    *dest = Some(Action::PrepareLeg(leg.clone()));
+                } else {
+                    state.tab = if plan { 1 } else { 2 };
+                    open = Some(Section::Objective)
+                }
             }
         }
         if show_progress {
@@ -756,15 +821,7 @@ fn supporting(ui: &mut Ui, c: Colors, next: &mut Section) {
 }
 
 impl View<'_> {
-    pub(super) fn inspect(
-        &self,
-        ui: &mut Ui,
-        l: LayoutSpec,
-        state: &mut Selection,
-        next: &mut Section,
-        dest: &mut Option<Action>,
-    ) {
-        let c = l.0;
+    pub(super) fn summary(&self, ui: &mut Ui, l: LayoutSpec) {
         let title = self
             .item
             .map_or_else(|| self.empty().0, |o| o.draft.title.as_str());
@@ -780,6 +837,53 @@ impl View<'_> {
             &goal,
             &format!("{} · {}\n{context}", self.state(), self.scope()),
         );
+    }
+
+    pub(super) fn inspect(
+        &self,
+        fixed_summary: bool,
+        ui: &mut Ui,
+        l: LayoutSpec,
+        state: &mut Selection,
+        next: &mut Section,
+        dest: &mut Option<Action>,
+    ) {
+        let c = l.0;
+        let title = self
+            .item
+            .map_or_else(|| self.empty().0, |o| o.draft.title.as_str());
+        let goal = self
+            .item
+            .map_or_else(|| self.empty().1.into(), |o| o.draft.criterion.summary());
+        let context = self.context();
+        if !fixed_summary {
+            self.summary(ui, l);
+        }
+        if self.pending
+            && let Some(plan) = self.memory.and_then(|m| m.pending_plan.as_ref())
+        {
+            ui.horizontal_wrapped(|ui| {
+                note(
+                    ui,
+                    c,
+                    format!("Pending in Ask / {}", plan.offer.draft.title),
+                );
+                if action(ui, c, "Review in Ask") {
+                    *dest = Some(Action::Open(Page::Ask));
+                }
+            });
+        }
+        if let Some(m) = self.mission.filter(|m| !m.historical) {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(leg) = &m.leg {
+                    heading(ui, c, &format!("Next stop / {}", leg.target()));
+                    if action(ui, c, "Use mission system") {
+                        *dest = Some(Action::PrepareLeg(leg.clone()));
+                    }
+                }
+                note(ui, c, m.journal_summary());
+            });
+        }
         let Some(o) = self.item else {
             l.group(ui, "Objective access", |ui| {
                 heading(ui, c, title);
@@ -1295,6 +1399,70 @@ mod tests {
             plan::{fixture_input, mapping_fixture},
         },
     };
+    #[test]
+    fn m1_card_handoff_keeps_pending_separate_and_validates_target() {
+        let (model, mut memory) = mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let m = memory.current_mission(memory.active.unwrap()).unwrap();
+        let g = guidance(&memory.objectives[0], Some(&m), None);
+        let mut view = View::new(
+            model.active().unwrap(),
+            Some(&memory),
+            Some(&m),
+            Some(&g),
+            None,
+            true,
+            Access::Editable,
+        );
+        view.pending = true;
+        view.trade_summary = true;
+        let mut screen = Screen::new(440., 360.);
+        let mut state = Selection::default();
+        let mut ask = false;
+        let mut nav = crate::pages::navigation::NavUi::default();
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            let mut action = None;
+            view.card(
+                ui,
+                ui.available_rect_before_wrap(),
+                c,
+                &mut state,
+                &mut action,
+            );
+            match action {
+                Some(Action::Open(Page::Ask)) => ask = true,
+                Some(Action::PrepareLeg(leg)) => assert!(nav.prepare_mission_leg(&memory, &leg)),
+                _ => (),
+            }
+        };
+        screen.settle(&mut draw);
+        screen.whole("Review Ask");
+        screen.click("Review Ask", &mut draw);
+        screen.click("Use mission system", &mut draw);
+        assert!(ask);
+        assert_eq!(nav.to, m.leg.as_ref().unwrap().system);
+        assert!(nav.planned.is_none());
+        assert_eq!(
+            memory
+                .current_mission(memory.active.unwrap())
+                .unwrap()
+                .confirmed,
+            m.confirmed
+        );
+        let mut evidence = false;
+        let mut draw = |ui: &mut Ui| {
+            evidence |= matches!(
+                crate::pages::navigation::mission_strip(ui, &m, &nav),
+                Some(crate::pages::navigation::MissionLink::Evidence)
+            );
+        };
+        screen.settle(&mut draw);
+        screen.whole("In planner");
+        screen.click("Review evidence", &mut draw);
+        assert!(evidence);
+    }
+
     #[test]
     fn objective_actions_stack_without_hiding_the_second_choice() {
         let (model, memory) = mapping_fixture();

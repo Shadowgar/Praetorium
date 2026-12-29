@@ -1186,6 +1186,10 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     assert!(action.contains("Buy 10 t Gold at Fixture Port in Colonia"), "{action}");
     assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
     assert!(view.rewards.is_empty(), "{:?}", view.rewards);
+    let pickup = view.leg.clone().unwrap();
+    assert_eq!(pickup.system, "Colonia");
+    assert_eq!(pickup.site, "Fixture Port");
+    assert_eq!(view.confirmed, 0);
     let purchase_step = usize::from(travelling);
     if travelling {
         journal.write("F100", 12345, json!({"event":"Docked","MarketID":51,"SystemAddress":12345,"StationName":"Wrong dock"}));
@@ -1199,11 +1203,21 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     journal.write("F100", 12345, buy);
     let bought = update(&mut store, &journal, None);
     assert!(bought.memory.missions[0].steps[purchase_step].completed_at.is_some());
+    let delivery = bought.memory.current_mission(id).unwrap();
+    assert_eq!(delivery.confirmed, purchase_step + 1);
+    let leg = delivery.leg.unwrap();
+    assert_eq!(leg.system, "Fixture Buyer");
+    assert_eq!(leg.site, "Buyer Port");
+    let mut navigation = crate::pages::navigation::NavUi::default();
+    assert!(!navigation.prepare_mission_leg(&bought.memory, &pickup));
+    assert!(navigation.prepare_mission_leg(&bought.memory, &leg));
     if interrupt {
         journal.write("F100", 12345, json!({"event":"MarketSell","MarketID":50,"Type":"Gold","Count":10,"SellPrice":120,"TotalSale":1200}));
         let interrupted = update(&mut store, &journal, None);
         assert_eq!(interrupted.memory.missions[0].state, Lifecycle::Blocked);
         let view = interrupted.memory.mission_view(id).unwrap();
+        assert!(view.leg.is_none());
+        assert!(!navigation.prepare_mission_leg(&interrupted.memory, &leg));
         let action = view.action.as_deref().unwrap();
         assert!(action.contains("Cargo attribution is interrupted") && action.contains("hold and journal"), "{action}");
         assert_eq!(view.rewards, ["Journal purchase · 1,050 Cr"]);
@@ -1211,7 +1225,9 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     }
     drop(store);
     let mut store = ProfileStore::open(&db).unwrap();
-    assert_eq!(update(&mut store, &journal, None).memory.missions[0].choice, choice);
+    let reopened = update(&mut store, &journal, None);
+    assert_eq!(reopened.memory.missions[0].choice, choice);
+    assert_eq!(reopened.memory.current_mission(id).unwrap().leg.as_ref(),Some(&leg));
     journal.write("F100", 2, json!({"event":"Docked","MarketID":71,"SystemAddress":2,"StationName":"Other Port"}));
     assert!(update(&mut store, &journal, None).memory.missions[0].steps[purchase_step + 1].completed_at.is_none());
     journal.write("F100", 2, json!({"event":"Docked","MarketID":70,"SystemAddress":2,"StationName":"Buyer Port"}));
@@ -1223,6 +1239,10 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         "Journal sale · 2,400 Cr gross · 1350 Cr commodity margin before operating costs",
     ]);
     assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
+    assert!(!navigation.prepare_mission_leg(&settled.memory, &leg));
+    let history = settled.memory.mission_view(id).unwrap();
+    assert_eq!(history.confirmed, history.timeline.len());
+    assert!(history.historical && history.leg.is_none() && history.last_confirmed.is_some());
     assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
     assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
 }

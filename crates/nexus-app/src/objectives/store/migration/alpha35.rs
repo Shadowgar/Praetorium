@@ -38,11 +38,56 @@ fn contents(dir: &Path, root: &Path, files: &mut Vec<(PathBuf, String)>) -> Resu
     Ok(())
 }
 
-pub(super) fn prepare(profile: &Path) -> Result<&'static str, Error> {
+// Only called on the unpublished sibling, after validating every source hash.
+// Never alter the original database or its rollback chain.
+pub(super) fn project(path: &Path) -> Result<bool, Error> {
+    let mut conn = open_existing(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let version = db_version(&conn)?;
+    if version == VERSION {
+        verify_format(&conn, VERSION)?;
+    } else {
+        verify_relational(&conn, version)?;
+        if !relational::has_pending_table(&conn)? {
+            return Ok(false);
+        }
+    }
+    relational::configure(&conn)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if version == VERSION {
+        for scope in scopes(&tx, VERSION)? {
+            let mut saved = read_v1(&tx, &scope)?;
+            if saved.memory.pending_plan.take().is_some() {
+                let data = encode_legacy(&saved.memory)?;
+                tx.execute(
+                    "UPDATE objective_memory SET data=?1 WHERE fid=?2 AND source=?3",
+                    params![data, scope.fid, scope.source],
+                )?;
+                if read_v1(&tx, &scope)? != saved {
+                    return Err(equivalence_error());
+                }
+            }
+        }
+    } else {
+        // The remaining tables and all mission evidence are left byte-for-byte
+        // at the record level. Foreign keys point from pending_plan to memory_scope.
+        tx.execute_batch("DROP TABLE pending_plan")?;
+    }
+    verify_format(&tx, version)?;
+    tx.commit()?;
+    if version != VERSION {
+        verify_relational(&conn, version)?;
+    }
+    drop(conn);
+    disk::flush_file(path)?;
+    Ok(true)
+}
+
+pub(super) fn prepare(profile: &Path, alpha35: bool) -> Result<&'static str, Error> {
     let active = profile.join(OBJECTIVE_DB);
     let files = Files::new(&active)?;
-    let staging = suffixed(profile, ".alpha35-preparing")?;
-    let target = suffixed(profile, ".alpha35-fallback")?;
+    let label = if alpha35 { "alpha35" } else { "alpha36" };
+    let staging = suffixed(profile, &format!(".{label}-preparing"))?;
+    let target = suffixed(profile, &format!(".{label}-fallback"))?;
     if staging.try_exists().map_err(io_error)? || target.try_exists().map_err(io_error)? {
         return Err(storage(
             "Fallback or unfinished copy exists. Preserve it separately before retrying.",
@@ -80,8 +125,19 @@ pub(super) fn prepare(profile: &Path) -> Result<&'static str, Error> {
     }
     let copy = staging.join(OBJECTIVE_DB);
     let projected = Files::new(&copy)?;
-    v3::offline(&projected, StorageAction::RollbackV3)?;
-    drop(v3::startup(&projected)?);
+    if matches!(startup(&copy)?, Startup::New | Startup::RolledBack(_)) {
+        return Err(storage(
+            "A writable, verified objective store is required for fallback.",
+        ));
+    }
+    project(&copy)?;
+    if v3::has_artifacts(&projected)? {
+        v3::project_fallback_receipt(&projected)?;
+    }
+    if alpha35 {
+        v3::offline(&projected, StorageAction::RollbackV3)?;
+    }
+    drop(startup(&copy)?);
     let mut after = vec![];
     contents(profile, profile, &mut after)?;
     if after != inventory {
@@ -94,7 +150,9 @@ pub(super) fn prepare(profile: &Path) -> Result<&'static str, Error> {
         return Err(inconsistent_state());
     }
     fs::rename(&staging, &target).map_err(io_error)?;
-    Ok(
-        "Isolated .alpha35-fallback sibling prepared. Newer missions remain in the original and retained V3 generation. Keep profiles separate. Changes do not merge.",
-    )
+    Ok(if alpha35 {
+        "Isolated .alpha35-fallback sibling prepared. Pending proposals and newer missions remain in the original. Keep profiles separate. Changes do not merge."
+    } else {
+        "Isolated .alpha36-fallback sibling prepared. Pending proposals remain in the original only. Keep profiles separate. Changes do not merge."
+    })
 }
