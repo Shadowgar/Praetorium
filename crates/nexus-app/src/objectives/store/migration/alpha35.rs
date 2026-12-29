@@ -47,7 +47,7 @@ pub(super) fn project(path: &Path) -> Result<bool, Error> {
         verify_format(&conn, VERSION)?;
     } else {
         verify_relational(&conn, version)?;
-        if !relational::has_pending_table(&conn)? {
+        if version != relational::MISSION_VERSION && !relational::has_pending_table(&conn)? {
             return Ok(false);
         }
     }
@@ -68,9 +68,12 @@ pub(super) fn project(path: &Path) -> Result<bool, Error> {
             }
         }
     } else {
-        // The remaining tables and all mission evidence are left byte-for-byte
-        // at the record level. Foreign keys point from pending_plan to memory_scope.
-        tx.execute_batch("DROP TABLE pending_plan")?;
+        if version == relational::MISSION_VERSION {
+            for scope in scopes(&tx,version)? {
+                relational::project_legacy_trades(&tx,&scope)?;
+            }
+        }
+        tx.execute_batch("DROP TABLE IF EXISTS pending_plan")?;
     }
     verify_format(&tx, version)?;
     tx.commit()?;
@@ -153,6 +156,6 @@ pub(super) fn prepare(profile: &Path, alpha35: bool) -> Result<&'static str, Err
     Ok(if alpha35 {
         "Isolated .alpha35-fallback sibling prepared. Pending proposals and newer missions remain in the original. Keep profiles separate. Changes do not merge."
     } else {
-        "Isolated .alpha36-fallback sibling prepared. Pending proposals remain in the original only. Keep profiles separate. Changes do not merge."
+        "Isolated .alpha36-fallback sibling prepared. Pending proposals and split receipt details remain in the original. Partial trades are blocked on the copy. Keep profiles separate. Changes do not merge."
     })
 }

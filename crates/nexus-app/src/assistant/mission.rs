@@ -521,6 +521,12 @@ impl<'a> Context<'a> {
                         "Latest recorded mission"
                     };
                     lines.push(format!("{scope} · {}", view.status));
+                    if view.trade {
+                        lines.push("Ordinary commodity trade · Market sales establish proceeds independently of contracts.".into());
+                        if let Some(costs)=&view.settlement.recorded_expenses {
+                            lines.push(format!("Operating expenses · {costs}"));
+                        }
+                    }
                     if view.rewards.is_empty() {
                         lines.push("There are no recorded rewards for this mission.".into());
                     } else {

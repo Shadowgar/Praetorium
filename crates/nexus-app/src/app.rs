@@ -947,7 +947,7 @@ impl NexusApp {
             {
                 if let Some(view) = memory.current_mission(id) {
                     if page == Page::Navigation {
-                        if let Some(link) = pages::navigation::mission_strip(ui, &view, &self.nav) {
+                        if let Some(link) = pages::navigation::mission_strip(ui, &view, &self.nav, gs.route_remaining().last().map(|h| h.star_system.as_str())) {
                             match link {
                                 pages::navigation::MissionLink::Prepare(leg) => {
                                     if let Some(current) = self.objectives.local_memory(&model) {

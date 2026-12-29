@@ -35,6 +35,10 @@ Keep the complete newer profile and its receipts together. Do not reset the data
 
 ## Pending proposals and older readers
 
+V3 stores individual market fills in the existing evidence rows, subject to the 24-record step limit and 1 MiB mission scope budget. Each fill needs a distinct journal line digest. Indistinguishable repeats count once. At a limit, retain the verified evidence and stop progression.
+
+Alpha.36 reads only one full transaction per trade step. In the prepared sibling only, completed split steps carry aggregate quantities and totals at the final locator. Incomplete purchase or sale rows remain only in the original, and affected open trades are blocked in the sibling. Use the original with the newer build to resume partial work or inspect individual receipts.
+
 Once a newer build has saved the pending proposal schema, even an empty table can prevent older readers opening the store. A V2 export alone does not remove that schema. Close the app and preserve the full profile and recovery files. Keep every copy private under the same account. Never point an older reader at the upgraded original.
 
 For Alpha.36 use the newer executable with `--objective-storage prepare-alpha36 <absolute-profile-directory>`. Verify the published `.alpha36-fallback` sibling with Alpha.36 using `--objective-storage recover-v3 <absolute-fallback-directory>` for V3. Use only that sibling for the older process with `PRAETORIUM_HOME` and `--offline`. Preserve any unfinished staging directory and stop on error. For Alpha.35 follow the migrated-profile procedure below.

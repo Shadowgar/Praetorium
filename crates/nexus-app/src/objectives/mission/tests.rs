@@ -1045,7 +1045,8 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     use crate::objectives::executive::DecisionContext;
     use crate::objectives::{plan::fixture_input, tests::event};
 
-    let (mut model, mut memory, mut searches) = crate::pages::exobio::evidence::colonia_fixture(false);
+    let (mut model, mut memory, mut searches) =
+        crate::pages::exobio::evidence::colonia_fixture(false);
     let arrived = model.active().unwrap().location.last_arrival.0;
     event(
         &mut model,
@@ -1060,13 +1061,20 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Fixture Port","MarketID":50}"#,
     );
     if travelling {
-        event(&mut model, arrived + 3, "FSDJump",
-            r#"{"StarSystem":"Origin","SystemAddress":12346,"StarPos":[-2,0,0]}"#);
+        event(
+            &mut model,
+            arrived + 3,
+            "FSDJump",
+            r#"{"StarSystem":"Origin","SystemAddress":12346,"StarPos":[-2,0,0]}"#,
+        );
     }
     model.active_mut().unwrap().inventory.cargo.updated = Timestamp(arrived + 2);
-    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income. Only trading.").unwrap();
+    memory.objectives[0].draft =
+        crate::objectives::goal::interpret("Maximize income. Only trading.").unwrap();
     let gameplay = AssessmentEvidence::capture(&model, true);
-    let AssessmentResult::Assessed(assessment) = assess(Some((&memory, 1)), Selection::Active, gameplay) else {
+    let AssessmentResult::Assessed(assessment) =
+        assess(Some((&memory, 1)), Selection::Active, gameplay)
+    else {
         panic!("active fixture");
     };
     let key = DecisionContext::income(&assessment, gameplay).unwrap();
@@ -1103,8 +1111,13 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         )
         .unwrap()
     };
-    let (too_short, _) = preview("Replan my income objective within 30 minutes ship 7 destination Fixture Buyer without combat");
-    assert!(too_short.contains("exceeds") && !too_short.contains("Buy 10 t Gold"),"{too_short}");
+    let (too_short, _) = preview(
+        "Replan my income objective within 30 minutes ship 7 destination Fixture Buyer without combat",
+    );
+    assert!(
+        too_short.contains("exceeds") && !too_short.contains("Buy 10 t Gold"),
+        "{too_short}"
+    );
     let (review, draft) = preview(
         "Replan my income objective within 33 minutes ship 7 destination Fixture Buyer without combat and propose an objective",
     );
@@ -1129,8 +1142,14 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
             "Replan my income objective ship 13",
             "ship condition failed",
         ),
-        ("Replan my income objective destination Sol", "buyer system differs"),
-        ("Replan my income objective budget 500 Cr", "purchase alone exceeds"),
+        (
+            "Replan my income objective destination Sol",
+            "buyer system differs",
+        ),
+        (
+            "Replan my income objective budget 500 Cr",
+            "purchase alone exceeds",
+        ),
         (
             "Replan my income objective budget 2 million Cr",
             "fuel spending unverified",
@@ -1144,11 +1163,42 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     }
     assert_eq!(memory, saved);
     let choice = generated[0].clone();
+    let mut cache = crate::objectives::plan::Recommendations::default();
+    cache.refresh(input, 1);
+    let displayed = input
+        .with_recommendations(&cache)
+        .recommendation(1)
+        .unwrap();
+    assert_eq!(input.mission_choices(&displayed), vec![choice.clone()]);
+    let mut changed = model.clone();
+    changed.set_source_generation(model.source_generation() + 1);
+    let switched = fixture_input(&memory, 1, &changed, true).with_searches(&searches);
+    assert!(
+        switched
+            .with_recommendations(&cache)
+            .recommendation(1)
+            .is_none()
+    );
+    assert!(memory.missions.is_empty());
     let steps = choice.preview_steps().collect::<Vec<_>>();
-    assert_eq!(choice.preview_system_name(), if travelling { "Colonia" } else { "Fixture Buyer" });
-    assert_eq!(steps[0].starts_with("Travel to Fixture Port in Colonia"), travelling);
+    assert_eq!(
+        choice.preview_system_name(),
+        if travelling {
+            "Colonia"
+        } else {
+            "Fixture Buyer"
+        }
+    );
+    assert_eq!(
+        steps[0].starts_with("Travel to Fixture Port in Colonia"),
+        travelling
+    );
     assert!(steps[usize::from(travelling)].contains("buy 10 t Gold at Fixture Port in Colonia"));
-    assert!(steps.iter().any(|step| step.contains("Buyer Port in Fixture Buyer")));
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.contains("Buyer Port in Fixture Buyer"))
+    );
 
     let name = match (travelling, interrupt) {
         (_, true) => "researched-trade-interrupted",
@@ -1156,22 +1206,50 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         (false, false) => "researched-trade",
     };
     let fixture = Fixture::new(name);
-    let db = fixture.db();
+    let db = fixture
+        .db()
+        .parent()
+        .unwrap()
+        .join("trade")
+        .join(OBJECTIVE_DB);
     let profile = db.parent().unwrap();
+    fs::create_dir(profile).unwrap();
     let _lock = crate::lock_instance(profile).unwrap();
     offline(profile, StorageAction::InitializeV3).unwrap();
     let mut journal = Journal::new(profile);
-    let scope = Scope { fid: "F100".into(), source: journal.path.parent().unwrap().to_str().unwrap().into() };
+    let scope = Scope {
+        fid: "F100".into(),
+        source: journal.path.parent().unwrap().to_str().unwrap().into(),
+    };
     let update = |store: &mut ProfileStore, journal: &Journal, edit| {
-        store.update(&db, &scope, edit, Timestamp::parse(TIME).unwrap(),
-            Some(MissionContext { index: &journal.index(1), generation: 1, more: &mut false }),
-            || Ok(()), |_| Ok(false)).unwrap()
+        store
+            .update(
+                &db,
+                &scope,
+                edit,
+                Timestamp::parse(TIME).unwrap(),
+                Some(MissionContext {
+                    index: &journal.index(1),
+                    generation: 1,
+                    more: &mut false,
+                }),
+                || Ok(()),
+                |_| Ok(false),
+            )
+            .unwrap()
     };
     let mut store = ProfileStore::open(&db).unwrap();
-    let saved = update(&mut store, &journal, Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))));
+    let saved = update(
+        &mut store,
+        &journal,
+        Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))),
+    );
     let id = saved.memory.active.unwrap();
     let approval = if !travelling && !interrupt {
-        Command::ApproveIncomeTrip { draft, choice: choice.clone() }
+        Command::ApproveIncomeTrip {
+            draft,
+            choice: choice.clone(),
+        }
     } else {
         Command::AcceptMission(id, choice.clone())
     };
@@ -1179,36 +1257,133 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let id = accepted.memory.active.unwrap();
     if !travelling && !interrupt {
         assert_ne!(Some(id), saved.memory.active);
-        assert!(accepted.memory.objective(saved.memory.active.unwrap()).is_some());
+        assert!(
+            accepted
+                .memory
+                .objective(saved.memory.active.unwrap())
+                .is_some()
+        );
     }
     let view = accepted.memory.mission_view(id).unwrap();
     let action = view.action.as_deref().unwrap();
-    assert!(action.contains("Buy 10 t Gold at Fixture Port in Colonia"), "{action}");
-    assert!(action.contains("sell at Buyer Port in Fixture Buyer"), "{action}");
+    assert!(
+        action.contains("Buy 10 t Gold at Fixture Port in Colonia"),
+        "{action}"
+    );
+    assert!(
+        action.contains("sell at Buyer Port in Fixture Buyer"),
+        "{action}"
+    );
     assert!(view.rewards.is_empty(), "{:?}", view.rewards);
     let pickup = view.leg.clone().unwrap();
     assert_eq!(pickup.system, "Colonia");
     assert_eq!(pickup.site, "Fixture Port");
     assert_eq!(view.confirmed, 0);
+    let ask = |snapshot: &Memory, question: &str, expected: &str| {
+        use crate::assistant::{
+            AssistantService,
+            mission::{Context, Target as Channel},
+        };
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let context = Context {
+            model: &model,
+            live: true,
+            snapshot: Some((snapshot, 1)),
+            plan: None,
+            searches: None,
+        };
+        svc.submit_conversation(question.into(), Channel::Ask, context, |_, _, _| {
+            panic!("local evidence required")
+        });
+        let answer = svc
+            .exchanges
+            .last()
+            .unwrap()
+            .answer
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert!(answer.contains(expected), "{answer}");
+    };
     let purchase_step = usize::from(travelling);
     if travelling {
         journal.write("F100", 12345, json!({"event":"Docked","MarketID":51,"SystemAddress":12345,"StationName":"Wrong dock"}));
-        assert!(update(&mut store, &journal, None).memory.missions[0].steps[0].completed_at.is_none());
+        assert!(
+            update(&mut store, &journal, None).memory.missions[0].steps[0]
+                .completed_at
+                .is_none()
+        );
         journal.write("F100", 12345, json!({"event":"Docked","MarketID":50,"SystemAddress":12345,"StationName":"Fixture Port"}));
-        assert!(update(&mut store, &journal, None).memory.missions[0].steps[0].completed_at.is_some());
+        assert!(
+            update(&mut store, &journal, None).memory.missions[0].steps[0]
+                .completed_at
+                .is_some()
+        );
     }
+    let before_purchase = update(&mut store, &journal, None);
     let buy = json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":10,"BuyPrice":105,"TotalCost":1050});
     journal.write("F200", 12345, buy.clone());
-    assert!(update(&mut store, &journal, None).memory.missions[0].steps[purchase_step].completed_at.is_none());
-    journal.write("F100", 12345, buy);
+    journal.write("F100",12345,json!({"event":"MarketBuy","timestamp":"2026-12-03T16:59:00Z","MarketID":50,"Type":"Gold","Count":10,"BuyPrice":105,"TotalCost":1050}));
+    assert!(
+        update(&mut store, &journal, None).memory.missions[0].steps[purchase_step]
+            .completed_at
+            .is_none()
+    );
+    if travelling {
+        let partial = json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":4,"BuyPrice":90,"TotalCost":360});
+        journal.write("F100", 12345, partial.clone());
+        journal.write("F100",12345,json!({"event":"Cargo","Vessel":"Ship","Count":6,"Inventory":[{"Name":"Gold","Count":4},{"Name":"Gold","Count":2,"MissionID":42}]}));
+        journal.write("F100",12345,json!({"event":"CargoDepot","MissionID":42,"CargoType":"Silver","UpdateType":"Deliver","Count":2}));
+        journal.write(
+            "F100",
+            12345,
+            json!({"event":"MissionCompleted","MissionID":42,"Reward":3000}),
+        );
+        journal.write("F100",12345,json!({"event":"MarketBuy","MarketID":50,"Type":"Silver","Count":2,"BuyPrice":90,"TotalCost":180}));
+        journal.write(
+            "F100",
+            12345,
+            json!({"event":"RefuelAll","Cost":25,"Amount":1.0}),
+        );
+        let part = update(&mut store, &journal, None);
+        ask(
+            &part.memory,
+            "What is the next mission step?",
+            "Buy 6 t more",
+        );
+        let v = part.memory.current_mission(id).unwrap();
+        assert_eq!(v.acquisition_cost, Some(360));
+        assert!(v.action.unwrap().contains("Buy 6 t more"));
+        assert_eq!(v.leg.unwrap().system, "Colonia");
+        drop(store);
+        store = ProfileStore::open(&db).unwrap();
+        journal.write("F100", 12345, partial);
+        journal.write("F100",12345,json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":6,"BuyPrice":115,"TotalCost":690}));
+    } else {
+        journal.write("F100", 12345, buy);
+    }
     let bought = update(&mut store, &journal, None);
-    assert!(bought.memory.missions[0].steps[purchase_step].completed_at.is_some());
+    assert!(
+        bought.memory.missions[0].steps[purchase_step]
+            .completed_at
+            .is_some()
+    );
     let delivery = bought.memory.current_mission(id).unwrap();
     assert_eq!(delivery.confirmed, purchase_step + 1);
+    assert!(delivery.route_warning("Detour").is_some());
+    assert!(delivery.route_warning("Fixture Buyer").is_none());
     let leg = delivery.leg.unwrap();
     assert_eq!(leg.system, "Fixture Buyer");
     assert_eq!(leg.site, "Buyer Port");
     let mut navigation = crate::pages::navigation::NavUi::default();
+    let mut other_source = bought.memory.clone();
+    other_source.missions[0].activation.identity[0] ^= 1;
+    assert!(!navigation.prepare_mission_leg(&other_source, &leg));
+    let mut stale = leg.clone();
+    stale.version.1 -= 1;
+    assert!(!navigation.prepare_mission_leg(&bought.memory, &stale));
     assert!(!navigation.prepare_mission_leg(&bought.memory, &pickup));
     assert!(navigation.prepare_mission_leg(&bought.memory, &leg));
     if interrupt {
@@ -1219,7 +1394,11 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         assert!(view.leg.is_none());
         assert!(!navigation.prepare_mission_leg(&interrupted.memory, &leg));
         let action = view.action.as_deref().unwrap();
-        assert!(action.contains("Cargo attribution is interrupted") && action.contains("hold and journal"), "{action}");
+        assert!(
+            action.contains("Cargo attribution is interrupted")
+                && action.contains("hold and journal"),
+            "{action}"
+        );
         assert_eq!(view.rewards, ["Journal purchase · 1,050 Cr"]);
         return;
     }
@@ -1227,24 +1406,171 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let mut store = ProfileStore::open(&db).unwrap();
     let reopened = update(&mut store, &journal, None);
     assert_eq!(reopened.memory.missions[0].choice, choice);
-    assert_eq!(reopened.memory.current_mission(id).unwrap().leg.as_ref(),Some(&leg));
-    journal.write("F100", 2, json!({"event":"Docked","MarketID":71,"SystemAddress":2,"StationName":"Other Port"}));
-    assert!(update(&mut store, &journal, None).memory.missions[0].steps[purchase_step + 1].completed_at.is_none());
-    journal.write("F100", 2, json!({"event":"Docked","MarketID":70,"SystemAddress":2,"StationName":"Buyer Port"}));
-    journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":10,"SellPrice":240,"TotalSale":2400}));
+    assert_eq!(
+        reopened.memory.current_mission(id).unwrap().leg.as_ref(),
+        Some(&leg)
+    );
+    journal.write(
+        "F100",
+        99,
+        json!({"event":"FSDJump","StarSystem":"Detour","SystemAddress":99}),
+    );
+    let detour = update(&mut store, &journal, None);
+    let current = detour.memory.current_mission(id).unwrap().leg.unwrap();
+    assert_eq!(current.target(), leg.target());
+    assert!(!navigation.prepare_mission_leg(&detour.memory, &leg));
+    assert!(navigation.prepare_mission_leg(&detour.memory, &current));
+    journal.write(
+        "F100",
+        2,
+        json!({"event":"Docked","MarketID":71,"SystemAddress":2,"StationName":"Other Port"}),
+    );
+    assert!(
+        update(&mut store, &journal, None).memory.missions[0].steps[purchase_step + 1]
+            .completed_at
+            .is_none()
+    );
+    journal.write(
+        "F100",
+        2,
+        json!({"event":"Docked","MarketID":70,"SystemAddress":2,"StationName":"Buyer Port"}),
+    );
+    let arrived = update(&mut store, &journal, None);
+    assert!(!arrived.memory.mission_view(id).unwrap().completed);
+    assert!(
+        arrived
+            .memory
+            .mission_view(id)
+            .unwrap()
+            .gross_sale
+            .is_none()
+    );
+    if travelling {
+        let sale = json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":3,"SellPrice":170,"TotalSale":510});
+        journal.write("F100", 2, sale.clone());
+        let part = update(&mut store, &journal, None);
+        ask(
+            &part.memory,
+            "Show mission rewards",
+            "195 Cr realized margin",
+        );
+        crate::pages::dashboard::trade_results_for_test(
+            model.active().unwrap(),
+            &part.memory,
+            "195 Cr realized margin",
+        );
+        let v = part.memory.current_mission(id).unwrap();
+        assert!(v.action.unwrap().contains("Sell 7 t more"));
+        assert!(v.rewards.join(" ").contains("195 Cr realized margin"));
+        assert!(v.settlement.recorded_expenses.unwrap().contains("25 Cr"));
+        drop(store);
+        offline(profile, StorageAction::PrepareAlpha36).unwrap();
+        let sibling = profile.with_file_name("trade.alpha36-fallback");
+        if let Some(exe) = std::env::var_os("PRAETORIUM_TEST_ALPHA36") {
+            let result = std::process::Command::new(exe)
+                .args(["--objective-storage", "recover-v3"])
+                .arg(&sibling)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        let mut legacy = ProfileStore::open(&sibling.join(OBJECTIVE_DB)).unwrap();
+        let projected = legacy
+            .update(
+                &sibling.join(OBJECTIVE_DB),
+                &scope,
+                None,
+                Timestamp::parse(TIME).unwrap(),
+                None,
+                || Ok(()),
+                |_| Ok(false),
+            )
+            .unwrap();
+        assert_eq!(projected.memory.missions[0].state, Lifecycle::Blocked);
+        assert_eq!(
+            projected.memory.mission_view(id).unwrap().acquisition_cost,
+            Some(1050)
+        );
+        drop(legacy);
+        store = ProfileStore::open(&db).unwrap();
+        journal.write("F100", 2, sale);
+        journal.write("F100",2,json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":7,"SellPrice":270,"TotalSale":1890}));
+    } else {
+        journal.write("F100", 2, json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":10,"SellPrice":240,"TotalSale":2400}));
+    }
     let settled = update(&mut store, &journal, None);
-    assert!(settled.memory.mission_lines(id).unwrap().join("\n").contains("1350 Cr commodity margin"));
-    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, [
+    assert!(
+        settled
+            .memory
+            .mission_lines(id)
+            .unwrap()
+            .join("\n")
+            .contains("1350 Cr commodity margin")
+    );
+    let mut receipts = vec![
         "Journal purchase · 1,050 Cr",
         "Journal sale · 2,400 Cr gross · 1350 Cr commodity margin before operating costs",
-    ]);
+    ];
+    if travelling {
+        receipts.push("1325 Cr after 25 Cr recorded fuel and services. Other costs may apply.");
+    }
+    assert_eq!(settled.memory.mission_view(id).unwrap().rewards, receipts);
     assert_eq!(settled.memory.missions[0].state, Lifecycle::Completed);
     assert!(!navigation.prepare_mission_leg(&settled.memory, &leg));
+    if travelling {
+        ask(
+            &settled.memory,
+            "Show mission rewards",
+            "1350 Cr commodity margin",
+        );
+        crate::pages::dashboard::trade_results_for_test(
+            model.active().unwrap(),
+            &settled.memory,
+            "1350 Cr commodity margin",
+        );
+        assert_eq!(
+            crate::pages::dashboard::mission_state_for_test(
+                model.active().unwrap(),
+                &settled.memory
+            ),
+            "Active"
+        );
+    }
     let history = settled.memory.mission_view(id).unwrap();
     assert_eq!(history.confirmed, history.timeline.len());
     assert!(history.historical && history.leg.is_none() && history.last_confirmed.is_some());
-    assert_eq!(settled.memory.objective(id).unwrap().status, Status::Running);
-    assert_eq!(update(&mut store, &journal, None).memory.missions, settled.memory.missions);
+    assert_eq!(
+        settled.memory.objective(id).unwrap().status,
+        Status::Running
+    );
+    if travelling {
+        let plan = &before_purchase.memory.missions[0];
+        let src = journal.path.parent().unwrap().to_owned();
+        let anchor = journal::boundary(&journal.index(1), &src, 1, "F100").unwrap();
+        assert!(journal::after(&journal.index(1), &src, 2, "F100", &anchor).is_none());
+        assert!(journal::after(&journal.index(1), profile, 1, "F100", &anchor).is_none());
+        // Replay each contradictory event against the saved purchase step.
+        for row in [
+            json!({"event":"Cargo","Vessel":"Ship","Count":10,"Inventory":[{"Name":"Gold","Count":10}]}),
+            json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":10,"BuyPrice":90,"TotalCost":901}),
+            json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":11,"BuyPrice":90,"TotalCost":990}),
+            json!({"event":"Loadout","ShipID":91}),
+            json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":10,"SellPrice":240,"TotalSale":2400}),
+        ] {
+            journal.write("F100", 12345, row);
+        }
+        let batch = journal::after(&journal.index(1), &src, 1, "F100", &anchor).unwrap();
+        assert_eq!(batch.events.len(), 5);
+        let mut probe = plan.clone();
+        for event in &batch.events {
+            assert!(probe.apply(event).is_err());
+            assert_eq!(&probe, plan);
+        }
+    }
+    assert_eq!(
+        update(&mut store, &journal, None).memory.missions,
+        settled.memory.missions
+    );
 }
 
 #[test]

@@ -602,6 +602,7 @@ pub(crate) fn mission_strip(
     ui: &mut Ui,
     view: &crate::objectives::mission::MissionView,
     nav: &NavUi,
+    journal_end: Option<&str>,
 ) -> Option<MissionLink> {
     let mut result = None;
     ui.horizontal_wrapped(|ui| {
@@ -620,6 +621,14 @@ pub(crate) fn mission_strip(
             result = Some(MissionLink::Evidence);
         }
     });
+    for (source,end) in [
+        ("Journal",journal_end),
+        ("Companion",nav.planned.as_ref().filter(|p| !p.complete()).and_then(|p| p.remaining().last()).map(|w| w.system.as_str()))
+    ] {
+        if let Some(warning) = end.and_then(|s|view.route_warning(s)) {
+            ui.colored_label(ui.visuals().warn_fg_color,format!("{source} · {warning}"));
+        }
+    }
     ui.collapsing(view.journal_summary(), |ui| {
         if let Some(action) = &view.action {
             ui.label(action);

@@ -1629,6 +1629,51 @@ pub(crate) fn ask_review(ui: &Ui, n: u8, board: &mut Board, draft: &mut String, 
 }
 
 #[cfg(test)]
+pub(crate) fn trade_results_for_test(
+    gs: &GameState,
+    memory: &crate::objectives::Memory,
+    expected: &str,
+) {
+    let mut screen = crate::interaction::Screen::new(1440., 960.);
+    let media = Catalogue::load(&screen.ctx);
+    let mut board = Board::default();
+    let mut prefs = Preferences::default();
+    let mut svc = crate::assistant::AssistantService::default();
+    let mut input = String::new();
+    let mut draw = |ui: &mut Ui| {
+        render(
+            ui,
+            DashboardData {
+                gs,
+                hidden_depots: &[],
+                memory: Some(memory),
+                live: true,
+                media: &media,
+                planned: None,
+            },
+            &mut input,
+            Context {
+                access: Access::Editable,
+                guidance: None,
+                source: Source::Offline,
+            },
+            &mut board,
+            &mut prefs,
+            &mut svc,
+            None,
+            Connections::default(),
+        );
+    };
+    screen.settle(&mut draw);
+    screen.click("ACTIVE OBJECTIVE", &mut draw);
+    screen.click("Evidence & results", &mut draw);
+    screen.whole("OUTCOME ACCOUNTING");
+    screen.rect(expected);
+    screen.rect("Cargo acquisition cost".to_uppercase().as_str());
+    screen.rect("Ordinary trade");
+}
+
+#[cfg(test)]
 pub(crate) fn mission_state_for_test(
     game: &GameState,
     memory: &crate::objectives::Memory,

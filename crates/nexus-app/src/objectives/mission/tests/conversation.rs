@@ -234,6 +234,13 @@ fn recovery02_conversational_income_directives() {
             goal::same_income_goal(&offer.draft, &expected)
                 && goal::same_income_goal(&expected, &offer.draft)
         );
+        // Model the ordinary persisted review boundary before switching from
+        // an empty profile to one with an already activated objective.
+        let mut pending = Memory::default();
+        pending.pending_plan = thread.service.objective_offer.clone();
+        assert!(thread.service.sync_plan(&pending).is_none());
+        assert_eq!(thread.service.objective_offer,pending.pending_plan);
+        assert!(thread.service.sync_plan(&memory).is_none());
         assert!(
             thread
                 .submit(&model, &memory, 1, question, false)

@@ -278,6 +278,27 @@ pub(in crate::objectives) fn read_scope(
     }
 }
 
+pub(super) fn project_legacy_trades(tx: &Transaction<'_>, scope: &Scope) -> Result<(), Error> {
+    let Some(header) = read_header(tx, scope)? else {
+        return Ok(());
+    };
+    let mut saved = read_scope(tx, scope)?;
+    let previous = missions::read(tx, header.scope_id, header.revision, &saved.memory)?;
+    saved.memory.missions = previous.clone();
+    for plan in &mut saved.memory.missions {
+        plan.project_trade().ok_or(Error::DamagedScope)?;
+    }
+    if previous != saved.memory.missions {
+        missions::write(tx, header.scope_id, &previous, &mut saved)?;
+        if missions::read(tx, header.scope_id, header.revision, &saved.memory)?
+            != saved.memory.missions
+        {
+            return Err(Error::DamagedScope);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify_missions(tx: &Transaction<'_>, scope: &Scope) -> Result<(), Error> {
     if let Some(header) = read_header(tx, scope)? {
         missions::read(tx, header.scope_id, header.revision, &project(tx, header)?)?;

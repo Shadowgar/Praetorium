@@ -180,6 +180,35 @@ impl Track {
             })
     }
 
+    pub(super) fn predates_approval(&self, at: Timestamp) -> bool {
+        at < self.accepted_at
+    }
+
+    pub(super) fn recorded_trade_costs(&self) -> Option<u64> {
+        if self.gap {
+            return None;
+        }
+        self.fuel.checked_add(self.services)
+    }
+
+    pub(super) fn trade_expenses(&self) -> Option<String> {
+        let total = self.recorded_trade_costs()?;
+        if total == 0 && !self.no_spend {
+            return None;
+        }
+        let coverage = if self.no_spend {
+            "recorded"
+        } else {
+            "recorded · additional costs unknown"
+        };
+        Some(format!(
+            "{} Cr {coverage} (fuel {} · services {})",
+            group_unsigned(total),
+            group_unsigned(self.fuel),
+            group_unsigned(self.services)
+        ))
+    }
+
     pub fn observe(plan: &mut Accepted, event: &Observation) {
         let landing = matches!(&event.event, Event::Touchdown(l)
             if plan.choice.activity == Activity::SurveyAndSample
@@ -206,6 +235,12 @@ impl Track {
                     track.clean_biology = false;
                 }
             }
+            return;
+        }
+        if plan.choice.activity == Activity::Trade
+            && matches!(event.event, Event::MarketBuy(_) | Event::MarketSell(_))
+            && (track.predates_approval(event.at) || plan.steps.iter().any(|s| s.evidence.iter().any(|e| e.locator.digest == event.cursor.digest))) {
+            // Matched commodity flows have their own cost basis and proceeds.
             return;
         }
         if landing && !track.gap && plan.state == Lifecycle::Running {

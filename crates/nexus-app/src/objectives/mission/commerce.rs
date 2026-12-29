@@ -1,5 +1,5 @@
 //! Shared commercial predicates using journal transactions and exact market identities.
-use super::{Activity, Choice, Evidence, Kind, Observed, Provenance, Target, Task};
+use super::{Accepted, Step, Activity, Choice, Evidence, Kind, Observed, Provenance, Target, Task};
 use crate::objectives::{MAX_TEXT, validate_text};
 use nexus_journal::{Event, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -193,7 +193,7 @@ impl Trade {
     }
 
     fn quantity(&self, tonnes: u64) -> bool {
-        tonnes == self.tonnes || self.mining && (1..self.tonnes).contains(&tonnes)
+        (1..=self.tonnes).contains(&tonnes)
     }
 
     fn transaction(&self, market: u64, count: i64, price: i64, total: i64) -> Option<Receipt> {
@@ -218,8 +218,8 @@ impl Trade {
     pub(super) fn disrupts(&self, event: &super::journal::Observation, task: Task) -> bool {
         let matching = |kind: &str| nexus_galaxy::normalize_symbol(kind) == self.symbol;
         event.cargo_uncertainty || match &event.event {
-            Event::CargoDepot(c) => !self.mining || c.cargo_type.as_deref().is_none_or(matching),
-            Event::CargoTransfer(c) => !self.mining || c.transfers.is_empty()
+            Event::CargoDepot(c) => c.cargo_type.as_deref().is_none_or(matching),
+            Event::CargoTransfer(c) => c.transfers.is_empty()
                 || c.transfers.iter().any(|item| item.kind.is_empty() || matching(&item.kind)),
             Event::MarketBuy(buy) => matching(&buy.kind),
             Event::MarketSell(sell) => matching(&sell.kind),
@@ -233,5 +233,119 @@ impl Trade {
             Event::Loadout(loadout) => loadout.ship_id != self.ship_id,
             _ => false,
         }
+    }
+}
+
+impl Step {
+    pub(super) fn totals(&self) -> Option<(u64, u64)> {
+        self.evidence
+            .iter()
+            .try_fold((0u64, 0u64), |(qty, total), e| {
+                let r = e.observation.commerce?;
+                Some((qty.checked_add(r.tonnes)?, total.checked_add(r.total)?))
+            })
+    }
+}
+
+impl Accepted {
+    pub(super) fn trade_rows(&self, route: &Trade) -> Vec<super::RewardRow> {
+        let mut rows = vec![super::RewardRow {
+            label: "Projected commodity margin",
+            value: format!(
+                "{} Cr",
+                nexus_data::names::group_unsigned(route.quoted_gross - route.quoted_cost)
+            ),
+            basis: format!(
+                "Research · {} t {} · not earnings",
+                route.tonnes, route.commodity
+            ),
+        }];
+        for step in &self.steps {
+            for e in &step.evidence {
+                if let Some(r) = e.observation.commerce
+                    && r.tonnes > 0
+                {
+                    rows.push(super::RewardRow {
+                        label: if step.task == Task::Acquire {
+                            "Purchase"
+                        } else {
+                            "Sale proceeds"
+                        },
+                        value: format!("{} Cr", nexus_data::names::group_unsigned(r.total)),
+                        basis: format!(
+                            "{} t {} · market {} · {}",
+                            r.tonnes,
+                            route.commodity,
+                            r.market,
+                            e.at.to_iso()
+                        ),
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    fn quantities(&self, task: Task) -> (u64, u64) {
+        self.steps
+            .iter()
+            .find(|s| s.task == task)
+            .and_then(Step::totals)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn check_hold(&self, event: &super::journal::Observation, route: &Trade) -> bool {
+        let Event::Cargo(c) = &event.event else {
+            return true;
+        };
+        if !event.scoped || !c.vessel.eq_ignore_ascii_case("ship") {
+            return true;
+        }
+        // The approval gate requires zero existing units of the chosen symbol.
+        // A manifest can contradict receipts but never supply a missing receipt.
+        let held = i128::from(self.quantities(Task::Acquire).0)
+            - i128::from(self.quantities(Task::Sell).0);
+        match &c.inventory {
+            Some(items) => {
+                items
+                    .iter()
+                    .filter(|i| {
+                        i.mission_id.is_none()
+                            && nexus_galaxy::normalize_symbol(&i.name) == route.symbol
+                    })
+                    .map(|i| i128::from(i.count) - i128::from(i.stolen))
+                    .sum::<i128>()
+                    == held
+            }
+            None => i128::from(c.count) >= held,
+        }
+    }
+
+    // Older readers only understand a single full receipt per trade step.
+    // Only project on an unpublished fallback copy. Never let a legacy reader
+    // resume a partially filled order without its attribution evidence.
+    pub(in crate::objectives) fn project_trade(&mut self) -> Option<()> {
+        if self.choice.activity != Activity::Trade {
+            return Some(());
+        }
+        for step in &mut self.steps {
+            if !matches!(step.task, Task::Acquire | Task::Sell) || step.evidence.is_empty() {
+                continue;
+            }
+            if step.completed_at.is_none() {
+                step.evidence.clear();
+                if !self.state.terminal() {
+                    self.state = super::Lifecycle::Blocked;
+                }
+            } else if step.evidence.len() > 1 {
+                let (tonnes, total) = step.totals()?;
+                let mut last = step.evidence.pop()?;
+                let receipt = last.observation.commerce.as_mut()?;
+                receipt.tonnes = tonnes;
+                receipt.total = total;
+                step.evidence = vec![last];
+            }
+        }
+        Some(())
     }
 }

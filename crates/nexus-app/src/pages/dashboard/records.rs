@@ -12,7 +12,7 @@ pub(super) mod objective;
 pub(super) mod instruments;
 
 pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
-        ui.spacing_mut().item_spacing = vec2(5., 5.);
+        ui.spacing_mut().item_spacing = vec2(6., 6.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(10., 7.);
             for (i, title) in titles.iter().enumerate() {
@@ -37,7 +37,7 @@ pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
             }
         });
         ui.spacing_mut().item_spacing = vec2(10., 0.);
-        ui.add_space(7.);
+        ui.add_space(12.);
 }
 
 const UNKNOWN: &str = "Unavailable";
@@ -283,11 +283,20 @@ impl Records<'_> {
                 *next = Section::Watch;
             }
             let before_tabs = ui.cursor().top();
-            let fixed_summary = max_height >= 550.
-                && width >= 800.
+            let fixed_summary = max_height >= 450.
+                && width >= 640.
                 && goal
                     .as_ref()
                     .is_some_and(|(view, _)| view.item.is_some_and(|o| o.draft.title.len() <= 100));
+            if let Some((_, state)) = &mut goal {
+                ui.add_space(8.);
+                Frame::new().inner_margin(Margin::symmetric(margin as i8, 0)).show(ui, |ui| {
+                    if action(ui, c, "Explain relevant terminology") {
+                        state.explain = !state.explain;
+                    }
+                });
+                ui.add_space(4.);
+            }
             if fixed_summary && let Some((view, _)) = &goal {
                 Frame::new()
                     .inner_margin(Margin::symmetric(margin as i8, 0))
@@ -350,7 +359,9 @@ impl Records<'_> {
                 if direction != 0. {
                     ui.scroll_with_delta(vec2(0., direction * (height - 32.).max(1.)));
                 }
-                let pad = if small {
+                let pad = if fixed_summary {
+                    Margin::symmetric(margin as i8, 1)
+                } else if small {
                     Margin::symmetric(10, 12)
                 } else if *expanded {
                     Margin::symmetric(22, 18)

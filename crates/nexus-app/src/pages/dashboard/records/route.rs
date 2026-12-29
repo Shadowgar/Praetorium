@@ -647,7 +647,7 @@ impl View<'_> {
     pub(in crate::pages::dashboard) fn summary_limit(&self) -> f32 {
         if self.ahead == 0 && !self.active && !self.arrived
             && self.g.jumping_to().is_none() && !self.g.location.hyperspace {
-            134.
+            118.
         } else {
             f32::INFINITY
         }
@@ -694,7 +694,7 @@ impl View<'_> {
         let mut open = res.clicked();
         let mut tile = child(ui, r);
         tile.set_clip_rect(ui.clip_rect().intersect(r));
-        let ui = &tile;
+        let ui = &mut tile;
         let left = r.left() + pad;
         let right = r.right() - pad;
         let width = right - left;
@@ -758,7 +758,22 @@ impl View<'_> {
         ui.painter()
             .hline(r.x_range(), r.top() + head, Stroke::new(1., c.border));
         let mut y = r.top() + head + 4.;
-        let bottom = r.bottom() - 4.;
+        let footer = h >= 293. && width >= 257.;
+        let bottom = r.bottom() - if footer { 37. } else { 4. };
+        if footer {
+            let mut row = child(ui, Rect::from_min_size(pos2(left,bottom+4.),vec2(width,30.)));
+            row.horizontal(|ui| {
+                ui.spacing_mut().button_padding.x = 6.;
+                if action(ui,c,"Navigation workspace ↗") {
+                    *dest=Some(Action::Open(Page::Navigation));
+                }
+                if action(ui,c,"Explain terms") {
+                    state.explain=true;
+                    state.tab=0;
+                    open=true;
+                }
+            });
+        }
         let band = |y: f32, height: f32| Rect::from_min_size(pos2(left, y), vec2(width, height));
         let tone = if self.paused {
             c.blue
@@ -769,7 +784,7 @@ impl View<'_> {
         } else {
             c.muted
         };
-        let high = h >= 132. && width >= 198.;
+        let high = (h >= 132. || self.ahead == 0 && h >= 110.) && width >= 198.;
         let tag = self.state();
         let tw = widgets::line_width(ui, tag, bold(10.)) + 12.;
         if h >= 62. {
@@ -897,7 +912,8 @@ impl View<'_> {
                 68.
             };
             // A paused itinerary must not displace the fuel strip or its risk text.
-            let reserve = if self.paused && width >= 195. { 47. } else { 16. };
+            let reserve = if width >= 195. && !self.plan.is_some_and(|p| self.active && p.carrier().is_some()) { 47. } else { 16. };
+
             if bottom - y >= graph_h + reserve {
                 if let Some(id) = self.graph(ui, band(y, graph_h), c, None) {
                     state.stop = Some(id);
@@ -1165,6 +1181,15 @@ impl View<'_> {
                 callout(ui, c, self.fuel.non_scoopable + self.fuel.unknown > 0, &self.risk());
                 ui.add_space(8.);
                 system::note(ui, c, "Schematic only, not to scale. No automatic replot. Straight lines between recorded coordinates do not establish a flyable jump.");
+                if let Some(leg) = mission.and_then(|m|m.leg.as_ref()) {
+                    system::note(ui,c,format!("Accepted stop · {}",leg.target()));
+                    if let Some(end)=journal(self.g).last()
+                        && let Some(warning)=mission.and_then(|m|m.route_warning(&end.star_system)) {
+                        callout(ui,c,true,&warning);
+                    }
+                } else if let Some(g)=advice.filter(|g| !g.target.is_empty()) {
+                    system::note(ui,c,format!("Suggested · {}",g.target));
+                }
                 let s = &self.g.session;
                 if !s.start.is_zero() {
                     ui.add_space(10.);
@@ -1882,6 +1907,80 @@ mod tests {
         selection.bind(&view(&g));
         assert_eq!(selection.stop.unwrap().index, 1);
     }
+    #[test]
+    fn m1_travel_watch_keeps_scope_and_copy_target() {
+        let mut g = game();
+        g.session.start = Timestamp(10);
+        g.session.jumps = 7;
+        g.session.distance_ly = 117.5;
+        g.session.systems_visited = 6;
+        let (_, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let m = memory.current_mission(memory.active.unwrap()).unwrap();
+        let mut screen = Screen::new(800., 1300.);
+        let v = view(&g);
+        let mut selection = Selection::default();
+        selection.bind(&v);
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            for i in [1, 2, 3] {
+                v.itinerary(ui, LayoutSpec(c), &mut selection, None, Some(&m), i);
+            }
+        };
+        screen.settle(&mut draw);
+        for label in [
+            "SESSION JUMPS",
+            "117.5 ly",
+            "SYSTEMS VISITED",
+            "Accepted stop",
+            "Route ends at Stop 5",
+        ] {
+            screen.rect(label);
+        }
+        let link = screen
+            .text
+            .iter()
+            .rev()
+            .find(|(s, _, _, _)| s == "Stop 1")
+            .unwrap()
+            .1;
+        screen.click_at(link.center(), &mut draw);
+        assert_eq!(screen.copied, ["Stop 1"]);
+    }
+
+    #[test]
+    fn m1_route_footer_opens_terms_and_navigation() {
+        let mut screen = Screen::new(400., 340.);
+        let g = game();
+        let v = view(&g);
+        let mut state = Selection::default();
+        state.bind(&v);
+        let terms = std::cell::Cell::new(false);
+        let workspace = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            let mut dest = None;
+            if v.card(
+                ui,
+                ui.available_rect_before_wrap(),
+                c,
+                &mut state,
+                &mut dest,
+            ) {
+                terms.set(state.explain);
+            }
+            if matches!(dest, Some(Action::Open(Page::Navigation))) {
+                workspace.set(true);
+            }
+        };
+        screen.settle(&mut draw);
+        screen.click("Explain terms", &mut draw);
+        assert!(terms.get());
+        screen.click("Navigation workspace", &mut draw);
+        assert!(workspace.get());
+        assert!(screen.copied.is_empty());
+    }
+
     #[test]
     fn track_and_table_select_the_same_record() {
         let mut screen = Screen::new(720., 640.);

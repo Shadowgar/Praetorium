@@ -37,6 +37,7 @@ pub(in crate::pages::dashboard) struct Selection {
     proposal: Weak<PlanProposal>,
     pub(in crate::pages::dashboard) tab: usize,
     candidate: usize,
+    pub(super) explain: bool,
     activity_key: Option<String>,
 }
 impl Selection {
@@ -289,7 +290,7 @@ impl<'a> View<'a> {
                 "Current research cannot establish a supported recommendation.".into(),
             );
         }
-        let action = if g.target.is_empty() {
+        let action = if g.target.is_empty() || self.mission.is_some_and(|m| m.leg.is_some()) {
             g.action.clone()
         } else {
             format!("{} · {}", g.action, g.target)
@@ -341,7 +342,10 @@ impl<'a> View<'a> {
             .or_else(|| row("Objective-attributed Vista payout"))
             .unwrap_or_else(|| "Unknown".into());
         if let Some(cost) = m.acquisition_cost {
-            return (gross, "Acquisition cost", money(cost));
+            return (gross, "Cargo acquisition cost", money(cost));
+        }
+        if m.trade {
+            return (gross, "Cargo acquisition cost", UNKNOWN.into());
         }
         if let Some(held) = row("Held biological data estimate") {
             return (gross, "Held estimate", held);
@@ -568,15 +572,17 @@ impl View<'_> {
         }
         let extra = if wrap_title { 14. } else { 0. };
         if self.trade_summary && remaining < 95. {
-            let hint = leg.map_or_else(
-                || decision.clone(),
-                |leg| format!("{} / {}", leg.target(), leg.task),
-            );
+            let hint = self.mission.and_then(|m|m.action.as_deref()).unwrap_or(&decision).lines().next().unwrap_or(&decision);
+            let button_width = widgets::line_width(ui, "Use mission system", bold(11.)) + 2. * ui.spacing().button_padding.x + 10.;
+            let quick = leg.is_some() && w >= button_width + 185. && remaining >= 56.;
+            if quick && button(ui, area(x+w-button_width,y+28.,button_width,24.),c,"Use mission system",true) {
+                *dest = leg.cloned().map(Action::PrepareLeg);
+            }
             line_at(
                 ui,
                 pos2(x, y + 39.),
-                w,
-                &hint,
+                if quick {w-button_width-6.} else {w},
+                hint,
                 bold(12.),
                 if warn { c.warn } else { c.muted },
             );
@@ -638,7 +644,7 @@ impl View<'_> {
         let mut at = top + if dh >= 116. { 10. } else { 4. };
         if dh >= 89. {
             let label = if warn {
-                "REVIEW REQUIRED"
+                if self.mission.is_some_and(|m|m.blocked) {"RECOVERY REQUIRED"} else {"REVIEW REQUIRED"}
             } else if self.proposal.is_some() {
                 "PRAETORIUM · RESEARCH DIRECTION"
             } else if !self.live {
@@ -658,7 +664,8 @@ impl View<'_> {
         }
         let controls = dh >= 57.;
         let (primary, section, tab) = self.primary();
-        let secondary = if leg.is_some() { "Use mission system" } else if tab == 2 { "Review plan" } else { "Review alternatives" };
+        let primary = if leg.is_some() { "Use mission system" } else { primary };
+        let secondary = if tab == 2 { "Review plan" } else { "Review alternatives" };
         let min_width = |label: &str| widgets::line_width(ui, label, bold(11.))
             + 2. * ui.spacing().button_padding.x + 5.;
         let first = min_width(primary);
@@ -709,8 +716,12 @@ impl View<'_> {
                 ((dw - 6.) / 2.).min(155.).clamp(first, (dw - second - 6.).max(first))
             } else { dw };
             if button(ui, area(dx, if stacked { by - 29. } else { by }, width, 25.), c, primary, true) {
-                open = Some(section);
-                state.tab = tab;
+                if let Some(leg) = leg {
+                    *dest = Some(Action::PrepareLeg(leg.clone()));
+                } else {
+                    open = Some(section);
+                    state.tab = tab;
+                }
             }
             let plan = tab == 2;
             if (paired || stacked) && button(ui,
@@ -718,18 +729,14 @@ impl View<'_> {
                 else { area(dx + width + 6., by, (dw - width - 6.).min(155.), 25.) },
                 c, secondary, false)
             {
-                if let Some(leg) = leg {
-                    *dest = Some(Action::PrepareLeg(leg.clone()));
-                } else {
-                    state.tab = if plan { 1 } else { 2 };
-                    open = Some(Section::Objective)
-                }
+                state.tab = if plan { 1 } else { 2 };
+                open = Some(Section::Objective);
             }
         }
         if show_progress {
             let y = frame.bottom() + 11.;
             let progress = self.progress();
-            let long = "CURRENT PROGRESS";
+            let long = if self.proposal.is_some() { "DECISION STATE" } else { "CURRENT PROGRESS" };
             let label = if widgets::line_width(ui, long, bold(9.))
                 + widgets::line_width(ui, &progress, bold(11.)) + 10. <= w { long } else { "PROGRESS" };
             let offset = widgets::line_width(ui, label, bold(9.)) + 9.;
@@ -873,7 +880,11 @@ impl View<'_> {
                 }
             });
         }
-        if let Some(m) = self.mission.filter(|m| !m.historical) {
+        if state.explain {
+            note(ui,c,"A proposal awaits approval. A milestone needs journal evidence. Proceeds are sales before costs. Commodity margin subtracts the cost of units sold. A contract reward belongs to the game mission.");
+            ui.add_space(8.);
+        }
+        if state.tab == 1 && let Some(m) = self.mission.filter(|m| !m.historical) {
             ui.horizontal_wrapped(|ui| {
                 if let Some(leg) = &m.leg {
                     heading(ui, c, &format!("Next stop / {}", leg.target()));
@@ -948,16 +959,16 @@ impl View<'_> {
                             ui.add_space(10.);
                             ui.horizontal_wrapped(|ui| {
                                 let compare = self.proposal.is_some();
-                                if action(
-                                    ui,
-                                    c,
-                                    if compare {
-                                        "Compare candidates"
-                                    } else {
-                                        "Review plan"
-                                    },
-                                ) {
+                                let label = if compare { "Compare candidates" }
+                                    else if self.mission.is_some_and(|m| !m.historical) { "Review mission" }
+                                    else { "Review plan" };
+                                if ui.add(egui::Button::new(RichText::new(label).font(bold(11.)).color(c.bg))
+                                    .fill(c.accent).min_size(vec2(0.,28.))).clicked() {
                                     state.tab = if compare { 2 } else { 1 }
+                                }
+                                if let Some(leg) = self.mission.and_then(|m|m.leg.as_ref())
+                                    && action(ui,c,"Use mission system") {
+                                    *dest=Some(Action::PrepareLeg(leg.clone()));
                                 }
                                 if action(ui, c, "Inspect supporting context ↗") {
                                     *next = if self.mission.is_some_and(|m| m.blocked) {
@@ -984,7 +995,7 @@ impl View<'_> {
                             );
                             ui.add_space(6.);
                             note(ui, c, o.draft.criterion.measurement());
-                            supporting(ui, c, next);
+
                         });
                     }
                 });
@@ -1008,6 +1019,7 @@ impl View<'_> {
                             ("Description", known(&o.draft.description).into()),
                         ],
                     );
+                    supporting(ui,c,next);
                 });
             }
             1 => self.plan(ui, l, o, state, next),
@@ -1275,7 +1287,11 @@ impl View<'_> {
                         ("Net income rate", s.and_then(|s| s.net_rate.as_ref()).map_or_else(|| UNKNOWN.into(), |n|format!("{n} Cr/h"))),
                     ]);
                     ui.add_space(9.);
-                    note(ui, c, "Gross proceeds exclude operating costs. Held data and mapping estimates are separate from receipts.");
+                    if self.mission.is_some_and(|m|m.trade) {
+                        note(ui,c,"Ordinary trade · A matching market sale confirms proceeds. Unsold cargo retains its cost. Contract delivery and rewards are separate.");
+                    } else {
+                        note(ui, c, "Gross proceeds exclude operating costs. Held data and mapping estimates are separate from receipts.");
+                    }
                 });
             } else {
                 l.group(ui, "Evidence and limitations", |ui| {
@@ -1369,7 +1385,7 @@ impl View<'_> {
                             note(
                                 ui,
                                 c,
-                                "Check receipts separately for settlement.",
+                                if m.trade { "The matching market sale confirms proceeds." } else { "Check receipts separately for settlement." },
                             )
                         }
                     }
@@ -1385,7 +1401,7 @@ impl View<'_> {
             }
         });
         ui.add_space(10.);
-        l.group(ui,"Management and consent",|ui|note(ui,c,"Create, choose, pause or resume in Objectives. Reviewing a proposal leaves the current mission unchanged. Acceptance requires an explicit decision on the current scope. Completion and settlement depend on separate evidence."));
+        l.group(ui,"Management and consent",|ui|note(ui,c,"Create, choose, pause or resume in Objectives. Reviewing a proposal leaves the current mission unchanged. Acceptance requires an explicit decision on the current scope. A market sale confirms trade proceeds. Contract rewards require their own evidence."));
     }
 }
 
@@ -1453,12 +1469,13 @@ mod tests {
         let mut evidence = false;
         let mut draw = |ui: &mut Ui| {
             evidence |= matches!(
-                crate::pages::navigation::mission_strip(ui, &m, &nav),
+                crate::pages::navigation::mission_strip(ui, &m, &nav, Some("Detour")),
                 Some(crate::pages::navigation::MissionLink::Evidence)
             );
         };
         screen.settle(&mut draw);
         screen.whole("In planner");
+        screen.rect("Route ends at Detour");
         screen.click("Review evidence", &mut draw);
         assert!(evidence);
     }
@@ -1588,7 +1605,7 @@ mod tests {
             );
             assert_eq!(
                 v.ledger(),
-                ("45 Cr".into(), "Acquisition cost", "35 Cr".into())
+                ("45 Cr".into(), "Cargo acquisition cost", "35 Cr".into())
             );
             m.suspended = true;
             m.blocked = false;
@@ -1771,6 +1788,10 @@ mod tests {
         screen.ctx.memory_mut(|m| m.request_focus(opener.get()));
         screen.key(Key::Enter, &mut draw);
         screen.whole("DECISION NOW");
+        screen.click("Explain relevant terminology",&mut draw);
+        screen.rect("A proposal awaits approval");
+        screen.click("Explain relevant terminology",&mut draw);
+        assert!(screen.find("A proposal awaits approval").is_none());
         let x = screen.rect("DECISION NOW").left();
         let y = screen.rect("Objective & mission").center().y + 10.;
         screen.click_at(pos2(720. + 599. - 69., y), &mut draw);

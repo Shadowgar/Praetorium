@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Follow split commodity purchases and sales across restarts. Check the approved stop against the plotted route and inspect receipt totals, margin and recorded costs in Evidence & results.
+
 - Follow the accepted mission from Dashboard to the local Navigation planner and check journal evidence in Objectives. Pending Ask proposals stay separate.
 - Limit explicit income comparisons to the requested activities, duration and exclusions.
 - Prepare separate compatible Alpha.36 and Alpha.35 profile copies while retaining pending proposals in the upgraded original.
