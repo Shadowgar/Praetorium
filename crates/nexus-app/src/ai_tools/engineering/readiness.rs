@@ -265,6 +265,9 @@ fn calculate(ev: AssessmentEvidence<'_>) -> Result<(String, bool), String> {
             "Existing experimental differs or is unrecognized. Check before replacing.".into(),
         );
     }
+    if has_effect(m, x) {
+        out.push(format!("Retain {} already fitted. No experimental materials required.", x.name));
+    }
     if from > 5 && has_effect(m, x) {
         out.push("Loadout confirms the target. Review and close manually.".into());
         return Ok((out.join("\n"), false));

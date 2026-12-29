@@ -136,7 +136,9 @@ impl Thread {
             let mut body = vec![0; length.unwrap()];
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let message = if self.challenge {
+            let message = if request["messages"].to_string().contains("Pending proposal you previously made") {
+                json!({"content":"Comparison for review only."})
+            } else if self.challenge {
                 if request.get("tools").is_some() {
                     let name = if self.repeat {
                         "commander"
@@ -273,6 +275,53 @@ fn m301_compound_objective_reaches_proposal_tools_only_with_review() {
     // This intentionally unrelated scripted reply can only produce an unapproved draft.
     assert_eq!(memory.active, Some(1));
     assert!(!memory.has_current_mission(1));
+}
+
+#[test]
+fn proposal_continuity_native_to_model_and_revocation() {
+    let model = crate::assistant::type11_model();
+    let (_, memory) = crate::objectives::plan::mapping_fixture();
+    let mut thread = Thread::new();
+    let native = thread.submit(&model,&memory,1,
+        "Help me engineer my Type-11 for mining. Check my current modules, engineers and materials. Calculate what I need, find feasible acquisition options, compare routes and prepare a mission for my approval.",false);
+    assert!(native.is_empty());
+    let pending = thread.service.objective_offer.clone().unwrap();
+    let calls = thread.submit(
+        &model,
+        &memory,
+        1,
+        "Are there any alternative strategies?",
+        false,
+    );
+    assert_eq!(calls.len(), 1);
+    let context = calls[0]["messages"].to_string();
+    for fact in [
+        "Charge Enhanced",
+        "G5",
+        "Retain Super Conduits",
+        "short",
+        "The Dweller",
+        "trader - give",
+    ] {
+        assert!(context.contains(fact), "{fact}: {context}");
+    }
+    assert!(!calls[0]["tools"].to_string().contains(RETRIEVE));
+    assert!(!calls[0]["tools"].to_string().contains(PROPOSE));
+    assert_eq!(thread.service.objective_offer.as_ref(), Some(&pending));
+    thread.sharing = false;
+    assert!(
+        thread
+            .submit(&model, &memory, 1, "What other options are there?", false)
+            .is_empty()
+    );
+    assert!(thread.answer().contains("Pending proposal"));
+    let generic = thread.submit(&model, &memory, 1, "What is a neutron star?", false);
+    assert!(!generic.is_empty());
+    assert!(
+        !generic[0]["messages"]
+            .to_string()
+            .contains("Super Conduits")
+    );
 }
 
 #[test]

@@ -545,7 +545,7 @@ fn db_version(conn: &Connection) -> Result<i32, Error> {
     Ok(version)
 }
 
-fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
+pub(super) fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
     if db_version(conn)? != version {
         return Err(inconsistent_state());
     }
@@ -569,7 +569,12 @@ fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
             "objective_history",
         ]
     };
-    verify_tables(conn, tables)?;
+    let mut tables = tables.to_vec();
+    let pending = version != VERSION && relational::has_pending_table(conn)?;
+    if pending {
+        tables.push("pending_plan");
+    }
+    verify_tables(conn, &tables)?;
     if version == VERSION {
         let sql: String = conn.query_row(
             "SELECT sql FROM sqlite_schema WHERE name = 'objective_memory'",
@@ -593,6 +598,9 @@ fn verify_format(conn: &Connection, version: i32) -> Result<(), Error> {
         relational::create_schema(&tx)?;
         if version == relational::MISSION_VERSION {
             tx.execute_batch(relational::MISSION_SCHEMA)?;
+        }
+        if pending {
+            tx.execute_batch(relational::PENDING_SCHEMA)?;
         }
         if table_definitions(conn)? != table_definitions(&tx)? {
             return Err(storage(

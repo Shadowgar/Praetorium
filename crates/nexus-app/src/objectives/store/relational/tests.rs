@@ -74,6 +74,79 @@ fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
 }
 
 #[test]
+fn proposal_continuity_relational_restart_and_atomic_resolution() {
+    use crate::objectives::{ObjectiveOffer, PendingPlan, PlanEvidence};
+    let (model, _) = crate::objectives::plan::mapping_fixture();
+    let (fixture, mut store) = database("pending-plan");
+    let owner = primary();
+    let plan = Box::new(PendingPlan {
+        offer: ObjectiveOffer {
+            draft: draft("Proposed", Criterion::Manual(1)),
+        },
+        native: false,
+        explanation: String::new(),
+        trip: None,
+        evidence: PlanEvidence::capture(&model),
+    });
+    let saved = edit(&mut store, &owner, 0, Command::StagePlan(plan.clone()));
+    drop(store);
+    let conn = Connection::open(fixture.db()).unwrap();
+    super::super::migration::verify_format(&conn, VERSION).unwrap();
+    let mut store = RelationalStore::open(conn).unwrap();
+    assert_eq!(
+        read(&mut store, &owner).memory.pending_plan,
+        Some(plan.clone())
+    );
+    assert!(
+        read(&mut store, &scope("F200", "/other"))
+            .memory
+            .pending_plan
+            .is_none()
+    );
+    let mut next = plan.clone();
+    next.offer.draft.title = "Alternative".into();
+    let replaced = edit(
+        &mut store,
+        &owner,
+        saved.revision,
+        Command::StagePlan(next.clone()),
+    );
+    assert!(
+        store
+            .update(
+                &owner,
+                Some((
+                    replaced.revision,
+                    Command::ResolvePlan {
+                        expected: plan,
+                        accept: true
+                    }
+                )),
+                Timestamp(7),
+                |_| Ok(false)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        read(&mut store, &owner).memory.pending_plan,
+        Some(next.clone())
+    );
+    let accepted = edit(
+        &mut store,
+        &owner,
+        replaced.revision,
+        Command::ResolvePlan {
+            expected: next,
+            accept: true,
+        },
+    );
+    assert!(accepted.memory.pending_plan.is_none());
+    assert_eq!(accepted.memory.proposals.len(), 1);
+    assert_eq!(accepted.memory.objectives[0].draft.title, "Alternative");
+    assert!(accepted.memory.active.is_none());
+}
+
+#[test]
 fn ongoing_income_survives_reopen_in_the_existing_schema() {
     let (fixture, mut store) = database("ongoing-income");
     let owner = primary();

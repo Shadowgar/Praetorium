@@ -1678,7 +1678,60 @@ fn confirmation(ui: &mut Ui, pending: &mut Option<Confirm>, action: Confirm, lab
     .inner
 }
 
+pub(crate) enum PlanAction {
+    Fleet,
+    Modify,
+    Replace,
+    Keep,
+    Decide(bool),
+}
+
+pub(crate) fn pending_review(
+    ui: &mut Ui,
+    plan: &crate::objectives::PendingPlan,
+    alternative: Option<&crate::objectives::PendingPlan>,
+    ready: bool,
+    model: &nexus_model::Model,
+) -> Option<PlanAction> {
+    let mut action = None;
+    egui::CollapsingHeader::new(format!("Pending proposal  /  {}", plan.offer.draft.title))
+        .id_salt("pending-ask-plan")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("pending-plan-details")
+                .max_height((ui.available_height()*0.4).max(120.)).show(ui, |ui| {
+                    if !plan.explanation.is_empty() {ui.label(&plan.explanation);}
+                    let current = plan.current(model);
+                    if !current {ui.label("Commander evidence changed. Request a fresh comparison before accepting.");}
+                    if current && plan.offer.draft.fitting.is_some() && ui.button("Review shopping list in Fleet").clicked() {
+                        action = Some(PlanAction::Fleet);
+                    }
+                    if ui.button("Modify plan in Ask").clicked() {action = Some(PlanAction::Modify);}
+                    if let Some(next) = alternative {
+                        ui.strong(format!("Alternative / {}", next.offer.draft.title));
+                        ui.label(&next.explanation);
+                        draft_details(ui, &next.offer.draft);
+                        if ui.add_enabled(ready,egui::Button::new("Replace pending proposal")).clicked() {action = Some(PlanAction::Replace);}
+                        if ui.button("Keep original").clicked() {action = Some(PlanAction::Keep);}
+                    }
+                    if plan.trip.is_some() {
+                        ui.label("Refresh income research and preview the trip again before accepting.");
+                        if ui.add_enabled(ready, egui::Button::new("Cancel pending mission")).clicked() {
+                            action = Some(PlanAction::Decide(false));
+                        }
+                    } else if let Some(choice) = offer_controls(ui,&plan.offer,ready,plan.native,current) {
+                        action = Some(PlanAction::Decide(choice));
+                    }
+                });
+        });
+    action
+}
+
+#[cfg(test)]
 pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool) -> Option<bool> {
+    offer_controls(ui, offer, ready, from_commander, true)
+}
+
+fn offer_controls(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool, current: bool) -> Option<bool> {
     widgets::card(ui, "Review Ask’s proposed objective", |ui| {
         ui.heading(&offer.draft.title);
         if offer.draft.fitting.is_some() {
@@ -1716,7 +1769,7 @@ pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_comm
             ui.horizontal_wrapped(|ui| {
                 let accept = if from_commander { "Save and set active" } else { "Accept and save locally" };
                 let reject = if from_commander { "Cancel" } else { "Reject proposal" };
-                if widgets::primary_button(ui, accept).clicked() {
+                if ui.add_enabled_ui(current, |ui| widgets::primary_button(ui, accept).clicked()).inner {
                     Some(true)
                 } else if widgets::button(ui, reject).clicked() {
                     Some(false)
@@ -2423,6 +2476,42 @@ mod tests {
         let _ = render(&ctx, click(clicked, "Check instruments"), |ui| {
             assert!(show_checklist(ui, &objective, false).is_none())
         });
+    }
+
+    #[test]
+    fn proposal_continuity_expand_edit_and_return() {
+        let model = crate::assistant::type11_model();
+        let mut assistant = crate::assistant::AssistantService::default();
+        assistant.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let mut draft = Draft::default();
+        draft.title = "Workshop order".into();
+        assistant.stage_native(Some(draft), &model);
+        let plan = assistant.objective_offer.as_deref().unwrap();
+        let mut screen = crate::interaction::Screen::new(950., 720.);
+        let mut edit = false;
+        let mut draw = |ui: &mut Ui| {
+            if matches!(
+                pending_review(ui, plan, None, true, &model),
+                Some(PlanAction::Modify)
+            ) {
+                edit = true;
+            }
+        };
+        screen.settle(&mut draw);
+        assert!(!screen.labels().contains(&"Modify plan in Ask"));
+        screen.click("Pending proposal  /  Workshop order", &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Modify plan in Ask", &mut draw);
+        screen.frame(vec![], |ui| {
+            ui.label("Other workspace");
+        });
+        screen.settle(&mut draw);
+        assert!(edit);
+        assert!(
+            screen
+                .labels()
+                .contains(&"Pending proposal  /  Workshop order")
+        );
     }
 
     #[test]

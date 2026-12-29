@@ -8,7 +8,7 @@ use std::time::Instant;
 
 pub(super) mod memory;
 #[cfg(test)]
-mod memory_tests;
+pub(crate) mod memory_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact { Balance, System, Both, Objective, Fleet, FleetLocation(Option<usize>) }
@@ -155,7 +155,7 @@ impl AssistantService {
                         Block::Action(crate::presentation::Action::OpenObjective(id)),
                     ];
                 }
-                self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
+                self.stage_native(draft, model);
                 return true;
             }
             if let Some(query)=question.trim().to_lowercase().strip_prefix("codex "){
@@ -165,7 +165,7 @@ impl AssistantService {
             }
             if !crate::refit::Order::integrated_request(&question.to_ascii_lowercase()) && let Some((text,draft))=crate::refit::answer(question,model){
                 self.record_native(question,text,Vec::new(),started);
-                self.objective_offer=draft.map(|draft|(crate::objectives::ObjectiveOffer{draft},started+super::ROUTE_CONFIRMATION_WINDOW,true));
+                self.stage_native(draft, model);
                 return true;
             }
         }
@@ -174,7 +174,7 @@ impl AssistantService {
         ) {
             self.record_native(question, text, Vec::new(), started);
             self.traders = draft.as_ref().map(|_| super::traders::Lookup::Start);
-            self.objective_offer = draft.map(|draft| (crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+            self.stage_native(draft, model);
             return true;
         }
         let query = question.trim().trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
@@ -253,7 +253,7 @@ impl AssistantService {
             && draft.validate().is_ok()
         {
             self.record_native(question, "Review delivery quantity and destination. Report verified delivered tonnes manually. Your active objective stays unchanged until approval.".into(), Vec::new(), started);
-            self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+            self.stage_native(Some(draft), model);
             return true;
         }
         if verified && within_limit && let Some(draft) = income_command(question)
@@ -270,7 +270,7 @@ impl AssistantService {
                 self.native_memory = Some(anchor);
             } else {
                 self.record_native(question, "Review the income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
-                self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+                self.stage_native(Some(draft), model);
             }
             return true;
         }
@@ -729,11 +729,49 @@ pub(super) mod tests {
         let read=native_answer(&mut svc,&model,"Compare mining and trading by net credits per hour within 2 hours",None);
         assert!(read.contains("Mining") && read.contains("Market") && !read.contains("Combat"),"{read}");
         assert!(svc.objective_offer.is_none());
-        let proposed=native_answer(&mut svc,&model,"Compare income without combat within 90 minutes and propose a mission",None);
-        assert!(!proposed.contains("Combat →") && proposed.contains("approve a mission"),"{proposed}");
-        assert!(svc.objective_offer.as_ref().unwrap().0.draft.constraints.contains("90 minutes"));
-        let blocked=native_answer(&mut svc,&model,"Compare trading with 400 tonnes and propose a mission",None);
-        assert!(blocked.contains("Clarify") && svc.objective_offer.is_none());
+    }
+
+    #[test]
+    fn proposal_continuity_comparison_clarification() {
+        let model = model_with_evidence(Some(1_000_000), true);
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&AiSettings::default(), &model);
+        let proposed = native_answer(
+            &mut svc,
+            &model,
+            "Compare income without combat within 90 minutes and propose a mission",
+            None,
+        );
+        assert!(
+            !proposed.contains("Combat →") && proposed.contains("approve a mission"),
+            "{proposed}"
+        );
+        assert!(
+            svc.objective_offer
+                .as_ref()
+                .unwrap()
+                .offer
+                .draft
+                .constraints
+                .contains("90 minutes")
+        );
+        let blocked = native_answer(
+            &mut svc,
+            &model,
+            "Compare trading with 400 tonnes and propose a mission",
+            None,
+        );
+        assert!(
+            blocked.contains("Clarify")
+                && svc
+                    .objective_offer
+                    .as_ref()
+                    .unwrap()
+                    .offer
+                    .draft
+                    .constraints
+                    .contains("90 minutes")
+        );
     }
 
     #[test]

@@ -989,6 +989,78 @@ fn ask_returns_bounded_consented_data_and_cannot_save_or_accept() {
     assert_eq!(memory.proposals.len(), 1);
 }
 
+pub(crate) fn reopen_pending(plan: Box<PendingPlan>) -> Memory {
+    static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let fixture = Fixture::new(&format!(
+        "pending-restart-{}",
+        CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let owner = scope("F1", "primary");
+    let mut store = Store::open(&fixture.db()).unwrap();
+    let previous = store
+        .update(
+            &owner,
+            Some((
+                0,
+                Command::CreateActive(draft("Unrelated objective", Criterion::Manual(1))),
+            )),
+            Timestamp(100),
+            |_| Ok(false),
+        )
+        .unwrap();
+    let saved = store
+        .update(
+            &owner,
+            Some((previous.revision, Command::StagePlan(plan.clone()))),
+            Timestamp(101),
+            |_| Ok(false),
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&fixture.db()).unwrap();
+    for other in [scope("F2", "primary"), scope("F1", "secondary")] {
+        assert!(
+            store
+                .update(&other, None, Timestamp(102), |_| Ok(false))
+                .unwrap()
+                .memory
+                .pending_plan
+                .is_none()
+        );
+    }
+    let loaded = store
+        .update(&owner, None, Timestamp(102), |_| Ok(false))
+        .unwrap();
+    assert_eq!(loaded.memory.pending_plan.as_ref(), Some(&plan));
+    assert_eq!(loaded.memory.active, previous.memory.active);
+    assert!(loaded.memory.proposals.is_empty());
+    let resolve = Command::ResolvePlan {
+        expected: plan,
+        accept: false,
+    };
+    assert!(
+        store
+            .update(
+                &owner,
+                Some((previous.revision, resolve.clone())),
+                Timestamp(103),
+                |_| Ok(false)
+            )
+            .is_err()
+    );
+    let cancelled = store
+        .update(
+            &owner,
+            Some((saved.revision, resolve)),
+            Timestamp(104),
+            |_| Ok(false),
+        )
+        .unwrap();
+    assert!(cancelled.memory.pending_plan.is_none());
+    assert_eq!(cancelled.memory.active, previous.memory.active);
+    loaded.memory
+}
+
 pub(crate) fn reopen_engineering(draft: Draft) -> Memory {
     let fixture = Fixture::new("engineering-restart");
     let owner = scope("F1", "primary");

@@ -1,6 +1,10 @@
 # Working on Praetorium
 
-## RECOVERY-01 · Alpha.31 development
+## RECOVERY-01 | Alpha.36 installed | OPEN - HOLD
+
+Continue draft PR #69 from installed 07d58e5761d3f4e2a5f694cc42b018eae07af726. Proposal continuity is a source correction only. Integrated M1 operation and native dual parity remain the first open gate. Preserve all 202 requirements, specialist obligations, approved designs, deferrals including STR-14 and the GPT-5.4-mini Medium ceiling. No acceptance, advancement, release or merge.
+
+## Historical RECOVERY-01 · Alpha.31 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.
 

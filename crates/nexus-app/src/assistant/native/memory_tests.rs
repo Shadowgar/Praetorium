@@ -745,6 +745,127 @@ fn m301_compound_gameplay_and_explicit_work_do_not_become_private_lookups() {
     );
 }
 
+pub(crate) fn type11_model() -> Model {
+    let mut model = model_with_evidence(Some(200_000_000), true);
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipID":7,"MaxJumpRange":30.0,"Modules":[{"Slot":"PowerDistributor","Item":"Int_PowerDistributor_Size7_Class5","On":true,"Health":1.0,"Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0,"ExperimentalEffect":"special_powerdistributor_fast"}}]}"#,
+    );
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:03:00Z","event":"Materials","Raw":[],"Manufactured":[{"Name":"chemicalstorageunits","Count":283},{"Name":"chemicalmanipulators","Count":90},{"Name":"biotechconductors","Count":90}],"Encoded":[]}"#,
+    );
+    model
+}
+
+#[test]
+fn proposal_continuity_type11_alternatives() {
+    use crate::assistant::mission::{Context, Target};
+    let mut model = type11_model();
+    let (_, memory) = crate::objectives::plan::mapping_fixture();
+    let context = Context {
+        snapshot: Some((&memory, 1)),
+        model: &model,
+        live: true,
+        plan: None,
+        searches: None,
+    };
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&AiSettings::default(), &model);
+    svc.submit_conversation("Help me engineer my Type-11 for mining. Check my current modules, engineers and materials. Calculate what I need, find feasible acquisition options, compare routes and prepare a mission for my approval.".into(),
+        Target::Ask, context, |_,_,_| panic!("expected native proposal"));
+    let original = svc.objective_offer.clone().unwrap();
+    assert!(original.current(&model));
+    let restored = crate::objectives::reopen_pending(original.clone());
+    svc.sending_draft = true;
+    let mut sent = false;
+    svc.submit_conversation(
+        "What alternatives do I have?".into(),
+        Target::Ask,
+        context,
+        |service, q, id| {
+            assert!(id.is_none());
+            assert!(service.plan_prompt(&q, false).is_none());
+            let prompt = service.plan_prompt(&q, true).unwrap();
+            assert!(prompt.len() <= nexus_ai::agent::MAX_QUESTION_BYTES);
+            for fact in [
+                "Charge Enhanced",
+                "G5",
+                "Retain Super Conduits",
+                "short",
+                "The Dweller",
+                "trader - give",
+                "Visit",
+            ] {
+                assert!(prompt.contains(fact), "{fact}: {prompt}");
+            }
+            let mut shortages = original
+                .explanation
+                .lines()
+                .filter(|line| line.contains(", short "));
+            let first = shortages.next().expect("itemized shortage");
+            assert!(prompt.contains(first));
+            assert!(shortages.all(|line| prompt.contains(line)));
+            assert!(
+                !prompt.contains(
+                    &memory
+                        .objective(memory.active.unwrap())
+                        .unwrap()
+                        .draft
+                        .title
+                )
+            );
+            service.record_native(&q, "Discussion".into(), vec![], std::time::Instant::now());
+            sent = true;
+        },
+    );
+    assert!(sent);
+    svc.retire_stale_mission(context, Target::Objectives(memory.active));
+    svc.stop();
+    svc.clear();
+    assert_eq!(svc.objective_offer.as_ref(), Some(&original));
+    let mut reopened = AssistantService::default();
+    reopened.sync_scope(&AiSettings::default(), &model);
+    assert!(reopened.sync_plan(&restored).is_none());
+    reopened.submit_conversation(
+        "Remind me of the proposed itinerary".into(),
+        Target::Ask,
+        context,
+        |_, _, _| panic!(),
+    );
+    assert!(
+        reopened
+            .exchanges
+            .last()
+            .unwrap()
+            .answer
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains(&original.explanation)
+    );
+    reopened.stage_native(
+        Some(
+            memory
+                .objective(memory.active.unwrap())
+                .unwrap()
+                .draft
+                .clone(),
+        ),
+        &model,
+    );
+    assert!(reopened.alternative.is_some());
+    assert_eq!(reopened.objective_offer.as_ref(), Some(&original));
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#,
+    );
+    assert!(!original.current(&model));
+    reopened.replace_source();
+    assert!(reopened.objective_offer.is_none() && reopened.alternative.is_none());
+}
+
 #[test]
 fn m302_compound_ask_and_journal_recalculation() {
     use crate::assistant::mission::{Context, Target};
@@ -809,6 +930,8 @@ fn integrated_mining_type11_reopens_and_replans() {
     assert!(svc.dispatch_native(q,&model,true,None));
     let text=svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().clone();
     let proposal=svc.objective_offer(&model,std::time::Instant::now()).unwrap_or_else(||panic!("{text}")).0.draft.clone();
+    let recalled = crate::objectives::reopen_pending(svc.objective_offer.clone().unwrap());
+    assert_eq!(recalled.pending_plan.as_ref().unwrap().offer.draft, proposal);
     assert!(text.contains("Verify") && text.contains("access") && text.contains("Weapon recharge"),"{text}");
     let saved=crate::objectives::reopen_engineering(proposal);
     let draft=&saved.objective(saved.active.unwrap()).unwrap().draft;

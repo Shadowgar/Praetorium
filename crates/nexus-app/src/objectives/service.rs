@@ -380,6 +380,17 @@ impl ObjectiveService {
             None => return false,
         };
         let mut recovery_observation = None;
+        if matches!(command, Command::ApproveIncomeTrip { .. })
+            && self.memory(model).and_then(|m|m.pending_plan.as_ref()).is_none_or(|p|!p.current(model))
+        {
+            return false;
+        }
+        if let Command::ResolvePlan { expected, accept: true } = &command {
+            if self.more_journal || !expected.current(model) {
+                return false;
+            }
+            recovery_observation = Some((model.events_applied, AssessmentEvidence::capture(model,true).aboard_mapping_ship()));
+        }
         if let Command::CreateActive(draft) | Command::Create(draft)
             | Command::DecideProposal { draft, accept: true } = &command
             && let Some(order)=&draft.fitting {

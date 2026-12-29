@@ -3,7 +3,7 @@ use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, Memory, Outcome, validate_tex
 use nexus_ai::ToolSpec;
 use nexus_model::GameState;
 use parking_lot::Mutex;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ const MAX_RESULT_BYTES: usize = 2_400;
 pub const RETRIEVE: &str = "objective_context";
 pub const PROPOSE: &str = "propose_objective";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectiveOffer {
     pub draft: Draft,
 }
@@ -40,6 +40,7 @@ struct Proposed {
 
 #[derive(Default)]
 pub struct AskMemory {
+    pub(crate) proposal_context: bool,
     read_only: bool,
     retrieval: MemoryRetrieval,
     decisions: Vec<(String, bool)>,
@@ -84,6 +85,7 @@ impl AskMemory {
 
     pub(super) fn new(memory: &Memory, game: Option<&GameState>) -> Self {
         Self {
+            proposal_context: true,
             retrieval: MemoryRetrieval::external(memory, game),
             decisions: memory
                 .proposals

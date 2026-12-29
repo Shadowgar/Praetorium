@@ -4,6 +4,8 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Keep a pending Ask proposal across follow-ups, editing, navigation and local restarts. Review alternatives separately and recheck commander evidence before saving. Authorized model follow-ups can use a bounded excerpt of the proposal.
+
 ### 0.1.0-alpha.36 | Mining, acquisition and engineering
 
 - Track new extraction, cargo losses and partial sales across sessions. Review replacement mining proposals when conditions change.

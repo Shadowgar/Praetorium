@@ -11,6 +11,15 @@ use rusqlite::{
 };
 use std::time::Duration;
 
+pub(super) const PENDING_SCHEMA: &str = "CREATE TABLE pending_plan (
+    scope_id INTEGER PRIMARY KEY REFERENCES memory_scope(scope_id) ON DELETE CASCADE,
+    data BLOB NOT NULL CHECK(length(data) <= 131072)
+) STRICT";
+
+pub(super) fn has_pending_table(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_plan')", [], |row| row.get(0))
+}
+
 pub(super) const VERSION: i32 = 2;
 pub(super) const MISSION_VERSION: i32 = 3;
 pub(super) const MISSION_SCHEMA: &str = include_str!("mission.sql");
@@ -155,6 +164,12 @@ impl RelationalStore {
                         || !choice.matches_income_draft(&draft) {
                         return Err(Error::Rejected("Review the current mission and income conditions again.".into()));
                     }
+                    if let Some(plan) = &memory.pending_plan {
+                        if plan.trip.as_ref() != Some(&choice) || plan.offer.draft != draft {
+                            return Err(Error::Rejected("Pending mission changed. Review it again.".into()));
+                        }
+                        memory.pending_plan = None;
+                    }
                     memory.apply(Command::CreateActive(draft), at).map_err(Error::Rejected)?;
                     // A newly created objective first exists in the committed revision.
                     acceptance_revision = revision.checked_add(1).ok_or(Error::DamagedScope)?;
@@ -277,6 +292,14 @@ fn project(tx: &Transaction<'_>, header: ScopeHeader) -> Result<Memory, Error> {
         active: header.active,
         ..Memory::default()
     };
+    if has_pending_table(tx)? {
+        let data: Option<Vec<u8>> = tx.query_row(
+            "SELECT data FROM pending_plan WHERE scope_id=?1", [scope_id], |row| row.get(0)
+        ).optional()?;
+        if let Some(data) = data {
+            memory.pending_plan = Some(serde_json::from_slice(&data).map_err(|_| Error::DamagedScope)?);
+        }
+    }
     let mut records = tx.prepare(
         "SELECT r.*,
             EXISTS(SELECT 1 FROM draft_step s WHERE s.scope_id = r.scope_id AND s.record_id = r.id) AS has_steps,
@@ -483,6 +506,16 @@ pub(in crate::objectives) fn write_scope(
     )?;
     // Replace this bounded projection atomically. Deferred links survive replacement
     // of their targets within the transaction. Child rows cascade on removal.
+    if let Some(plan) = &memory.pending_plan {
+        if !has_pending_table(tx)? {
+            tx.execute_batch(PENDING_SCHEMA)?;
+        }
+        let data = serde_json::to_vec(plan).map_err(|_| Error::DamagedScope)?;
+        tx.execute("INSERT INTO pending_plan(scope_id,data) VALUES (?1,?2)
+                    ON CONFLICT(scope_id) DO UPDATE SET data=excluded.data", params![scope_id, data])?;
+    } else if has_pending_table(tx)? {
+        tx.execute("DELETE FROM pending_plan WHERE scope_id=?1", [scope_id])?;
+    }
     tx.execute("DELETE FROM memory_record WHERE scope_id = ?1", [scope_id])?;
     for (position, objective) in memory.objectives.iter().enumerate() {
         let id = Unsigned(objective.id);

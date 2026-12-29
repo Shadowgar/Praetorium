@@ -1,5 +1,9 @@
 # Praetorium improvement register
 
+## RECOVERY-01 | Proposal continuity after Alpha.36 | OPEN - HOLD
+
+Ask retains a structured pending draft and native explanation in commander and source scoped objective storage. Follow-ups use bounded proposal context only with tool access and memory sharing. Proposal exchanges stay outside model replay. Decisions use revision checks and the same local transaction as objective creation. Mission approval still requires fresh research. This change applies to Praetorium's native Ask path. Live provider behavior, gameplay and native dual parity remain unverified.
+
 ## RECOVERY-01 · Ask corrections after Alpha.32 · HOLD
 
 Recognized income turns use the native comparison before hosted routing. The selected candidate carries its evidence into Ask approval. The new objective and mission share one storage transaction. Time-limited comparisons use one completed trip and separate unverified costs. The toolbar distinguishes journal activity from current ship verification. Live gameplay and provider coverage remain unverified for these source changes.

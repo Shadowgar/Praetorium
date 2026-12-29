@@ -17,7 +17,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{reopen_engineering, reopen_checklist};
+pub(crate) use tests::{reopen_pending, reopen_engineering, reopen_checklist};
 
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;
@@ -532,8 +532,13 @@ pub struct ProposalDecision {
     pub accepted_objective: Option<Id>,
 }
 
+mod pending;
+pub(crate) use pending::{PendingPlan, PlanEvidence};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_plan: Option<Box<PendingPlan>>,
     pub active: Option<Id>,
     pub objectives: Vec<Objective>,
     pub notes: Vec<Note>,
@@ -549,6 +554,8 @@ pub struct Memory {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    StagePlan(Box<PendingPlan>),
+    ResolvePlan { expected: Box<PendingPlan>, accept: bool },
     Create(Draft),
     CreateActive(Draft),
     Edit(Id, Draft),
@@ -571,6 +578,9 @@ pub enum Command {
 
 impl Memory {
     fn validate(&self) -> Outcome<()> {
+        if let Some(plan) = &self.pending_plan {
+            plan.validate()?;
+        }
         use std::collections::HashSet;
         let mut ids = HashSet::new();
         let mut register = |id| id != 0 && id <= self.last_id && ids.insert(id);
@@ -662,6 +672,25 @@ impl Memory {
 
     fn apply(&mut self, command: Command, at: Timestamp) -> Outcome<()> {
         match command {
+            Command::StagePlan(plan) => {
+                plan.validate()?;
+                self.pending_plan = Some(plan);
+            }
+            Command::ResolvePlan { expected, accept } => {
+                if self.pending_plan.as_ref() != Some(&expected) {
+                    return Err("Pending proposal changed. Review it again.".into());
+                }
+                if accept && expected.trip.is_some() {
+                    return Err("Refresh and review the mission evidence first.".into());
+                }
+                let draft = expected.offer.draft;
+                if !expected.native {
+                    self.apply(Command::DecideProposal { draft, accept }, at)?;
+                } else if accept {
+                    self.apply(Command::CreateActive(draft), at)?;
+                }
+                self.pending_plan = None;
+            }
             Command::Create(draft) => {
                 self.create(at, draft, Author::Commander)?;
             }

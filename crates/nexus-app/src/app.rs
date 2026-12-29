@@ -1195,51 +1195,60 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let memory_enabled = conversation_memory_enabled(&self.settings.ai, &self.objectives, &model);
-                if self.assistant.pending_trip() {
-                    let snapshot = self.objectives.local_snapshot(&model).filter(|_|self.objectives.can_approve_trip());
-                    if let Some(command) = self.assistant.trip_controls(ui, &model, live, snapshot, &mut self.ask_ui.input)
-                        && self.objectives.submit(command, &self.core.model, &model) {
-                        self.assistant.trip_submitted();
-                        self.page = Page::Objectives;
+                if self.assistant.pending_trip() && self.assistant.alternative.is_none() {
+                    let snapshot = self.objectives.local_snapshot(&model).filter(|(m,_)|
+                        self.objectives.can_approve_trip() && m.pending_plan == self.assistant.objective_offer);
+                    let decision = ui.collapsing("Pending mission / Review trip", |ui| {
+                        self.assistant.trip_controls(ui, &model, live, snapshot, &mut self.ask_ui.input)
+                    }).body_returned.flatten();
+                    if let Some(command) = decision && snapshot.is_some() {
+                        let accept = matches!(command, crate::objectives::Command::ApproveIncomeTrip {..});
+                        if self.objectives.submit(command, &self.core.model, &model) && accept {
+                            self.assistant.trip_submitted();
+                            self.page = Page::Objectives;
+                        }
                     }
-                } else if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
-                    && (from_commander || memory_enabled)
+                } else if let Some(plan) = self.assistant.objective_offer.as_ref()
+                    && (plan.native || memory_enabled)
                 {
                     let ready = self.objectives.read_only_notice().is_none()
-                        && self.objectives.local_snapshot(&model).is_some();
-                    let current=offer.draft.fitting.as_ref().is_none_or(|order|model.active().is_some_and(|g|order.still_applicable(g)));
-                    if current && ready && let Some(order)=&offer.draft.fitting
-                        && ui.button("Review shopping list in Fleet").clicked() {
-                        self.fleet.review_order(order,gs);
-                        self.page=Page::Fleet;
-                    }
-                    if !current {ui.label("Equipment or available credits changed. Request a fresh fitting comparison.");}
-                    if from_commander && offer.draft.fitting.as_ref().is_some_and(|o|o.journey.is_some())
-                        && ui.button("Modify plan in Ask").clicked() {
-                        if let Some(exchange)=self.assistant.exchanges.last(){
-                            self.ask_ui.input=exchange.question.clone();
-                        }
-                        self.assistant.dismiss_objective_offer();
-                    } else if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander)
-                        && (!accept || current) {
-                        use crate::objectives::Command;
-                        let draft = offer.draft.clone();
-                        let command = if from_commander {
-                            accept.then_some(Command::CreateActive(draft))
-                        } else {
-                            Some(Command::DecideProposal { draft, accept })
-                        };
-                        if command.is_none_or(|command| self.objectives.submit(command, &self.core.model, &model)) {
-                            self.assistant.dismiss_objective_offer();
-                            if !from_commander {
-                                self.objective_ui.proposal_submitted(accept);
-                            }
-                            if accept || !from_commander {
-                                self.page = Page::Objectives;
+                        && self.objectives.local_memory(&model).is_some_and(|m|m.pending_plan.as_ref()==Some(plan));
+                    let alternative = self.assistant.alternative.as_deref().filter(|p|p.native || memory_enabled);
+                    let action = pages::objectives::pending_review(ui, plan, alternative, ready, &model);
+                    use pages::objectives::PlanAction;
+                    use crate::objectives::Command;
+                    match action {
+                        Some(PlanAction::Fleet) => {
+                            if let Some(order) = &plan.offer.draft.fitting {
+                                self.fleet.review_order(order,gs);
+                                self.page = Page::Fleet;
                             }
                         }
+                        Some(PlanAction::Modify) => {
+                            if self.ask_ui.input.is_empty() {
+                                self.ask_ui.input = format!("Suggest changes to this proposal ({}) ", plan.offer.draft.title);
+                            }
+                        }
+                        Some(PlanAction::Replace) => {
+                            if let Some(next) = alternative {
+                                self.objectives.submit(Command::StagePlan(Box::new(next.clone())), &self.core.model, &model);
+                            }
+                        }
+                        Some(PlanAction::Keep) => self.assistant.alternative = None,
+                        Some(PlanAction::Decide(accept)) => {
+                            let native = plan.native;
+                            let command = Command::ResolvePlan { expected: plan.clone(), accept };
+                            if self.objectives.submit(command, &self.core.model, &model) {
+                                // Keep the review until the worker commits the decision.
+                                self.assistant.retire_objective_context();
+                                if !native { self.objective_ui.proposal_submitted(accept); }
+                                if accept || !native { self.page = Page::Objectives; }
+                            } else {
+                                self.objective_ui.submission_failed();
+                            }
+                        }
+                        None => {}
                     }
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
                 if let Some(route) = self.assistant.route_proposal(navigation.as_ref(), now) {
                     if let Some(accept) = pages::ask::confirm_route(ui, route)
@@ -1441,9 +1450,9 @@ impl NexusApp {
                 });
             }
             // R12 keeps ordinary conversation inline. Objective confirmation
-            // still lives in Ask and must be reachable before the offer expires.
+            // still lives in Ask. Only a newly generated proposal should redirect navigation.
             if self.page == Page::Dashboard
-                && (self.assistant.pending_trip() || self.assistant.objective_offer(&model, Instant::now()).is_some_and(|(_, local)| local))
+                && self.assistant.new_native_plan()
             {
                 self.page = Page::Ask;
             }
@@ -2049,6 +2058,7 @@ impl eframe::App for NexusApp {
                 self.objective_ui = Default::default();
                 self.objective_ui.conversation_hidden = conversation_hidden;
                 self.assistant.invalidate_native_memory();
+                self.assistant.dismiss_objective_offer();
                 self.assistant.retire_objective_context();
             }
             if let Some(gs) = model.active() {
@@ -2078,6 +2088,12 @@ impl eframe::App for NexusApp {
             self.assistant.poll_traders(crate::objectives::assessment::AssessmentEvidence::capture(&model, live),
                 self.market.db.as_ref(), self.rt.handle(), ctx);
             self.assistant.poll();
+            if let Some(memory) = self.objectives.local_memory(&model)
+                && let Some(command) = self.assistant.sync_plan(memory)
+                && self.objectives.read_only_notice().is_none()
+            {
+                self.objectives.submit(command, &self.core.model, &model);
+            }
         }
         self.sync.clear_revoked(&mut self.settings.accounts);
         if !crate::launch::local_only() && !self.settings_save_failed && !self.settings_read_only {

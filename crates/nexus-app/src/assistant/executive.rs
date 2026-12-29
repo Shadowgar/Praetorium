@@ -335,7 +335,6 @@ impl AssistantService {
                 if let Some(turn) = &mut self.income {
                     turn.retire_results();
                 }
-                self.dismiss_objective_offer();
             }
         }
         let snapshot = objectives.local_snapshot(model);
