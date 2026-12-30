@@ -18,13 +18,19 @@ pub enum Tab {
     Ledger,
 }
 
+struct EventDetail {
+    index: usize,
+    raw: Option<String>,
+    pretty: Option<String>,
+}
+
 #[derive(Default)]
 pub struct LogbookUi {
     pub tab: Tab,
     pub filter: String,
     pub event: Option<u16>,
     pub selected: Option<usize>,
-    pub detail: Option<(usize, String)>,
+    detail: Option<EventDetail>,
     pub search: String,
     /// Entry indices matching the full-text search.
     search_hits: Slot<Result<(usize, Vec<usize>), String>>,
@@ -249,30 +255,35 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             if row.response().clicked() { *selected = Some(i); }
         });
     };
-    let details = |ui: &mut Ui, selected: Option<usize>, detail: &mut Option<(usize, String)>| {
+    let details = |ui: &mut Ui, selected: Option<usize>, detail: &mut Option<EventDetail>| {
         egui::ScrollArea::vertical().id_salt(("jsondetail", selected))
             .max_height((if inspector.is_some() { height } else { height * 0.43 }).max(132.0))
             .show(ui, |ui| {
             if let Some(i) = selected.filter(|&i| idx.entries.get(i).is_some()) {
-                if detail.as_ref().is_none_or(|(di, _)| *di != i) {
-                    let text = idx
-                        .read_line(&idx.entries[i])
-                        .map(|l| serde_json::from_str::<serde_json::Value>(&l).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or(l))
-                        .unwrap_or_else(|| "(could not read the journal file)".into());
-                    *detail = Some((i, text));
+                if detail.as_ref().is_none_or(|entry| entry.index != i) {
+                    let raw = idx.read_line(&idx.entries[i]);
+                    let pretty = raw.as_ref()
+                        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                        .and_then(|value| serde_json::to_string_pretty(&value).ok());
+                    *detail = Some(EventDetail { index: i, raw, pretty });
                 }
-                if let Some((_, text)) = detail.as_ref() {
-                    let e = &idx.entries[i];
-                    card(ui, "", |ui| {
-                        ui.add(egui::Label::new(RichText::new(idx.name(e.name)).font(display(17.0))).wrap());
-                        let owner = idx.owner(e).unwrap_or("Unknown commander");
-                        widgets::footnote(ui, &format!("{owner} · byte {}", e.offset));
-                        if ui.small_button(format!("{} Copy JSON", icon::COPY)).clicked() {
-                            ui.ctx().copy_text(text.clone());
+                let e = &idx.entries[i];
+                card(ui, "", |ui| {
+                    ui.add(egui::Label::new(RichText::new(idx.name(e.name)).font(display(17.0))).wrap());
+                    let owner = idx.owner(e).unwrap_or("Unknown commander");
+                    widgets::footnote(ui, &format!("{owner} · byte {}", e.offset));
+                    if let Some(EventDetail { raw: Some(raw), pretty, .. }) = detail.as_ref() {
+                        let action = if pretty.is_some() { "Copy JSON" } else { "Copy raw line" };
+                        if ui.small_button(format!("{} {action}", icon::COPY)).clicked() {
+                            ui.ctx().copy_text(raw.clone());
                         }
+                        let text = pretty.as_ref().unwrap_or(raw);
                         ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(pal::text())).wrap());
-                    });
-                }
+                    } else {
+                        ui.colored_label(pal::warn(), "Journal line unavailable or changed.");
+                        if ui.button("Retry reading event").clicked() { *detail = None; }
+                    }
+                });
             } else {
                 card(ui, "Event details", |ui| {
                     ui.label(RichText::new("Select an event to see its full JSON.").color(pal::dim()));
@@ -495,7 +506,7 @@ mod tests {
             journal.extend_from_slice(line.as_bytes());
             journal.push(b'\n');
         }
-        std::fs::write(&path, journal).unwrap();
+        std::fs::write(&path, &journal).unwrap();
         let index = Arc::new(RwLock::new(index));
         let (scanned, hits) = full_text_search(&index, "marker").unwrap();
         assert_eq!(scanned, 3);
@@ -531,6 +542,7 @@ mod tests {
         screen.click("Copy JSON", &mut draw);
         let json: serde_json::Value = serde_json::from_str(screen.copied.last().unwrap()).unwrap();
         assert_eq!(json["value"], "marker unknown");
+        assert_eq!(screen.copied.last().unwrap(), r#"{"event":"Music","value":"marker unknown"}"#);
         let second = screen.text.iter().filter(|t| t.0.contains("nexus-logbook-fixture")).nth(1).unwrap().1;
         screen.click_at(second.center(), &mut draw);
         screen.rect("F2 · byte 15");
@@ -551,7 +563,18 @@ mod tests {
         let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
         screen.size = egui::vec2(490.0, 545.0);
         screen.settle(&mut draw);
-        screen.rect("Copy JSON");
+        screen.rect("Copy raw line");
+        std::fs::write(&path, []).unwrap();
+        st.detail = None;
+        let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
+        screen.settle(&mut draw);
+        screen.rect("Retry reading event");
+        assert!(screen.find("Copy raw line").is_none() && screen.find("Copy JSON").is_none());
+        std::fs::write(&path, &journal).unwrap();
+        screen.click("Retry reading event", &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Copy raw line", &mut draw);
+        assert_eq!(screen.copied.last().unwrap(), "marker second");
         index.write().source_generation += 1;
         screen.settle(&mut draw);
         assert!(st.selected.is_none() && st.detail.is_none() && st.event.is_none());
