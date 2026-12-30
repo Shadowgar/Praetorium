@@ -31,6 +31,31 @@ fn range(s: &nexus_model::fleet::Ship) -> String {
         "Unknown".into()
     }
 }
+fn module_condition(ship: &nexus_model::fleet::Ship) -> String {
+    let mut readings = ship.modules.iter().filter_map(|m| m.recorded_health);
+    let Some(first) = readings.next() else { return "Unknown".into() };
+    let (count, lowest) = readings.fold((1, first), |(n, low), h| (n + 1, low.min(h)));
+    format!("{count}/{} measured · lowest {:.1}%", ship.modules.len(), lowest * 100.)
+}
+
+#[test]
+fn module_readings_distinguish_missing_fields_and_explicit_damage() {
+    let mut gs = GameState::default();
+    let raw = r#"{"Ship":"krait_light","ShipID":7,"Modules":[
+        {"Slot":"MainEngines","Item":"engine","Health":0.85,"On":true},
+        {"Slot":"ShieldGenerator","Item":"shield"}]}"#;
+    for (data, expected) in [
+        (raw.to_string(), "1/2 measured · lowest 85.0%"),
+        (raw.replace("0.85", "0"), "1/2 measured · lowest 0.0%"),
+        (raw.replace("0.85", "-1"), "Unknown"),
+    ] {
+        gs.fleet.on_loadout(&serde_json::from_str(&data).unwrap(), &data, Timestamp(10));
+        let ship = gs.fleet.current().unwrap();
+        assert_eq!(module_condition(ship), expected);
+        assert_eq!(ship.modules[1].recorded_on, None);
+    }
+}
+
 fn power(ui: &mut Ui, st: Option<&Status>) {
     let Some(p) = st.and_then(pips) else {
         caption(ui, "Unavailable");
@@ -630,7 +655,7 @@ pub(in crate::pages::dashboard) fn inspect(
                         ("Vehicle scope", context.into()),
                         ("Fuel space", remaining.map_or_else(|| unknown.into(), |q| format!("{q:.1} t"))),
                         ("Cargo space", if free.is_empty() { unknown.into() } else { free }),
-                        ("Module integrity", "Unavailable".into()),
+                        ("Integrity at loadout", module_condition(s)),
                         ("Rebuy", money(s.rebuy)),
                         ("Maintenance", "Not verified".into()),
                     ],
@@ -770,11 +795,15 @@ pub(in crate::pages::dashboard) fn inspect(
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(&module.slot);
                     ui.label(&module.item);
-                    ui.label(if module.on {
-                        "Enabled at loadout"
-                    } else {
-                        "Disabled at loadout"
+                    ui.label(match module.recorded_on {
+                        Some(true) => "Enabled at loadout",
+                        Some(false) => "Disabled at loadout",
+                        None => "Power unknown",
                     });
+                    ui.label(module.recorded_health.map_or_else(
+                        || "Integrity unknown".to_owned(),
+                        |h| format!("{:.1}% at loadout", h * 100.),
+                    ));
                 });
             }
         });

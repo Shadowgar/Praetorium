@@ -134,7 +134,7 @@ fn flight_issue(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Rea
     if !game.in_own_main_ship() || !evidence.verified_arrival() { return None; }
     if game.awaiting_loadout { return Some(Reason::DriveChanged); }
     let ship = evidence.mapping_ship()?;
-    if ship.module_in("FrameShiftDrive").is_some_and(|drive| !drive.on || drive.health <= 0.) {
+    if ship.module_in("FrameShiftDrive").is_some_and(|drive| drive.recorded_on == Some(false) || drive.recorded_health == Some(0.)) {
         return Some(Reason::DriveChanged);
     }
     let tank = &game.fleet.measurements;

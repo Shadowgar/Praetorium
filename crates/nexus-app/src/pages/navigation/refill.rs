@@ -50,7 +50,7 @@ impl Flight {
             || current.loadout_ts < gs.cmdr.last_login
             || !current
                 .module_in("FrameShiftDrive")
-                .is_some_and(|m| m.on && m.health > 0.)
+                .is_some_and(|m| m.recorded_on == Some(true) && m.recorded_health.is_some_and(|h| h > 0.))
         {
             return Err("Current powered FSD and loadout required.");
         }
@@ -75,7 +75,7 @@ impl Flight {
         let scoop = current
             .modules
             .iter()
-            .any(|m| m.on && m.health > 0. && m.item.to_ascii_lowercase().starts_with("int_fuelscoop"));
+            .any(|m| m.recorded_on == Some(true) && m.recorded_health.is_some_and(|h| h > 0.) && m.item.to_ascii_lowercase().starts_with("int_fuelscoop"));
         Ok(Self {
             ship,
             cargo: cargo as f64,
@@ -264,11 +264,12 @@ pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&Gal
         }
         if let Some(ship) = gs.fleet.current()
             && let Some(drive) = ship.module_in("FrameShiftDrive")
-            && (0.0..=1.0).contains(&drive.health) && !ship.loadout_ts.is_zero()
+            && let Some(health) = drive.recorded_health
+            && !ship.loadout_ts.is_zero()
         {
-            let text = format!("FSD {:.1}% at loadout {} · current integrity unverified", drive.health * 100.,
+            let text = format!("FSD {:.1}% at loadout {} · current integrity unverified", health * 100.,
                 ship.loadout_ts.to_local_string("%Y-%m-%d %H:%M"));
-            ui.colored_label(if drive.health < 1. { pal::warn() } else { pal::text() }, text);
+            ui.colored_label(if health < 1. { pal::warn() } else { pal::text() }, text);
         } else {
             ui.colored_label(pal::warn(), "FSD integrity unknown.");
         }
@@ -451,6 +452,13 @@ mod tests {
         screen.click("Prepare refill detour", &mut draw);
         assert_eq!(nav.to, "S10");
         assert!(nav.refill.preparing.is_some() && nav.autoplot.is_none() && !nav.job.busy());
+        for replacement in ["", r#","Health":0"#, r#","Health":1.2"#] {
+            let changed = raw.replace(r#","Health":0.9"#, replacement);
+            gs.fleet.on_loadout(&serde_json::from_str(&changed).unwrap(), &changed, Timestamp(21));
+            assert!(Flight::read(&gs, sample, 0.).is_err());
+            let drive = gs.fleet.current().unwrap().module_in("FrameShiftDrive").unwrap();
+            assert_eq!(drive.recorded_health, (replacement == r#","Health":0"#).then_some(0.));
+        }
     }
 
     #[test]

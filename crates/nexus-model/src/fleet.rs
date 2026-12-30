@@ -55,6 +55,9 @@ pub struct ShipModule {
     pub on: bool,
     pub priority: u32,
     pub health: f64,
+    /// Explicit journal values only. Typed defaults cannot establish condition or power.
+    pub recorded_health: Option<f64>,
+    pub recorded_on: Option<bool>,
     pub value: Option<i64>,
     pub engineering: Option<ModuleEngineering>,
 }
@@ -336,7 +339,17 @@ impl Fleet {
         s.modules = l
             .modules
             .iter()
-            .map(|m| ShipModule {
+            .enumerate()
+            .map(|(i, m)| {
+                let entry = &observed["Modules"][i];
+                let matched = entry["Slot"].as_str() == Some(m.slot.as_str())
+                    && entry["Item"].as_str() == Some(m.item.as_str());
+                (m, matched.then_some(entry))
+            })
+            .map(|(m, entry)| ShipModule {
+                recorded_health: entry.and_then(|v| v["Health"].as_f64())
+                    .filter(|v| (0.0..=1.0).contains(v)),
+                recorded_on: entry.and_then(|v| v["On"].as_bool()),
                 slot: m.slot.clone(),
                 item: m.item.to_ascii_lowercase(),
                 on: m.on,
