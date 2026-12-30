@@ -711,6 +711,10 @@ impl GameState {
                 self.depot_docking_in_scope = true;
                 self.location.clear_body();
                 self.location.on_docked(d);
+                if self.location.last_arrival.is_zero() {
+                    self.journal_arrival_in_session = false;
+                    self.exploration.current = None;
+                }
                 self.history.docks.push(DockRecord {
                     ts,
                     station: clean_station_name(&d.station_name),

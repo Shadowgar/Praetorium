@@ -80,6 +80,11 @@ fn show_at(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs, now: Timestamp) -> bo
     ui.add_space(6.0);
 
     powerplay(ui, gs, since);
+    if !gs.location.system.trim().is_empty() {
+        system_report(ui, gs, now);
+    } else {
+        crate::widgets::footnote(ui, "Local faction report unavailable · system unknown");
+    }
 
     let summary = gs.bgs.summary(since);
     if summary.is_empty() {
@@ -106,6 +111,94 @@ fn show_at(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs, now: Timestamp) -> bo
         ui.add_space(6.0);
     }
     changed
+}
+
+fn reported(text: &str) -> &str {
+    if text.trim().is_empty() { "Unknown" } else { text }
+}
+
+fn report_age(observed: Timestamp, now: Timestamp) -> String {
+    if observed.is_zero() || observed > now {
+        return "Observation age unknown".into();
+    }
+    let mins = now.0.saturating_sub(observed.0) / 60;
+    let age = match mins {
+        0 => "less than a minute ago".into(),
+        1..60 => format!("{mins} min ago"),
+        60..1440 => format!("{} h ago", mins / 60),
+        _ => format!("{} d ago", mins / 1440),
+    };
+    format!("Recorded {} · {age}", observed.to_local_string("%d %b %Y %H:%M"))
+}
+
+fn system_report(ui: &mut Ui, gs: &GameState, now: Timestamp) {
+    let location = &gs.location;
+    let info = &location.info;
+    card(ui, "", |ui| {
+        ui.add(egui::Label::new(RichText::new(format!("{} · Faction report", location.system))
+            .font(display(crate::theme::size::HEADLINE))).wrap());
+        if location.system_address == 0 {
+            crate::widgets::footnote(ui, "System identity unconfirmed. Faction report unavailable.");
+            return;
+        }
+        crate::widgets::footnote(ui, &report_age(info.updated, now));
+        crate::widgets::footnote(ui, "Journal snapshot · independent of the activity period. Influence changes are unverified.");
+        let control = info.controlling_faction.as_deref().unwrap_or_default();
+        ui.label(format!("Controlling faction · {} · {}", reported(control),
+            reported(info.controlling_faction_state.as_deref().unwrap_or_default())));
+        if info.factions.is_empty() {
+            crate::widgets::footnote(ui, "No faction readings recorded.");
+        } else {
+            let scope = ui.id().with(("local-faction", &gs.cmdr.fid, &gs.cmdr.name,
+                gs.session.start.0, location.system_address, &location.system));
+            let unique = |name: &str| !name.trim().is_empty()
+                && info.factions.iter().filter(|f| f.name.eq_ignore_ascii_case(name)).count() == 1;
+            let mut choice = ui.data(|d| d.get_temp::<String>(scope)).filter(|name| unique(name));
+            if choice.is_none() && unique(control) {
+                choice = Some(control.to_owned());
+            }
+            ui.horizontal_wrapped(|ui| {
+                for faction in &info.factions {
+                    let name = faction.name.as_str();
+                    let selected = choice.as_ref().is_some_and(|value| name.eq_ignore_ascii_case(value));
+                    if ui.add_enabled(unique(name), egui::Button::new(reported(name)).wrap().selected(selected)).clicked() {
+                        choice = Some(name.to_owned());
+                    }
+                }
+            });
+            if let Some(name) = choice {
+                let selected = info.factions.iter().find(|f| f.name.eq_ignore_ascii_case(&name));
+                ui.data_mut(|d| d.insert_temp(scope, name));
+                if let Some(f) = selected {
+                    // The journal decoder defaults a missing influence to zero.
+                    let influence = if f.influence > 0. && f.influence <= 1. {
+                        format!("{:.1}%", f.influence * 100.)
+                    } else { "Unknown".into() };
+                    ui.label(format!("{} · Influence {influence}", f.name));
+                    ui.label(format!("State · {}   Government · {}   Allegiance · {}",
+                        reported(&f.state), reported(&f.government), reported(&f.allegiance)));
+                    for (title, states) in [("Active", &f.active_states), ("Pending", &f.pending_states),
+                        ("Recovering", &f.recovering_states)] {
+                        if !states.is_empty() { ui.label(format!("{title} · {}", states.join(", "))); }
+                    }
+                }
+            } else {
+                ui.data_mut(|d| d.remove::<String>(scope));
+                crate::widgets::footnote(ui, "Select a faction with a unique recorded name.");
+            }
+        }
+        if info.conflicts.is_empty() {
+            crate::widgets::footnote(ui, "No conflict records in this report.");
+        }
+        for conflict in &info.conflicts {
+            ui.separator();
+            ui.label(format!("{} · {}", reported(&conflict.war_type), reported(&conflict.status)));
+            for side in [&conflict.faction1, &conflict.faction2] {
+                let wins = if side.won_days > 0 { side.won_days.to_string() } else { "Unverified".into() };
+                ui.label(format!("{} · Stake {} · Days won {wins}", reported(&side.name), reported(&side.stake)));
+            }
+        }
+    });
 }
 
 /// A system's factions: a table when it fits the card, and when it doesn't, each faction with its activity on the
@@ -245,6 +338,36 @@ mod tests {
         let tick = Timestamp::parse("2026-11-03T13:00:00Z").unwrap();
         assert_eq!(counting(Period::SinceTick, tick, Some(first)), format!("Counting from {}", tick.to_local_string("%d %b %H:%M")));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn local_report_retains_unique_faction_until_the_system_changes() {
+    use nexus_model::location::FactionSummary;
+    let mut gs = GameState::default();
+    gs.location.system_address = 1;
+    gs.location.system = "Fixture".into();
+    gs.location.info.updated = Timestamp(60);
+    gs.location.info.controlling_faction = Some("West".into());
+    gs.location.info.factions = vec![
+        FactionSummary { name: "West".into(), ..Default::default() },
+        FactionSummary { name: "East".into(), influence: 0.42, ..Default::default() },
+    ];
+    let mut screen = crate::interaction::Screen::new(490., 720.);
+    let mut draw = |ui: &mut Ui| system_report(ui, &gs, Timestamp(180));
+    screen.settle(&mut draw);
+    screen.rect("Influence Unknown");
+    screen.rect("2 min ago");
+    screen.click("East", &mut draw);
+    screen.rect("Influence 42.0%");
+    gs.location.info.factions.reverse();
+    screen.settle(|ui| system_report(ui, &gs, Timestamp(180)));
+    screen.rect("Influence 42.0%");
+    gs.location.system_address = 2;
+    screen.settle(|ui| system_report(ui, &gs, Timestamp(30)));
+    screen.rect("Observation age unknown");
+    screen.rect("Influence Unknown");
+    assert!(screen.find("Influence 42.0%").is_none());
 }
 
 #[cfg(test)]
