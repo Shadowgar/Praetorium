@@ -153,14 +153,7 @@ pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activit
 }
 
 pub(super) fn local_market(gs: &GameState) -> Option<&nexus_journal::companion::MarketFile> {
-    let l = &gs.location;
-    let station = l.station.as_ref()?;
-    gs.market.as_deref().filter(|m| {
-        l.docked
-            && station.market_id != 0
-            && m.market_id == station.market_id
-            && m.star_system.eq_ignore_ascii_case(&l.system)
-    })
+    crate::station::local_market(gs)
 }
 pub(super) fn stamp(ts: Timestamp) -> String {
     if ts.is_zero() {
@@ -309,12 +302,10 @@ pub(super) fn intelligence(
             rows.push(format!("Cargo record · {}", stamp(cargo.updated)));
             for c in &cargo.items {
                 let offer = m.and_then(|m| {
-                    m.items
-                        .iter()
-                        .find(|i| i.name.eq_ignore_ascii_case(&c.symbol))
+                    crate::station::offer(m, &c.symbol)
                 });
                 let demand = offer
-                    .and_then(|i| i.demand)
+                    .and_then(|i| i.demand).filter(|n| *n >= 0)
                     .map_or("unreported".into(), |n| format!("{n} t"));
                 rows.push(format!("{} · {} t · demand {demand}", c.name, c.count));
                 if let Some(item) = offer.filter(|i| i.sell_price > 0) {
@@ -462,11 +453,16 @@ mod tests {
         gs.feed.push_back(event("Docked"));
         assert_eq!(classify(&gs), Docked);
         let mut station = nexus_model::location::StationInfo::default();
+        gs.location.system_address = 42;
         station.market_id = 123;
+        station.system = gs.location.system.clone();
+        station.system_address = gs.location.system_address;
+        station.name = "Port".into();
         gs.location.station = Some(station);
         gs.market = Some(std::sync::Arc::new(nexus_journal::companion::MarketFile {
             star_system: "Survey".into(),
             market_id: 123,
+            timestamp: Timestamp(30),
             ..Default::default()
         }));
         gs.inventory.cargo.items.push(Default::default());

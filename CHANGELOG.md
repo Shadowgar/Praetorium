@@ -6,6 +6,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ### Source changes after Alpha.37
 
+- Connected accepted trade stops to station, access, ship fit, market and receipt evidence across Dashboard, Navigation, Objectives and Market. Corrected local demand matching for journal commodity names.
+- Added long itinerary controls and neutron warnings. Distinguished empty reservoirs, missing measurements and retained fuel after refueling.
+
 - Frontier separates token refusal, cooldown, permission and endpoint failures. Saved records show retrieval age. Carrier diagnostics describe field types without recording payloads.
 - Windows brings off-screen overlay positions back onto the nearest monitor. Dashboard keeps transit warnings separate from route clearing, fits constrained fuel guidance and keeps Environment workspace links in reach.
 

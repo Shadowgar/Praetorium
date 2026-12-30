@@ -32,6 +32,7 @@ impl NexusApp {
             "No enabled uploads reported".into()
         };
         pages::dashboard::Connections {
+            station: None,
             buyers: self.buyers.quotes(model),
             colors: Some(c),
             balance: BalanceEvidence::capture(AssessmentEvidence::capture(model, live)),

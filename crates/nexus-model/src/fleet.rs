@@ -204,6 +204,18 @@ pub struct ShipMeasurements {
     pub fuel_observed_at: Timestamp,
 }
 
+impl ShipMeasurements {
+    /// Reservoir reports can be independent of a main-tank total.
+    pub fn accepts_reservoir_sample(&self, at: Timestamp) -> bool {
+        at > self.since && at >= self.fuel_at
+    }
+
+    /// Do not overlay a prior vehicle or a sample superseded by a journal event.
+    pub fn accepts_fuel_sample(&self, at: Timestamp) -> bool {
+        at > self.since && (at > self.fuel_at || at == self.fuel_at && self.fuel_current)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Fleet {
     pub measurements: ShipMeasurements,

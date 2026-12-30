@@ -665,7 +665,7 @@ pub(in crate::pages::dashboard) fn inspect(
                         ("Fuel scoop", flag(10).into()),
                         ("FSD cooldown", st.map_or(unknown, |s| if s.has(f::FSD_COOLDOWN) { "Reported" } else { "Clear" }).into()),
                         ("Legal state", st.and_then(|s| s.legal_state.clone()).unwrap_or_else(|| unknown.into())),
-                        ("Reservoir", capacity(st.and_then(reserve))),
+                        ("Reservoir", capacity(st.filter(|s| gs.in_own_main_ship() && ev.accepts_reservoir_sample(s.timestamp)).and_then(reserve))),
                     ],
                 );
                 ui.label("SYS, ENG and WEP show allocation in half pips. Capacitor charge and drive readiness are unverified.");

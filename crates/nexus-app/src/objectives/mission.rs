@@ -254,6 +254,7 @@ pub(crate) struct MissionLeg {
     pub system: String,
     pub site: String,
     pub task: &'static str,
+    pub stop: Option<crate::station::Stop>,
 }
 
 impl MissionLeg {
@@ -607,6 +608,15 @@ impl Memory {
                     system,
                     site,
                     task: plan.step_label(step.task),
+                    stop: route.filter(|r| !r.mining).map(|r| {
+                        let pickup = matches!(step.task, Task::Pickup | Task::Acquire);
+                        let recorded = if matches!(step.task, Task::Acquire | Task::Sell) {
+                            step.totals().unwrap_or_default().0
+                        } else { 0 };
+                        crate::station::Stop {
+                            route: r.clone(), pickup, remaining: r.tonnes.saturating_sub(recorded),
+                        }
+                    }),
                 }
             });
         Some(MissionView {

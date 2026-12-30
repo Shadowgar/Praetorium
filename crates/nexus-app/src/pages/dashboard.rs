@@ -409,6 +409,7 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
 }
 
 pub enum Action {
+    InspectStop,
     Create,
     Open(super::Page),
     Ask(String),
@@ -519,6 +520,8 @@ fn readings(gs: &GameState) -> [Reading; 3] {
     let unknown = || ("Not known yet".to_owned(), None);
     let fuel = match (evidence.fuel_capacity, evidence.fuel, evidence.fuel_current) {
         (Some(0.0), _, _) => ("0 t capacity".to_owned(), None),
+        (Some(cap), Some(level), _) if !cap.is_finite() || level > cap =>
+            (format!("Last known {level:.1} t · verify capacity"), None),
         (Some(cap), Some(level), true) => {
             let fraction = (level / cap) as f32;
             let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::accent() };

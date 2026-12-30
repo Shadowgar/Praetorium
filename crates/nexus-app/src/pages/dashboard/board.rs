@@ -55,6 +55,7 @@ pub(crate) struct Board {
 }
 #[derive(Default)]
 pub(crate) struct Connections {
+    pub station: Option<crate::station::Brief>,
     pub buyers: Vec<crate::finder::Buyer>,
     pub colors: Option<crate::app::shell::foundation::Colors>,
     pub balance: Option<crate::objectives::assessment::BalanceEvidence>,
@@ -860,7 +861,10 @@ pub(crate) fn render(
     panel.pending = b.pending_review && memory.is_some_and(|m|m.pending_plan.is_some());
     let sys = system::View::new(gs, live, crate::launch::isolated(), matches!(mode, Survey | Sampling));
     let colors = connections.colors.unwrap_or_else(||crate::app::shell::foundation::Colors::new(ui.ctx().theme(),Default::default(),p.contrast));
-    let env = environment::View::new(gs, &sys, mode, live, replay, source);
+    let mut env = environment::View::new(gs, &sys, mode, live, replay, source);
+    if let Some(stop) = &connections.station {
+        env.accepted_stop(stop);
+    }
     let mut bounds = ui.available_rect_before_wrap();
     bounds.max.y -= 8.;
     let measured = advice.as_ref().map_or(162., |g| {

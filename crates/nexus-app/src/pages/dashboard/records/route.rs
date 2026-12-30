@@ -67,6 +67,7 @@ struct Stop {
 pub(in crate::pages::dashboard) struct Selection {
     scope: Option<Scope>,
     stop: Option<Stop>,
+    reveal: bool,
     pub(super) tab: usize,
     explain: bool,
 }
@@ -454,6 +455,9 @@ impl<'a> View<'a> {
         };
         if f.unknown > 0 {
             text += &format!("{} unknown. ", f.unknown)
+        }
+        if self.nodes.iter().any(|n| !n.origin && n.w.neutron) {
+            text += "Neutron ahead · boost and escape range unverified. ";
         }
         text += if text.is_empty() {
             "No known non-scoopable arrivals. Fuel burn not projected."
@@ -988,6 +992,7 @@ impl View<'_> {
             if bottom - y >= graph_h + reserve {
                 if let Some(id) = self.graph(ui, band(y, graph_h), c, None) {
                     state.stop = Some(id);
+                    state.reveal = true;
                     state.tab = 0;
                     open = true;
                 }
@@ -1304,7 +1309,25 @@ impl View<'_> {
         ui.add_space(4.);
         let (_, r) = ui.allocate_space(vec2(w, h));
         if let Some(id) = self.graph(ui, r, l.0, state.stop) {
-            state.stop = Some(id)
+            state.stop = Some(id);
+            state.reveal = true;
+        }
+        if self.nodes.len() as f32 * 49. > w {
+            let last = self.nodes.len() - 1;
+            let selected = self.nodes.iter().position(|n| Some(n.id) == state.stop).unwrap_or(0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Stop {} of {}", selected + 1, last + 1));
+                for (label, index) in [
+                    ("Previous stop", selected.saturating_sub(1)),
+                    ("Next stop", (selected + 1).min(last)),
+                    ("Last stop", last),
+                ] {
+                    if ui.add_enabled(index != selected, egui::Button::new(label)).clicked() {
+                        state.stop = Some(self.nodes[index].id);
+                        state.reveal = true;
+                    }
+                }
+            });
         }
         ui.add_space(10.);
         if self.nodes.len() > 10 {
@@ -1370,6 +1393,10 @@ impl View<'_> {
                                     format!("Select waypoint {} · {text}", n.id.index + 1),
                                 )
                             });
+                            if active && state.reveal {
+                                res.scroll_to_me(Some(egui::Align::Center));
+                                state.reveal = false;
+                            }
                             if res.clicked() {
                                 state.stop = Some(n.id);
                             }
@@ -1832,6 +1859,13 @@ mod tests {
         View::new(g, None, &Source::Offline, false, true, false, None)
     }
     #[test]
+    fn neutron_guidance_follows_remaining_route() {
+        let mut g = game();
+        assert!(view(&g).risk().contains("Neutron ahead"));
+        g.nav_route.truncate(3);
+        assert!(!view(&g).risk().contains("Neutron ahead"));
+    }
+    #[test]
     fn origin_scope_and_remaining_evidence() {
         let mut g = game();
         let v = view(&g);
@@ -1941,6 +1975,7 @@ mod tests {
         g.fleet.current_ship_id = Some(4);
         let source = Source::Reading {
             data: std::sync::Arc::new(Status {
+                timestamp: Timestamp::now(),
                 fuel: Some(StatusFuel {
                     main: Some(0.),
                     reservoir: 0.,
@@ -1989,12 +2024,24 @@ mod tests {
         selection.bind(&v);
         selection.stop = Some(v.nodes[39].id);
         let mut screen = Screen::new(530., 600.);
+        // Match the enclosing dashboard inspector.
+        screen.ctx.style_mut_of(screen.ctx.theme(), |s| s.scroll_animation = egui::style::ScrollAnimation::none());
         screen.settle(|ui| {
             let c = Colors::new(ui.ctx().theme(), Default::default(), false);
             v.sequence(ui, LayoutSpec(c), &mut selection);
         });
         screen.whole("of 40");
         screen.whole("omitted");
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.sequence(ui, LayoutSpec(c), &mut selection);
+        };
+        screen.click("Previous stop", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("Long stop 38");
+        screen.click("Last stop", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("Long stop 39");
         screen.settle(|ui| {
             let c = Colors::new(ui.ctx().theme(), Default::default(), false);
             let rect = ui.allocate_space(vec2(510., 60.)).1;

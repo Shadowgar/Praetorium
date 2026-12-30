@@ -39,6 +39,7 @@ mod settings;
 mod shopping;
 mod credits;
 mod support;
+mod station;
 mod surface_finder;
 mod sync;
 #[cfg(test)]

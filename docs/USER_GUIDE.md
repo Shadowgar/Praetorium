@@ -2,6 +2,10 @@
 
 ## Development changes after Alpha.37
 
+For an accepted commodity trade, expand **Station access & trade evidence** in Navigation, Objectives, Market or the Dashboard route and environment details. **Inspect mission market** opens the matched stop without changing the mission. Compare remaining tonnes with dated stock or demand. Pad fit and listed services do not grant docking permission. Use **Receipts & balance** for journal totals, recorded costs and the last confirmed balance. **Station & quote** keeps the original projection separate.
+
+Use **Previous stop**, **Next stop** and **Last stop** on long itineraries. A refuel receipt records an expense. The previous tank reading stays marked as retained until telemetry supplies a new total.
+
 When Frontier shows **Sync paused**, automatic renewal has stopped for this session. Expand **Sync details** to see why. A deferred renewal shows the remaining wait. A retained record can still be inspected after a failed read. Check the provider timestamp before using it.
 
 In Navigation, a cleared itinerary during a jump leaves the destination and star warning visible until arrival. Hover over the fuel strip for its source. In a wide Environment inspector the workspace links stay beside Watch while you scroll. Windows keeps the overlay on a connected monitor if the saved position is out of bounds.

@@ -131,6 +131,7 @@ pub struct NexusApp {
     market: crate::market::MarketService,
     buyers: crate::finder::BuyerBook,
     market_ui: pages::market::MarketUi,
+    station_lookup: crate::station::Lookup,
     colo: pages::colonisation::ColonisationUi,
     /// The "Ask" assistant and its page state.
     assistant: crate::assistant::AssistantService,
@@ -341,6 +342,7 @@ impl NexusApp {
             market,
             buyers: Default::default(),
             market_ui,
+            station_lookup: Default::default(),
             colo: Default::default(),
             assistant: match shot_tab.as_deref() {
                 Some("r3-pending") => crate::assistant::AssistantService::screenshot_pending(false),
@@ -935,6 +937,17 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
+        let station_brief = if matches!(page, Page::Dashboard | Page::Navigation | Page::Objectives | Page::Market) {
+            let active = self.objectives.memory(&model).and_then(|m| m.current_mission(m.active?));
+            self.station_lookup.read(ui.ctx(), self.market.db.as_ref(),
+                (model.source_generation(), model.active_generation()), gs, active.as_ref(), live)
+        } else { None };
+        if page != Page::Dashboard && let Some(stop) = &station_brief
+            && stop.show(ui, self.market.db.is_some())
+        {
+            self.market_ui.inspect_stop(stop.market);
+            self.page = Page::Market;
+        }
         let pending_review = self.objectives.memory(&model).and_then(|m|m.pending_plan.as_ref())
             .is_some_and(|plan|plan.native || conversation_memory_enabled(&self.settings.ai,&self.objectives,&model));
         if matches!(page, Page::Objectives | Page::Navigation) && pending_review
@@ -1002,7 +1015,7 @@ impl NexusApp {
                 }
             }
         }
-        let mut body = |ui: &mut Ui| match page {
+        let body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
                 let active = memory.and_then(|memory| memory.objectives.iter().find(|objective| Some(objective.id) == memory.active));
@@ -1064,7 +1077,8 @@ impl NexusApp {
                 let previous = self.settings.dashboard.clone();
                 self.board.pending_review = pending_review;
                 self.board.sidebar_collapsed = self.appearance.collapsed;
-                let connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
+                let mut connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
+                connections.station = station_brief.clone();
                 let destination = pages::dashboard::render(
                     ui,
                     pages::dashboard::DashboardData {
@@ -1082,6 +1096,12 @@ impl NexusApp {
                             self.narrow_conversation = false;
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
+                        }
+                        pages::dashboard::Action::InspectStop => {
+                            if let Some(stop) = station_brief {
+                                self.market_ui.inspect_stop(stop.market);
+                                self.page = Page::Market;
+                            }
                         }
                         pages::dashboard::Action::PrepareLeg(leg) => {
                             if self

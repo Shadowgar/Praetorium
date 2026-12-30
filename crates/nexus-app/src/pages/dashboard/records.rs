@@ -385,6 +385,12 @@ impl Records<'_> {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing=vec2(12.,0.);
                     let layout=LayoutSpec(c);
+                    if matches!(section, Section::Route | Section::Environment)
+                        && let Some(stop) = &self.services.station
+                        && stop.show(ui, true)
+                    {
+                        *destination = Some(Action::InspectStop);
+                    }
                     if let Some((view, state)) = system {
                         view.inspect(ui,layout,state,next,destination,system_links);
                         return;

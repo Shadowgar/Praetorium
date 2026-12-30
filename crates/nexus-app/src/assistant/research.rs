@@ -847,6 +847,8 @@ pub(crate) struct TradeOpportunity {
     delivery_time_range: Option<[u64; 2]>,
     matched_dock_quote: Option<Value>,
     commodity_symbol: Option<String>,
+    #[serde(skip)]
+    pads: [Option<char>; 2],
     pickup_market: Option<crate::objectives::mission::commerce::Market>,
     delivery_market: Option<crate::objectives::mission::commerce::Market>,
     oldest_quote_unix: Option<i64>,
@@ -866,6 +868,12 @@ impl TradeOpportunity {
         let tonnes = row["tonnes"].as_u64().filter(|value| *value > 0)?;
         let buy = &row["buy_at"];
         let sell = &row["sell_at"];
+        // Ordinary trade research excludes mobile carriers. Recheck supplied
+        // records at ingestion as well as the local search boundary.
+        if [buy, sell].iter().any(|s| s["fleet_carrier"] == true
+            || s["docking_access"]["status"] == "restricted") {
+            return None;
+        }
         if buy["stock"].as_u64()? < tonnes || sell["demand"].as_u64()? < tonnes {
             return None;
         }
@@ -902,6 +910,7 @@ impl TradeOpportunity {
                 && credits.and_then(|credits| u64::try_from(credits).ok()).is_some_and(|credits| credits >= capital),
             matched_dock_quote: row.get("frontier_quote").filter(|quote| quote["observed_at"].is_string()).cloned(),
             commodity_symbol: row["commodity_symbol"].as_str().map(nexus_galaxy::normalize_symbol),
+            pads: [buy,sell].map(|stop| stop["max_pad"].as_str().and_then(|pad| pad.parse().ok())),
             pickup_market: market(buy),
             delivery_market: market(sell),
             oldest_quote_unix: buy["observed_unix"].as_i64().zip(sell["observed_unix"].as_i64())
@@ -926,6 +935,12 @@ impl TradeOpportunity {
         let oldest = self.oldest_quote_unix?;
         let symbol = self.commodity_symbol.as_ref()?;
         let ship = game.fleet.current()?;
+        let required = crate::finder::ship_pad(game);
+        if self.pads.iter().any(Option::is_some)
+            && !crate::ai_tools::route_pads_fit(required, self.pads[0], self.pads[1])
+        {
+            return None;
+        }
         let cargo = &game.inventory.cargo;
         let session = game.cmdr.last_login;
         if game.awaiting_loadout || ship.loadout_ts>game.last_event || cargo.updated>game.last_event
@@ -947,16 +962,25 @@ impl TradeOpportunity {
             }) {return None;}
         let at_pickup = game.location.docked && game.location.system_address == pickup.address
             && game.location.station.as_ref().is_some_and(|station| station.market_id == pickup.id);
+        if at_pickup {
+            let station = game.location.station.as_ref()?;
+            if crate::station::station_time(game,station).is_none()
+                || !game.location.system.eq_ignore_ascii_case(&pickup.system)
+                || !station.name.eq_ignore_ascii_case(&pickup.station) {
+                return None;
+            }
+        }
         // A fresh matching journal market is authoritative. Frontier can flag a risk only when
         // the game has no matching current quote.
         let mut cost = self.capital;
         if at_pickup {
-            let journal_market = game.market.as_ref().filter(|market| {
-                market.market_id == pickup.id && market.timestamp >= game.location.last_arrival
-                    && market.timestamp <= game.last_event
-            });
+            let journal_market = crate::station::local_market(game)
+                .filter(|market| market.timestamp <= game.last_event);
+            if journal_market.is_some_and(|market| !(0..48*3600).contains(&now.0.saturating_sub(market.timestamp.0))) {
+                return None;
+            }
             let quote = journal_market
-                .and_then(|market| market.items.iter().find(|item| item.symbol() == *symbol));
+                .and_then(|market| crate::station::offer(market, symbol));
             let purchase = |stock: Option<u64>, price: Option<u64>| {
                 stock.filter(|s| *s >= self.tonnes)?;
                 price.filter(|v| *v > 0)?.checked_mul(self.tonnes)
@@ -1668,6 +1692,9 @@ mod tests {
         route["sell_at"]["demand"] = json!(9);
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
         route["sell_at"]["demand"] = json!(10);
+        route["sell_at"]["docking_access"] = json!({"status":"restricted"});
+        assert!(TradeOpportunity::read(&route, 15, Some(2000)).is_none());
+        route["sell_at"]["docking_access"] = Value::Null;
         assert!(TradeOpportunity::read(&route, 15, Some(2000)).unwrap().line().contains("2,000 Cr commodity margin"));
         assert!(!TradeOpportunity::read(&route, 9, Some(2000)).unwrap().load_covered);
         assert!(TradeOpportunity::read(&route, 10, Some(2000)).unwrap().load_covered);

@@ -1418,6 +1418,8 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
             json!({"event":"RefuelAll","Cost":25,"Amount":1.0}),
         );
         let part = update(&mut store, &journal, None);
+        let stop = part.memory.current_mission(id).unwrap().leg.unwrap().stop.unwrap();
+        assert_eq!(stop.remaining, stop.route.tonnes - 4);
         ask(
             &part.memory,
             "What is the next mission step?",
@@ -1488,6 +1490,10 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     let detour = update(&mut store, &journal, None);
     let current = detour.memory.current_mission(id).unwrap().leg.unwrap();
     assert_eq!(current.target(), leg.target());
+    let buyer = current.stop.as_ref().unwrap();
+    assert!(!buyer.pickup);
+    assert_eq!(buyer.route.delivery.id, 70);
+    assert_eq!(buyer.remaining, buyer.route.tonnes);
     assert!(!navigation.prepare_mission_leg(&detour.memory, &leg));
     assert!(navigation.prepare_mission_leg(&detour.memory, &current));
     journal.write(

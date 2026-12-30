@@ -826,6 +826,10 @@ impl GameState {
                 self.observe_journal_dashboard_fuel(ctx, "Total");
             }
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
+                // Amount is fuel purchased, not the resulting main-tank reading.
+                if self.in_own_main_ship() && r.amount.is_finite() && r.amount > 0. {
+                    self.fleet.observe_dashboard_fuel(None, ts);
+                }
                 if self.aboard().is_some() && r.cost > 0 && r.amount.is_finite() && r.amount > 0.0 {
                     self.fleet.measurements.refuel = Some((ts, r.cost, r.amount));
                 }
@@ -2626,6 +2630,30 @@ mod dashboard_fuel_tests {
         journal(&mut model, 21, "FuelScoop", r#"{"Total":5.0}"#);
         status(&mut model, 21, main, 0, zero);
         assert_eq!(reading(&model), (Some(0.0), true));
+    }
+
+    #[test]
+    fn dashboard_fuel_consumption_service_and_recovery() {
+        let mut m = Model::default();
+        let main = flags::IN_MAIN_SHIP;
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"Credits":5000}"#);
+        status(&mut m, 11, main, 0, r#","Fuel":{"FuelMain":5.0,"FuelReservoir":0.3}"#);
+        journal(&mut m, 12, "FSDJump", r#"{"StarSystem":"Stop","SystemAddress":20,"StarPos":[1,0,0],"JumpDist":1,"FuelLevel":3.5,"FuelUsed":1.5}"#);
+        assert_eq!(reading(&m), (Some(3.5), true));
+        journal(&mut m, 13, "RefuelPartial", r#"{"Amount":1.5,"Cost":100}"#);
+        assert_eq!(reading(&m), (Some(3.5), false));
+        assert_eq!(m.active().unwrap().cmdr.credits, 4900);
+        status(&mut m, 14, main, 0, r#","Fuel":{"FuelMain":5.0,"FuelReservoir":0}"#);
+        assert_eq!(reading(&m), (Some(5.), true));
+        journal(&mut m, 15, "FuelScoop", r#"{"Total":6.25,"Scooped":1.25}"#);
+        assert_eq!(reading(&m), (Some(6.25), true));
+        journal(&mut m, 16, "ReservoirReplenished", r#"{"FuelMain":6,"FuelReservoir":0.25}"#);
+        assert_eq!(reading(&m), (Some(6.), true));
+        journal(&mut m, 17, "RefuelAll", r#"{"Amount":2,"Cost":200}"#);
+        assert_eq!(reading(&m), (Some(6.), false));
+        assert_eq!(m.active().unwrap().cmdr.credits, 4700);
+        status(&mut m, 18, main, 0, r#","Fuel":{"FuelMain":8}"#);
+        assert_eq!(reading(&m), (Some(8.), true));
     }
 
     #[test]

@@ -390,9 +390,10 @@ fn ranked_outlets(
     };
     let mut options = Vec::new();
     for st in stations {
-        let docked = loc.docked
+        let docked = loc.docked && st.system_id64 == Some(loc.system_address)
             && loc.station.as_ref().is_some_and(|s| {
-                s.market_id == st.market_id && s.system_address == loc.system_address
+                s.market_id == st.market_id && crate::station::station_time(game, s).is_some()
+                    && s.name.eq_ignore_ascii_case(&st.name)
             });
         let Some(system_id) = st.system_id64.filter(|id| *id != 0) else {
             continue;
@@ -673,6 +674,12 @@ mod tests {
         assert_eq!(found.iter().map(|o| o.offer.destination.as_str()).collect::<Vec<_>>(), ["Docked", "Large"]);
         assert!(found[0].offer.requires.contains("Docking confirmed"));
         assert!(found[1].offer.requires.contains("conservative bound"));
+
+        let mut moved = rows.iter().find(|row| row.market_id == 44).unwrap().clone();
+        moved.system = "Elsewhere".into();
+        moved.system_id64 = Some(6789);
+        moved.pos = Some([101., 0., 0.]);
+        assert!(redemption(game, &[moved], false, false, |_, _| true, Services::REFUEL).is_empty());
 
         game.location.docked = false;
         let found = outlets(game);

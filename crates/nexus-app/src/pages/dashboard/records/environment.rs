@@ -168,41 +168,8 @@ pub(in crate::pages::dashboard) struct View<'a> {
     observed: Timestamp,
     telemetry: Option<&'a Status>,
 }
-fn station_time(g: &GameState, s: &StationInfo) -> Option<Timestamp> {
-    let l = &g.location;
-    if !l.docked
-        || s.display_name().trim().is_empty()
-        || s.system_address != l.system_address
-        || !s.system.eq_ignore_ascii_case(&l.system)
-    {
-        return None;
-    }
-    // Status can switch the docked flag before the journal identifies the next station.
-    if g.feed
-        .iter()
-        .rev()
-        .take_while(|e| e.ts >= l.last_arrival)
-        .find(|e| {
-            matches!(
-                e.event.as_str(),
-                "Docked" | "Undocked" | "Location" | "CarrierJump"
-            )
-        })
-        .is_some_and(|e| e.event == "Undocked")
-    {
-        return None;
-    }
-    if let Some(d) = g.history.docks.last().filter(|d| d.ts > l.last_arrival) {
-        if d.market_id != s.market_id
-            || !d.system.eq_ignore_ascii_case(&s.system)
-            || !d.station.eq_ignore_ascii_case(&s.name)
-        {
-            return None;
-        }
-        return Some(d.ts);
-    }
-    Some(l.last_arrival)
-}
+use crate::station::station_time;
+
 fn matched_body<'a>(g: &GameState, scan: Option<&'a SystemScan>, survey: bool) -> Option<&'a Body> {
     let l = &g.location;
     let s = scan?;
@@ -363,6 +330,16 @@ impl<'a> View<'a> {
             "Local journal"
         }
     }
+    pub(in crate::pages::dashboard) fn accepted_stop(&mut self, stop: &crate::station::Brief) {
+        if self.mode == Trade {
+            self.summary[1] = field("Destination pad", &stop.pad, if stop.warning { Warn } else { Normal });
+            self.rows.retain(|f| !matches!(f.key, "Destination station" | "Destination pad"));
+        }
+        self.rows.insert(0, field("Accepted stop", &stop.target, Blue));
+        self.rows.insert(1, field("Access", &stop.access, if stop.warning { Warn } else { Normal }));
+        self.rows.insert(2, field("Destination pad", &stop.pad, Normal));
+    }
+
     fn facilities(&mut self, s: &StationInfo) {
         self.subject = s.display_name().to_owned();
         self.status = "Docked";
@@ -447,13 +424,16 @@ impl<'a> View<'a> {
                 "Shipyard reported",
             ),
             pads,
+            field("Current ship fit", crate::station::journal_pad(self.g, s), Normal),
+            service("Shipyard", "shipyard"),
+            service("Outfitting", "outfitting"),
+            field("Docked system", &s.system, Normal),
         ];
         if self.mode == Trade {
             self.rows
                 .extend([check("Destination station"), check("Destination pad")]);
         }
-        self.rows
-            .push(field("Station type", &s.station_type, Normal));
+        self.rows.push(field("Station type", &s.station_type, Normal));
         if let Some(m) = market {
             self.rows.push(field(
                 "Local market file",
@@ -1000,7 +980,14 @@ impl View<'_> {
             // A short card can still expose a complete, scoped reading on one line.
             if remaining >= 14. && let Some(field) = self.summary.first() {
                 let text = format!("{} · {}", field.key, field.value);
+                let used = widgets::line_width(ui, &text, bold(11.)) + 10.;
                 line_at(ui, pos2(x, start + 7.), width, &text, bold(11.), field.tone.color(c));
+                if let Some(second) = self.summary.get(1) {
+                    let pair = format!("{} · {}", second.key, second.value);
+                    if used + widgets::line_width(ui, &pair, bold(11.)) <= width {
+                        line_at(ui, pos2(x + used, start + 7.), width - used, &pair, bold(11.), second.tone.color(c));
+                    }
+                }
             }
             return opened;
         }
@@ -1036,13 +1023,18 @@ impl View<'_> {
         }
         if show_source {
             let y = start + step * rows as f32 + 7.;
-            let warning = self.summary.iter().any(|f| f.tone == Warn) || self.replay;
+            let access = self.rows.iter().find(|f| f.key == "Access");
+            let warning = self.summary.iter().any(|f| f.tone == Warn) || self.replay
+                || access.is_some_and(|f| f.tone == Warn);
             ui.painter().circle_filled(
                 pos2(x + 3., y),
                 2.5,
                 if warning { c.warn } else { c.green },
             );
-            let text = format!("{} · {}", self.scope(), self.spec.note);
+            let text = access.map_or_else(
+                || format!("{} · {}", self.scope(), self.spec.note),
+                |f| format!("{} · {}", self.scope(), f.value),
+            );
             line_at(
                 ui,
                 pos2(x + 11., y),
@@ -1434,6 +1426,12 @@ mod tests {
         });
         let first = &v.summary[0];
         screen.whole(&format!("{} · {}", first.key, first.value));
+        screen.size.x = 440.;
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.card(ui, ui.available_rect_before_wrap(), c);
+        });
+        screen.whole(&format!("Destination pad · {}", v.summary[1].value));
     }
 
     fn status(st: Status) -> Source {

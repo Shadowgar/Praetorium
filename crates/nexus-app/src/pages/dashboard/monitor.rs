@@ -229,10 +229,10 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
     values[1].0 = "Hull · recorded";
     values[2].0 = "Cargo · recorded";
     if let State::Observed(st) = snapshot {
-        if let Some(main) = status_main(st) {
+        if let Some(main) = status_main(gs, st) {
             values[0] = (
                 "Fuel · Status",
-                match ev.fuel_capacity.filter(|cap| *cap > 0.) {
+                match ev.fuel_capacity.filter(|cap| cap.is_finite() && *cap > 0. && main <= *cap) {
                     Some(cap) => {
                         let ratio = (main / cap).clamp(0.0, 1.0) as f32;
                         (
@@ -278,7 +278,7 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
 fn reserve(st: &Status) -> Option<f64> {
     st.fuel
         .map(|f| f.reservoir)
-        .filter(|v| v.is_finite() && *v > 0.)
+        .filter(|v| v.is_finite() && (*v > 0. || *v == 0. && st.reservoir_reported))
 }
 
 #[cfg(test)]
@@ -345,11 +345,21 @@ mod tests {
     }
 
     #[test]
+    fn fixed_dashboard_reservoir_zero_and_unknown_are_distinct() {
+        let empty = Status::parse(r#"{"Fuel":{"FuelReservoir":0}}"#).unwrap();
+        let absent = Status::parse(r#"{"Fuel":{"FuelMain":1}}"#).unwrap();
+        assert_eq!(reserve(&empty), Some(0.));
+        assert_eq!(reserve(&absent), None);
+        assert_eq!(reserve(&Status::parse(r#"{"Fuel":{"FuelReservoir":0.6}}"#).unwrap()), Some(0.6));
+    }
+
+    #[test]
     fn fixed_dashboard_partial_readings() {
         let mut gs = sample();
         gs.fleet.measurements.fuel_capacity = Some(32.);
         gs.fleet.measurements.cargo_capacity = Some(64);
         let mut st = Status {
+            timestamp: Timestamp(100),
             cargo: Some(27.),
             ..Default::default()
         };
@@ -465,7 +475,10 @@ impl Tank {
     }
 }
 
-fn status_main(st: &Status) -> Option<f64> {
+fn status_main(gs: &GameState, st: &Status) -> Option<f64> {
+    if !gs.in_own_main_ship() || !gs.fleet.measurements.accepts_fuel_sample(st.timestamp) {
+        return None;
+    }
     st.fuel.and_then(|tank| tank.main).filter(|v| v.is_finite() && *v >= 0.)
 }
 
@@ -473,8 +486,7 @@ pub(super) fn tank(gs: &GameState, source: &Source, current: bool) -> Tank {
     let ev = &gs.fleet.measurements;
     let capacity = ev.fuel_capacity.filter(|v| v.is_finite() && *v > 0.);
     if let State::Observed(st) = state(source)
-        && gs.in_own_main_ship()
-        && let Some(main) = status_main(st)
+        && let Some(main) = status_main(gs, st)
     {
         return Tank { main: Some(main), capacity, observed: current, at: st.timestamp, source: "Status" };
     }

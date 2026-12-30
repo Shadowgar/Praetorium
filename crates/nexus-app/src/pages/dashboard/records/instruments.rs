@@ -672,7 +672,7 @@ impl Instrument {
                 let market = facts::local_market(gs);
                 let quote = |symbol: &str| {
                     market
-                        .and_then(|m| m.items.iter().find(|q| q.name.eq_ignore_ascii_case(symbol)))
+                        .and_then(|m| crate::station::offer(m, symbol))
                 };
                 let max = cargo
                     .items
@@ -699,12 +699,14 @@ impl Instrument {
                         "Demand unverified",
                     )
                     .evidence(format!("{}\n{}", at(0), at(1)));
-                    if let Some(n) = q.and_then(|q| q.demand)
+                    if let Some(n) = q.and_then(|q| q.demand).filter(|n| *n >= 0)
                         && max > 0.
                     {
                         item.value = format!("{n} t");
                         item.caution = (n as f32) < i.count as f32;
-                        item.state = if item.caution {
+                        item.state = if n == 0 {
+                            "No demand"
+                        } else if item.caution {
                             "Partial quantity"
                         } else {
                             "Covers quantity"
@@ -1665,8 +1667,14 @@ mod targeted_review {
         let mut gs = GameState::default();
         gs.location.docked = true;
         gs.location.system = "Colonia".into();
-        gs.location.station.get_or_insert_default().market_id = 123;
+        gs.location.system_address = 1;
+        let station = gs.location.station.get_or_insert_default();
+        station.market_id = 123;
+        station.name = "Port".into();
+        station.system = "Colonia".into();
+        station.system_address = 1;
         let mut market = MarketFile {
+            timestamp: nexus_journal::Timestamp(100),
             market_id: 123,
             star_system: "Colonia".into(),
             ..Default::default()
@@ -1682,7 +1690,7 @@ mod targeted_review {
                     ..Default::default()
                 });
             market.items.push(MarketItem {
-                name: symbol.into(),
+                name: format!("${symbol}_name;"),
                 demand: Some(demand),
                 ..Default::default()
             });
@@ -1712,6 +1720,10 @@ mod targeted_review {
         assert!(matches!(combined.items[1].graphic, Graphic::Bar(0.5, Some(0.375))));
         assert!(combined.items[0].evidence.contains("estimated gross 600 Cr"));
         assert!(combined.items[2].caution);
+        std::sync::Arc::make_mut(gs.market.as_mut().unwrap()).items[0].demand = Some(0);
+        assert_eq!(view(&gs, Trade).items[0].state, "No demand");
+        std::sync::Arc::make_mut(gs.market.as_mut().unwrap()).items[0].demand = None;
+        assert_eq!(view(&gs, Trade).items[0].state, "Demand unverified");
         assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
     }
 

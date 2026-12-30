@@ -222,6 +222,9 @@ pub struct Status {
     /// The Dashboard must distinguish an explicit zero mask from an omitted Flags2.
     #[serde(skip)]
     pub flags2_reported: bool,
+    /// The legacy scalar defaults to zero when the field is missing.
+    #[serde(skip)]
+    pub reservoir_reported: bool,
     #[serde(rename = "Pips")]
     pub pips: Option<[u8; 3]>,
     #[serde(rename = "FireGroup")]
@@ -273,9 +276,17 @@ impl Status {
         struct Presence {
             #[serde(rename = "Flags2")]
             flags: Option<u32>,
+            #[serde(rename = "Fuel")]
+            fuel: Option<FuelPresence>,
         }
-        status.flags2_reported = status.flags2 != 0
-            || serde_json::from_str::<Presence>(text).is_ok_and(|fields| fields.flags.is_some());
+        #[derive(Deserialize)]
+        struct FuelPresence {
+            #[serde(rename = "FuelReservoir")]
+            reservoir: Option<f64>,
+        }
+        let fields = serde_json::from_str::<Presence>(text).ok()?;
+        status.flags2_reported = fields.flags.is_some();
+        status.reservoir_reported = fields.fuel.and_then(|f| f.reservoir).is_some();
         Some(status)
     }
 

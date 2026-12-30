@@ -682,6 +682,13 @@ impl MarketUi {
         }
     }
 
+    pub(crate) fn inspect_stop(&mut self, market: u64) {
+        if market != 0 {
+            self.open_tile(market, false);
+            self.set_tab(Tab::Docked);
+        }
+    }
+
     fn go(&mut self, db: &GalaxyDb, nav: Nav) {
         match nav {
             Nav::Commodity { name, side } => {
@@ -693,10 +700,7 @@ impl MarketUi {
                     self.set_tab(Tab::Commodity);
                 }
             }
-            Nav::Station(id) => {
-                self.open_tile(id, false);
-                self.set_tab(Tab::Docked);
-            }
+            Nav::Station(id) => self.inspect_stop(id),
         }
     }
 
