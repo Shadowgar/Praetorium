@@ -64,6 +64,11 @@ impl ReviewedCandidate {
 }
 
 impl Selection {
+    pub(in crate::pages::dashboard) fn activity_choice(&self) -> Option<(&str, bool)> {
+        if self.tab != 2 { return None; }
+        Some((self.activity_key.as_deref()?, self.candidate != usize::MAX && self.reviewed.is_some()))
+    }
+
     pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, key: String, view: &View<'_>) {
         let evaluated = view.proposal.and_then(|p| p.mission.as_ref())
             .map(|m| m.candidate_records()).unwrap_or_default();

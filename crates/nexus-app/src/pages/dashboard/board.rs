@@ -1339,12 +1339,13 @@ pub(crate) fn render(
         }
         let inspecting_activity = matches!(section, Section::Current | Section::ActivityView);
         // Validate both inspectors against the active frame, including when the tile is pinned.
-        let active = (inspecting_activity && shown != mode).then(|| {
+        let build_active = || {
             let rows = facts::intelligence(gs, mode, options, source, &connections);
             instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
                 .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
                 .priority(commitment.as_deref())
-        });
+        };
+        let active = (inspecting_activity && shown != mode).then(&build_active);
         let live_view = active.as_ref().unwrap_or(&instrument);
         if inspecting_activity && b.inspection.is_none() {
             b.inspection = Some(if section == Section::Current { live_view } else { &instrument }.clone());
@@ -1376,6 +1377,14 @@ pub(crate) fn render(
             });
             let dismissed = data.show(ui.ctx(), &mut next, &mut b.expanded, &mut destination, system, navigation, environment,
                 (section == Section::Objective).then_some((&panel, &mut b.goal)));
+            if next == Section::Current {
+                // Never reuse the pinned inspector when returning from another record.
+                // Capture this frame so a subsequent proposal refresh must match the reviewed row.
+                let view = if shown == mode { instrument.clone() } else { build_active() };
+                let choice = if section == Section::Objective { b.goal.activity_choice() } else { None };
+                b.activity_row = view.activity_row(choice);
+                b.inspection = Some(view);
+            }
             if next == Section::Watch { b.previous = Some(section); b.watch_key = None; }
             dismissed
         } else {

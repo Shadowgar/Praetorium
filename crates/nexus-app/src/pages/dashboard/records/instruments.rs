@@ -242,6 +242,7 @@ struct Item {
     key: Option<String>,
     workspace: Option<Page>,
     origin: Option<Id>,
+    buyer: Option<Id>,
     ambiguous: bool,
     caution: bool,
 }
@@ -377,6 +378,9 @@ impl Instrument {
                     format!("{} t", q.quantity), if q.quantity < b.held { "Partial" } else { "Full quantity" })
                     .evidence(format!("{} · {distance} · market {} · pad {} · {} · {} t held · estimated gross {} Cr · quoted at Unix {}",
                         q.system, q.market_id, q.max_pad.unwrap_or('?'), if q.is_carrier { "Carrier reported open" } else { "Verify docking" }, b.held, b.gross, q.updated_unix));
+                // The age label changes each minute. Identify the underlying offer and stock instead.
+                item.buyer = Some(Id::new((&b.symbol, q.system_id64, &q.system, q.market_id, q.updated_unix,
+                    q.price, q.quantity, b.held, q.is_planetary, &q.carrier_access)));
                 item.caution = q.quantity < b.held;
                 item.graphic = Graphic::Bar(q.quantity as f32 / max, Some(b.held as f32 / max));
                 item
@@ -1443,27 +1447,44 @@ impl Instrument {
     }
 
     // A recorded row can survive reordering, never key reuse or a change of activity.
-    fn current(&self, item: &Item, live: &Self) -> bool {
+    fn current<'a>(&self, item: &Item, live: &'a Self) -> Option<&'a Item> {
         if item.ambiguous || self.identity != live.identity || self.mode != live.mode {
-            return false;
+            return None;
         }
         if let Some(key) = &item.key {
             let unique = |view: &Self| view.items.iter().filter(|r| r.key.as_ref() == Some(key)).count() == 1;
             if key.trim().is_empty() || !unique(self) || !unique(live) {
-                return false;
+                return None;
             }
         }
-        live.items.iter().any(|r| {
+        if item.buyer.is_some() {
+            let unique = |view: &Self| view.items.iter().filter(|r| r.buyer == item.buyer).count() == 1;
+            if !unique(self) || !unique(live) {
+                return None;
+            }
+        }
+        live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
                 && r.workspace == item.workspace && r.name == item.name
-                && r.sub == item.sub && r.value == item.value && r.state == item.state
-                && r.evidence == item.evidence
+                && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
+                && r.value == item.value && r.state == item.state && r.evidence == item.evidence
         })
+    }
+
+    // Alternatives can contain evaluations absent from the ranked instrument. No row is
+    // selected until the user chooses one if the reviewed candidate cannot be recovered.
+    pub(in crate::pages::dashboard) fn activity_row(&self, choice: Option<(&str, bool)>) -> usize {
+        let Some((key, valid)) = choice.filter(|_| self.mode == Docked) else { return 0 };
+        let mut rows = self.items.iter().enumerate().filter(|(_, row)| row.key.as_deref() == Some(key));
+        match (rows.next(), rows.next()) {
+            (Some((index, row)), None) if valid && !key.trim().is_empty() && !row.ambiguous => index,
+            _ => usize::MAX,
+        }
     }
 
     pub(in crate::pages::dashboard) fn destination(&self, index: usize, live: &Self) -> Option<Page> {
         let item = self.items.get(index)?;
-        self.current(item, live).then_some(item.workspace.unwrap_or_else(|| self.mode.page()))
+        Some(self.current(item, live)?.workspace.unwrap_or_else(|| self.mode.page()))
     }
 
     pub(in crate::pages::dashboard) fn inspect(
@@ -1475,7 +1496,9 @@ impl Instrument {
     ) -> Option<String> {
         let l = LayoutSpec(c);
         let mut open = None;
-        *index = (*index).min(self.items.len().saturating_sub(1));
+        if *index != usize::MAX {
+            *index = (*index).min(self.items.len().saturating_sub(1));
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             let (_, r) = ui.allocate_space(vec2(48., 48.));
@@ -1519,11 +1542,15 @@ impl Instrument {
                 });
             } else {
                 Self::panel(ui, c, "Selected evidence", |ui| {
+                    if *index == usize::MAX {
+                        ui.colored_label(c.warn, "The reviewed candidate is unavailable here. Select a current record.");
+                        return;
+                    }
                     if let Some(item) = self.items.get(*index) {
-                        if !self.current(item, live) {
+                        let Some(item) = self.current(item, live) else {
                             ui.colored_label(c.warn, "Recorded selection changed or unavailable · Reopen to refresh");
                             return;
-                        }
+                        };
                         ui.label(RichText::new(&item.name).font(bold(18.)).color(c.text));
                         if !item.sub.is_empty() {
                             system::note(ui, c, &item.sub);
@@ -1708,6 +1735,15 @@ mod targeted_review {
         );
         let snapshot = build(&[&map, &sample]);
         let current = build(&[&sample, &map]);
+        let choice = Some((sample.id.as_str(), true));
+        assert_eq!(snapshot.activity_row(choice), 1);
+        assert_eq!(current.activity_row(choice), 0);
+        let priority = current.clone().priority(Some("Current mission"));
+        assert_eq!(priority.activity_row(choice), 1);
+        assert_eq!(priority.destination(priority.activity_row(choice), &priority), Some(Page::Exobiology));
+        assert_eq!(current.activity_row(Some((&sample.id, false))), usize::MAX);
+        assert_eq!(build(&[&map]).activity_row(choice), usize::MAX);
+        assert_eq!(build(&[&sample, &sample]).activity_row(choice), usize::MAX);
         assert_eq!(snapshot.destination(0, &current), Some(Page::Exploration));
         assert_eq!(snapshot.destination(1, &current), Some(Page::Exobiology));
         assert_eq!(snapshot.destination(2, &current), None);
@@ -1844,7 +1880,7 @@ mod targeted_review {
         ));
         assert!(v.items[1].caution);
         let buyer = crate::finder::Buyer {
-            good: "gold".into(), held: 6, gross: 600, age: 90,
+            symbol: "gold".into(), good: "gold".into(), held: 6, gross: 600, age: 90,
             quote: nexus_galaxy::CommodityHit {
                 system: "Nearby".into(), station: "Port".into(), market_id: 456,
                 system_id64: None, pos: None, distance_ly: Some(15.), station_type: None,
@@ -1852,7 +1888,20 @@ mod targeted_review {
                 is_carrier: false, is_planetary: false, carrier_access: None, commodity: None,
             },
         };
-        let combined = v.comparison(None, &[buyer]);
+        let combined = v.clone().comparison(None, &[buyer.clone()]);
+        let mut refreshed = buyer.clone();
+        refreshed.age += 60;
+        let live = v.clone().comparison(None, &[refreshed.clone()]);
+        assert_eq!(combined.destination(0, &live), Some(Page::Market));
+        assert!(combined.current(&combined.items[0], &live).unwrap().sub.contains("2 min ago"));
+        assert_eq!(combined.destination(0, &v), None);
+        let duplicate = v.clone().comparison(None, &[buyer.clone(), refreshed.clone()]);
+        assert_eq!(combined.destination(0, &duplicate), None);
+        refreshed.symbol = "different".into();
+        assert_eq!(combined.destination(0, &v.clone().comparison(None, &[refreshed])), None);
+        let mut repriced = buyer;
+        repriced.quote.price += 1;
+        assert_eq!(combined.destination(0, &v.comparison(None, &[repriced])), None);
         assert_eq!(combined.items.len(), 3);
         assert!(combined.items[0].name.contains("gold"));
         assert!(matches!(combined.items[0].graphic, Graphic::Bar(1., Some(0.375))));

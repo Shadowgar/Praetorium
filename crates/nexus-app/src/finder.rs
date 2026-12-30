@@ -57,6 +57,7 @@ pub struct SellPlan {
 }
 
 pub struct SellItem {
+    symbol: String,
     pub name: String,
     pub tonnes: i64,
     /// Up to three quotes, highest price per tonne first.
@@ -82,8 +83,8 @@ impl SellItem {
 
     pub fn full_quantity(&self, now_unix: i64, max_age_hours: f64) -> &FullQuantityBuyer {
         if let FullQuantityBuyer::Observed(hit) = &self.full_quantity
-            && max_age_hours.is_finite() && max_age_hours > 0.0
-            && (hit.updated_unix <= 0 || now_unix.saturating_sub(hit.updated_unix) > (max_age_hours * 3600.0) as i64)
+            && (!max_age_hours.is_finite() || max_age_hours <= 0.0 || hit.updated_unix <= 0
+                || hit.updated_unix > now_unix || now_unix.saturating_sub(hit.updated_unix) > (max_age_hours * 3600.0) as i64)
         {
             return &FullQuantityBuyer::Stale;
         }
@@ -158,7 +159,7 @@ pub fn sell_plan(db: &GalaxyDb, origin: [f64; 3], hold: &[Line], min_pad: Option
         let full_quantity = full_quantity_buyer(&search, *count, || {
             db.search_commodity_with_coverage(&CommodityQuery { min_quantity: *count, limit: 1, ..q })
         });
-        per_item.push(SellItem { name: name.clone(), tonnes: *count, hits: search.hits.into_iter().take(3).collect(), full_quantity });
+        per_item.push(SellItem { symbol: symbol.clone(), name: name.clone(), tonnes: *count, hits: search.hits.into_iter().take(3).collect(), full_quantity });
     }
     let mut stops: Vec<SellStop> = stops.into_values().collect();
     stops.sort_by_key(|s| std::cmp::Reverse(s.total));
@@ -751,6 +752,8 @@ mod tests {
         assert_eq!(plan.stops[1].total, 80 * 60_000, "limited by Alpha's demand");
         let now = nexus_journal::Timestamp::now().0;
         let buyers = plan.current_buyers(now, 24.);
+        assert_eq!(buyers[0].symbol, "gold");
+        assert!(matches!(plan.per_item[0].full_quantity(0, 24.), FullQuantityBuyer::Stale));
         assert_eq!(buyers[0].gross, 80 * 60_000);
         assert_eq!(buyers[1].gross, 100 * 55_000);
         assert!(plan.current_buyers(now + 90_000, 24.).is_empty());
@@ -847,7 +850,7 @@ mod tests {
 
         for demand in [0, -1, 100, 101] {
             initial.hits[0].quantity = demand;
-            let item = SellItem { name: "Gold".into(), tonnes: 100, hits: initial.hits.clone(), full_quantity: Buyer::Unavailable };
+            let item = SellItem { symbol: "gold".into(), name: "Gold".into(), tonnes: 100, hits: initial.hits.clone(), full_quantity: Buyer::Unavailable };
             assert_eq!(item.excess_tonnes(), None);
         }
     }
@@ -1069,6 +1072,7 @@ mod tests {
 
 #[derive(Clone)]
 pub(crate) struct Buyer {
+    pub symbol: String,
     pub good: String,
     pub held: i64,
     pub quote: CommodityHit,
@@ -1086,7 +1090,7 @@ impl SellPlan {
                     || age > (hours * 3600.) as i64 || q.price <= 0 || q.quantity <= 0 || item.tonnes <= 0
                     || (q.is_carrier && q.carrier_access.as_deref() != Some("all")) { continue; }
                 if let Some(gross) = q.price.checked_mul(item.tonnes.min(q.quantity)) {
-                    result.push(Buyer { good: item.name.clone(), held: item.tonnes, quote: q.clone(), gross, age });
+                    result.push(Buyer { symbol: item.symbol.clone(), good: item.name.clone(), held: item.tonnes, quote: q.clone(), gross, age });
                 }
             }
         }
