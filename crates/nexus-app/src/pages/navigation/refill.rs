@@ -34,7 +34,7 @@ struct Flight {
 }
 
 impl Flight {
-    fn read(gs: &GameState, nav: &NavUi) -> Result<Self, &'static str> {
+    fn read(gs: &GameState, sample: Option<(f64, Timestamp)>, requested: f64) -> Result<Self, &'static str> {
         let l = &gs.location;
         if !gs.in_own_main_ship() || l.hyperspace || !gs.journal_arrival_in_session || l.system_address == 0 {
             return Err("Wait for a confirmed arrival in your own ship.");
@@ -43,9 +43,7 @@ impl Flight {
             .star_pos
             .filter(|p| p.iter().all(|x| x.is_finite()))
             .ok_or("Current coordinates unavailable.")?;
-        let (fuel, observed) = nav
-            .refill
-            .sample
+        let (fuel, observed) = sample
             .ok_or("Current main tank unverified. Check fuel in the cockpit.")?;
         let current = gs.fleet.current().ok_or("No active ship.")?;
         if current.loadout_ts.is_zero()
@@ -73,7 +71,7 @@ impl Flight {
         if !fuel.is_finite() || fuel <= 0. || fuel > ship.tank_size || ship.tank_size != current.fuel_main_capacity {
             return Err("Main tank empty or incompatible with the loadout.");
         }
-        let reserve = nav.exact.reserve.max(ship.tank_size * 0.1);
+        let reserve = requested.max(ship.tank_size * 0.1);
         let scoop = current
             .modules
             .iter()
@@ -114,7 +112,7 @@ impl Flight {
             let Some(target) = w.pos else {
                 return format!("{} · coordinates unavailable", w.system);
             };
-            if w.jumps > 1 {
+            if w.jumps != 1 {
                 return format!("{} · intermediate jumps unknown. Replot from here.", w.system);
             }
             match self.leg(pos, target, fuel) {
@@ -140,6 +138,18 @@ impl Flight {
         let extra = distance(self.origin, stop.pos) + distance(stop.pos, next) - distance(self.origin, next);
         Some((extra.max(0.), arrival, rejoin))
     }
+}
+
+/// The inspector shows the direct leg against the comparison floor. Navigation
+/// also applies the selected Exact reserve, which may be higher.
+pub(crate) fn next_leg(gs: &GameState, sample: Option<(f64, Timestamp)>, next: &Waypoint)
+    -> Result<(f64, f64, f64), &'static str>
+{
+    if next.jumps != 1 { return Err("Intermediate jumps unverified."); }
+    let pos = next.pos.ok_or("Next coordinates unavailable.")?;
+    let f = Flight::read(gs, sample, 0.)?;
+    let after = f.leg(f.origin, pos, f.fuel)?;
+    Ok((f.fuel - after, after, f.reserve))
 }
 
 fn stations(db: GalaxyDb, origin: Pos, pad: char, radius: f64) -> Result<Vec<Stop>, String> {
@@ -228,7 +238,7 @@ pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&Gal
         let end = route.last().unwrap();
         if retired.is_some() { ui.colored_label(pal::warn(), "Previous ship plot · comparison only"); }
         ui.strong(format!("{} → {} · {} remaining stops to {}", gs.location.system, next.system, route.len(), end.system));
-        let flight = Flight::read(gs, nav);
+        let flight = Flight::read(gs, nav.refill.sample, nav.exact.reserve);
         let reserve = flight.as_ref().map_or(nav.exact.reserve, |f| f.reserve);
         if !gs.location.hyperspace && !gs.location.system.is_empty() && nav.refill.overheating != Some(true) {
             ui.horizontal_wrapped(|ui| {
@@ -391,6 +401,51 @@ mod tests {
         assert!(f.projection(&route).contains("intermediate jumps unknown"));
         route[0].pos = None;
         assert!(f.projection(&route).contains("coordinates unavailable"));
+    }
+
+    #[test]
+    fn live_loadout_comparison_rechecks_vehicle_heat_and_click_only_prefills() {
+        let mut gs = GameState::default();
+        let raw = r#"{"event":"Loadout","Ship":"krait_light","ShipID":7,"UnladenMass":400,
+            "CargoCapacity":16,"FuelCapacity":{"Main":32,"Reserve":0.5},
+            "Modules":[{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size5_class5","On":true,"Health":0.9},
+            {"Slot":"Slot01","Item":"int_fuelscoop_size4_class5","On":true,"Health":1.0}]}"#;
+        gs.fleet.on_loadout(&serde_json::from_str(raw).unwrap(), raw, Timestamp(20));
+        gs.inventory.cargo.updated = Timestamp(21);
+        gs.location.system_address = 1;
+        gs.location.system = "Here".into();
+        gs.location.star_pos = Some([0.; 3]);
+        gs.journal_arrival_in_session = true;
+        let sample = Some((10., Timestamp(22)));
+        let mut target = waypoint(10.);
+        target.scoopable = Some(true);
+        let (burn, arrival, floor) = next_leg(&gs, sample, &target).unwrap();
+        assert!(burn > 0. && (burn + arrival - 10.).abs() < 0.001 && floor == 3.2);
+        gs.location.in_srv = true;
+        assert!(next_leg(&gs, sample, &target).is_err());
+        gs.location.in_srv = false;
+        assert!(next_leg(&gs, None, &target).is_err());
+        gs.inventory.cargo.updated = Timestamp(2);
+        assert!(next_leg(&gs, sample, &target).is_err());
+        gs.inventory.cargo.updated = Timestamp(21);
+        let mut nav = NavUi::default();
+        nav.set_planned(Some(PlannedRoute::new("Tour", String::new(), String::new(), vec![target])));
+        nav.refill.sample = sample;
+        nav.refill.overheating = Some(true);
+        let mut screen = crate::interaction::Screen::new(680., 590.);
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None);
+        screen.settle(&mut draw);
+        screen.click("Compare route and refill detours", &mut draw);
+        for _ in 0..10 { screen.frame(vec![], &mut draw); }
+        screen.rect("Overheating reported");
+        assert!(screen.find("Prepare refill detour").is_none());
+        nav.refill.overheating = Some(false);
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None);
+        screen.settle(&mut draw);
+        screen.rect("Potential scoop star");
+        screen.click("Prepare refill detour", &mut draw);
+        assert_eq!(nav.to, "S10");
+        assert!(nav.refill.preparing.is_some() && nav.autoplot.is_none() && !nav.job.busy());
     }
 
     #[test]

@@ -140,6 +140,7 @@ pub(in crate::pages::dashboard) struct View<'a> {
     jumps: Option<u64>,
     fuel: nav::FuelEvidence,
     tank: monitor::Tank,
+    fuel_sample: Option<(f64, nexus_journal::Timestamp)>,
     current: bool,
     verified: bool,
     paused: bool,
@@ -282,6 +283,7 @@ impl<'a> View<'a> {
             jumps,
             fuel,
             tank: monitor::tank(g, source, current),
+            fuel_sample: crate::pages::dashboard::navigation_fuel(g, source, current),
             current,
             verified,
             paused,
@@ -451,7 +453,7 @@ impl<'a> View<'a> {
             text += "Neutron ahead · boost and escape range unverified. ";
         }
         text += if text.is_empty() {
-            "No known non-scoopable arrivals. Fuel burn not projected."
+            "No known non-scoopable arrivals. Check the Fuel tab before departure."
         } else {
             "Check fuel before departure."
         };
@@ -1684,23 +1686,31 @@ impl View<'_> {
                 self.fuel_bar(ui, r, c);
                 ui.add_space(8.);
                 let range = self.g.fleet.current().map(|s| s.max_jump_range).filter(|v| !carrier && v.is_finite() && *v > 0.);
+                let estimate = if carrier {
+                    Err("Ship fuel cannot be used for carrier jumps.")
+                } else if !self.active && !self.verified {
+                    Err("Confirm the current route in game before relying on a fuel estimate.")
+                } else {
+                    self.next().ok_or("No remaining jump.").and_then(|n|
+                        nav::refill::next_leg(self.g, self.fuel_sample, &n.w))
+                };
+                let tonnes = |n: f64| format!("{n:.2} t");
                 l.facts(
                     ui,
                     &[
                         ("Recorded max range", ly(range)),
-                        ("Fuel burn per leg", "Not calculated".into()),
-                        ("Arrival fuel", UNK.into()),
-                        ("Fuel reserve policy", UNK.into()),
+                        ("Next burn estimate", estimate.map_or_else(|_| UNK.into(), |v| tonnes(v.0))),
+                        ("Arrival fuel estimate", estimate.map_or_else(|_| UNK.into(), |v| tonnes(v.1))),
+                        ("10% comparison floor", estimate.map_or_else(|_| UNK.into(), |v| tonnes(v.2))),
                     ],
                 );
                 system::note(ui, c, self.fuel_source());
                 system::note(
                     ui,
                     c,
-                    if carrier {
-                        "Ship tank only. Carrier fuel, origin and range unverified."
-                    } else {
-                        "Exact projections require verified FSD, ship mass, fuel and jump inputs."
+                    match estimate {
+                        Ok(_) => "Single unboosted jump only. Check the selected reserve and detours in Navigation.",
+                        Err(reason) => reason,
                     },
                 );
             }),
