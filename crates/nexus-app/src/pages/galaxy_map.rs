@@ -44,13 +44,13 @@ pub enum MapAction {
 enum PickKind {
     Here,
     Visited { visits: u32, last: nexus_journal::Timestamp },
-    Route,
-    Carrier,
-    Ship,
+    Route(usize),
+    Carrier(Option<String>),
+    Ship(Option<String>),
     Landmark,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Pick {
     name: String,
     detail: String,
@@ -60,6 +60,27 @@ struct Pick {
 }
 
 impl Pick {
+    fn destination(&self) -> Option<&str> {
+        match &self.kind {
+            PickKind::Here => None,
+            PickKind::Carrier(system) | PickKind::Ship(system) => system.as_deref(),
+            _ => Some(self.name.as_str()),
+        }.filter(|name| !name.trim().is_empty())
+    }
+
+    fn still_present(&self, gs: &GameState, route: &[Waypoint], picks: &[Pick]) -> bool {
+        let xyz = self.y.map(|y| [self.pos[0], y, self.pos[1]]);
+        match self.kind {
+            PickKind::Landmark => true,
+            // Itinerary and search remain available when their layers are hidden.
+            PickKind::Route(i) => route.get(i).is_some_and(|w| w.system == self.name && w.pos == xyz),
+            PickKind::Visited { visits, last } => gs.history.visits_for_display().any(|v| {
+                v.name == self.name && v.pos == xyz && v.visits == visits && v.last == last
+            }),
+            _ => picks.contains(self),
+        }
+    }
+
     fn distance_from(&self, here: Option<[f64; 3]>) -> Option<f64> {
         Some(nexus_model::location::distance(here?, [self.pos[0], self.y?, self.pos[1]]))
     }
@@ -73,6 +94,21 @@ struct ScreenMarker {
 #[cfg(test)]
 mod phase02_tests {
     use super::*;
+
+    #[test]
+    fn selection_retires_moved_assets_and_removed_stops() {
+        let gs = GameState::default();
+        let mut ship = Pick { name: "Ship".into(), detail: "Display label".into(), pos: [0.0; 2], y: Some(0.0),
+            kind: PickKind::Ship(Some("Sol".into())) };
+        assert_eq!(ship.destination(), Some("Sol"));
+        assert!(ship.still_present(&gs, &[], &[ship.clone()]));
+        let parked = ship.clone();
+        ship.kind = PickKind::Ship(None);
+        assert!(!parked.still_present(&gs, &[], &[ship.clone()]));
+        assert_eq!(ship.destination(), None);
+        ship.kind = PickKind::Route(1);
+        assert!(!ship.still_present(&gs, &[], &[]));
+    }
 
     #[test]
     fn phase02_camera_round_trips_after_pan_zoom_and_resize() {
@@ -121,7 +157,7 @@ mod phase02_tests {
         assert_eq!(shinrarta.pos, [55.71875, 27.15625]);
         assert_eq!(shinrarta.y, Some(17.59375));
         assert!(LANDMARKS.iter().all(|(name, _)| !name.starts_with("Eol Prou")));
-        let mut pick = Pick { name: "Y fixture".into(), detail: String::new(), pos: [3.0, 12.0], y: Some(4.0), kind: PickKind::Route };
+        let mut pick = Pick { name: "Y fixture".into(), detail: String::new(), pos: [3.0, 12.0], y: Some(4.0), kind: PickKind::Route(0) };
         assert_eq!(pick.distance_from(Some([0.0; 3])), Some(13.0));
         assert_eq!(pick.distance_from(None), None);
         pick.y = None;
@@ -136,7 +172,7 @@ mod phase02_tests {
             detail: format!("Sol · parked · Ship ID {id}"),
             pos: [0.0, 0.0],
             y: Some(70.0),
-            kind: PickKind::Ship,
+            kind: PickKind::Ship(None),
         }).collect();
         for (center, scale, width) in [
             ([0.0, 0.0], 1.0, 700.0),
@@ -300,7 +336,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Galaxy map. Use arrow keys to pan. Use Search your galaxy to select a place."));
-    let here_xyz = gs.location.star_pos;
+    let here_xyz = gs.location.star_pos.filter(|_| !gs.location.hyperspace);
     let here = here_xyz.map(|p| [p[0], p[2]]);
     ensure_galaxy(ui.ctx(), st);
 
@@ -312,20 +348,24 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         let route_pts = route.iter().enumerate().filter_map(|(i, w)| w.pos.map(|p| (i, p, &w.system)));
         for (i, [x, y, z], name) in route_pts {
             route_picks.push(picks.len());
-            picks.push(Pick { name: name.clone(), detail: format!("Route stop {}", i + 1), pos: [x, z], y: Some(y), kind: PickKind::Route });
+            picks.push(Pick { name: name.clone(), detail: format!("Route stop {}", i + 1), pos: [x, z], y: Some(y), kind: PickKind::Route(i) });
         }
     }
     // The commander's carriers (their own and their squadron's) with a marker colour and name.
     let mut carriers = Vec::new();
     let mut ships = Vec::new();
     if st.show_assets {
-        for (kind, c) in gs.carriers(nexus_journal::Timestamp::now()) {
+        let now = nexus_journal::Timestamp::now();
+        for (kind, c) in gs.carriers(now) {
             let Some(p) = c.system.as_deref().and_then(pos_of) else { continue };
             let name = crate::pages::carrier::carrier_name(kind, c);
             let colr = if kind == nexus_model::carrier::CarrierKind::Squadron { pal::purple() } else { pal::good() };
             let label = if c.callsign.is_empty() || c.callsign == name { name.clone() } else { format!("{name} {}", c.callsign) };
             carriers.push((picks.len(), colr, name));
-            picks.push(Pick { name: label, detail: format!("{} · {}", c.system.as_deref().unwrap_or_default(), kind.label()), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Carrier });
+            let destination = super::carrier::route_system(c, now);
+            let status = if destination.is_none() { " · last known, arrival unconfirmed" } else { "" };
+            picks.push(Pick { name: label, detail: format!("{} · {}{status}", c.system.as_deref().unwrap_or_default(), kind.label()),
+                pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Carrier(destination.map(str::to_owned)) });
         }
         let mut stored: Vec<_> = gs.fleet.ships.values().collect();
         stored.sort_by_key(|ship| ship.id);
@@ -336,7 +376,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             if let Some(p) = s.location.system.as_deref().and_then(pos_of) {
                 let state = if s.location.in_transit { "in transit" } else { "parked" };
                 ships.push(picks.len());
-                picks.push(Pick { name: s.display_name(), detail: format!("{} · {state} · Ship ID {}", s.location.system.as_deref().unwrap_or_default(), s.id), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Ship });
+                picks.push(Pick { name: s.display_name(), detail: format!("{} · {state} · Ship ID {}", s.location.system.as_deref().unwrap_or_default(), s.id), pos: [p[0], p[2]], y: Some(p[1]), kind: PickKind::Ship(s.location.system.clone().filter(|_| !s.location.in_transit)) });
             }
         }
     }
@@ -352,6 +392,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
         picks.push(Pick { name: gs.location.system.clone(), detail: gs.location.situation(), pos: [x, z], y: Some(y), kind: PickKind::Here });
         index
     });
+
+    if st.selected.as_ref().is_some_and(|pick| !pick.still_present(gs, route, &picks)) {
+        st.selected = None;
+        st.flight = None;
+    }
 
     // First view: frame your travels.
     if !st.framed {
@@ -666,12 +711,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                     if crate::widgets::button(ui, &format!("{} Copy name", icon::COPY)).clicked() {
                         ui.ctx().copy_text(sel.name.clone());
                     }
-                    let system = match sel.kind {
-                        PickKind::Carrier | PickKind::Ship => sel.detail.split(" · ").next().unwrap_or_default().to_string(),
-                        _ => sel.name.clone(),
-                    };
-                    if sel.kind != PickKind::Here && !system.is_empty() && crate::widgets::primary_button(ui, "Plot route").clicked() {
-                        action = Some(MapAction::PlotTo(system));
+                    if let Some(system) = sel.destination()
+                        && crate::widgets::primary_button(ui, "Plot route").clicked()
+                    {
+                        action = Some(MapAction::PlotTo(system.to_owned()));
                     }
                 });
 
@@ -693,9 +736,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                     };
                     let mark = if i == 0 { icon::NAVIGATION_ARROW } else if i+1 == route.len() { icon::FLAG_CHECKERED } else { icon::CIRCLE };
                     let label = format!("{mark}   {}   {}", i+1, w.system);
-                    let active = st.selected.as_ref().is_some_and(|s| s.kind == PickKind::Route && s.name == w.system);
+                    let active = st.selected.as_ref().is_some_and(|s| s.kind == PickKind::Route(i) && s.name == w.system);
                     if ui.push_id(("waypoint", i, &w.system), |ui| ui.selectable_label(active, label)).inner.clicked() {
-                        st.selected = Some(Pick { name: w.system.clone(), detail: format!("Route stop {}", i+1), pos: [x,z], y: Some(y), kind: PickKind::Route });
+                        st.selected = Some(Pick { name: w.system.clone(), detail: format!("Route stop {}", i+1), pos: [x,z], y: Some(y), kind: PickKind::Route(i) });
                         st.flight = Some(([x,z], st.scale.max(0.6)));
                     }
                 });
@@ -1007,7 +1050,7 @@ fn search_box(ui: &mut Ui, st: &mut MapUi, gs: &GameState, picks: &[Pick]) -> Op
         .filter(|v| v.name.to_lowercase().contains(&q))
         .filter_map(|v| v.pos.map(|[x, y, z]| Pick { name: v.name.clone(), detail: String::new(), pos: [x, z], y: Some(y), kind: PickKind::Visited { visits: v.visits, last: v.last } }))
         .chain(LANDMARKS.iter().filter(|(n, _)| n.to_lowercase().contains(&q)).map(|(n, xyz)| landmark(n, *xyz)))
-        .chain(picks.iter().filter(|p| matches!(p.kind, PickKind::Carrier | PickKind::Ship | PickKind::Route) && p.name.to_lowercase().contains(&q)).cloned())
+        .chain(picks.iter().filter(|p| matches!(p.kind, PickKind::Carrier(_) | PickKind::Ship(_) | PickKind::Route(_)) && p.name.to_lowercase().contains(&q)).cloned())
         .collect();
     hits.sort_by_key(|h| (!h.name.to_lowercase().starts_with(&q), h.name.len()));
     hits.truncate(6);

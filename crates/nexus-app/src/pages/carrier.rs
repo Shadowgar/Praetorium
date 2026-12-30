@@ -215,6 +215,28 @@ pub fn show(ui: &mut Ui, gs: &GameState, choice: &mut CarrierKind) -> (bool, Opt
     (changed, action)
 }
 
+/// A scheduled destination stays separate from the last journal position.
+pub(super) fn route_system(c: &Carrier, now: Timestamp) -> Option<&str> {
+    if c.pending_jump.as_ref().is_some_and(|jump| jump.departure.is_none_or(|t| t <= now)) {
+        return None;
+    }
+    c.system.as_deref().filter(|s| !s.trim().is_empty())
+}
+
+#[test]
+fn departure_retires_the_old_route_until_journal_confirmation() {
+    let mut gs = GameState::default();
+    gs.carrier.system = Some("Alpha".into());
+    gs.carrier.pending_jump = Some(nexus_model::carrier::PendingJump {
+        system: "Beta".into(), departure: Some(Timestamp(20)), ..Default::default()
+    });
+    assert_eq!(route_system(&gs.carrier, Timestamp(19)), Some("Alpha"));
+    assert_eq!(route_system(&gs.carrier, Timestamp(20)), None);
+    gs.carrier.pending_jump.as_mut().unwrap().departure = None;
+    assert_eq!(route_system(&gs.carrier, Timestamp(19)), None);
+    assert_eq!(gs.carrier.system.as_deref(), Some("Alpha"));
+}
+
 fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> Option<CarrierAction> {
     let squadron = kind == CarrierKind::Squadron;
     let stats = !c.stats_updated.is_zero();
@@ -256,14 +278,14 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    if let Some(sys) = &c.system {
+                    if let Some(sys) = route_system(c, Timestamp::now()) {
                         let here = c.system_address.map_or(sys.eq_ignore_ascii_case(&gs.location.system), |a| a == gs.location.system_address);
                         if !here
                             && crate::widgets::primary_button(ui, &format!("{} Route my ship here", icon::NAVIGATION_ARROW))
                                 .on_hover_text(format!("Navigation plots a route from {} to {sys} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", gs.location.system))
                                 .clicked()
                         {
-                            action = Some(CarrierAction::RouteShipTo(sys.clone()));
+                            action = Some(CarrierAction::RouteShipTo(sys.to_owned()));
                         }
                     }
                     if crate::widgets::button(ui, &format!("{} Nearest carrier administration", icon::BUILDINGS))

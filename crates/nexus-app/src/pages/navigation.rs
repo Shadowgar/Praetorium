@@ -831,12 +831,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
     // Ship routes start where you are, carrier routes where the carrier is, until something else is typed.
     follow(&mut st.from, &mut st.auto_from, &gs.location.system);
     let picked = crate::pages::carrier::pick(gs, *carrier, now);
-    let carrier_at = picked.map_or(gs.location.system.as_str(), |k| gs.carrier_of(k).system.as_deref().unwrap_or_default());
+    let carrier_at = picked.map_or(gs.location.system.as_str(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
     follow(&mut st.carrier_from, &mut st.auto_carrier_from, carrier_at);
     if std::mem::take(&mut st.route_to_carrier)
-        && let Some(sys) = picked.and_then(|k| gs.carrier_of(k).system.clone())
+        && let Some(sys) = picked.and_then(|k| super::carrier::route_system(gs.carrier_of(k), now))
     {
-        st.route_ship_to_carrier(&sys);
+        st.route_ship_to_carrier(sys);
     }
     crate::tours::follow_range(&mut st.range, &mut st.auto_range, gs);
     follow_switch(&mut st.overcharge, &mut st.auto_overcharge, overcharges(gs.fleet.current()));
@@ -1195,7 +1195,7 @@ fn carrier_panel(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: &mut Carr
     }
     st.sync_carrier_selection(gs, *carrier, now);
     let kind = crate::pages::carrier::pick(gs, *carrier, now);
-    let carrier_at = kind.map_or(gs.location.system.as_str(), |k| gs.carrier_of(k).system.as_deref().unwrap_or_default());
+    let carrier_at = kind.map_or(gs.location.system.as_str(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
     follow(&mut st.carrier_from, &mut st.auto_carrier_from, carrier_at);
     cards(ui, 2, 340.0, |col| {
         col.add(|ui| carrier_card(ui, gs, st, kind));
@@ -1242,7 +1242,9 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
         let away = c.system_address.and_then(|a| system_pos(gs, a)).zip(gs.location.star_pos).map(|(a, b)| distance(a, b));
         let known = if c.located.is_zero() { String::new() } else { format!(" Last confirmed position, {}.", widgets::ago(c.located)) };
         let squadron = if kind == CarrierKind::Squadron { " Other members may have moved it since: its place updates when the game next reports it." } else { "" };
+        let confirmed = super::carrier::route_system(c, now).is_some();
         let whereabouts = match (here, away) {
+            _ if !confirmed => format!("Last confirmed system · {sys}. Waiting for a journal update.{squadron}"),
             (true, _) => format!("You're in {sys} too.{known}{squadron}"),
             (false, Some(d)) => format!("{d:.1} ly from you (you're in {}).{known}{squadron}", gs.location.system),
             (false, None) => format!("You're in {}.{known}{squadron}", gs.location.system),
@@ -1256,7 +1258,7 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
         let leaving = c.pending_jump.as_ref().map(|p| p.system.clone()).filter(|s| !s.eq_ignore_ascii_case(&sys));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            if !here
+            if confirmed && !here
                 && widgets::primary_button(ui, &format!("{} Route my ship here", icon::NAVIGATION_ARROW))
                     .on_hover_text(format!("Plots a route from {} to {sys} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", gs.location.system))
                     .clicked()
@@ -1292,7 +1294,7 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
 /// The nearest stations with Fleet Carrier Administration, near the carrier or near you, the nearest picked: a route
 /// there for your ship or the carrier.
 fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierKind>, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) {
-    let carrier = kind.map(|k| gs.carrier_of(k)).filter(|c| c.system.is_some());
+    let carrier = kind.map(|k| gs.carrier_of(k)).filter(|c| super::carrier::route_system(c, Timestamp::now()).is_some());
     card_tinted(ui, icon::BUILDINGS, ADMIN, pal::teal(), |ui| {
         if let Some(c) = carrier {
             let label = format!("Near {}", crate::pages::carrier::carrier_name(kind.unwrap_or_default(), c));
@@ -1530,7 +1532,7 @@ type PlanFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Plan
 
 fn route_endpoints(gs: &GameState, st: &NavUi, carrier: Option<CarrierKind>) -> (String, String) {
     let (from, to, start) = match st.planner {
-        Planner::Carrier => (&st.carrier_from, &st.carrier_to, carrier.map_or(gs.location.system.clone(), |k| gs.carrier_of(k).system.clone().unwrap_or_default())),
+        Planner::Carrier => (&st.carrier_from, &st.carrier_to, carrier.map_or(gs.location.system.clone(), |k| super::carrier::route_system(gs.carrier_of(k), Timestamp::now()).unwrap_or_default().to_owned())),
         _ => (&st.from, &st.to, gs.location.system.clone()),
     };
     let from = match from.trim() {
