@@ -4,6 +4,10 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### 0.1.0-alpha.37 | Proposal continuity and integrated commodity trading
+
+- Review grouped receipts for frequent fills, see gross proceeds in session finances and reopen the appropriate commander record after a scope change.
+
 - Follow split commodity purchases and sales across restarts. Check the approved stop against the plotted route and inspect receipt totals, margin and recorded costs in Evidence & results.
 
 - Follow the accepted mission from Dashboard to the local Navigation planner and check journal evidence in Objectives. Pending Ask proposals stay separate.
