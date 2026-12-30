@@ -15,6 +15,15 @@ pub(crate) use records::{toolbar_open, toolbar_record};
 mod facts;
 pub(crate) use board::{Board, Connections, Preferences, render, toolbar};
 pub(crate) use monitor::Source;
+
+pub(crate) fn navigation_fuel(gs: &GameState, source: &Source, live: bool) -> Option<(f64, nexus_journal::Timestamp)> {
+    let tank = monitor::tank(gs, source, live);
+    tank.ratio()?;
+    if !live || tank.at < gs.location.last_arrival || tank.at < gs.cmdr.last_login
+        || (!tank.observed && !gs.fleet.measurements.fuel_current)
+    { return None; }
+    Some((tank.main?, tank.at))
+}
 use crate::objectives::{Objective, Status as GoalStatus, mission::MissionView};
 
 pub(crate) struct Guidance {

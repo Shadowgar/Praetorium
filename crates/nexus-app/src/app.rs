@@ -1512,8 +1512,9 @@ impl NexusApp {
             Page::Statistics => pages::stats::show(ui, gs),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
-                settings_changed |=
-                    pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
+                let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                self.nav.refill.sample = pages::dashboard::navigation_fuel(gs, &source, live);
+                settings_changed |= pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }
             Page::Bindings | Page::Hud if crate::launch::isolated() || crate::launch::tracing_cockpit() => {
                 widgets::footnote(ui, "Game files are unavailable during replay or diagnostics.");

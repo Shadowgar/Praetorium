@@ -147,6 +147,8 @@ impl Saved {
         if let Some((id, profile)) = self.flight {
             nav.to = p.waypoints.last().unwrap().system.clone();
             if gs.fleet.current_ship_id != Some(id) || profile != FlightProfile::read(gs) {
+                p.advance_for(gs);
+                nav.refill.retired = Some(p);
                 return Err("Saved flight inputs changed. Check the destination and plot again.");
             }
         }

@@ -6,6 +6,7 @@
 
 use super::fieldwork;
 pub(crate) mod recovery;
+pub(crate) mod refill;
 use crate::jobs::Slot;
 use crate::theme::{display, pal, size};
 use crate::tours::limits;
@@ -266,6 +267,7 @@ impl FlightProfile {
 }
 
 pub struct NavUi {
+    pub(crate) refill: refill::Comparison,
     pub(crate) recovery_notice: Option<&'static str>,
     flight_profile: Option<FlightProfile>,
     // Distinguish an initial observation from a ship becoming unknown.
@@ -350,7 +352,7 @@ impl NavUi {
         if let Some(previous) = self.flight_profile
             && previous != FlightProfile::read(gs)
         {
-            self.set_planned(None);
+            self.retire_ship_itinerary();
             self.ship_route_retired = true;
         }
     }
@@ -374,12 +376,19 @@ impl NavUi {
         }
         let active = self.planned.as_ref().is_some_and(|route| matches!(route.kind, "Exact" | "Neutron"));
         if active {
-            self.set_planned(None);
+            self.retire_ship_itinerary();
         }
         self.ship_route_retired |= active || pending;
     }
 
+    fn retire_ship_itinerary(&mut self) {
+        let old = self.planned.take();
+        self.set_planned(None);
+        self.refill.retired = old.filter(|p| !p.complete());
+    }
+
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
+        self.refill.retired = None;
         self.ship_route_retired = false;
         self.carrier_route_retired = false;
         self.recovery_notice = None;
@@ -551,6 +560,7 @@ impl Default for NavUi {
     fn default() -> Self {
         NavUi {
             observed_ship: None,
+            refill: Default::default(),
             recovery_notice: None,
             flight_profile: None,
             ship_route_retired: false,
@@ -899,6 +909,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
         }
     });
     ui.add_space(GAP);
+    refill::show(ui, gs, st, db);
     route_view(ui, gs, st);
     changed
 }
