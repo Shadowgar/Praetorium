@@ -158,6 +158,7 @@ pub(in crate::pages::dashboard) struct View<'a> {
     spec: Spec,
     pub(super) identity: Id,
     replay: bool,
+    scan_warning: Option<&'static str>,
     subject: String,
     status: &'static str,
     summary: Vec<Field>,
@@ -283,6 +284,7 @@ impl<'a> View<'a> {
             spec: spec(mode),
             identity,
             replay,
+            scan_warning: None,
             subject: String::new(),
             status: "",
             summary: Vec::new(),
@@ -573,7 +575,11 @@ impl<'a> View<'a> {
         let scan = self.body.filter(|b| b.has_scan);
         if let Some(b) = scan {
             self.observed = b.scanned;
-            if b.scanned < l.last_arrival {
+            if b.scanned.is_zero() || l.last_arrival.is_zero() {
+                self.scan_warning = Some("Scan age unknown");
+                self.spec.note = "Scan age unknown · verify local conditions";
+            } else if b.scanned < l.last_arrival {
+                self.scan_warning = Some("Earlier scan");
                 self.spec.note = "Earlier scan · verify local conditions";
             }
         }
@@ -829,7 +835,7 @@ impl<'a> View<'a> {
 
 impl View<'_> {
     fn status_tone(&self, c: Colors) -> Color32 {
-        if !self.visible() || self.replay || self.g.location.hyperspace {
+        if !self.visible() || self.replay || self.g.location.hyperspace || self.scan_warning.is_some() {
             c.warn
         } else if self.station.is_some() {
             c.green
@@ -840,7 +846,16 @@ impl View<'_> {
     fn tag(&self, ui: &Ui, c: Colors, edge: f32, y: f32) -> f32 {
         let tone = self.status_tone(c);
         // The footer can disappear on short cards. Never present replay as live.
-        let label = if self.visible() && self.replay {
+        let combined;
+        let label = if let Some(warning) = self.scan_warning {
+            if self.replay || self.g.location.hyperspace {
+                let scope = if self.replay { "Replay" } else { "Transit" };
+                combined = format!("{scope} · {warning}");
+                combined.as_str()
+            } else {
+                warning
+            }
+        } else if self.visible() && self.replay {
             "Replay"
         } else if self.visible() && self.g.location.hyperspace {
             "Transit"
@@ -1403,6 +1418,25 @@ mod tests {
             &Source::Offline,
         )
     }
+    #[test]
+    fn compact_planet_qualifies_prior_and_undated_scans() {
+        let mut g = game();
+        let mut screen = Screen::new(230., 82.);
+        for (ts, replay, expected) in [(8, false, "Earlier scan"), (8, true, "Replay · Earlier scan"),
+            (0, false, "Scan age unknown"), (0, true, "Replay · Scan age unknown")] {
+            g.exploration.system_mut(17, "Fixture", Timestamp(12))
+                .body_mut(2, "Fixture 2 A").scanned = Timestamp(ts);
+            let v = View::new(&g, &system::View::new(&g, true, false, false),
+                Survey, true, replay, &Source::Offline);
+            screen.settle(|ui| {
+                let c = Colors::new(egui::Theme::Light, Default::default(), false);
+                assert_eq!(v.status_tone(c), c.warn);
+                v.card(ui, ui.available_rect_before_wrap(), c);
+            });
+            screen.whole(expected);
+        }
+    }
+
     #[test]
     fn m1_replay_scope_survives_short_light_tiles() {
         let g = game();
