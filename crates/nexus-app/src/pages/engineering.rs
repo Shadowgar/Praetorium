@@ -400,12 +400,13 @@ fn rolls_editor(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, prefs: &mut
     let before = prefs.rolls();
     let mut rolls = before;
     // The engineer the plan is likely rolled with: the unlocked one with the highest rank among those who offer it.
-    let lead = bp
+    let mut candidates = bp
         .engineers_for_grade(st.to)
         .filter_map(|g| eng::engineer_by_name(&g.engineer))
         .filter(|e| unlocked(gs, e))
-        .map(|e| (e, gs.cmdr.engineers.get(&e.id).and_then(|s| s.rank).map_or(1, |r| r.clamp(1, 5) as u8)))
-        .max_by_key(|(_, r)| *r);
+        .peekable();
+    let has_unlocked = candidates.peek().is_some();
+    let lead = candidates.filter_map(|e| ship_rank(gs, e).map(|rank| (e, rank))).max_by_key(|(_, rank)| *rank);
     let planned = st.from..=st.to;
     let short_at = |r: u8, rolls: &[u32; 5]| planned.clone().any(|g| eng::rolls_at_rank(g, r) > rolls[usize::from(g) - 1]);
     ui.label(RichText::new(format!("Rolls at each grade · planning assumptions {}", icon::INFO)).size(size::FOOTNOTE).color(pal::dim())).on_hover_text(ROLLS_TIP);
@@ -453,6 +454,8 @@ fn rolls_editor(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi, prefs: &mut
         crate::widgets::footnote(ui, "Since the game's August 2024 update each roll fills a fixed share of its grade, set by your rank with the engineer rather than by luck (Frontier's update notes). The counts below the top rank are as commanders report them. Your counts are kept for your next plans.");
     } else if let Some((e, r)) = lead.filter(|(_, r)| *r < 5 && short_at(*r, &rolls)) {
         crate::widgets::footnote(ui, &format!("Your rank with {} is {r} of 5: until it climbs, these grades take more rolls than at the top rank, up to 5 each. The pen sets the counts for rank {r}.", e.name));
+    } else if lead.is_none() && has_unlocked {
+        crate::widgets::footnote(ui, "Engineer rank unavailable. The plan uses your roll counts.");
     } else if lead.is_none() && !gs.cmdr.engineers.is_empty() && short_at(1, &rolls) {
         crate::widgets::footnote(ui, &format!("No engineer who does G{} works for you yet. With a new engineer each grade takes 5 rolls until your rank climbs: the pen changes the counts.", st.to));
     }
@@ -620,6 +623,13 @@ fn progress<'a>(gs: &'a GameState, e: &Engineer) -> Option<&'a str> {
 
 fn unlocked(gs: &GameState, e: &eng::Engineer) -> bool {
     progress(gs, e) == Some("Unlocked")
+}
+
+fn ship_rank(gs: &GameState, e: &Engineer) -> Option<u8> {
+    if e.kind != EngineerKind::Ship || !unlocked(gs, e) {
+        return None;
+    }
+    gs.cmdr.engineers.get(&e.id)?.rank.filter(|r| (1..=5).contains(r)).map(|r| r as u8)
 }
 
 /// An engineer as a row: where, how far, the top grade they offer, and your standing with them (on hover, what's next
@@ -871,8 +881,8 @@ fn standing_order(progress: Option<&str>) -> u8 {
 /// "Known", "Not known yet"; a dash before the journal has listed any engineer.
 fn standing(gs: &GameState, e: &Engineer) -> (String, Color32) {
     match progress(gs, e) {
-        Some("Unlocked") => match gs.cmdr.engineers.get(&e.id).and_then(|s| s.rank) {
-            Some(r) if e.kind == EngineerKind::Ship => (format!("Unlocked · G{r}"), pal::good()),
+        Some("Unlocked") => match ship_rank(gs, e) {
+            Some(r) => (format!("Unlocked · G{r}"), pal::good()),
             _ => ("Unlocked".into(), pal::good()),
         },
         Some("Barred") => ("Barred".into(), pal::bad()),
@@ -1063,12 +1073,12 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
         });
         ui.add_space(4.0);
         let (text, tint) = standing(gs, e);
-        let rank = match status.and_then(|s| s.rank) {
-            Some(r) if e.kind == EngineerKind::Ship && r < 5 => match status.and_then(|s| s.rank_progress) {
+        let rank = match ship_rank(gs, e) {
+            Some(r) if r < 5 => match status.and_then(|s| s.rank_progress).filter(|pct| *pct <= 100) {
                 Some(pct) => format!(": grades 1 to {r}, {pct} % of the way to {}", r + 1),
                 None => format!(": grades 1 to {r}"),
             },
-            Some(_) if e.kind == EngineerKind::Ship => ": every grade they offer".to_string(),
+            Some(_) => ": every grade they offer".to_string(),
             _ => String::new(),
         };
         let line = if gs.cmdr.engineers.is_empty() { "Your journal hasn't listed your engineers yet.".to_string() } else { format!("{text}{rank}") };
@@ -1127,8 +1137,8 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
 /// Where the commander stands with an engineer who refers another, as a sentence: "You're at grade 1 with Tod 'The
 /// Blaster' McQuinn."
 fn referrer_standing(gs: &GameState, r: &Engineer) -> String {
-    match (progress(gs, r), gs.cmdr.engineers.get(&r.id).and_then(|s| s.rank)) {
-        (Some("Unlocked"), Some(rank)) if r.kind == EngineerKind::Ship => format!("You're at grade {rank} with {}.", r.name),
+    match (progress(gs, r), ship_rank(gs, r)) {
+        (Some("Unlocked"), Some(rank)) => format!("You're at grade {rank} with {}.", r.name),
         (Some("Unlocked"), _) => format!("{} works for you.", r.name),
         (Some(p), _) => format!("{} isn't unlocked yet ({}).", r.name, p.to_lowercase()),
         (None, _) => format!("You haven't heard of {} yet.", r.name),
@@ -1310,6 +1320,13 @@ mod tests {
         let (selene, tod) = (eng::engineer_by_name("Selene Jean").unwrap(), eng::engineer_by_id(300260).unwrap());
         assert_eq!(standing(&gs, selene).0, "—", "nothing from the journal yet");
         let status = |progress: &str, rank: Option<u32>| EngineerStatus { id: 300260, name: tod.name.clone(), progress: progress.into(), rank, rank_progress: None };
+        for rank in [None, Some(0), Some(6), Some(u32::MAX)] {
+            gs.cmdr.engineers.insert(300260, status("Unlocked", rank));
+            assert_eq!(ship_rank(&gs, tod), None);
+            assert_eq!(standing(&gs, tod).0, "Unlocked");
+        }
+        gs.cmdr.engineers.insert(300260, status("Barred", Some(5)));
+        assert_eq!(ship_rank(&gs, tod), None);
         gs.cmdr.engineers.insert(300260, status("Unlocked", Some(3)));
         assert_eq!((standing(&gs, selene).0, standing(&gs, tod).0), ("Not known yet".to_string(), "Unlocked · G3".to_string()));
         assert_eq!(referrer_standing(&gs, tod), "You're at grade 3 with Tod 'The Blaster' McQuinn.", "Selene Jean's referral, from where the commander stands");
