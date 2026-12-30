@@ -413,9 +413,7 @@ impl NexusApp {
                 return;
             }
             self.nav.sync_flight(gs);
-            if let Some(p) = self.nav.planned.as_mut() {
-                p.advance_for(gs);
-            }
+            self.nav.advance_routes(gs);
             if crate::launch::local_only() {
                 return;
             }
@@ -1513,6 +1511,7 @@ impl NexusApp {
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
                 let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                self.nav.refill.overheating = pages::dashboard::navigation_heat(&source);
                 self.nav.refill.sample = pages::dashboard::navigation_fuel(gs, &source, live);
                 settings_changed |= pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }

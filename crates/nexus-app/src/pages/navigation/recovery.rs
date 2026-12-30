@@ -5,8 +5,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const KINDS: &[&str] = &["Road to riches", "Exobiology", "Bonus hunt", "Surface mining",
-    "Shopping trip", "Trade run", "Tour", "Neutron", "Exact", "Carrier", "Squadron carrier"];
+const KINDS: &[&str] = &[
+    "Road to riches",
+    "Exobiology",
+    "Bonus hunt",
+    "Surface mining",
+    "Shopping trip",
+    "Trade run",
+    "Tour",
+    "Neutron",
+    "Exact",
+    "Carrier",
+    "Squadron carrier",
+];
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -22,12 +33,16 @@ struct Saved {
     // A matching arrival anchors replay even when earlier journal files rotate.
     anchor: Option<(Timestamp, u64, String)>,
     since: Timestamp,
+    #[serde(default)]
+    resume: Option<Box<Saved>>,
 }
 
 type Mark = (u64, usize, Option<usize>, Option<(u64, Timestamp)>);
 
 fn mark(nav: &NavUi) -> Option<Mark> {
-    nav.planned.as_ref().map(|p| (p.id, p.visited.len(), p.history_cursor, p.carrier_progress))
+    nav.planned
+        .as_ref()
+        .map(|p| (p.id, p.visited.len(), p.history_cursor, p.carrier_progress))
 }
 
 #[derive(Default)]
@@ -37,13 +52,20 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn unbind(&mut self) { *self = Self::default(); }
+    pub(crate) fn unbind(&mut self) {
+        *self = Self::default();
+    }
 
-    pub(crate) fn bind(&mut self, dir: &Path, source: &Path, generation: (u64, u64),
-        gs: &GameState, nav: &mut NavUi) {
-        if self.bound.as_ref().is_some_and(|b| b.0 == generation) { return; }
-        let Some(path) = source.to_str().filter(|_| source.is_absolute()) else { return };
-        if gs.cmdr.fid.is_empty() { return; }
+    pub(crate) fn bind(&mut self, dir: &Path, source: &Path, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
+        if self.bound.as_ref().is_some_and(|b| b.0 == generation) {
+            return;
+        }
+        let Some(path) = source.to_str().filter(|_| source.is_absolute()) else {
+            return;
+        };
+        if gs.cmdr.fid.is_empty() {
+            return;
+        }
         let mut digest = Sha256::new();
         digest.update(path.as_bytes());
         digest.update([0]);
@@ -52,7 +74,9 @@ impl Store {
         let file = dir.join(format!("itinerary-{key}.json"));
         self.bound = Some((generation, file.clone(), key.clone()));
         self.written = None;
-        if nav.planned.is_some() { return; }
+        if nav.planned.is_some() {
+            return;
+        }
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -61,8 +85,10 @@ impl Store {
                 return;
             }
         };
-        let Some(saved) = serde_json::from_slice::<Saved>(&bytes).ok()
-            .filter(|s| s.version == 1 && s.scope == key) else {
+        let Some(saved) = serde_json::from_slice::<Saved>(&bytes)
+            .ok()
+            .filter(|s| s.version == 1 && s.scope == key)
+        else {
             nav.recovery_notice = Some("Saved route unavailable. Review your destination before plotting again.");
             return;
         };
@@ -76,15 +102,22 @@ impl Store {
     pub(crate) fn checkpoint(&mut self, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
         let Some((bound, file, key)) = &self.bound else { return };
         let current = mark(nav);
-        if generation != *bound || current == self.written { return; }
-        let result = match nav.planned.as_ref().and_then(|route| Saved::capture(key, route, nav, gs)) {
+        if generation != *bound || current == self.written {
+            return;
+        }
+        let result = match nav
+            .planned
+            .as_ref()
+            .and_then(|route| Saved::capture(key, route, nav, gs))
+        {
             None => match std::fs::remove_file(file) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
             },
             Some(saved) => {
                 let tmp = file.with_extension("json.tmp");
-                serde_json::to_vec(&saved).map_err(std::io::Error::other)
+                serde_json::to_vec(&saved)
+                    .map_err(std::io::Error::other)
                     .and_then(|data| crate::settings::write_private(&tmp, &data))
                     .and_then(|_| std::fs::rename(tmp, file))
             }
@@ -98,26 +131,92 @@ impl Store {
 
 impl Saved {
     fn capture(scope: &str, p: &PlannedRoute, nav: &NavUi, gs: &GameState) -> Option<Self> {
-        if !KINDS.contains(&p.kind) || p.waypoints.is_empty() { return None; }
-        if p.carrier().is_some() && p.carrier_progress.is_none() { return None; }
-        let flight = if matches!(p.kind, "Exact" | "Neutron") {
-            Some((gs.fleet.current_ship_id?, nav.flight_profile.unwrap_or_else(|| FlightProfile::read(gs))))
-        } else { None };
-        let anchor = p.history_cursor.and_then(|n| n.checked_sub(1))
-            .and_then(|i| gs.history.jumps.get(i)).map(|j| (j.ts, j.address, j.system.clone()));
-        Some(Self { version: 1, scope: scope.into(), kind: p.kind.into(), summary: p.summary.clone(),
-            stops: p.waypoints.clone(), visited: p.visited.clone(), at: p.at.clone(),
-            carrier: p.carrier_progress, flight, anchor, since: gs.last_event })
+        let mut snapshot = Self::single(scope, p, nav, gs)?;
+        if let Some(previous) = &nav.refill.resume {
+            snapshot.resume = Some(Box::new(Self::single(scope, previous, nav, gs)?));
+        }
+        Some(snapshot)
     }
 
-    fn restore(self, gs: &GameState, nav: &mut NavUi) -> Result<(), &'static str> {
+    fn single(scope: &str, p: &PlannedRoute, nav: &NavUi, gs: &GameState) -> Option<Self> {
+        if !KINDS.contains(&p.kind) || p.waypoints.is_empty() {
+            return None;
+        }
+        if p.carrier().is_some() && p.carrier_progress.is_none() {
+            return None;
+        }
+        let flight = if matches!(p.kind, "Exact" | "Neutron") {
+            Some((
+                gs.fleet.current_ship_id?,
+                nav.flight_profile.unwrap_or_else(|| FlightProfile::read(gs)),
+            ))
+        } else {
+            None
+        };
+        let anchor = p
+            .history_cursor
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| gs.history.jumps.get(i))
+            .map(|j| (j.ts, j.address, j.system.clone()));
+        Some(Self {
+            version: 1,
+            scope: scope.into(),
+            kind: p.kind.into(),
+            summary: p.summary.clone(),
+            stops: p.waypoints.clone(),
+            visited: p.visited.clone(),
+            at: p.at.clone(),
+            carrier: p.carrier_progress,
+            flight,
+            anchor,
+            since: gs.last_event,
+            resume: None,
+        })
+    }
+
+    fn restore(mut self, gs: &GameState, nav: &mut NavUi) -> Result<(), &'static str> {
+        let mut original = None;
+        if let Some(previous) = self.resume.take() {
+            if self.kind != "Exact"
+                || previous.scope != self.scope
+                || previous.resume.is_some()
+                || previous.version != 1
+            {
+                return Err("Incompatible saved detour. Review the itinerary.");
+            }
+            let mut saved = NavUi::default();
+            previous.restore_single(gs, &mut saved)?;
+            original = saved.planned.filter(PlannedRoute::required_stops);
+            if original.is_none() {
+                return Err("Original itinerary unavailable.");
+            }
+        }
+        match self.restore_single(gs, nav) {
+            Ok(()) => {
+                nav.refill.resume = original;
+                nav.advance_routes(gs);
+                Ok(())
+            }
+            Err(_) if original.is_some() => {
+                nav.set_planned(original);
+                nav.recovery_notice = Some("Detour unavailable. Restored the original itinerary.");
+                Ok(())
+            }
+            Err(reason) => Err(reason),
+        }
+    }
+
+    fn restore_single(self, gs: &GameState, nav: &mut NavUi) -> Result<(), &'static str> {
         const INVALID: &str = "Saved itinerary invalid. Plot again to replace it.";
         let kind = KINDS.iter().copied().find(|k| *k == self.kind).ok_or(INVALID)?;
-        if self.stops.is_empty() || self.stops.iter().any(|s| s.system.trim().is_empty())
+        if self.stops.is_empty()
+            || self.stops.iter().any(|s| s.system.trim().is_empty())
             || self.visited.windows(2).any(|w| w[0] >= w[1])
             || self.visited.last().is_some_and(|i| *i >= self.stops.len())
             || matches!(kind, "Exact" | "Neutron") != self.flight.is_some()
-        { return Err(INVALID); }
+        {
+            return Err(INVALID);
+        }
         let mut p = PlannedRoute::new(kind, self.summary, String::new(), self.stops);
         p.at = self.at;
         p.done = self.visited.last().map_or(0, |i| i + 1);
@@ -130,11 +229,15 @@ impl Saved {
             }
             p.carrier_progress = self.carrier;
         } else {
-            if self.carrier.is_some() { return Err(INVALID); }
+            if self.carrier.is_some() {
+                return Err(INVALID);
+            }
             let jumps = &gs.history.jumps;
             let cursor = if let Some((ts, address, name)) = self.anchor {
-                let mut matches = jumps.iter().enumerate().filter(|(_, j)|
-                    j.ts == ts && j.address == address && j.system.eq_ignore_ascii_case(&name));
+                let mut matches = jumps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, j)| j.ts == ts && j.address == address && j.system.eq_ignore_ascii_case(&name));
                 match (matches.next(), matches.next()) {
                     (Some((i, _)), None) => i + 1,
                     _ => return Err("Saved arrival missing or ambiguous. Restore journal coverage or plot again."),
@@ -171,17 +274,37 @@ mod tests {
         g
     }
     fn route(kind: &'static str) -> PlannedRoute {
-        PlannedRoute::new(kind, "Trip".into(), "private URL".into(), ["A","B","C","A"].map(|name| Waypoint {
-            system: name.into(), pos: None, star_class: None, jumps: 1, neutron: false,
-            refuel: false, scoopable: None, value: None, note: String::new()
-        }).to_vec())
+        PlannedRoute::new(
+            kind,
+            "Trip".into(),
+            "private URL".into(),
+            ["A", "B", "C", "A"]
+                .map(|name| Waypoint {
+                    system: name.into(),
+                    pos: None,
+                    star_class: None,
+                    jumps: 1,
+                    neutron: false,
+                    refuel: false,
+                    scoopable: None,
+                    value: None,
+                    note: String::new(),
+                })
+                .to_vec(),
+        )
     }
     fn jump(gs: &mut GameState, ts: i64, name: &str) {
         gs.location.system = name.into();
         gs.last_event = Timestamp(ts);
         gs.history.jumps.push(nexus_model::history::JumpRecord {
-            ts: Timestamp(ts), ship: Some(1), system: name.into(), address: ts as u64,
-            pos: None, dist: 0., fuel_used: 0., carrier: false,
+            ts: Timestamp(ts),
+            ship: Some(1),
+            system: name.into(),
+            address: ts as u64,
+            pos: None,
+            dist: 0.,
+            fuel_used: 0.,
+            carrier: false,
         });
     }
 
@@ -192,7 +315,7 @@ mod tests {
         let mut g = game();
         let mut nav = NavUi::default();
         let mut store = Store::default();
-        store.bind(&dir, &dir, (1,1), &g, &mut nav);
+        store.bind(&dir, &dir, (1, 1), &g, &mut nav);
         let mut p = route("Exobiology");
         p.advance_for(&g);
         jump(&mut g, 11, "C");
@@ -200,24 +323,24 @@ mod tests {
         assert_eq!(p.remaining()[0].system, "B");
         assert!(p.visited(2) && !p.visited(1));
         nav.set_planned(Some(p));
-        store.checkpoint((1,1), &g, &mut nav);
+        store.checkpoint((1, 1), &g, &mut nav);
         let file = store.bound.unwrap().1;
         assert!(!std::fs::read_to_string(&file).unwrap().contains("private URL"));
         let mut nav = NavUi::default();
         g.cmdr.fid = "F2".into();
-        Store::default().bind(&dir, &dir, (1,2), &g, &mut nav);
+        Store::default().bind(&dir, &dir, (1, 2), &g, &mut nav);
         assert!(nav.planned.is_none());
         g.cmdr.fid = "F1".into();
-        Store::default().bind(&dir, &dir.join("other"), (1,1), &g, &mut nav);
+        Store::default().bind(&dir, &dir.join("other"), (1, 1), &g, &mut nav);
         assert!(nav.planned.is_none());
         let mut missing = game();
         missing.location.system = "B".into();
-        Store::default().bind(&dir, &dir, (1,1), &missing, &mut nav);
+        Store::default().bind(&dir, &dir, (1, 1), &missing, &mut nav);
         assert!(nav.planned.is_none() && nav.recovery_notice.is_some());
         jump(&mut g, 12, "Detour");
         jump(&mut g, 13, "A");
         let mut store = Store::default();
-        store.bind(&dir, &dir, (2,3), &g, &mut nav);
+        store.bind(&dir, &dir, (2, 3), &g, &mut nav);
         let p = nav.planned.as_mut().unwrap();
         assert!(!p.complete());
         assert_eq!(p.remaining().len(), 1);
@@ -225,11 +348,40 @@ mod tests {
         jump(&mut g, 14, "B");
         p.advance_for(&g);
         assert!(p.complete() && p.skipped() == 0);
-        store.checkpoint((2,3), &g, &mut nav);
+        store.checkpoint((2, 3), &g, &mut nav);
         nav.set_planned(None);
-        store.checkpoint((2,3), &g, &mut nav);
+        store.checkpoint((2, 3), &g, &mut nav);
         assert!(!file.exists());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_during_refill_rejoins_mandatory_stops_after_detour() {
+        let mut gs = game();
+        gs.fleet.current_ship_id = Some(1);
+        let mut nav = NavUi::default();
+        let mut plan = route("Exobiology");
+        plan.advance_for(&gs);
+        nav.set_planned(Some(plan));
+        nav.refill.preparing = Some((nav.planned.as_ref().unwrap().id, "Refill".into()));
+        nav.to = "Refill".into();
+        let mut leg = route("Exact");
+        leg.waypoints.truncate(1);
+        leg.waypoints[0].system = "Refill".into();
+        nav.activate_ship_route(leg, &gs);
+        let saved = Saved::capture("k", nav.planned.as_ref().unwrap(), &nav, &gs).unwrap();
+        let mut reopened = NavUi::default();
+        saved.restore(&gs, &mut reopened).unwrap();
+        assert_eq!(reopened.planned.as_ref().unwrap().kind, "Exact");
+        assert!(reopened.refill.resume.is_some());
+        jump(&mut gs, 15, "C");
+        jump(&mut gs, 16, "Refill");
+        reopened.advance_routes(&gs);
+        let plan = reopened.planned.unwrap();
+        assert_eq!(plan.kind, "Exobiology");
+        assert_eq!(plan.remaining()[0].system, "B");
+        assert!(plan.visited(2) && !plan.visited(1));
+        assert!(reopened.refill.resume.is_none());
     }
 
     #[test]
@@ -240,15 +392,23 @@ mod tests {
         let mut carrier = route("Carrier");
         carrier.carrier_progress = Some((7, Timestamp(1)));
         gs.carrier.id = Some(8);
-        assert!(Saved::capture("k", &carrier, &nav, &gs).unwrap().restore(&gs, &mut nav).is_err());
+        assert!(
+            Saved::capture("k", &carrier, &nav, &gs)
+                .unwrap()
+                .restore(&gs, &mut nav)
+                .is_err()
+        );
         gs.carrier.id = Some(7);
-        Saved::capture("k", &carrier, &nav, &gs).unwrap().restore(&gs, &mut nav).unwrap();
+        Saved::capture("k", &carrier, &nav, &gs)
+            .unwrap()
+            .restore(&gs, &mut nav)
+            .unwrap();
         assert_eq!(nav.planned.as_ref().unwrap().remaining().len(), 4);
         let saved = Saved::capture("k", &route("Exact"), &nav, &gs).unwrap();
         gs.fleet.current_ship_id = Some(2);
         assert!(saved.restore(&gs, &mut nav).is_err());
         let mut saved = Saved::capture("k", &route("Tour"), &nav, &gs).unwrap();
-        saved.visited = vec![0,0];
+        saved.visited = vec![0, 0];
         assert!(saved.restore(&gs, &mut nav).is_err());
     }
 }

@@ -1731,7 +1731,7 @@ impl View<'_> {
                 l.columns_table(ui, &["Class", "Scoopability / caution"], &rows, false, &[0.35, 0.65]);
             }),
             _ => l.group(ui, "Boost & recovery", |ui| {
-                system::note(ui, c, "No calculated boost range or fuel-safe escape route. Confirm jump feasibility, deviation and recovery in game. No automatic replot.")
+                system::note(ui, c, "Open Navigation and choose Compare route and refill detours for unboosted estimates. Check hazards and access in game. Replotting requires your selection.")
             }),
         }
     }
@@ -1989,6 +1989,10 @@ mod tests {
         assert_eq!(monitor::tank(&g, &source, true).ratio(), None);
         g.fleet.measurements.fuel_capacity = Some(32.);
         assert_eq!(monitor::tank(&g, &source, true).ratio(), Some(0.));
+        assert_eq!(crate::pages::dashboard::navigation_fuel(&g, &source, true).unwrap().0, 0.);
+        assert!(crate::pages::dashboard::navigation_fuel(&g, &source, false).is_none());
+        assert_eq!(crate::pages::dashboard::navigation_heat(&source), Some(false));
+        assert_eq!(crate::pages::dashboard::navigation_heat(&Source::Offline), None);
         let mut v = view(&g);
         v.tank = monitor::tank(&g, &source, true);
         assert!(v.tank.observed);

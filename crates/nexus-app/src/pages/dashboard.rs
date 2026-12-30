@@ -16,10 +16,15 @@ mod facts;
 pub(crate) use board::{Board, Connections, Preferences, render, toolbar};
 pub(crate) use monitor::Source;
 
+pub(crate) fn navigation_heat(source: &Source) -> Option<bool> {
+    monitor::observed_status(source).map(|s| s.has(nexus_journal::companion::flags::OVER_HEATING))
+}
+
 pub(crate) fn navigation_fuel(gs: &GameState, source: &Source, live: bool) -> Option<(f64, nexus_journal::Timestamp)> {
     let tank = monitor::tank(gs, source, live);
     tank.ratio()?;
-    if !live || tank.at < gs.location.last_arrival || tank.at < gs.cmdr.last_login
+    let age = Timestamp::now().0.saturating_sub(tank.at.0);
+    if !(0..=crate::core::cockpit::RECENT_SECONDS).contains(&age) || !live || tank.at < gs.location.last_arrival || tank.at < gs.cmdr.last_login
         || (!tank.observed && !gs.fleet.measurements.fuel_current)
     { return None; }
     Some((tank.main?, tank.at))

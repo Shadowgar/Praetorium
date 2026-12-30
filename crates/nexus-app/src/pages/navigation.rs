@@ -357,10 +357,31 @@ impl NavUi {
         }
     }
 
+    pub(crate) fn advance_routes(&mut self, gs: &GameState) {
+        if let Some(original) = &mut self.refill.resume { original.advance_for(gs); }
+        if let Some(old) = &mut self.refill.retired { old.advance_for(gs); }
+        if let Some(p) = &mut self.planned {
+            p.advance_for(gs);
+            if p.complete() && let Some(original) = self.refill.resume.take() {
+                self.set_planned(Some(original));
+                self.recovery_notice = Some("Detour ended. Check the remaining itinerary and objective evidence.");
+            }
+        }
+    }
+
     fn activate_ship_route(&mut self, mut route: PlannedRoute, gs: &GameState) {
         route.advance_for(gs);
+        let temporary = self.refill.preparing.as_ref().is_some_and(|(id, target)| {
+            self.planned.as_ref().is_some_and(|p| p.id == *id)
+                && route.kind == "Exact" && self.to.eq_ignore_ascii_case(target)
+                && route.waypoints.last().is_some_and(|w| w.system.eq_ignore_ascii_case(target))
+        });
+        let original = if temporary {
+            self.refill.resume.take().or_else(|| self.planned.take())
+        } else { None };
         self.set_planned(Some(route));
         self.flight_profile = Some(FlightProfile::read(gs));
+        self.refill.resume = original;
     }
 
     fn sync_ship(&mut self, id: Option<u64>) {
@@ -383,12 +404,15 @@ impl NavUi {
 
     fn retire_ship_itinerary(&mut self) {
         let old = self.planned.take();
-        self.set_planned(None);
+        let original = self.refill.resume.take();
+        self.set_planned(original);
         self.refill.retired = old.filter(|p| !p.complete());
     }
 
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
         self.refill.retired = None;
+        self.refill.resume = None;
+        self.refill.preparing = None;
         self.ship_route_retired = false;
         self.carrier_route_retired = false;
         self.recovery_notice = None;
@@ -490,6 +514,7 @@ impl NavUi {
     }
 
     pub(crate) fn prepare_destination(&mut self, system: &str) {
+        self.refill.preparing = None;
         self.exit_workshop();
         self.retire_pending_plot();
         self.ship_to_carrier = false;
