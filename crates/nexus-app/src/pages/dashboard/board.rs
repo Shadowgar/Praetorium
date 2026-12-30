@@ -38,6 +38,9 @@ pub(crate) struct Board {
     focus_search: bool,
     help_return: Option<Section>,
     jump_identity: Option<egui::Id>,
+    watch_scope: Option<egui::Id>,
+    blocked_identity: Option<egui::Id>,
+    sale_identity: Option<egui::Id>,
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
@@ -92,6 +95,30 @@ struct Notice {
     response: &'static str,
     page: Page,
 }
+fn reconcile_watch(b: &mut Board, gs: &GameState, blocked: Option<egui::Id>) {
+    let scope = egui::Id::new((
+        &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, gs.fleet.current_ship_id,
+    ));
+    if b.watch_scope != Some(scope) {
+        b.acknowledged.clear();
+        b.watch_key = None;
+        b.watch_scope = Some(scope);
+    }
+    let sale = gs.location.station.as_ref().filter(|_| gs.location.docked).map(|station| {
+        egui::Id::new((gs.location.system_address, station.market_id, &station.name,
+            gs.exploration.unsold_value()))
+    });
+    for (key, previous, current) in [
+        ("Mission blocked", &mut b.blocked_identity, blocked),
+        ("Cartography held", &mut b.sale_identity, sale),
+    ] {
+        if *previous != current {
+            b.acknowledged.retain(|name| *name != key);
+            *previous = current;
+        }
+    }
+}
+
 fn queue(
     gs: &GameState,
     source: &Source,
@@ -835,6 +862,10 @@ pub(crate) fn render(
             ui.memory_mut(|m| m.request_focus(main));
         }
     }
+    let blocked = current.filter(|m| m.blocked).map(|m| egui::Id::new((
+        objective.map(|o| o.id), &m.destination, &m.status, &m.action, m.confirmed,
+    )));
+    reconcile_watch(b, gs, blocked);
     let alerts = queue(gs, source, live, &connections, current);
     let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
         &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
@@ -2396,6 +2427,28 @@ mod tests {
         let notices = queue(&gs, &source, true, &Connections::default(), None);
         assert!(notices.iter().any(|a| a.text == "Outstanding fine" && a.severity == "Immediate"));
         assert!(!notices.iter().any(|a| a.text == "Ship telemetry unverified"));
+    }
+
+    #[test]
+    fn acknowledgements_follow_the_reported_mission_station_and_ship() {
+        let mut gs = GameState::default();
+        gs.location.docked = true;
+        gs.location.station = Some(Default::default());
+        let mut b = Board::default();
+        let first = Some(egui::Id::new(1));
+        let next = Some(egui::Id::new(2));
+        reconcile_watch(&mut b, &gs, first);
+        b.acknowledged = vec!["Mission blocked", "Cartography held", "Low fuel"];
+        reconcile_watch(&mut b, &gs, first);
+        assert_eq!(b.acknowledged.len(), 3);
+        reconcile_watch(&mut b, &gs, next);
+        assert_eq!(b.acknowledged, ["Cartography held", "Low fuel"]);
+        gs.location.station.as_mut().unwrap().market_id = 45;
+        reconcile_watch(&mut b, &gs, next);
+        assert_eq!(b.acknowledged, ["Low fuel"]);
+        gs.fleet.current_ship_id = Some(42);
+        reconcile_watch(&mut b, &gs, next);
+        assert!(b.acknowledged.is_empty());
     }
 
     #[test]
