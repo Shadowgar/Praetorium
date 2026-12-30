@@ -175,6 +175,14 @@ fn star(class: &str) -> String {
     }
     format!("{class} · {}", scoop(class_fuel_evidence(class)))
 }
+pub(in crate::pages::dashboard) fn receipts(gs: &GameState) -> impl Iterator<Item = (Page, String)> + '_ {
+    gs.exploration.sales.iter().rev().take(5).map(|sale| {
+        (Page::Exploration, format!("Cartography sold · {} · {}", credits(sale.earnings), stamp(sale.ts)))
+    }).chain(gs.exobio.sales.iter().rev().take(5).map(|&(ts, amount)| {
+        (Page::Exobiology, format!("Biology sold · {} · {}", credits(amount), stamp(ts)))
+    }))
+}
+
 pub(super) fn intelligence(
     gs: &GameState,
     mode: Activity,
@@ -241,17 +249,11 @@ pub(super) fn intelligence(
                     short_credits(gain)
                 ));
                 rows.push(format!("Mapped total estimate · {}", short_credits(total)));
-                let mut targets: Vec<_> = sys
-                    .bodies
-                    .values()
-                    .filter(|b| b.has_scan && !b.mapped && b.value.mapped > b.value.current)
-                    .collect();
-                targets.sort_by_key(|b| std::cmp::Reverse(b.value.mapped - b.value.current));
-                for b in targets {
+                for (b, increase) in mapping_targets(sys) {
                     rows.push(format!(
                         "{} · est. +{}",
                         b.short_name(&sys.name),
-                        credits(b.value.mapped - b.value.current)
+                        credits(increase)
                     ));
                 }
             } else {
@@ -364,16 +366,7 @@ pub(super) fn intelligence(
                         format!("Biology held · est. {}", credits(n))
                     }),
             );
-            for t in gs.exploration.sales.iter().rev().take(5) {
-                rows.push(format!(
-                    "Cartography sold · {} · {}",
-                    credits(t.earnings),
-                    stamp(t.ts)
-                ));
-            }
-            for &(ts, n) in gs.exobio.sales.iter().rev().take(5) {
-                rows.push(format!("Biology sold · {} · {}", credits(n), stamp(ts)));
-            }
+            rows.extend(receipts(gs).map(|(_, row)| row));
             rows.push("Sales do not establish mission attribution.".into());
         }
         Degraded => {

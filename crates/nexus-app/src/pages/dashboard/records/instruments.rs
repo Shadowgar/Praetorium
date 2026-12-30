@@ -561,41 +561,33 @@ impl Instrument {
                             String::new(),
                         ));
                     }
-                    // Follow the priority order already supplied by facts::intelligence.
-                    for r in rows.iter().skip(3) {
-                        let (name, gain) = r.split_once(" · ").unwrap_or((r, ""));
-                        if let Some(b) = sys
-                            .bodies
-                            .values()
-                            .find(|b| b.short_name(&sys.name) == name)
-                        {
-                            let mut traits = vec![
-                                b.planet_class
-                                    .as_deref()
-                                    .or(b.star_type.as_deref())
-                                    .unwrap_or("Class unknown"),
-                            ];
-                            if b.landable {
-                                traits.push("Landable");
-                            }
-                            if let Some(a) = b.atmosphere.as_deref().filter(|a| !a.is_empty()) {
-                                traits.push(a);
-                            }
-                            let signals = if b.bio_signals > 0 {
-                                format!("{} bio", b.bio_signals)
-                            } else {
-                                "Signals unverified".into()
-                            };
-                            self.items.push(
-                                Item::new(name, traits.join(" · "), signals, "Map")
-                                    .graphic(Graphic::Planet)
-                                    .evidence(format!(
-                                        "Mapping gain {gain} · {}\n{}",
-                                        at(1),
-                                        at(2)
-                                    )),
-                            );
+                    // Keep the scan identity even when two bodies share a display label.
+                    for (b, gain) in mapping_targets(sys) {
+                        let mut traits = vec![
+                            b.planet_class
+                                .as_deref()
+                                .or(b.star_type.as_deref())
+                                .unwrap_or("Class unknown"),
+                        ];
+                        if b.landable {
+                            traits.push("Landable");
                         }
+                        if let Some(a) = b.atmosphere.as_deref().filter(|a| !a.is_empty()) {
+                            traits.push(a);
+                        }
+                        let signals = if b.bio_signals > 0 {
+                            format!("{} bio", b.bio_signals)
+                        } else {
+                            "Signals unverified".into()
+                        };
+                        self.items.push(
+                            Item::new(b.short_name(&sys.name), traits.join(" · "), signals, "Map")
+                                .graphic(Graphic::Planet)
+                                .evidence(format!(
+                                    "{} ({}) · Body {} · est. +{} from mapping",
+                                    sys.name, sys.address, b.id, credits(gain)
+                                )),
+                        );
                     }
                     self.note = format!("{} · {}. Mapping gains are estimates.", at(1), at(2));
                 }
@@ -766,15 +758,19 @@ impl Instrument {
                             format!("{} {} t", i.name, i.count),
                         ));
                     }
+                    let symbol = nexus_journal::companion::commodity_symbol(&i.symbol);
+                    let extraction = gs.mining.session.as_ref().map(|m| ("Active session", m))
+                        .or_else(|| gs.mining.history.last().map(|m| ("Last recorded session", m)))
+                        .and_then(|(scope, m)| {
+                            let tonnes = m.by_symbol.get(&symbol)?;
+                            Some(format!("{scope} · {} · {} · {tonnes} t refined\nRefining does not establish the origin of held cargo.",
+                                m.system, stamp(m.last_activity)))
+                        })
+                        .unwrap_or_else(|| "No matching refinement in the displayed session.".into());
                     self.items.push(
                         Item::new(&i.name, "Recorded cargo", format!("{} t", i.count), "Held")
                             .graphic(Graphic::Swatch(j))
-                            .evidence(format!(
-                                "Cargo · {}\n{} · {}",
-                                stamp(cargo.updated),
-                                at(0),
-                                at(1)
-                            )),
+                            .evidence(format!("Cargo · {}\n{extraction}", stamp(cargo.updated))),
                     );
                 }
                 self.items.push(
@@ -785,7 +781,7 @@ impl Instrument {
                         "Verify",
                     )
                     .caution()
-                    .evidence(at(1)),
+                    .evidence("Refining history cannot establish current bin levels."),
                 );
             }
             Combat => {
@@ -867,9 +863,10 @@ impl Instrument {
                     )
                     .caution(),
                 );
-                for row in rows.iter().skip(2).take(rows.len().saturating_sub(3)) {
-                    self.items
-                        .push(Item::new("Sale receipt", row, "Confirmed", "Journal").evidence(row));
+                for (page, row) in facts::receipts(gs) {
+                    self.items.push(Item::new("Sale receipt", &row, "Confirmed", "Journal")
+                        .workspace(page)
+                        .evidence(format!("{row}\nSale recorded · Mission attribution unverified")));
                 }
             }
             Degraded => {
@@ -882,7 +879,7 @@ impl Instrument {
                     .exploration
                     .current_system()
                     .filter(|sys| sys.address != 0 && sys.address == gs.location.system_address);
-                let mut profession = |name: &str,
+                let mut profession = |page: Page, name: &str,
                                       missing: &str,
                                       observation: Option<String>,
                                       next: &str| {
@@ -892,11 +889,12 @@ impl Instrument {
                         "Unknown"
                     };
                     self.items.push(Item::new(name, observation.unwrap_or_else(|| missing.into()), status, next)
+                        .workspace(page)
                         .evidence("Local observations cannot establish live research coverage. See Source diagnostics below.")
                         .caution());
                 };
                 profession(
-                    "Exobiology",
+                    Page::Exobiology, "Exobiology",
                     "Discovery coverage unavailable",
                     system
                         .map(|sys| sys.bodies.values().filter(|b| b.bio_signals > 0).count())
@@ -905,7 +903,7 @@ impl Instrument {
                     "Check signals",
                 );
                 profession(
-                    "Exploration",
+                    Page::Exploration, "Exploration",
                     "Current survey unverified",
                     system
                         .map(|sys| sys.scanned_bodies())
@@ -914,7 +912,7 @@ impl Instrument {
                     "Verify survey",
                 );
                 profession(
-                    "Trading",
+                    Page::Market, "Trading",
                     "Quote freshness unverified",
                     facts::local_market(gs)
                         .filter(|m| !m.items.is_empty())
@@ -922,7 +920,7 @@ impl Instrument {
                     "Verify prices",
                 );
                 profession(
-                    "Mining",
+                    Page::Mining, "Mining",
                     "Readiness unavailable",
                     system
                         .map(|sys| {
@@ -1643,6 +1641,31 @@ mod targeted_review {
     }
 
     #[test]
+    fn survey_selection_uses_scan_identity_instead_of_short_labels() {
+        use nexus_model::exploration::BodyKind;
+        let mut gs = GameState::default();
+        gs.exploration.enter_system(42, "Sol", None, nexus_journal::Timestamp(1));
+        let sys = gs.exploration.systems.get_mut(&42).unwrap();
+        for (id, gain) in [(1, 120), (2, 240), (3, 360)] {
+            let body = sys.body_mut(id, "Sol A");
+            body.has_scan = true;
+            body.kind = if id == 3 { BodyKind::Unknown } else { BodyKind::Planet };
+            body.value.mapped = gain;
+            body.value.current = 0;
+            body.planet_class = Some(format!("Class {id}"));
+        }
+        let survey = view(&gs, Survey);
+        assert_eq!(survey.items.len(), 2);
+        assert!(survey.items[0].sub.contains("Class 2"));
+        assert!(survey.items[0].evidence.contains("Body 2"));
+        assert!(survey.items[1].sub.contains("Class 1"));
+        gs.exploration.systems.get_mut(&42).unwrap().body_mut(2, "Sol A").mapped = true;
+        let refreshed = view(&gs, Survey);
+        assert_eq!(survey.destination(0, &refreshed), None);
+        assert_eq!(survey.destination(1, &refreshed), Some(Page::Exploration));
+    }
+
+    #[test]
     fn specialist_handoffs_follow_unique_unchanged_records() {
         use crate::objectives::opportunities::Activity as Kind;
         let gs = GameState::default();
@@ -1804,6 +1827,45 @@ mod targeted_review {
     }
 
     #[test]
+    fn receipts_follow_their_specialist_after_the_display_limit() {
+        let mut gs = GameState::default();
+        for n in 1..=6 {
+            gs.exploration.sales.push(nexus_model::exploration::DataSale {
+                ts: nexus_journal::Timestamp(n), systems: 1, earnings: 250,
+            });
+        }
+        gs.exobio.sales.push((nexus_journal::Timestamp(6), 250));
+        let snapshot = view(&gs, Redemption);
+        assert_eq!(snapshot.items.len(), 9);
+        assert_eq!(snapshot.destination(7, &snapshot), Some(Page::Exploration));
+        assert_eq!(snapshot.destination(8, &snapshot), Some(Page::Exobiology));
+        gs.exobio.sales.clear();
+        assert_eq!(snapshot.destination(8, &view(&gs, Redemption)), None);
+    }
+
+    #[test]
+    fn selected_resource_uses_symbol_and_never_implies_refinery_levels() {
+        let mut gs = GameState::default();
+        for symbol in ["gold", "silver"] {
+            gs.inventory.cargo.items.push(nexus_model::inventory::CargoEntry {
+                name: "Same label".into(), symbol: symbol.into(), count: 2, ..Default::default()
+            });
+        }
+        let mut prior = nexus_model::mining::MiningSession::default();
+        prior.by_symbol.insert("silver".into(), 7);
+        gs.mining.history.push(prior);
+        let historical = view(&gs, Mining);
+        assert!(!historical.items[0].evidence.contains("7 t refined"));
+        assert!(historical.items[1].evidence.contains("Last recorded session"));
+        assert!(historical.items[1].evidence.contains("7 t refined"));
+        assert_eq!(historical.items[2].value, "Unknown");
+        gs.mining.session = Some(Default::default());
+        let current = view(&gs, Mining);
+        assert!(!current.items[1].evidence.contains("7 t refined"));
+        assert_eq!(historical.destination(1, &current), None);
+    }
+
+    #[test]
     fn local_flight_uses_departure_without_arrival_prompts() {
         let mut gs = GameState::default();
         gs.departure = Some("Origin".into());
@@ -1820,6 +1882,9 @@ mod targeted_review {
             v.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
             ["Exobiology", "Exploration", "Trading", "Mining"]
         );
+        for (index, page) in [Page::Exobiology, Page::Exploration, Page::Market, Page::Mining].into_iter().enumerate() {
+            assert_eq!(v.destination(index, &v), Some(page));
+        }
         assert!(v.items.iter().all(|i| i.value == "Unknown"));
         assert!(v.records.iter().any(|r| r.contains("Last event")));
     }

@@ -209,6 +209,16 @@ fn navigation(
 
 // Keep earned system bonuses in both totals. Only uncompleted per-body
 // mapping work can add value. Do not assume any future completion bonus.
+fn mapping_targets(sys: &nexus_model::exploration::SystemScan) -> Vec<(&nexus_model::exploration::Body, i64)> {
+    let mut targets: Vec<_> = sys.bodies.values()
+        .filter(|body| body.has_scan && body.is_mappable() && !body.mapped)
+        .map(|body| (body, body.value.mapped.saturating_sub(body.value.current)))
+        .filter(|(_, gain)| *gain > 0)
+        .collect();
+    targets.sort_by_key(|(_, gain)| std::cmp::Reverse(*gain));
+    targets
+}
+
 fn mapping_estimate(sys: &nexus_model::exploration::SystemScan) -> (i64, i64) {
     let gain = sys.bodies.values()
         .filter(|body| body.has_scan && body.is_mappable() && !body.mapped)
@@ -256,16 +266,12 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
             caption(ui, estimate);
         }
         if (details || ui.available_height() >= 40.0)
-            && let Some(body) = sys
-                .bodies
-                .values()
-                .filter(|b| b.has_scan && !b.mapped && b.value.mapped > b.value.current)
-                .max_by_key(|b| b.value.mapped - b.value.current)
+            && let Some((body, increase)) = mapping_targets(sys).first().copied()
         {
             let text = format!(
                 "Body {} · est. +{} from mapping",
                 body.short_name(&sys.name),
-                short_credits(body.value.mapped - body.value.current)
+                short_credits(increase)
             );
             if details {
                 ui.label(text);
