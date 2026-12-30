@@ -70,9 +70,25 @@ struct Local {
 struct Rich {
     body: String,
     system: String,
-    distance_ly: f64,
-    share: f64,
+    distance_ly: Option<f64>,
+    share: Option<f64>,
     gravity_g: Option<f64>,
+}
+
+impl Rich {
+    fn observations(&self, material: &str) -> String {
+        let distance = self.distance_ly.filter(|d| d.is_finite() && *d >= 0.)
+            .map_or_else(|| "Distance unknown".into(), |d| format!("{d:.0} ly"));
+        let abundance = self.share.filter(|s| (0.0..=100.0).contains(s))
+            .map_or_else(|| format!("{material} share unknown"), |s| format!("{s:.1} % {material}"));
+        let gravity = self.gravity_g.filter(|g| g.is_finite() && *g >= 0.)
+            .map(|g| format!(" · {g:.2} g")).unwrap_or_default();
+        format!("{distance} · {abundance}{gravity}")
+    }
+}
+
+fn current_quote(timestamp: i64, now: i64) -> bool {
+    timestamp > 0 && (0..=(MARKET_AGE_H * 3600.) as i64).contains(&now.saturating_sub(timestamp))
 }
 
 /// Landable planets near you richest in a raw material, and how many Spansh found in all.
@@ -87,7 +103,7 @@ pub struct WhereToGet {
     /// The symbol whose panel is open.
     open: Option<String>,
     /// What the answers were found for: the symbol and the system you were in (a jump looks again).
-    key: Option<(String, String, u64, [f64; 3], Option<char>)>,
+    key: Option<(String, String, u64, [f64; 3], Option<char>, bool)>,
     local: Slot<Result<Local, String>>,
     planets: Slot<Result<Planets, String>>,
 }
@@ -97,6 +113,12 @@ impl WhereToGet {
         self.key = None;
         self.local = Slot::default();
         self.planets = Slot::default();
+    }
+
+    fn origin(&mut self, gs: &GameState) -> Option<[f64; 3]> {
+        let pos = gs.location.star_pos.filter(|p| !gs.location.hyperspace && p.iter().all(|v| v.is_finite()));
+        if pos.is_none() { self.retire_results(); }
+        pos
     }
 
     /// The button at the end of a row: opens its panel, or closes it.
@@ -122,16 +144,18 @@ impl WhereToGet {
         self.local.tick_result();
         self.planets.tick_result();
         let wanted = Wanted::of(symbol);
-        let Some(origin) = gs.location.star_pos else {
-            self.retire_results();
-            crate::widgets::footnote(ui, "Praetorium doesn't know where you are yet: jump or relog once.");
+        let Some(origin) = self.origin(gs) else {
+            crate::widgets::footnote(ui, "Waiting for a confirmed system position before searching.");
             return None;
         };
-        let key = (symbol.to_string(), gs.cmdr.fid.clone(), gs.location.system_address, origin, crate::finder::ship_pad(gs));
+        let key = (symbol.to_string(), gs.cmdr.fid.clone(), gs.location.system_address, origin, crate::finder::ship_pad(gs), src.db.is_some());
         let failed = matches!(&self.local.last, Some(Err(_))) || matches!(&self.planets.last, Some(Err(_)));
         if self.key.as_ref() != Some(&key) || (failed && !self.local.busy() && !self.planets.busy() && crate::widgets::button(ui, "Retry search").clicked()) {
             self.key = Some(key);
             self.search(ui.ctx(), gs, src, &wanted, origin);
+        }
+        if let Some(note) = crate::finder::ship_pad_note(gs) {
+            crate::widgets::footnote(ui, note);
         }
         match &wanted {
             Wanted::Material(m) => self.material(ui, m),
@@ -200,8 +224,8 @@ impl WhereToGet {
                     .results
                     .into_iter()
                     .map(|b| Rich {
-                        share: b.materials.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map_or(0.0, |s| s.share),
-                        distance_ly: b.distance.unwrap_or(0.0),
+                        share: b.materials.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| s.share),
+                        distance_ly: b.distance,
                         gravity_g: b.gravity,
                         system: b.system_name,
                         body: b.name,
@@ -253,8 +277,7 @@ impl WhereToGet {
                 _ if self.planets.busy() => searching(ui),
                 Some(Ok(p)) if !p.list.is_empty() => {
                     for b in &p.list {
-                        let g = b.gravity_g.map(|g| format!(" · {g:.2} g")).unwrap_or_default();
-                        place(ui, &b.body, &b.system, &format!("{:.0} ly · {:.1} % {}{g}", b.distance_ly, b.share, m.name), None);
+                        place(ui, &b.body, &b.system, &b.observations(&m.name), None);
                     }
                     if p.matched > p.list.len() as u64 {
                         quiet(ui, &format!("{} of {} landable planets with it.", p.list.len(), group(p.matched)));
@@ -296,7 +319,11 @@ impl WhereToGet {
             if l.markets.is_empty() {
                 quiet(ui, &format!("No market Praetorium knows sold {} in the last {MARKET_AGE_H:.0} hours (with a pad your ship fits).", c.name));
             }
-            for h in &l.markets {
+            let now = nexus_journal::Timestamp::now().0;
+            if l.markets.iter().any(|h| !current_quote(h.updated_unix, now)) {
+                quiet(ui, "Some prices have expired or have an unverified time. Reopen the search to refresh.");
+            }
+            for h in l.markets.iter().filter(|h| current_quote(h.updated_unix, now)) {
                 let (age, _) = crate::pages::market::age(h.updated_unix);
                 let d = h.distance_ly.map(|d| format!("{d:.0} ly · ")).unwrap_or_default();
                 let figures = format!("{d}{} Cr · {} t · {age} ago", nexus_data::names::group_digits(h.price), nexus_data::names::group_digits(h.quantity));
@@ -400,6 +427,32 @@ fn group(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn travel_retires_both_searches_and_keeps_the_material_open() {
+        let mut panel = WhereToGet { open: Some("iron".into()), ..Default::default() };
+        panel.local.last = Some(Ok(Local::default()));
+        panel.planets.last = Some(Ok(Planets { list: vec![], matched: 0 }));
+        let mut gs = GameState::default();
+        gs.location.star_pos = Some([0.; 3]);
+        assert_eq!(panel.origin(&gs), Some([0.; 3]));
+        gs.location.hyperspace = true;
+        assert_eq!(panel.origin(&gs), None);
+        assert!(panel.local.last.is_none() && panel.planets.last.is_none() && panel.is_open("iron"));
+    }
+
+    #[test]
+    fn unknown_measurements_and_expired_quotes_are_distinct_from_zero() {
+        let mut planet = Rich { body: String::new(), system: String::new(), distance_ly: None, share: None, gravity_g: None };
+        assert_eq!(planet.observations("Iron"), "Distance unknown · Iron share unknown");
+        planet.distance_ly = Some(0.);
+        planet.share = Some(0.);
+        assert_eq!(planet.observations("Iron"), "0 ly · 0.0 % Iron");
+        assert!(current_quote(1, 1 + 72 * 3600));
+        assert!(!current_quote(1, 2 + 72 * 3600));
+        assert!(!current_quote(0, 1));
+        assert!(!current_quote(2, 1));
+    }
 
     /// A row's symbol finds what it is: a material, a commodity, or something without a known source.
     #[test]
