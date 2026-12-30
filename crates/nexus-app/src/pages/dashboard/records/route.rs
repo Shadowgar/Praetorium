@@ -429,6 +429,10 @@ impl<'a> View<'a> {
             format!("Next jump · {}", self.next_name())
         }
     }
+    fn neutron_ahead(&self) -> bool {
+        self.nodes.iter().any(|n| !n.origin && n.w.neutron)
+    }
+
     fn risk(&self) -> String {
         if let Some((system, class)) = self.g.jumping_to() {
             let kind = if class.is_empty() { "Class unknown".to_owned() } else { nexus_data::exploration::star_description(class) };
@@ -456,7 +460,7 @@ impl<'a> View<'a> {
         if f.unknown > 0 {
             text += &format!("{} unknown. ", f.unknown)
         }
-        if self.nodes.iter().any(|n| !n.origin && n.w.neutron) {
+        if self.neutron_ahead() {
             text += "Neutron ahead · boost and escape range unverified. ";
         }
         text += if text.is_empty() {
@@ -1025,7 +1029,7 @@ impl View<'_> {
             }
         }
         if self.g.jumping_to().is_none() && bottom - y >= 13. {
-            let warn = self.fuel.non_scoopable > 0 || self.fuel.unknown > 0;
+            let warn = self.fuel.non_scoopable > 0 || self.fuel.unknown > 0 || self.neutron_ahead();
             let color = if warn { c.warn } else { c.muted };
             icons::paint(ui, "info", pos2(left + 7., y + 7.), 14., color);
             let full = self.risk();
@@ -1038,14 +1042,22 @@ impl View<'_> {
             let mut g = fit(full.clone());
             if g.elided && self.ahead > 0 {
                 let f = &self.fuel;
-                let brief = if warn {
+                let brief = if self.neutron_ahead() {
+                    format!("Check fuel · Neutron ahead · {} non-scoop · {} unknown", f.non_scoopable, f.unknown)
+                } else if warn {
                     format!("Check fuel · {} non-scoop · run {} · {} unknown", f.non_scoopable, f.longest_non_scoopable, f.unknown)
                 } else {
                     "Scoopable arrivals · burn unknown".into()
                 };
                 g = fit(brief);
                 if g.elided {
-                    g = fit(if warn { "Check fuel · see route risks" } else { "Fuel burn unknown" }.into());
+                    g = fit(if self.neutron_ahead() {
+                        "Neutron · Check fuel"
+                    } else if warn {
+                        "Check fuel · see route risks"
+                    } else {
+                        "Fuel burn unknown"
+                    }.into());
                 }
             }
             describe(ui, band(y, bottom - y), &full);
@@ -1261,7 +1273,7 @@ impl View<'_> {
             1 => l.group(ui, "Selected waypoint", |ui| self.selected(ui, l, state)),
             2 => l.group(ui, "Progress & arrival", |ui| self.progress(ui, l, advice, mission)),
             _ => l.group(ui, "Travel watch", |ui| {
-                callout(ui, c, self.fuel.non_scoopable + self.fuel.unknown > 0, &self.risk());
+                callout(ui, c, self.fuel.non_scoopable + self.fuel.unknown > 0 || self.neutron_ahead(), &self.risk());
                 ui.add_space(8.);
                 system::note(ui, c, "Schematic only, not to scale. No automatic replot. Straight lines between recorded coordinates do not establish a flyable jump.");
                 if let Some(leg) = mission.and_then(|m|m.leg.as_ref()) {
@@ -2136,6 +2148,7 @@ mod tests {
             v.card(ui, ui.available_rect_before_wrap(), c, &mut state, &mut None);
         });
         assert!(screen.rect("Check fuel").height() <= 28.);
+        assert_eq!(screen.rect("Neutron"), screen.rect("Check fuel"));
         screen.whole("Last recorded fuel");
         g.fleet.measurements.fuel_capacity = Some(8.);
         assert!(view(&g).fuel_source().contains("no ratio"));

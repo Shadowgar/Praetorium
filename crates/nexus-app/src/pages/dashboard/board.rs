@@ -983,11 +983,26 @@ pub(crate) fn render(
                 Some("Opportunity") => icon::TARGET,
                 _ => icon::INFO,
             };
-            let brief = headline;
             let full = format!("Watch · {}   {symbol}   {label}", watch::count(&visible, alerts.len()));
-            let compact = format!("Watch   {symbol}   {brief}");
-            let text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width { full } else { compact };
-            let wrap = urgent && widgets::line_width(ui, &text, display(12.)) + 20. > width;
+            let mut text = if widgets::line_width(ui, &full, display(12.)) + 32. <= width {
+                full
+            } else if urgent {
+                format!("Watch · {label}")
+            } else {
+                format!("Watch   {symbol}   {headline}")
+            };
+            let wrap = (urgent || primary.is_none()) && widgets::line_width(ui, &text, display(12.)) + 20. > width;
+            if wrap {
+                let layout = ui.painter().layout(text.clone(), display(11.), tint, (width - 16.).max(1.));
+                if layout.rows.len() > 2 {
+                    text = if urgent {
+                        let count = visible.iter().filter(|a| a.severity == "Immediate").count();
+                        format!("Watch · {count} immediate")
+                    } else {
+                        "Watch · No verified all-clear".into()
+                    };
+                }
+            }
             let button = egui::Button::new(RichText::new(text).font(display(if wrap { 11. } else { 12. })).color(tint))
                 .frame(false);
             if wrap { ui.spacing_mut().button_padding.y = 0.; }
@@ -1933,10 +1948,21 @@ mod tests {
                 ..Default::default()
             };
             let mut board = Board::default();
-            for (width, height, thread) in [(1200., 705., false), (955., 610., true), (910., 508., mode == Combat)] {
+            for (width, height, thread, light) in [
+                (1200., 705., false, false), (955., 610., true, false),
+                (910., 508., mode == Combat, false), (910., 508., mode == Combat, true),
+                (1040., 680., false, true),
+            ] {
                 board.thread = thread;
                 screen.size = egui::vec2(width, height);
+                let appearance = crate::theme::Appearance {
+                    theme: if light { egui::ThemePreference::Light } else { egui::ThemePreference::Dark },
+                    ..Default::default()
+                };
+                crate::theme::apply(&screen.ctx, appearance);
                 screen.settle(|ui| {
+                    let _palette = crate::theme::for_draw(ui.ctx().theme(), appearance.accent);
+                    assert_eq!(ui.visuals().dark_mode, !light);
                     let mut st = nexus_journal::companion::Status {
                         timestamp: Timestamp::now(),
                         ..Default::default()

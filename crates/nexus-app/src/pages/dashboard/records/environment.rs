@@ -638,10 +638,13 @@ impl<'a> View<'a> {
             self.summary.extend([
                 unknown("Suit environment"),
                 field(
-                    "Local coordinates",
-                    coords
-                        .value
-                        .split_once(" · ")
+                    match coords.value.split(" · ").next() {
+                        Some("Status") => "Status coordinates",
+                        Some("Touchdown") => "Touchdown position",
+                        Some("Sample") => "Last sample position",
+                        _ => "Local coordinates",
+                    },
+                    coords.value.split_once(" · ")
                         .map(|(_, pair)| pair.split(" · ").take(2).collect::<Vec<_>>().join(" · "))
                         .unwrap_or_else(|| coords.value.clone()),
                     coords.tone,
@@ -826,7 +829,7 @@ impl<'a> View<'a> {
 
 impl View<'_> {
     fn status_tone(&self, c: Colors) -> Color32 {
-        if !self.visible() {
+        if !self.visible() || self.replay || self.g.location.hyperspace {
             c.warn
         } else if self.station.is_some() {
             c.green
@@ -836,7 +839,15 @@ impl View<'_> {
     }
     fn tag(&self, ui: &Ui, c: Colors, edge: f32, y: f32) -> f32 {
         let tone = self.status_tone(c);
-        let w = widgets::line_width(ui, self.status, bold(10.)) + 12.;
+        // The footer can disappear on short cards. Never present replay as live.
+        let label = if self.visible() && self.replay {
+            "Replay"
+        } else if self.visible() && self.g.location.hyperspace {
+            "Transit"
+        } else {
+            self.status
+        };
+        let w = widgets::line_width(ui, label, bold(10.)) + 12.;
         let rect = Rect::from_min_size(pos2(edge - w, y - 8.), vec2(w, 16.));
         ui.painter().rect(
             rect,
@@ -848,7 +859,7 @@ impl View<'_> {
         tracked(
             ui,
             rect.left_center() + vec2(6., 0.),
-            self.status,
+            label,
             bold(10.),
             0.,
             tone,
@@ -1393,6 +1404,26 @@ mod tests {
         )
     }
     #[test]
+    fn m1_replay_scope_survives_short_light_tiles() {
+        let g = game();
+        let v = View::new(&g, &system::View::new(&g, true, false, false),
+            Survey, true, true, &Source::Offline);
+        let mut screen = Screen::new(230., 82.);
+        for (accent, _) in crate::theme::Accent::OPTIONS {
+            crate::theme::apply(&screen.ctx, crate::theme::Appearance {
+                theme: egui::ThemePreference::Light, accent, ..Default::default()
+            });
+            screen.settle(|ui| {
+                let _palette = crate::theme::for_draw(ui.ctx().theme(), accent);
+                let c = crate::theme::workspace_colors();
+                assert_eq!(c.panel, Color32::WHITE);
+                v.card(ui, ui.available_rect_before_wrap(), c);
+            });
+            screen.whole("Replay");
+        }
+    }
+
+    #[test]
     fn narrow_environment_wraps_subject_above_readings() {
         let g = game();
         let mut v = view(&g, Survey);
@@ -1554,6 +1585,7 @@ mod tests {
         let sys = system::View::new(&g, true, false, false);
         let sample = View::new(&g, &sys, Sampling, true, false, &source);
         assert!(sample.coordinates().value.starts_with("Status"));
+        assert_eq!(sample.summary[5].key, "Status coordinates");
         assert_eq!(sample.summary[5].value, "0.0000° · 32.0000°");
         assert_eq!(sample.summary[4].value, UNKNOWN_VALUE);
         let travel = View::new(&g, &sys, Travel, true, false, &source);

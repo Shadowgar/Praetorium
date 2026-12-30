@@ -562,12 +562,18 @@ impl View<'_> {
             tone,
         );
         let title_width = (w - tw - 6.).max(1.);
-        let wrap_title = remaining >= 180. && widgets::line_width(ui, &o.draft.title, bold(13.)) > title_width;
+        // Use a second line only where it leaves room for the decision and actions.
+        let wrap_title = remaining >= 112. && widgets::line_width(ui, &o.draft.title, bold(13.)) > title_width;
         if wrap_title {
             let mut job = egui::text::LayoutJob::simple(o.draft.title.clone(), bold(13.), c.text, title_width);
             job.wrap.max_rows = 2;
             let text = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(x, y + 3.), text, c.text);
+            let at = pos2(x, y + 3.);
+            if text.elided {
+                ui.interact(Rect::from_min_size(at, text.size()), ui.id().with("objective-title"), egui::Sense::hover())
+                    .on_hover_text(&o.draft.title);
+            }
+            ui.painter().galley(at, text, c.text);
         } else {
             line_at(
                 ui,
@@ -597,7 +603,7 @@ impl View<'_> {
             return open;
         }
         let full = remaining >= 215. + extra;
-        let context = remaining >= 126.;
+        let context = remaining >= 126. + extra;
         let mut top = y + 27. + extra;
         if full {
             line_at(
@@ -625,7 +631,7 @@ impl View<'_> {
         // Trade keeps a decision summary. The full ledger stays in Results.
         let show_ledger =
             !self.trade_summary && remaining >= 198. && self.mission.is_some_and(|m| !m.historical);
-        let show_progress = remaining >= 148. && (!self.trade_summary || remaining >= 204.);
+        let show_progress = remaining >= 148. + extra && (!self.trade_summary || remaining >= 204.);
         let foot = if show_ledger {
             75.
         } else if show_progress {
@@ -1522,6 +1528,28 @@ mod tests {
         screen.rect("Route ends at Detour");
         screen.click("Review evidence", &mut draw);
         assert!(evidence);
+    }
+
+    #[test]
+    fn m1_short_light_objective_wraps_above_both_actions() {
+        let (model, mut memory) = mapping_fixture();
+        memory.objectives[0].draft.title = "Map the unexplored planets in the destination system".into();
+        let plan = Arc::new(fixture_input(&memory, 1, &model, true).generate(1).unwrap());
+        let view = View::new(model.active().unwrap(), Some(&memory), None, None,
+            Some(&plan), true, Access::Editable);
+        let mut screen = Screen::new(330., 166.);
+        crate::theme::apply(&screen.ctx, crate::theme::Appearance {
+            theme: egui::ThemePreference::Light, ..Default::default()
+        });
+        screen.settle(|ui| {
+            let _palette = crate::theme::for_draw(ui.ctx().theme(), Default::default());
+            let rect = ui.available_rect_before_wrap();
+            view.card(ui, rect, crate::theme::workspace_colors(), &mut Selection::default(), &mut None);
+        });
+        let title = screen.rect(&memory.objectives[0].draft.title);
+        assert!(title.height() > 18.);
+        assert!(title.bottom() < screen.rect("Compare candidates").top());
+        screen.whole("Review plan");
     }
 
     #[test]
