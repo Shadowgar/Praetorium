@@ -15,7 +15,7 @@ All eight activities have native and HTML captures. These compare hierarchy and 
 | S05-05 | Fixture checked | [Degraded](environment-evidence/degraded.png) drops the support card and releases its allocation. An open record loses its local facts when coverage ends. |
 | S05-06 | Fixture and interaction checked | [Standard and constrained windows](environment-evidence/details.png) use the shared frame with summary, local records, relevance and evidence. Two columns stack when narrow. Additional records and links can require internal scrolling. See F05-09. |
 | S05-07 | Interaction checked | Full system overview and Activity intelligence change record sections. Workspace buttons emit native page actions. Exploration exercised directly. |
-| S05-08 | Bounded check | [Light detail](environment-evidence/native-detail-light.png) and dark captures checked visually. No new outer scroll container. Full size, DPI, theme and contrast coverage remains open. |
+| S05-08 | Bounded check | Windows egui fixtures cover replay at 230 × 82 in all seven light accents, including separate prior and undated scan cases.  [Light detail](environment-evidence/native-detail-light.png) and dark captures checked visually. No new outer scroll container. Full size, DPI, theme and contrast coverage remains open. |
 
 ## Functional parity
 

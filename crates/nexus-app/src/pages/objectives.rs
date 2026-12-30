@@ -21,6 +21,7 @@ pub(crate) struct TrackedMission {
 pub struct ObjectiveUi {
     selected: Option<Id>,
     pub(crate) conversation_hidden: bool,
+    pub(crate) narrow_conversation: bool,
     tracked: Option<TrackedMission>,
     journal_rewards: Vec<crate::objectives::mission::RewardRow>,
     pub(crate) open_tracked: bool,
@@ -425,6 +426,7 @@ impl Editor {
 impl ObjectiveUi {
     // Reuse the same editor and preserve drafts even when opened from the Dashboard.
     pub(crate) fn dashboard_entry(&mut self, create: bool) {
+        self.narrow_conversation = false;
         if self.editor.is_none() && self.note.is_none() && self.confirm.is_none() {
             self.selected = None;
             if create { self.editor = Some(Editor::describe()); }
@@ -445,13 +447,20 @@ impl ObjectiveUi {
             reason: if item.requires.is_empty() { item.outcome.clone() } else { item.requires.clone() } })
     }
 
+    pub(crate) fn retire_scope(&mut self) {
+        let conversation_hidden = self.conversation_hidden;
+        *self = Self { conversation_hidden, ..Default::default() };
+    }
+
     pub(crate) fn show_active_conversation(&mut self) {
+        self.narrow_conversation = true;
         self.selected = None;
         self.conversation_hidden = false;
     }
 
     pub(crate) fn has_draft(&self) -> bool {
-        self.editor.is_some() || !self.report.trim().is_empty() || self.saving_editor
+        self.editor.is_some() || self.note.is_some() || !self.report.trim().is_empty()
+            || self.saving_editor || self.saving_note
     }
 
     pub(crate) fn preview_candidate(&mut self, id: Id, choice: crate::objectives::mission::Choice) {
@@ -461,6 +470,7 @@ impl ObjectiveUi {
     }
 
     pub(crate) fn select_for_review(&mut self, id: Id) {
+        self.narrow_conversation = false;
         self.reset_scroll = true;
         self.reveal_preview = false;
         self.selected = Some(id);
@@ -1920,6 +1930,24 @@ mod tests {
         assert!(state.editor.as_ref().unwrap().goal_text.is_some());
         state.dashboard_entry(false);
         assert!(state.editor.is_some());
+    }
+
+    #[test]
+    fn review_opens_mission_and_scope_change_retains_only_display_choice() {
+        let mut state = ObjectiveUi::default();
+        state.show_active_conversation();
+        assert!(state.narrow_conversation);
+        state.select_for_review(9);
+        assert!(!state.narrow_conversation);
+        assert_eq!(state.selected, Some(9));
+        state.narrow_conversation = true;
+        state.conversation_hidden = true;
+        state.note = Some(Note { id: 1, kind: NoteKind::Preference,
+            text: "Private draft".into(), share_with_ask: false });
+        assert!(state.has_draft());
+        state.retire_scope();
+        assert!(state.conversation_hidden && !state.narrow_conversation);
+        assert!(state.selected.is_none() && !state.has_draft());
     }
 
     #[test]

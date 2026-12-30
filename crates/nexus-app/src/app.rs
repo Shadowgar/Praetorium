@@ -85,7 +85,6 @@ pub struct NexusApp {
     board: pages::dashboard::Board,
     #[cfg(debug_assertions)]
     objective_review: Option<pages::dashboard::ObjectiveReview>,
-    narrow_conversation: bool,
     brand_icon: egui::TextureHandle,
     game_media: crate::game_media::Catalogue,
     core: Core,
@@ -287,6 +286,7 @@ impl NexusApp {
         log.tab = cc.storage.and_then(|s| eframe::get_value(s, "logbook-tab")).unwrap_or_default();
         log.retire_scope();
         let mut objective_ui = pages::objectives::ObjectiveUi::default();
+        objective_ui.narrow_conversation = shot_tab.as_deref() == Some("conversation");
         objective_ui.conversation_hidden = cc.storage
             .and_then(|s| eframe::get_value(s, "hide-objective-conversation")).unwrap_or(false);
         NexusApp {
@@ -307,7 +307,6 @@ impl NexusApp {
             board: Default::default(),
             #[cfg(debug_assertions)]
             objective_review: None,
-            narrow_conversation: shot_tab.as_deref() == Some("conversation"),
             settings,
             notices,
             settings_read_only,
@@ -1133,7 +1132,6 @@ impl NexusApp {
                 if let Some(destination) = destination {
                     match destination {
                         pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
-                            self.narrow_conversation = false;
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
                         }
@@ -1200,7 +1198,6 @@ impl NexusApp {
                         }
                         pages::dashboard::Action::OpenConversation => {
                             self.objective_ui.show_active_conversation();
-                            self.narrow_conversation = true;
                             self.page = Page::Objectives;
                         }
                     }
@@ -1237,8 +1234,8 @@ impl NexusApp {
                 let narrow = inspector.is_none();
                 if narrow {
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.narrow_conversation, false, "Mission");
-                        ui.selectable_value(&mut self.narrow_conversation, true, "Conversation");
+                        ui.selectable_value(&mut self.objective_ui.narrow_conversation, false, "Mission");
+                        ui.selectable_value(&mut self.objective_ui.narrow_conversation, true, "Conversation");
                         if let Some(objective) = objective {
                             widgets::footnote(ui, &objective.draft.title);
                         }
@@ -1249,7 +1246,7 @@ impl NexusApp {
                         self.objective_ui.conversation_hidden = !self.objective_ui.conversation_hidden;
                     }
                 }
-                if if narrow { self.narrow_conversation } else { !self.objective_ui.conversation_hidden } {
+                if if narrow { self.objective_ui.narrow_conversation } else { !self.objective_ui.conversation_hidden } {
                     let conversation = |ui: &mut Ui| {
                         ui.scope_builder(egui::UiBuilder::new().id(egui::Id::new("objectives-conversation")), |ui| {
                             ui.set_height(ui.available_height());
@@ -1428,8 +1425,6 @@ impl NexusApp {
                             .is_some_and(|memory| memory.objective(id).is_some())
                         {
                             self.objective_ui.select_for_review(id);
-                            self.objective_ui.conversation_hidden = false;
-                            self.narrow_conversation = false;
                             self.page = Page::Objectives;
                         }
                     }
@@ -1834,8 +1829,7 @@ impl NexusApp {
             self.board = Default::default();
             #[cfg(debug_assertions)]
             { self.objective_review = None; }
-            self.objective_ui = Default::default();
-            self.narrow_conversation = false;
+            self.objective_ui.retire_scope();
             self.objectives.clear_scope();
             self.core = start_core(ctx, self.overrides.journal_dir.as_ref().or(self.settings.journal_dir.as_ref()), self.market.history_sink(), &self.settings);
             self.objectives.set_journal(self.core.index.clone());
@@ -2214,9 +2208,9 @@ impl eframe::App for NexusApp {
                     pages::dashboard::retire_inspector(ctx);
                     self.board = Default::default();
                 }
-                let conversation_hidden = self.objective_ui.conversation_hidden;
-                self.objective_ui = Default::default();
-                self.objective_ui.conversation_hidden = conversation_hidden;
+                let initial_conversation = epoch == 0 && self.objective_ui.narrow_conversation;
+                self.objective_ui.retire_scope();
+                self.objective_ui.narrow_conversation = initial_conversation;
                 self.assistant.invalidate_native_memory();
                 self.assistant.dismiss_objective_offer();
                 self.assistant.retire_objective_context();
