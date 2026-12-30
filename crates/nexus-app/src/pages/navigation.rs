@@ -268,6 +268,8 @@ impl FlightProfile {
 
 pub struct NavUi {
     pub(crate) refill: refill::Comparison,
+    recovery_write_failed: bool,
+    retry_recovery_write: bool,
     pub(crate) recovery_notice: Option<&'static str>,
     flight_profile: Option<FlightProfile>,
     // Distinguish an initial observation from a ship becoming unknown.
@@ -586,6 +588,8 @@ impl Default for NavUi {
         NavUi {
             observed_ship: None,
             refill: Default::default(),
+            recovery_write_failed: false,
+            retry_recovery_write: false,
             recovery_notice: None,
             flight_profile: None,
             ship_route_retired: false,
@@ -847,6 +851,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    if st.recovery_write_failed {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(pal::warn(), "Itinerary change unsaved. Restart may restore older progress.");
+            if ui.button("Retry itinerary save").clicked() { st.retry_recovery_write = true; }
+        });
+    }
     if let Some(message) = st.recovery_notice {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(pal::warn(), message);

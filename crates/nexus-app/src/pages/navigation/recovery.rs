@@ -92,17 +92,32 @@ impl Store {
             nav.recovery_notice = Some("Saved route unavailable. Review your destination before plotting again.");
             return;
         };
+        let old_visits = saved.visited.len();
+        let old_carrier = saved.carrier;
+        let old_kind = saved.kind.clone();
+        let old_anchor = saved.anchor.as_ref().map(|a| a.0);
         if let Err(reason) = saved.restore(gs, nav) {
             nav.recovery_notice = Some(reason);
         } else {
-            self.written = mark(nav);
+            // Commit arrivals consumed while the application was closed before
+            // another restart or removal of the previous anchor journal.
+            if nav.planned.as_ref().is_some_and(|p| p.visited.len() != old_visits
+                || p.carrier_progress != old_carrier || p.kind != old_kind
+                || (p.carrier().is_none() && gs.history.jumps.last().map(|j| j.ts) != old_anchor))
+            {
+                self.checkpoint(generation, gs, nav);
+            } else {
+                self.written = mark(nav);
+            }
         }
     }
 
     pub(crate) fn checkpoint(&mut self, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
         let Some((bound, file, key)) = &self.bound else { return };
         let current = mark(nav);
-        if generation != *bound || current == self.written {
+        if generation != *bound { return; }
+        let retry = std::mem::take(&mut nav.retry_recovery_write);
+        if !retry && current == self.written {
             return;
         }
         let result = match nav
@@ -122,9 +137,9 @@ impl Store {
                     .and_then(|_| std::fs::rename(tmp, file))
             }
         };
-        if result.is_err() {
-            nav.recovery_notice = Some("Itinerary change could not be saved. Restart may show older progress.");
-        }
+        nav.recovery_write_failed = result.is_err();
+        // Suppress repeated disk attempts every frame. A new change or an
+        // explicit retry schedules another atomic replacement.
         self.written = current;
     }
 }
@@ -341,6 +356,9 @@ mod tests {
         jump(&mut g, 13, "A");
         let mut store = Store::default();
         store.bind(&dir, &dir, (2, 3), &g, &mut nav);
+        let persisted: Saved = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(persisted.visited, vec![0, 2, 3]);
+        assert_eq!(persisted.anchor.unwrap().0, Timestamp(13));
         let p = nav.planned.as_mut().unwrap();
         assert!(!p.complete());
         assert_eq!(p.remaining().len(), 1);
@@ -352,6 +370,30 @@ mod tests {
         nav.set_planned(None);
         store.checkpoint((2, 3), &g, &mut nav);
         assert!(!file.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_save_retries_only_on_request_and_respects_scope() {
+        let dir = std::env::temp_dir().join(format!("praetorium-itinerary-retry-{}", std::process::id()));
+        let g = game();
+        let mut nav = NavUi::default();
+        let mut store = Store::default();
+        store.bind(&dir, &dir, (1,1), &g, &mut nav);
+        nav.set_planned(Some(route("Tour")));
+        store.checkpoint((1,1), &g, &mut nav);
+        assert!(nav.recovery_write_failed);
+        std::fs::create_dir(&dir).unwrap();
+        let file = store.bound.as_ref().unwrap().1.clone();
+        store.checkpoint((1,1), &g, &mut nav);
+        assert!(!file.exists());
+        nav.retry_recovery_write = true;
+        store.checkpoint((1,2), &g, &mut nav);
+        assert!(!file.exists());
+        store.checkpoint((1,1), &g, &mut nav);
+        assert!(file.exists() && !nav.recovery_write_failed);
+        nav.set_planned(None);
+        store.checkpoint((1,1), &g, &mut nav);
         std::fs::remove_dir(dir).unwrap();
     }
 
