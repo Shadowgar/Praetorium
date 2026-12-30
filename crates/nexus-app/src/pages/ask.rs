@@ -198,7 +198,11 @@ pub(super) fn provider_settings(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings
         if kind == ProviderKind::Local {
             widgets::footnote(ui, "Start your model server. An API key is optional for Local.");
         }
-        if let Some(url) = kind.key_url() {
+        if crate::launch::local_only() {
+            if !inline {
+                widgets::footnote(ui, "External links and provider requests are disabled in local-only mode.");
+            }
+        } else if let Some(url) = kind.key_url() {
             ui.hyperlink_to(format!("Get a {} key {}", short_name(kind), icon::ARROW_SQUARE_OUT), url);
         }
         widgets::footnote(ui, "Credentials belong to the current app profile. Isolated launches normally use a separate temporary profile. Changing providers or addresses can change which key is available. Keys remain stored for their original destinations.");
@@ -265,7 +269,7 @@ pub(super) fn provider_settings(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings
     if inline || ai.provider == ProviderKind::OpenAi || widgets::disclosure(ui, &mut st.show_other, "Provider and model") {
         widgets::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let field_width = if inline { (ui.available_width() - 88.0).clamp(100.0, 300.0) } else { 300.0 };
+            let field_width = (ui.available_width() - 88.0).clamp(100.0, 300.0);
             egui::Grid::new("ai-advanced").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                 ui.label(RichText::new("Provider").color(pal::dim()));
                 egui::ComboBox::from_id_salt("ai-provider").selected_text(ai.provider.label()).width(field_width).show_ui(ui, |ui| {
@@ -314,7 +318,9 @@ pub(super) fn provider_settings(ui: &mut Ui, st: &mut AskUi, ai: &mut AiSettings
                 widgets::footnote(ui, "Without confirmed function calling, model requests use text only.");
             }
             if ai.provider == ProviderKind::OpenAi {
-                ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
+                if !crate::launch::local_only() {
+                    ui.hyperlink_to("OpenAI model capabilities", "https://developers.openai.com/api/docs/models");
+                }
                 widgets::footnote(ui, "Choose a Responses model with text output and function calling for grounded gameplay. The first successful answer verifies the connection.");
                 if ui.checkbox(&mut ai.openai_text_only, "Text only (no gameplay context or tools)").changed() {
                     action = AskAction::SettingsChanged;
@@ -1223,6 +1229,14 @@ fn short_ask_dialogs_return_focus_without_sending() {
         assert!(screen.ctx.memory(|m| m.has_focus(id)));
         screen.click(icon::MICROPHONE, &mut draw);
         screen.whole("Voice input");
+        screen.whole("Spoken alerts");
+        let input = screen.rect("Voice input");
+        let output = screen.rect("Spoken alerts");
+        if width < 480. {
+            assert!(output.top() > input.bottom());
+        } else {
+            assert!(output.left() > input.right());
+        }
         screen.click("Close", &mut draw);
         assert!(screen.ctx.memory(|m| m.has_focus(id)));
         screen.click(icon::LIST_CHECKS, &mut draw);
