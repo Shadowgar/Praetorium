@@ -1330,6 +1330,24 @@ fn plotted_route_drops_the_systems_behind_you() {
 }
 
 #[test]
+fn route_loop_keeps_each_return_after_arrival_and_reread() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let route = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.), ("Alpha", 100, 0.),
+        ("Beta", 200, 10.), ("Gamma", 300, 20.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta", "Alpha", "Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:02:00Z", "Beta", 200, 10.)]);
+    assert_eq!(ahead(&m), ["Alpha", "Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:03:00Z", "Alpha", 100, 0.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:04:00Z", "Beta", 200, 10.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+}
+
+#[test]
 fn route_missing_positions_and_clear_are_distinct() {
     let mut m = Model::default();
     feed(&mut m, LOGIN);

@@ -18,20 +18,7 @@ fn matches_location(g: &GameState, h: &RouteHop) -> bool {
         && l.system.eq_ignore_ascii_case(&h.star_system)
 }
 pub(in crate::pages::dashboard) fn journal(g: &GameState) -> &[RouteHop] {
-    // Progress may already have consumed this exact occurrence. A later
-    // visit to the same address is still ahead on a loop.
-    let all = record(g);
-    if let Some(i) = all.len().checked_sub(g.nav_route.len() + 1)
-        && matches_location(g, &all[i])
-    {
-        return &g.nav_route;
-    }
-    let cut = g.nav_route.len() - g.route_remaining().len();
-    if cut > 0 && matches_location(g, &g.nav_route[cut - 1]) {
-        &g.nav_route[cut..]
-    } else {
-        &g.nav_route
-    }
+    g.route_remaining()
 }
 fn record(g: &GameState) -> &[RouteHop] {
     if g.route_clear_at.is_some() {

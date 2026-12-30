@@ -284,7 +284,18 @@ impl GameState {
     /// take the systems up to the one reached off it; read again mid-route (after a restart), the route still holds
     /// the systems behind, so everything after the current one is ahead.
     pub fn route_remaining(&self) -> &[RouteHop] {
-        let start = self.nav_route.iter().position(|h| h.system_address == self.location.system_address).map_or(0, |i| i + 1);
+        let here = |hop: &RouteHop| self.location.system_address != 0
+            && hop.system_address == self.location.system_address
+            && !self.location.system.is_empty()
+            && hop.star_system.eq_ignore_ascii_case(&self.location.system);
+        // A consumed arrival and a later return can share both name and address.
+        if let Some(record) = &self.route_record
+            && let Some(i) = record.route.len().checked_sub(self.nav_route.len() + 1)
+            && here(&record.route[i])
+        {
+            return &self.nav_route;
+        }
+        let start = self.nav_route.iter().position(here).map_or(0, |i| i + 1);
         &self.nav_route[start..]
     }
 
@@ -578,7 +589,8 @@ impl GameState {
                 self.mining.end_session();
                 self.mining.leave_body();
                 // Arriving on the route leaves everything up to here behind, the system it was plotted from too.
-                if let Some(i) = self.nav_route.iter().position(|h| h.system_address == a.system_address) {
+                if a.system_address != 0 && let Some(i) = self.nav_route.iter().position(|h|
+                    h.system_address == a.system_address && h.star_system.eq_ignore_ascii_case(&a.star_system)) {
                     self.nav_route.drain(..=i);
                 }
                 let pop = if a.population > 0 { format!(", pop {}", compact_credits(a.population as i64)) } else { String::new() };
@@ -1994,10 +2006,28 @@ impl GameState {
                     self.nav_route.clear();
                 } else {
                     self.nav_route = r.route.clone();
-                    // The route starts with the system it was plotted from: while still there, that's already behind.
-                    if self.nav_route.first().is_some_and(|h| h.system_address == self.location.system_address) {
-                        self.nav_route.remove(0);
+                    // Rebuild progress on restart or a repeated file notification. The first
+                    // occurrence is the plotted origin, never a subsequent return to it.
+                    let mut consumed = 0;
+                    if !r.timestamp.is_zero() {
+                        let first = self.history.jumps.partition_point(|j| j.ts <= r.timestamp);
+                        for jump in &self.history.jumps[first..] {
+                            if jump.carrier || jump.address == 0 || jump.ts <= r.timestamp { continue; }
+                            let start = consumed.max(1);
+                            if let Some(i) = r.route[start..].iter().position(|h|
+                                h.system_address == jump.address && h.star_system.eq_ignore_ascii_case(&jump.system))
+                            {
+                                consumed = start + i + 1;
+                            }
+                        }
                     }
+                    if consumed == 0 && self.location.system_address != 0
+                        && r.route[0].system_address == self.location.system_address
+                        && r.route[0].star_system.eq_ignore_ascii_case(&self.location.system)
+                    {
+                        consumed = 1;
+                    }
+                    self.nav_route.drain(..consumed);
                 }
             }
             Companion::ModulesInfo(m, _) => self.modules_info = Some(m.clone()),
