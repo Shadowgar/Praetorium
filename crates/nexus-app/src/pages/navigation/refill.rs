@@ -46,7 +46,7 @@ impl Flight {
         let (fuel, observed) = sample
             .ok_or("Current main tank unverified. Check fuel in the cockpit.")?;
         let current = gs.fleet.current().ok_or("No active ship.")?;
-        if current.loadout_ts.is_zero()
+        if gs.awaiting_loadout || current.loadout_ts.is_zero()
             || current.loadout_ts < gs.cmdr.last_login
             || !current
                 .module_in("FrameShiftDrive")
@@ -252,6 +252,11 @@ pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&Gal
         } else {
             "Preparation fills Exact only. Review before selecting Plot route. A successful plot replaces the active route."
         });
+        if let Some((ts, value)) = gs.jet_cone_observation.filter(|_| gs.in_own_main_ship() && nav.refill.sample.is_some()) {
+            ui.label(format!("JetConeBoost recorded {} · value {value:.2} · confirm charge in cockpit", ts.to_local_string("%H:%M:%S")));
+        } else if next.neutron || plan.is_some_and(|p| p.kind == "Neutron") {
+            ui.colored_label(pal::warn(), "No current jet-cone evidence. Comparison assumes no boost.");
+        }
         match nav.refill.overheating {
             Some(true) => { ui.colored_label(pal::bad(), "Overheating reported · cool down before jumping or scooping."); }
             Some(false) => { ui.label("No overheat warning in current Status. Temperature and heat margin unknown."); }

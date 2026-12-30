@@ -96,6 +96,8 @@ impl Liability {
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
+    /// A journal observation, never proof that a boost is still available.
+    pub jet_cone_observation: Option<(Timestamp, f64)>,
     /// Physical body or fallback DSS observation on this leg, never a live coordinate.
     pub survey_reference: Option<(u64, u32, Timestamp)>,
     pub cmdr: Commander,
@@ -641,7 +643,13 @@ impl GameState {
                     self.feed(ts, "CarrierJump", format!("Carrier jumped to {}", a.star_system));
                 }
             }
+            Event::JetConeBoost(boost) if self.in_own_main_ship() && !self.location.hyperspace
+                && self.journal_arrival_in_session && ts >= self.location.last_arrival.max(self.fleet.measurements.since)
+                && boost.boost_value.is_finite() && boost.boost_value > 0. => {
+                self.jet_cone_observation = Some((ts, boost.boost_value));
+            }
             Event::StartJump(s) if s.jump_type == "Hyperspace" => {
+                self.jet_cone_observation = None;
                 let system = s.star_system.as_deref().unwrap_or_default().trim();
                 let class = s.star_class.as_deref().unwrap_or_default();
                 let duplicate = self.location.hyperspace && self.jump_started == ts
@@ -1613,6 +1621,12 @@ impl GameState {
             }
             Event::ReceiveText(_) | Event::Friends(_) => {}
             _ => {}
+        }
+        if self.fleet.current_ship_id != old_ship || self.awaiting_loadout
+            || matches!(event, Event::Location(_) | Event::FSDJump(_) | Event::CarrierJump(_) | Event::LoadGame(_)
+                | Event::Loadout(_) | Event::Docked(_) | Event::Shutdown(_) | Event::Disembark(_) | Event::Died(_))
+        {
+            self.jet_cone_observation = None;
         }
         if self.fleet.current_ship_id != old_ship {
             self.refined_cargo.clear();
