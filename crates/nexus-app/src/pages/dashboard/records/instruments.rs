@@ -241,6 +241,8 @@ struct Item {
     graphic: Graphic,
     key: Option<String>,
     workspace: Option<Page>,
+    origin: Option<Id>,
+    ambiguous: bool,
     caution: bool,
 }
 impl Item {
@@ -257,6 +259,10 @@ impl Item {
             state: state.into(),
             ..Default::default()
         }
+    }
+    fn origin(mut self, source: impl egui::AsId) -> Self {
+        self.origin = Some(Id::new(source));
+        self
     }
     fn workspace(mut self, page: Page) -> Self {
         self.workspace = Some(page);
@@ -313,7 +319,15 @@ impl Instrument {
 
     pub(in crate::pages::dashboard) fn comparison(mut self, plan: Option<&crate::objectives::plan::PlanProposal>, buyers: &[crate::finder::Buyer]) -> Self {
         if self.mode == Docked && let Some(mission) = plan.and_then(|p| p.mission.as_ref()) {
+            // Ranked offers can also have an evaluation that changes independently.
+            let evaluations = mission.candidate_records();
             for item in &mut self.items {
+                if let Some(key) = &item.key {
+                    let mut matches = evaluations.iter().filter(|record| &record.0 == key);
+                    let evaluation = matches.next();
+                    item.ambiguous = matches.next().is_some();
+                    item.origin = Some(Id::new((item.origin, evaluation)));
+                }
                 if let Some(title) = item.key.as_deref().and_then(|id| mission.cargo_title(id)) {
                     item.name = title;
                 }
@@ -450,6 +464,7 @@ impl Instrument {
                 for o in offers {
                     let mut item =
                         Item::new(o.short_action(), &o.destination, &o.outcome, &o.requires)
+                            .origin((o.short_action(), &o.action, &o.evidence, &o.destination, &o.outcome, &o.requires))
                             .evidence(format!("{}\n{}", o.action, o.evidence));
                     use crate::objectives::opportunities::Activity as Kind;
                     item.workspace = Some(match o.activity {
@@ -497,6 +512,7 @@ impl Instrument {
                         gain.map_or_else(|| "Rate unknown".into(), credits),
                         state,
                     )
+                    .origin(("evaluated", key, title, text))
                     .evidence(text);
                     item.workspace = match key.split('/').next() {
                         Some("map") => Some(Page::Exploration),
@@ -607,6 +623,7 @@ impl Instrument {
                     self.items.push(
                         Item::new(&s.species, &s.genus, format!("{} / 3", s.stage),
                             if active.is_some() { "Sampling" } else { "Recorded" })
+                            .origin((s.system_address, s.body_id, &s.species_symbol, &s.variant, s.started.0, s.observed_at.0))
                             .graphic(Graphic::Samples(s.stage as usize))
                             .evidence(format!(
                                 "{} · system {} / body {} · {}\n{}",
@@ -627,6 +644,7 @@ impl Instrument {
                     completed += 1;
                     self.items.push(
                         Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
+                            .origin((b.system_address, b.body_id, &b.species_symbol, &b.variant_symbol, b.ts.0))
                             .graphic(Graphic::Samples(3))
                             .evidence(format!("{} · system {} / body {} · {} · Base {}",
                                 b.body_name, b.system_address, b.body_id, stamp(b.ts), credits(b.value))),
@@ -713,6 +731,7 @@ impl Instrument {
                         "Unknown",
                         "Demand unverified",
                     )
+                    .origin((&i.symbol, market.map(|m| (m.market_id, m.timestamp.0)), cargo.updated.0))
                     .evidence(format!("{}\n{}", at(0), at(1)));
                     if let Some(n) = q.and_then(|q| q.demand).filter(|n| *n >= 0)
                         && max > 0.
@@ -772,6 +791,7 @@ impl Instrument {
                         .unwrap_or_else(|| "No matching refinement in the displayed session.".into());
                     self.items.push(
                         Item::new(&i.name, "Recorded cargo", format!("{} t", i.count), "Held")
+                            .origin((&symbol, cargo.updated.0))
                             .graphic(Graphic::Swatch(j))
                             .evidence(format!("Cargo · {}\n{extraction}", stamp(cargo.updated))),
                     );
@@ -1424,7 +1444,7 @@ impl Instrument {
 
     // A recorded row can survive reordering, never key reuse or a change of activity.
     fn current(&self, item: &Item, live: &Self) -> bool {
-        if self.identity != live.identity || self.mode != live.mode {
+        if item.ambiguous || self.identity != live.identity || self.mode != live.mode {
             return false;
         }
         if let Some(key) = &item.key {
@@ -1434,7 +1454,8 @@ impl Instrument {
             }
         }
         live.items.iter().any(|r| {
-            r.key == item.key && r.workspace == item.workspace && r.name == item.name
+            !r.ambiguous && r.origin == item.origin && r.key == item.key
+                && r.workspace == item.workspace && r.name == item.name
                 && r.sub == item.sub && r.value == item.value && r.state == item.state
                 && r.evidence == item.evidence
         })
@@ -1698,6 +1719,9 @@ mod targeted_review {
         changed = sample.clone();
         changed.destination = "Another body".into();
         assert_eq!(snapshot.destination(1, &build(&[&changed])), None);
+        let mut duplicate_evaluation = current.clone();
+        duplicate_evaluation.items[0].ambiguous = true;
+        assert_eq!(snapshot.destination(1, &duplicate_evaluation), None);
         let mut other = current.clone();
         other.identity = Id::new("another commander");
         assert_eq!(snapshot.destination(0, &other), None);
