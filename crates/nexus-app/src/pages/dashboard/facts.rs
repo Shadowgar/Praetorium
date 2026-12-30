@@ -76,6 +76,15 @@ fn transaction(event: &str) -> bool {
     )
 }
 
+pub(super) fn sampling_here(gs: &GameState) -> bool {
+    let l = &gs.location;
+    gs.exobio.current.as_ref().is_some_and(|s| {
+        s.system_address != 0 && s.system_address == l.system_address
+            && Some(s.body_id) == l.body_id && !l.hyperspace
+            && l.body.as_ref().is_none_or(|name| s.body_name.is_empty() || name.eq_ignore_ascii_case(&s.body_name))
+    })
+}
+
 pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activity {
     let l = &gs.location;
     if warnings
@@ -114,11 +123,7 @@ pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activit
         }
         return Docked;
     }
-    if gs
-        .exobio
-        .current
-        .as_ref()
-        .is_some_and(|s| s.system_address == l.system_address && Some(s.body_id) == l.body_id)
+    if sampling_here(gs)
         || (!l.supercruise && recent.clone().any(|e| e == "ScanOrganic"))
     {
         return Sampling;
@@ -235,7 +240,7 @@ pub(super) fn intelligence(
             }
         }
         Survey => {
-            if let Some(sys) = gs.exploration.current_system() {
+            if let Some(sys) = matching_scan(gs) {
                 let (total, gain) = mapping_estimate(sys);
                 rows.push(format!(
                     "{} of {} scanned",
@@ -263,7 +268,8 @@ pub(super) fn intelligence(
         Sampling => {
             if let Some(s) = &gs.exobio.current {
                 rows.push(format!("{} · {}/3 samples", s.species, s.stage));
-                rows.push(format!("{} · {}", s.body_name, stamp(s.observed_at)));
+                rows.push(format!("{} · system {} / body {} · {} · {}", s.body_name, s.system_address,
+                    s.body_id, stamp(s.observed_at), if sampling_here(gs) { "Matched body" } else { "Recorded body · current location unverified" }));
                 if let Some(range) = s.colony_range_m {
                     rows.push(format!("Required separation · {range} m"));
                 }

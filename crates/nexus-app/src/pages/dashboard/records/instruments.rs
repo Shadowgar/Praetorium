@@ -466,7 +466,7 @@ impl Instrument {
                 }
                 // The existing mission key identifies the mapped body. Use its structured scan only
                 // when the proposal still names that system and body. Never parse a credit label.
-                let system = gs.exploration.current_system();
+                let system = matching_scan(gs);
                 let gains: Vec<_> = evaluated
                     .iter()
                     .map(|(key, _, _)| {
@@ -475,8 +475,8 @@ impl Instrument {
                             .bodies
                             .values()
                             .find(|b| format!("map/{}/{}", sys.address, b.id) == *key)?;
-                        (b.has_scan && !b.mapped && b.value.mapped > b.value.current)
-                            .then(|| b.value.mapped - b.value.current)
+                        (b.has_scan && b.is_mappable() && !b.mapped && b.value.mapped > b.value.current)
+                            .then(|| b.value.mapped.saturating_sub(b.value.current))
                     })
                     .collect();
                 let max = gains.iter().flatten().copied().max().unwrap_or(0);
@@ -553,7 +553,7 @@ impl Instrument {
                 self.summary = format!("Candidate bodies · {}", at(0));
                 self.source = "Signal evidence".into();
                 self.aside = at(0);
-                if let Some(sys) = gs.exploration.current_system() {
+                if let Some(sys) = matching_scan(gs) {
                     if let Some(total) = sys.fss_body_count.filter(|n| *n > 0) {
                         self.segments.push((
                             sys.scanned_bodies() as f32 / total as f32,
@@ -596,17 +596,21 @@ impl Instrument {
                 self.source = "Journal evidence".into();
                 self.summary = "Biological records".into();
                 let held = &gs.exobio.unsold;
-                let active = gs.exobio.current.as_ref().filter(|s| s.system_address != 0);
+                let active = gs.exobio.current.as_ref().filter(|_| facts::sampling_here(gs));
                 self.note = "Full view lists all unsold records by body. Genus detections alone cannot confirm samples.".into();
                 if let Some(s) = &gs.exobio.current {
-                    self.summary = format!("Body {}", s.body_name);
+                    self.summary = if active.is_some() {
+                        format!("Body {}", s.body_name)
+                    } else {
+                        format!("Recorded body {} · current location unverified", s.body_name)
+                    };
                     self.items.push(
-                        Item::new(&s.species, &s.genus, format!("{} / 3", s.stage), "Sampling")
+                        Item::new(&s.species, &s.genus, format!("{} / 3", s.stage),
+                            if active.is_some() { "Sampling" } else { "Recorded" })
                             .graphic(Graphic::Samples(s.stage as usize))
                             .evidence(format!(
-                                "{} · {}\n{}",
-                                s.body_name,
-                                stamp(s.observed_at),
+                                "{} · system {} / body {} · {}\n{}",
+                                s.body_name, s.system_address, s.body_id, stamp(s.observed_at),
                                 s.colony_range_m.map_or_else(
                                     || "Separation unknown".into(),
                                     |m| format!("Required separation · {m} m")
@@ -624,7 +628,8 @@ impl Instrument {
                     self.items.push(
                         Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
                             .graphic(Graphic::Samples(3))
-                            .evidence(format!("{} · Base {}", b.body_name, credits(b.value))),
+                            .evidence(format!("{} · system {} / body {} · {} · Base {}",
+                                b.body_name, b.system_address, b.body_id, stamp(b.ts), credits(b.value))),
                     );
                 }
                 if completed > 0 {
@@ -645,9 +650,7 @@ impl Instrument {
                 }
                 if let Some(s) = active
                     && s.system_address == gs.location.system_address
-                    && let Some(body) = gs
-                        .exploration
-                        .current_system()
+                    && let Some(body) = matching_scan(gs)
                         .filter(|sys| sys.address == s.system_address)
                         .and_then(|sys| sys.bodies.get(&s.body_id))
                 {
@@ -875,10 +878,7 @@ impl Instrument {
                 self.aside = "Live coverage unverified".into();
                 self.note =
                     "Local records only. Verify service permissions in Accounts & sync.".into();
-                let system = gs
-                    .exploration
-                    .current_system()
-                    .filter(|sys| sys.address != 0 && sys.address == gs.location.system_address);
+                let system = matching_scan(gs);
                 let mut profession = |page: Page, name: &str,
                                       missing: &str,
                                       observation: Option<String>,
@@ -1644,6 +1644,8 @@ mod targeted_review {
     fn survey_selection_uses_scan_identity_instead_of_short_labels() {
         use nexus_model::exploration::BodyKind;
         let mut gs = GameState::default();
+        gs.location.system_address = 42;
+        gs.location.system = "Sol".into();
         gs.exploration.enter_system(42, "Sol", None, nexus_journal::Timestamp(1));
         let sys = gs.exploration.systems.get_mut(&42).unwrap();
         for (id, gain) in [(1, 120), (2, 240), (3, 360)] {
@@ -1663,6 +1665,11 @@ mod targeted_review {
         let refreshed = view(&gs, Survey);
         assert_eq!(survey.destination(0, &refreshed), None);
         assert_eq!(survey.destination(1, &refreshed), Some(Page::Exploration));
+        gs.location.system = "Another system".into();
+        assert_eq!(survey.destination(1, &view(&gs, Survey)), None);
+        gs.location.system = "Sol".into();
+        gs.location.system_address = 99;
+        assert_eq!(survey.destination(1, &view(&gs, Survey)), None);
     }
 
     #[test]
@@ -1746,6 +1753,8 @@ mod targeted_review {
             gs.exobio
                 .on_scan_organic(&scan, Default::default(), None, "Same", "Same name", false);
         }
+        gs.location.system_address = 11;
+        gs.location.body_id = Some(2);
         let v = view(&gs, Sampling);
         assert_eq!(v.items.len(), 2);
         assert_eq!(v.items[0].value, "2 / 3");
@@ -1754,6 +1763,13 @@ mod targeted_review {
         for key in ["11 / body 1", "22 / body 2", "11 / body 2"] {
             assert!(v.records.iter().any(|r| r.contains(key)));
         }
+        gs.location.body_id = Some(1);
+        let away = view(&gs, Sampling);
+        assert_eq!(away.items.len(), 1);
+        assert_eq!(away.items[0].state, "Recorded");
+        assert!(!away.aside.contains("complete here"));
+        assert!(v.destination(0, &away).is_none() && v.destination(1, &away).is_none());
+        gs.location.body_id = Some(2);
         gs.exobio.current.as_mut().unwrap().system_address = 0;
         assert_eq!(view(&gs, Sampling).items.len(), 1);
         gs.exobio.current = None;

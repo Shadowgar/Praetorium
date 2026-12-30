@@ -183,10 +183,12 @@ fn matched_body<'a>(g: &GameState, scan: Option<&'a SystemScan>, survey: bool) -
         .then_some(b);
     }
     if let Some(name) = l.body.as_ref() {
-        return s
-            .bodies
-            .values()
-            .find(|b| b.name.eq_ignore_ascii_case(name));
+        if name.trim().is_empty() {
+            return None;
+        }
+        let mut matches = s.bodies.values().filter(|b| b.name.eq_ignore_ascii_case(name));
+        let body = matches.next()?;
+        return matches.next().is_none().then_some(body);
     }
     if !survey || l.landed || l.in_srv || l.on_foot {
         return None;
@@ -1596,6 +1598,19 @@ mod tests {
         g.location.system_address = 0;
         assert!(!view(&g, Travel).visible());
     }
+    #[test]
+    fn ambiguous_surface_labels_require_a_body_id() {
+        let mut g = game();
+        g.location.body_id = None;
+        g.location.body = Some("Duplicate".into());
+        let scan = g.exploration.system_mut(17, "Fixture", Timestamp(10));
+        scan.body_mut(61, "Duplicate");
+        scan.body_mut(62, "Duplicate");
+        assert!(matched_body(&g, matching_scan(&g), true).is_none());
+        g.location.body_id = Some(62);
+        assert_eq!(matched_body(&g, matching_scan(&g), true).unwrap().id, 62);
+    }
+
     #[test]
     fn scoped_scan_surface_and_flight() {
         let mut g = game();

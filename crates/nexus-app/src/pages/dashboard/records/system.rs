@@ -171,10 +171,7 @@ impl<'a> View<'a> {
             .station
             .as_ref()
             .filter(|s| matches(s.system_address, &s.system));
-        let scan = gs
-            .exploration
-            .current_system()
-            .filter(|s| matches(s.address, &s.name));
+        let scan = matching_scan(gs);
         // Distance defaults to zero for an incomplete Scan. Require the arrival
         // star's conventional primary name as well, never an arbitrary secondary.
         let primary = scan.and_then(|s| {
@@ -186,12 +183,15 @@ impl<'a> View<'a> {
                         || b.name.strip_suffix(" A") == Some(loc.system.as_str()))
             })
         });
-        let route = gs
-            .nav_route
-            .iter()
-            .find(|r| matches(r.system_address, &r.star_system) && !r.star_class.is_empty());
-        let (class, class_source) = if let Some(r) = route {
-            (Some(r.star_class.as_str()), "Matching route entry")
+        let mut routes = gs.nav_route.iter()
+            .filter(|r| matches(r.system_address, &r.star_system) && !r.star_class.trim().is_empty());
+        let (class, class_source) = if let Some(r) = routes.next() {
+            let class = r.star_class.trim();
+            if routes.any(|other| !other.star_class.trim().eq_ignore_ascii_case(class)) {
+                (None, "Conflicting route classes")
+            } else {
+                (Some(class), "Matching route entry")
+            }
         } else if let Some(b) = primary {
             (
                 b.star_type.as_deref().filter(|s| !s.is_empty()),
@@ -1918,6 +1918,13 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(View::new(&gs, true, false, false).scoop(), "Non-scoopable");
+        gs.nav_route.push(nexus_journal::companion::RouteHop {
+            system_address: 18, star_system: "Fixture".into(), star_class: "K".into(),
+            ..Default::default()
+        });
+        let conflict = View::new(&gs, true, false, false);
+        assert_eq!(conflict.scoop(), "Scoopability unknown");
+        assert_eq!(conflict.class_source, "Conflicting route classes");
     }
     #[test]
     fn system_card_densities_and_keyboard() {

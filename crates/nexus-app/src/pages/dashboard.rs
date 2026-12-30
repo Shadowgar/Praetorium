@@ -209,6 +209,14 @@ fn navigation(
 
 // Keep earned system bonuses in both totals. Only uncompleted per-body
 // mapping work can add value. Do not assume any future completion bonus.
+fn matching_scan(gs: &GameState) -> Option<&nexus_model::exploration::SystemScan> {
+    let location = &gs.location;
+    gs.exploration.current_system().filter(|sys| {
+        location.system_address != 0 && sys.address == location.system_address
+            && (sys.name.is_empty() || location.system.eq_ignore_ascii_case(&sys.name))
+    })
+}
+
 fn mapping_targets(sys: &nexus_model::exploration::SystemScan) -> Vec<(&nexus_model::exploration::Body, i64)> {
     let mut targets: Vec<_> = sys.bodies.values()
         .filter(|body| body.has_scan && body.is_mappable() && !body.mapped)
@@ -232,10 +240,10 @@ fn survey(ui: &mut Ui, gs: &GameState, details: bool) {
         .location
         .station
         .as_ref()
-        .filter(|_| gs.location.docked)
+        .filter(|station| crate::station::station_time(gs, station).is_some())
         .map(|station| services(|key| station.has_service(key)))
         .unwrap_or_default();
-    if let Some(sys) = gs.exploration.current_system() {
+    if let Some(sys) = matching_scan(gs) {
         let count = sys.scanned_bodies();
         let coverage = match sys.fss_body_count.filter(|n| *n > 0) {
             Some(total) if count < total as usize => format!("{count}/{total} scanned · partial"),
