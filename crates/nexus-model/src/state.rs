@@ -1452,7 +1452,7 @@ impl GameState {
             Event::MissionRedirected(r) => {
                 if let Some(m) = self.missions.on_redirected(r) {
                     let text = format!("{} — check destination in game · {}", m.title,
-                        m.destination_station.as_deref().or(m.destination_system.as_deref()).unwrap_or("unknown"));
+                        m.destination_label());
                     self.feed(ts, "MissionRedirected", text.clone());
                     alerts.push_with(|| {
                         Alert::new(ts, AlertKind::Missions, Priority::Normal, "Mission redirected").detail(text)
@@ -2717,6 +2717,21 @@ mod dashboard_fuel_tests {
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn docked_after_a_gap_retires_the_previous_arrival_without_erasing_scans() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model, 11, "Location", r#"{"StarSystem":"First","SystemAddress":17,"Population":42}"#);
+        let g = model.active().unwrap();
+        assert!(g.journal_arrival_in_session && g.exploration.current_system().is_some());
+        journal(&mut model, 12, "Docked", r#"{"StarSystem":"Other","SystemAddress":18,"StationName":"Port","MarketID":4}"#);
+        let g = model.active().unwrap();
+        assert!(g.exploration.current_system().is_none() && !g.journal_arrival_in_session);
+        assert!(g.exploration.systems.contains_key(&17));
+        assert_eq!(g.location.info.population, 0);
+        assert_eq!(g.location.station.as_ref().unwrap().market_id, 4);
     }
 
     #[test]

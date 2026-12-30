@@ -136,11 +136,6 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         let now = Timestamp::now();
         let mut list: Vec<_> = gs.missions.active.values().collect();
         list.sort_by_key(|m| m.expiry.map(|e| e.0).unwrap_or(i64::MAX));
-        let destination = |m: &Mission| match (&m.destination_station, &m.destination_system) {
-            (Some(st), Some(sys)) => format!("{st} ({sys})"),
-            (None, Some(sys)) => sys.clone(),
-            _ => m.destination_settlement.clone().unwrap_or_default(),
-        };
         let reward = |m: &Mission| m.reward.map(credits).unwrap_or_else(|| "Unknown".into());
         let expires = |m: &Mission| {
             m.seconds_left(now).map(|left| {
@@ -193,7 +188,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     }
                 }
                 1 => match progress(m) {
-                    Some((t, _)) if m.redirected => { badge(ui, &t, pal::warn()); }
+                    Some((t, _)) if m.redirected => {
+                        badge(ui, &t, pal::warn());
+                        if let Some(count) = m.passenger_count {
+                            ui.add(egui::Label::new(RichText::new(format!("{count} passengers · {}", m.passenger_risk()))
+                                .color(if m.passenger_wanted == Some(false) { pal::dim() } else { pal::warn() })).wrap());
+                        }
+                    }
                     Some((t, color)) => {
                         ui.label(RichText::new(t).color(color.unwrap_or_else(pal::text)));
                         if m.target_reached() {
@@ -207,7 +208,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     ui.label(RichText::new(t).color(color));
                 }
                 3 => { ui.label(RichText::new(&m.faction).color(pal::dim())).on_hover_text(&m.faction); }
-                4 => { ui.label(destination(m)).on_hover_text(destination(m)); }
+                4 => {
+                    let destination = m.destination_label();
+                    ui.add(egui::Label::new(&destination).wrap()).on_hover_text(destination);
+                }
                 _ => { ui.label(RichText::new(reward(m)).color(pal::gold())); }
             });
         }
@@ -687,6 +691,27 @@ fn design_02b_04_mission_queue_and_history() {
     screen.rect("Contract 01");
     assert_eq!(prefs.cleared("Test"), None);
     assert_eq!(gs.missions.history.len(), 42);
+}
+
+#[cfg(test)]
+#[test]
+fn redirected_passengers_keep_risk_and_partial_destination_visible() {
+    let mut gs = GameState::default();
+    gs.missions.active.insert(9, Mission {
+        id: 9, title: "Passenger diversion".into(), redirected: true,
+        passenger_count: Some(4), passenger_wanted: Some(true),
+        destination_station: Some("Vista Port".into()), ..Default::default()
+    });
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let spansh = nexus_spansh::Spansh::gen2(true, 1);
+    let src = Sources { db: None, spansh: &spansh, rt: rt.handle() };
+    let mut screen = crate::interaction::Screen::new(490., 850.);
+    let mut state = MissionsUi::default();
+    let mut prefs = MissionsPrefs::default();
+    screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
+    screen.rect("Redirected · verify");
+    screen.rect("wanted yes");
+    screen.rect("Vista Port · system unknown");
 }
 
 #[cfg(test)]

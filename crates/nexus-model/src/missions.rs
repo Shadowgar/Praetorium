@@ -50,6 +50,20 @@ pub struct Mission {
 }
 
 impl Mission {
+    pub fn destination_label(&self) -> String {
+        let system = self.destination_system.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let station = self.destination_station.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let settlement = self.destination_settlement.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty() && !station.is_some_and(|name| name.eq_ignore_ascii_case(s)));
+        let places = [station, settlement].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        match (places.is_empty(), system) {
+            (false, Some(system)) => format!("{places} ({system})"),
+            (false, None) => format!("{places} · system unknown"),
+            (true, Some(system)) => system.to_owned(),
+            (true, None) => "Destination unknown".into(),
+        }
+    }
+
     pub fn passenger_risk(&self) -> String {
         let flag=|v|match v {Some(true)=>"yes",Some(false)=>"no",None=>"unknown"};
         format!("VIP {} · wanted {}",flag(self.passenger_vips),flag(self.passenger_wanted))
@@ -205,15 +219,11 @@ impl Missions {
     pub fn on_redirected(&mut self, r: &ev::MissionRedirected) -> Option<&Mission> {
         let m = self.active.get_mut(&r.mission_id)?;
         m.redirected = true;
-        if let Some(system) = &r.new_destination_system {
-            if m.destination_system.as_ref() != Some(system) {
-                m.destination_station = None;
-            }
-            m.destination_system = Some(system.clone());
-        }
-        if r.new_destination_station.is_some() {
-            m.destination_station = r.new_destination_station.clone();
-        }
+        // The redirect describes the next leg. Never pair its system with an
+        // earlier station or settlement, even if the system name repeats.
+        m.destination_system = r.new_destination_system.clone().filter(|s| !s.trim().is_empty());
+        m.destination_station = r.new_destination_station.clone().filter(|s| !s.trim().is_empty());
+        m.destination_settlement = None;
         // A diversion or a return instruction does not attest a kill or a payout.
         Some(m)
     }
@@ -331,6 +341,30 @@ mod tests {
         ms.active.get_mut(&1).unwrap().expiry=Some(Timestamp(4));
         assert!(ms.on_bounty(&b,"Sys",Timestamp(4)).is_empty());
         assert_eq!(ms.active[&1].passenger_risk(),"VIP unknown · wanted unknown");
+    }
+
+    #[test]
+    fn redirect_keeps_only_the_reported_destination_and_passenger_risk() {
+        let mut ms = Missions::default();
+        let mission = Mission {
+            id: 9, destination_system: Some("Sol".into()), destination_settlement: Some("First".into()),
+            passenger_wanted: Some(true), passenger_count: Some(4), ..Default::default()
+        };
+        assert_eq!(mission.destination_label(), "First (Sol)");
+        ms.active.insert(9, mission);
+        for (system, station, expected) in [
+            (Some("Sol"), None, "Sol"),
+            (Some("Colonia"), Some("Port"), "Port (Colonia)"),
+            (None, Some("Next"), "Next · system unknown"),
+            (Some(" "), None, "Destination unknown"),
+        ] {
+            let current = ms.on_redirected(&ev::MissionRedirected {
+                mission_id: 9, new_destination_system: system.map(str::to_owned),
+                new_destination_station: station.map(str::to_owned), ..Default::default()
+            }).unwrap();
+            assert_eq!(current.destination_label(), expected);
+            assert!(current.passenger_risk().contains("wanted yes"));
+        }
     }
 
     #[test]
