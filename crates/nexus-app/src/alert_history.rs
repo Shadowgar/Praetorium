@@ -50,7 +50,7 @@ impl AlertHistory {
     /// Keeps an alert. False for a repeat, the same title and detail as one of the last few within 20 seconds: it
     /// isn't kept, nor shown as a banner again.
     pub fn push(&mut self, a: &Alert) -> bool {
-        let repeat = self.items.iter().rev().take(4).any(|(b, at)| b.title == a.title && b.detail == a.detail && at.elapsed() < Duration::from_secs(20));
+        let repeat = self.items.iter().rev().take(4).any(|(b, at)| b.kind == a.kind && b.priority == a.priority && b.title == a.title && b.detail == a.detail && at.elapsed() < Duration::from_secs(20));
         if repeat {
             return false;
         }
@@ -170,6 +170,19 @@ mod tests {
 
     fn alert(title: &str) -> Alert {
         Alert::new(Timestamp::now(), AlertKind::Navigation, Priority::High, title).detail("12.5 t remaining")
+    }
+
+    #[test]
+    fn repeated_text_cannot_suppress_escalation_or_another_kind() {
+        let mut h = AlertHistory::default();
+        let mut warning = alert("Fuel low");
+        assert!(h.push(&warning));
+        warning.priority = Priority::Critical;
+        assert!(h.push(&warning));
+        assert!(!h.push(&warning));
+        warning.kind = AlertKind::Carrier;
+        assert!(h.push(&warning));
+        assert_eq!(h.unseen(), 3);
     }
 
     #[test]

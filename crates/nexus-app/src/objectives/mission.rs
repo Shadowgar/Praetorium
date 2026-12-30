@@ -415,7 +415,14 @@ impl Choice {
                 }
             }
             match task {
-                Task::Arrive => return format!("Travel to {}.", self.target.system),
+                Task::Arrive => {
+                    let mut step = format!("Travel to {}.", self.target.system);
+                    if let Provenance::Search { summary, .. } = &self.provenance {
+                        step.push(' ');
+                        step.push_str(summary);
+                    }
+                    return step;
+                }
                 Task::Survey => return format!("Resolve and verify {}.", self.target.body),
                 Task::Map => "Map the body with the Detailed Surface Scanner.",
                 Task::Sample if let Some(scope) = self.collection() => {

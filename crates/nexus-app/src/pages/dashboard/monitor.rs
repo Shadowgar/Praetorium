@@ -190,8 +190,8 @@ fn snapshot_label(state: &State<'_>) -> String {
 impl<'a> State<'a> {
     fn instruments(&self) -> Option<&'a Status> {
         match self {
-            Self::Observed(st) | Self::Recorded(st, _) => Some(st),
-            Self::Unknown(_) => None,
+            Self::Observed(st) => Some(st),
+            Self::Recorded(..) | Self::Unknown(_) => None,
         }
     }
     fn current_warnings(&self) -> Vec<&'static str> {
@@ -251,14 +251,17 @@ fn condition(gs: &GameState, snapshot: &State<'_>) -> ([Reading; 3], String) {
                 },
             );
         }
-        if let Some(load) = st.cargo.filter(|v| v.is_finite() && *v >= 0.0) {
+        if let Some(load) = st.cargo.filter(|v| v.is_finite() && *v >= 0.0)
+            && gs.in_own_main_ship() && st.timestamp >= ev.since && st.timestamp >= hold.updated
+        {
             used = Some(load);
             values[2] = (
                 "Cargo · Status",
                 match ev.cargo_capacity {
+                    Some(cap) if load > f64::from(cap) => (format!("{load} t · verify capacity"), None),
                     Some(cap) if cap > 0 => (
                         format!("{load} / {cap} t"),
-                        Some(((load as f32 / cap as f32).min(1.), pal::accent())),
+                        Some((load as f32 / cap as f32, pal::accent())),
                     ),
                     Some(0) if load == 0. => ("No cargo racks".into(), None),
                     _ => (format!("{load} t"), None),
@@ -374,6 +377,14 @@ mod tests {
         });
         let (values, free) = condition(&gs, &State::Observed(&st));
         assert!(free.is_empty());
+        assert!((values[2].1).1.is_none());
+        assert!((values[2].1).0.contains("verify capacity"));
+        gs.inventory.cargo.updated = Timestamp(101);
+        assert_eq!(condition(&gs, &State::Observed(&st)).0[2].0, "Cargo · recorded");
+        gs.inventory.cargo.updated = Timestamp(0);
+        gs.location.in_srv = true;
+        assert_eq!(condition(&gs, &State::Observed(&st)).0[2].0, "Cargo · recorded");
+        gs.location.in_srv = false;
         assert_eq!((values[0].1).0, "0.0 / 32 t");
         assert_eq!(
             condition(&gs, &State::Recorded(&st, "Earlier")).0[2].0,
@@ -424,7 +435,7 @@ mod tests {
         assert_eq!(State::Observed(&st).current_warnings().len(), 4);
         let last = State::Recorded(&st, "Old");
         assert!(last.current_warnings().is_empty());
-        assert_eq!(warnings(last.instruments().unwrap()).len(), 4);
+        assert!(last.instruments().is_none());
         assert!(State::Unknown("No Status").instruments().is_none());
         assert_eq!(flight(&st), "Glide");
         assert_eq!(drive(&st), "Hyperspace charging");

@@ -511,6 +511,13 @@ fn timed_biology_filters_before_approval_and_builds_navigation() {
     use crate::objectives::{goal::interpret, plan::fixture_input};
     let (mut model, mut memory, searches) = colonia_fixture(true);
     journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":20.0,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    // A timed mission needs the same funding and cost evidence as the live preview.
+    memory.objectives[0].draft = interpret("Plan a 120-minute exobiology expedition").unwrap();
+    let unfunded = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    assert!(unfunded.mission_choices(&unfunded.generate(1).unwrap()).is_empty());
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:01Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":20.0,"Rebuy":300,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0},{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size2_class5","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:02Z","event":"RefuelAll","Cost":100,"Amount":10.0}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:03Z","event":"RepairAll","Cost":200}"#);
     let request = &searches.bonus.as_ref().unwrap().request;
     let game = model.active().unwrap();
     let candidates = [bonus_candidate(), Candidate {

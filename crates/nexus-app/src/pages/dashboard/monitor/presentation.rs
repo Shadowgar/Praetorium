@@ -17,20 +17,13 @@ fn scope(gs: &GameState, st: Option<&Status>) -> &'static str {
 fn sample<'a>(gs: &GameState, source: &'a Source) -> State<'a> {
     let snapshot = state(source);
     match snapshot {
-        State::Observed(st) if gs.location.on_foot || gs.location.in_srv => {
+        State::Observed(st) if !gs.in_own_main_ship() => {
             State::Recorded(st, "Outside ship")
         }
         _ => snapshot,
     }
 }
 
-fn current<'a>(s: &State<'a>) -> Option<&'a Status> {
-    if let State::Observed(st) = s {
-        Some(st)
-    } else {
-        None
-    }
-}
 fn range(s: &nexus_model::fleet::Ship) -> String {
     if s.max_jump_range > 0. {
         format!("{:.1} ly", s.max_jump_range)
@@ -88,6 +81,30 @@ fn power(ui: &mut Ui, st: Option<&Status>) {
     });
 }
 #[test]
+fn retained_status_cannot_drive_departure_indicators() {
+    use crate::interaction::Screen;
+    let mut gs = GameState::default();
+    gs.fleet.current_ship_id = Some(7);
+    gs.fleet.ships.insert(7, nexus_model::fleet::Ship::new(7, "krait_light"));
+    let mut screen = Screen::new(340., 472.);
+    let media = Catalogue::load(&screen.ctx);
+    let data = std::sync::Arc::new(Status {
+        timestamp: Timestamp::now(), flags: f::DOCKED | f::OVER_HEATING,
+        pips: Some([5, 4, 3]), ..Default::default()
+    });
+    for retained in [None, Some("No recent update")] {
+        let source = Source::Reading { data: data.clone(), received: data.timestamp, process: Some(true), retained };
+        screen.settle(|ui| { summary(ui, &gs, &source, &media); });
+        if retained.is_some() {
+            screen.rect("Current shield, pips and flags unverified");
+            assert!(screen.find("2.5").is_none() && screen.find("Overheat").is_none());
+        } else {
+            for reading in ["2.5", "2.0", "1.5", "Overheat"] { screen.whole(reading); }
+        }
+    }
+}
+
+#[test]
 fn half_pip_readings_fit_compact_columns() {
     use crate::interaction::Screen;
     let status = Status { pips: Some([5, 4, 3]), ..Default::default() };
@@ -107,25 +124,20 @@ fn half_pip_readings_fit_compact_columns() {
 
 fn gauge(ui: &mut Ui, key: &str, value: &str, ratio: Option<f32>, tone: Color32) {
     let r = ui.allocate_space(vec2(ui.available_width(), 26.)).1;
-    let mut text = child(ui, Rect::from_min_size(r.min, vec2(r.width(), 19.)));
-    let size = if r.width() < 150. { 12. } else { 14. };
-    text.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.;
-        ui.label(RichText::new(key).size(11.).color(pal::dim()));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(value)
-                        .monospace()
-                        .size(size)
-                        .strong()
-                        .color(tone),
-                )
-                .truncate(),
-            )
-            .on_hover_text(value);
-        });
-    });
+    // Standard horizontal rows can be taller than the instrument. Draw both
+    // readings inside the label band and reserve the track below it.
+    let at = r.left_top() + vec2(0., 9.);
+    let key_width = widgets::line_width(ui, key, egui::FontId::proportional(11.));
+    let available = (r.width() - key_width - 4.).max(1.);
+    let size = [14., 13., 12., 11., 10.].into_iter()
+        .find(|&s| widgets::line_width(ui, value, egui::FontId::monospace(s)) <= available)
+        .unwrap_or(10.);
+    let font = egui::FontId::monospace(size);
+    let width = (widgets::line_width(ui, value, font.clone()) + 1.).min(available);
+    super::super::records::system::line_at(ui, at, key_width + 2., key, egui::FontId::proportional(11.), pal::dim());
+    super::super::records::system::line_at(ui, pos2(r.right() - width, at.y), width, value, font, tone);
+    let response = ui.interact(r, ui.id().with(("ship-gauge", key)), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{key} {value}")));
     let mut track = Rect::from_min_size(pos2(r.left(), r.bottom() - 5.), vec2(r.width(), 5.));
     ui.painter().rect_filled(track, 2, pal::separator());
     if let Some(v) = ratio {
@@ -200,7 +212,11 @@ pub(in crate::pages::dashboard) fn summary(
     let w = ui.available_width();
     let tall = h >= 410.;
     ui.spacing_mut().item_spacing = vec2(10., if tall { 6. } else { 3. });
-    let context = if matches!(snapshot, State::Recorded(..)) { "Last known" } else { scope(gs, st) };
+    let context = if matches!(snapshot, State::Recorded(..)) && !gs.location.on_foot && !gs.location.in_srv {
+        "Last known"
+    } else {
+        scope(gs, st)
+    };
     let Some(s) = gs.fleet.current() else {
         line(ui, "Ship identity unavailable", 14., pal::text());
         caption(ui, context);
@@ -215,7 +231,7 @@ pub(in crate::pages::dashboard) fn summary(
     // At minimum height a vertical list could fit only fuel. Use two rows
     // and keep the source on the identity line. The entire card opens details.
     if h < 116. && h >= 54. && w >= 226. {
-        line(ui, format!("{title} · {}", snapshot_label(&snapshot)), 12.,
+        line(ui, format!("{} · {title}", snapshot_label(&snapshot)), 12.,
             if retained { pal::warn() } else { pal::text() });
         for (a, b) in [
             (format!("Hull {}", values[1].1.0), format!("Fuel {}", values[0].1.0)),
@@ -301,8 +317,8 @@ pub(in crate::pages::dashboard) fn summary(
                     "Hull",
                     &values[1].1.0,
                     hull,
-                    if retained {
-                        blue
+                    if retained || hull.is_none() {
+                        pal::dim()
                     } else if hull.is_some_and(|v| v < 0.85) {
                         pal::warn()
                     } else {
@@ -320,7 +336,10 @@ pub(in crate::pages::dashboard) fn summary(
             }
             let (key, (v, m)) = &values[i - 1];
             let label = if i == 1 { "Fuel" } else { "Cargo" };
-            let label = if !retained && key.ends_with("recorded") {
+            let conflict = v.contains("verify capacity");
+            let label = if conflict {
+                format!("{label} !")
+            } else if !retained && key.ends_with("recorded") {
                 format!("{label}¹")
             } else {
                 label.into()
@@ -335,7 +354,9 @@ pub(in crate::pages::dashboard) fn summary(
                 &label,
                 value,
                 ratio,
-                if key.ends_with("recorded") {
+                if conflict {
+                    pal::warn()
+                } else if key.ends_with("recorded") {
                     pal::dim()
                 } else {
                     blue
@@ -540,7 +561,7 @@ pub(in crate::pages::dashboard) fn inspect(
     dest: &mut Option<Action>,
 ) {
     let snapshot = sample(gs, source);
-    let st = current(&snapshot);
+    let st = snapshot.instruments();
     let (m, free) = condition(gs, &snapshot);
     let ship = gs.fleet.current();
     let ev = &gs.fleet.measurements;

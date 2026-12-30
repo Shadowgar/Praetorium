@@ -188,7 +188,7 @@ mod ai_credential_tests {
         use nexus_ai::ProviderKind::{Custom, OpenAi};
         let mut ai = AiSettings::default();
         ai.provider = OpenAi;
-        ai.model = "fixture-model".into();
+        ai.model = "gpt-5.4-mini".into();
         ai.openai_enabled = true;
         ai.bind("synthetic-key").unwrap();
         assert!(!ai.memory_enabled("F1", "journal-a"));
@@ -199,7 +199,7 @@ mod ai_credential_tests {
 
         let mut reloaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
         assert!(reloaded.is_ready());
-        assert_eq!(reloaded.model, "fixture-model");
+        assert_eq!(reloaded.model, "gpt-5.4-mini");
         assert!(!reloaded.memory_enabled("F1", "journal-a"));
         assert!(!authorized.memory_enabled("F2", "journal-a"));
         assert!(!authorized.memory_enabled("F1", "journal-b"));
@@ -235,11 +235,13 @@ mod ai_credential_tests {
         ai.base_url = "https://models.example.invalid/v1".into();
         ai.bind("custom-fixture").unwrap();
         ai.base_url = "https://models.example.invalid/v1/".into();
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         ai.base_url = "https://models.example.invalid/v2".into();
         assert!(!ai.is_ready());
         ai.provider = nexus_ai::ProviderKind::Gemini;
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         let serialized = serde_json::to_string(&ai).unwrap();
         assert!(!serialized.contains("gemini-fixture"));
         assert!(!format!("{ai:?}").contains("models.example.invalid"));
@@ -253,7 +255,8 @@ mod ai_credential_tests {
         assert!(migrated.get("legacy_api_key").is_some());
         assert!(!ai.is_ready());
         ai.rebind_legacy().unwrap();
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         assert_eq!(ai.legacy_credential_status(), crate::secrets::CredentialStatus::Missing);
         ai.provider = nexus_ai::ProviderKind::Gemini;
         assert!(!ai.is_ready());
@@ -274,11 +277,15 @@ mod ai_credential_tests {
         assert!(!ai.is_ready());
         assert!(ai.rebind_legacy().is_err());
         ai.bind("fixture-native").unwrap();
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A credential cannot authorize an unapproved model");
+        ai.model = "gpt-5.4-mini".into();
         assert!(ai.is_ready());
         ai.openai_enabled = false;
         assert!(!ai.is_ready());
         ai.provider = Custom;
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         ai.remove_credential();
         ai.provider = OpenAi;
         ai.openai_enabled = true;

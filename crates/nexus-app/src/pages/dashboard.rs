@@ -537,6 +537,8 @@ fn readings(gs: &GameState) -> [Reading; 3] {
     });
     let hold = &gs.inventory.cargo;
     let cargo = match evidence.cargo_capacity {
+        Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since && hold.total() > i64::from(cap) =>
+            (format!("{} t · verify capacity", hold.total()), None),
         Some(0) => ("No cargo racks".to_owned(), None),
         Some(cap) if !hold.updated.is_zero() && hold.updated >= evidence.since => {
             let used = hold.total();
@@ -659,11 +661,19 @@ fn name_control(response: &egui::Response, name: &'static str) {
     }
 }
 
-pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>) -> [(&'static str, &'a str); 4] {
+pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>,
+    planned: Option<&'a super::navigation::PlannedRoute>) -> [(&'static str, &'a str); 4] {
+    let destination = if gs.location.hyperspace {
+        gs.jumping_to().map(|(system, _)| system)
+    } else if let Some(plan) = planned.filter(|p| !p.complete()) {
+        plan.remaining().last().map(|w| w.system.as_str())
+    } else {
+        gs.route_remaining().last().map(|r| r.star_system.as_str())
+    };
     [
-        ("Current system", if gs.location.system.is_empty() { "Unavailable" } else { &gs.location.system }),
+        ("Current system", if gs.location.hyperspace || gs.location.system.is_empty() { "Unavailable" } else { &gs.location.system }),
         ("Active objective", objective.unwrap_or("None active")),
-        ("Navigation", gs.jumping_to().map(|(system, _)| system).or_else(|| gs.route_remaining().last().map(|r| r.star_system.as_str())).unwrap_or("No plotted route")),
+        ("Navigation", destination.unwrap_or(if gs.location.hyperspace { "Unavailable" } else { "No plotted route" })),
         ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name })),
     ]
 }
@@ -671,7 +681,12 @@ pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>)
 pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, name: &'static str, value: &str, gs: &GameState, active: Option<crate::objectives::Id>) {
     ui.push_id(name, |ui| {
         if let Some(i) = svc.selections.iter().position(|r| r.name == name) {
-            if ui.small_button(format!("Remove · {}", svc.selections[i].value)).clicked() {
+            let selected = &svc.selections[i];
+            if selected.value != value || selected.objective.is_some_and(|id| Some(id) != active) {
+                ui.label(RichText::new("Selected copy differs from the current record").color(pal::warn()));
+            }
+            ui.small(format!("Selected · {}", facts::stamp(nexus_journal::Timestamp(selected.observed))));
+            if ui.add(egui::Button::new(format!("Remove · {}", selected.value)).small().wrap()).clicked() {
                 svc.selections.remove(i);
             }
         } else if !matches!(value, "Unavailable" | "None active" | "No plotted route") && ui.small_button(format!("Attach {name}")).clicked() {

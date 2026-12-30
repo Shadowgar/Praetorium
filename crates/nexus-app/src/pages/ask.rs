@@ -66,8 +66,10 @@ const SUGGESTIONS: &[&str] = &[
 /// Readable column width for the conversation.
 const COLUMN: f32 = 804.0;
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut AiSettings,
     media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<(crate::objectives::Id, &str)>,
+    planned: Option<&super::navigation::PlannedRoute>,
 ) -> AskAction {
     if st.show_setup {
         return setup(ui, st, ai, svc);
@@ -110,7 +112,18 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     }
                     super::dashboard::context_spacing(ui);
                     let columns = if ui.available_width() >= 540. { 2 } else { 1 };
-                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1)).chunks(columns) {
+                    // Dashboard-only attachments must remain visible and removable here,
+                    // even after the corresponding warning has cleared.
+                    svc.selections.retain(|record| {
+                        if !matches!(record.name, "Activity intelligence" | "Operational Watch") {
+                            return true;
+                        }
+                        ui.push_id(record.name, |ui| {
+                            ui.label(record.line());
+                            !ui.small_button(format!("Remove {}", record.name)).clicked()
+                        }).inner
+                    });
+                    for row in super::dashboard::context_records(gs, objective.map(|o| o.1), planned).chunks(columns) {
                         ui.columns(columns, |cols| {
                             for (col, &(name, value)) in cols.iter_mut().zip(row) {
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
@@ -1159,7 +1172,7 @@ fn short_ask_dialogs_return_focus_without_sending() {
         let mut ai = AiSettings::default();
         let gs = nexus_model::GameState::default();
         let mut draw = |ui: &mut Ui| {
-            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None), AskAction::None));
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None, None), AskAction::None));
         };
         screen.settle(&mut draw);
         screen.click(icon::PLUS, &mut draw);
@@ -1193,7 +1206,7 @@ fn ask10r_retry_and_general_scope() {
         let mut ai = AiSettings::default();
         let gs = nexus_model::GameState::default();
         let mut draw = |ui: &mut Ui| {
-            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((1,"Read-only goal"))), AskAction::None));
+            assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((1,"Read-only goal")), None), AskAction::None));
         };
         screen.settle(&mut draw);
         screen.click(icon::PLUS, &mut draw);

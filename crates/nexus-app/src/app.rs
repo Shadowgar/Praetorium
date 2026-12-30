@@ -441,9 +441,12 @@ impl NexusApp {
 
     /// Shows an alert as a banner and keeps it in the alert history; a repeat within 20 seconds is left out of both.
     fn notify(&mut self, a: Alert) {
-        if !self.alert_history.push(&a) {
-            return;
+        if self.alert_history.push(&a) {
+            self.banner(a);
         }
+    }
+
+    fn banner(&mut self, a: Alert) {
         self.toasts.push(Toast { alert: a, born: Instant::now() });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
@@ -555,6 +558,8 @@ impl NexusApp {
             self.market.drain_price_alerts(&mut incoming);
         }
         for a in incoming {
+            // Apply the same duplicate decision to speech, overlay and history.
+            if !self.alert_history.push(&a) { continue; }
             let prio = match a.priority {
                 Priority::Low => 0,
                 Priority::Normal => 1,
@@ -572,7 +577,7 @@ impl NexusApp {
             {
                 self.xsoverlay.send(&a);
             }
-            self.notify(a);
+            self.banner(a);
         }
     }
 
@@ -1399,7 +1404,7 @@ impl NexusApp {
                     .and_then(|m| m.active.and_then(|id| m.objective(id)))
                     .map(|o| (o.id, o.draft.title.as_str()));
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
-                    &self.game_media, gs, objective) {
+                    &self.game_media, gs, objective, self.nav.planned.as_ref()) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }

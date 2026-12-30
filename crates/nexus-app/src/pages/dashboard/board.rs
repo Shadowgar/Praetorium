@@ -1535,7 +1535,7 @@ pub(crate) fn render(
                                     if ui.button("Open objective conversation").clicked() { destination = Some(Action::OpenConversation); }
                                 } else { ui.label("General Ask · No active objective"); }
                             });
-                            let [system, goal, route, ship] = context_records(gs, objective.map(|o| o.draft.title.as_str()));
+                            let [system, goal, route, ship] = context_records(gs, objective.map(|o| o.draft.title.as_str()), planned);
                             let records = [
                                 (system.0, system.1, Section::Location),
                                 (goal.0, goal.1, Section::Objective),
@@ -2240,14 +2240,19 @@ mod tests {
         let mut st = AskUi::default();
         let mut ai = Default::default();
         let full = std::cell::Cell::new(false);
+        let route = crate::pages::navigation::PlannedRoute::new("Tour", String::new(), String::new(),
+            vec![crate::pages::navigation::Waypoint {
+                system: "Altair".into(), pos: None, star_class: None, jumps: 1,
+                neutron: false, refuel: false, scoopable: None, value: None, note: String::new(),
+            }]);
         let mut draw = |ui: &mut Ui| {
             if full.get() {
-                if matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media, &gs, None), AskAction::Dashboard) {
+                if matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media, &gs, None, Some(&route)), AskAction::Dashboard) {
                     full.set(false);
                 }
             } else {
                 let action = render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
-                    live: true, media: &media, planned: None }, &mut st.input,
+                    live: true, media: &media, planned: Some(&route) }, &mut st.input,
                     Context { access: Access::Loading, guidance: None, source: Source::Offline },
                     &mut board, &mut prefs, &mut service, None, Connections::default());
                 if matches!(action, Some(Action::Open(Page::Ask))) { full.set(true); }
@@ -2259,6 +2264,9 @@ mod tests {
         screen.frame(vec![egui::Event::Paste("Keep my draft".into())], &mut draw);
         screen.click(icon::PLUS, &mut draw);
         screen.whole("Context for your next message");
+        screen.click("Attach Navigation", &mut draw);
+        screen.whole("Remove · Altair");
+        screen.click("Attach Operational Watch", &mut draw);
         screen.key(Key::Escape, &mut draw);
         screen.whole("Keep my draft");
         let closed_ship = screen.rect("Active ship");
@@ -2275,6 +2283,9 @@ mod tests {
         screen.whole("Context for your next message");
         screen.whole("General Ask · Select records");
         assert!(screen.find("Open objective conversation").is_none());
+        screen.click("Remove Operational Watch", &mut draw);
+        screen.click("Remove · Altair", &mut draw);
+        screen.whole("Attach Navigation");
         screen.click("Return to composer", &mut draw);
         screen.whole("Keep my draft");
         screen.click("Return to Dashboard", &mut draw);
