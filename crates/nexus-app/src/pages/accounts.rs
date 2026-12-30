@@ -24,6 +24,7 @@ pub struct StatusView {
 
 #[derive(Default)]
 pub struct AccountsUi {
+    review_owner: Option<String>,
     archives: Option<(String,u64,Vec<nexus_uplink::HeldReport>)>,
     review: Option<nexus_uplink::HeldReport>,
     review_result: Option<&'static str>,
@@ -202,6 +203,20 @@ fn link_row(g: &mut Group, text: &str, url: &str) {
     });
 }
 
+pub(crate) fn inara_available(acc: &Accounts, status: &StatusView) -> bool {
+    status.commander_ready && matches!(
+        UploadService::Inara.state(acc, status.live_upload_source, crate::launch::local_only(), &status.uplink.inara),
+        UploadState::Ready | UploadState::Active | UploadState::Connecting | UploadState::Failed
+    )
+}
+
+fn inara_profile_url(url: &str) -> bool {
+    url.strip_prefix("https://inara.cz/elite/cmdr/").is_some_and(|tail| {
+        let id = tail.strip_suffix('/').unwrap_or(tail);
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// Returns true if settings changed.
 pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Option<&str>, status: &StatusView, frontier: impl FnOnce(&mut Ui)) -> bool {
     let mut changed = false;
@@ -232,12 +247,6 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     });
     ui.add_space(widgets::GAP);
-    if let Some(cmdr_name) = cmdr_name
-        && acc.edsm_commander.is_empty()
-    {
-        acc.edsm_commander = cmdr_name.to_string();
-        changed = true;
-    }
     widgets::card(ui, "Frontier connection and records", frontier);
     ui.add_space(widgets::GAP);
     widgets::section(ui, "Service permissions and preferences");
@@ -305,6 +314,15 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             changed = true;
                         }
                     });
+                    if let Some(name) = cmdr_name.filter(|name| !name.trim().is_empty() && acc.edsm_commander.trim().is_empty()) {
+                        g.content(|ui| {
+                            if widgets::button(ui, &format!("Use {name} for EDSM")).clicked() {
+                                acc.edsm_commander = name.to_owned();
+                                *UploadService::Edsm.consent(acc) = false;
+                                changed = true;
+                            }
+                        });
+                    }
                     g.row("In-game commander name", "Leave blank if it matches your EDSM account name.", |ui| {
                         let field = egui::TextEdit::singleline(&mut acc.edsm_journal_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6));
                         if ui.add(field).changed() {
@@ -358,15 +376,13 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     link_row(g, "Get your Inara API key", "https://inara.cz/elite/cmdr-settings-api/");
                     // Proof that it works: who Inara says the key belongs to, with a link to the profile.
                     let s = &status.uplink.inara;
-                    // Paused, nothing goes to Inara: not even the question of who the key belongs to.
-                    let paused = acc.inara_paused;
-                    if inara_consent && !acc.inara_api_key.is_empty() && !paused {
+                    if inara_available(acc, status) {
                         g.content(|ui| {
                             ui.horizontal_wrapped(|ui| {
                                 match (&s.account, s.checking) {
                                     (Some(a), _) => {
                                         ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::good()));
-                                        if let Some(url) = &a.url {
+                                        if let Some(url) = a.url.as_deref().filter(|url| inara_profile_url(url)) {
                                             ui.hyperlink_to(format!("View your Inara profile {}", icon::ARROW_SQUARE_OUT), url);
                                         }
                                     }
@@ -375,11 +391,10 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                                         ui.label(RichText::new("Checking the key with Inara…").color(pal::dim()));
                                     }
                                     (None, false) => {
-                                        ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::dim()));
+                                        ui.label(RichText::new("Not confirmed yet").color(pal::dim()));
                                     }
                                 }
                                 if !s.checking
-                                    && !paused
                                     && widgets::button(ui, "Check again").on_hover_text("Asks Inara who this key belongs to (counts towards its limit of about 2 requests a minute)").clicked()
                                 {
                                     st.check_inara = true;
@@ -401,8 +416,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                                 )
                                 .wrap(),
                             );
-                            ui.hyperlink_to(format!("Contact Inara {}", icon::ARROW_SQUARE_OUT), "https://inara.cz/elite/cmdr/1/");
                         });
+                        link_row(g, "Contact Inara", "https://inara.cz/elite/cmdr/1/");
                     }
                     upload_state(g, UploadService::Inara, acc, status);
                 });
@@ -414,7 +429,14 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
 
 impl AccountsUi {
     pub fn quarantine(&mut self, ui: &mut Ui, owner: Option<&str>, service: Option<&nexus_uplink::Uplink>) {
-        let Some((owner,service))=owner.zip(service) else {self.archives=None;self.review=None;self.review_result=None;return};
+        let owner = owner.filter(|_| service.is_some());
+        if self.review_owner.as_deref() != owner {
+            self.review_owner = owner.map(str::to_owned);
+            self.archives = None;
+            self.review = None;
+            self.review_result = None;
+        }
+        let Some((owner, service)) = owner.zip(service) else { return };
         ui.collapsing("Quarantined reports", |ui| {
             let mut rows=service.held_reports(owner);
             let epoch=service.review_epoch();
@@ -445,5 +467,32 @@ impl AccountsUi {
                 } else if ui.button("Review closure").clicked(){self.review=Some(row);self.review_result=None;}
             }
         });
+    }
+}
+
+#[test]
+fn viewing_accounts_keeps_blank_identity_and_obeys_service_holds() {
+    let mut screen = crate::interaction::Screen::new(900.0, 1600.0);
+    let mut acc = Accounts::default();
+    let mut st = AccountsUi::default();
+    let status = StatusView {
+        receipts: Default::default(), eddn_reception: crate::market::EddnReception::Disabled,
+        eddn_feed: None, uplink: Default::default(), commander_ready: true,
+        live_upload_source: false, journal_version: None,
+    };
+    screen.settle(|ui| {
+        assert!(!show(ui, &mut acc, &mut st, Some("Fixture"), &status, |_| {}));
+    });
+    assert!(acc.edsm_commander.is_empty());
+    assert!(!inara_available(&acc, &status));
+    assert!(!st.check_inara);
+}
+
+#[test]
+fn provider_links_only_open_an_inara_commander_profile() {
+    assert!(inara_profile_url("https://inara.cz/elite/cmdr/123/"));
+    for invalid in ["https://inara.cz/elite/cmdr/", "https://example.org/elite/cmdr/123",
+                    "https://inara.cz/elite/cmdr/123/other", "http://inara.cz/elite/cmdr/123"] {
+        assert!(!inara_profile_url(invalid));
     }
 }

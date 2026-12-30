@@ -1693,7 +1693,10 @@ impl NexusApp {
                 self.market.set_listen(!isolated && self.settings.accounts.eddn_listen, self.rt.handle());
             }
         }
-        if std::mem::take(&mut self.accounts.check_inara) && status.live_upload_source && !isolated {
+        if std::mem::take(&mut self.accounts.check_inara)
+            && pages::accounts::inara_available(&self.settings.accounts, &status)
+            && self.objectives.ask_scope(&self.core.model.read()).is_some()
+        {
             self.sync.check_inara();
         }
         if commander_ready && self.sync.any_enabled() {
