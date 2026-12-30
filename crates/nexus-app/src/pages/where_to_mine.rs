@@ -56,6 +56,7 @@ pub struct WhereUi {
     show_options: bool,
     /// Rows shown near you.
     shown: usize,
+    origin: Option<egui::Id>,
     near: Slot<Result<Found, String>>,
     route: Slot<Result<Found, String>>,
     /// What the results were searched with (a route also its stops and destination).
@@ -81,6 +82,7 @@ impl Default for WhereUi {
             order: Order::Nearest,
             show_options: false,
             shown: ROWS,
+            origin: None,
             near: Slot::default(),
             route: Slot::default(),
             near_query: None,
@@ -139,7 +141,22 @@ fn odds_note() -> String {
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, route_end: Option<&str>) -> Option<Action> {
     let mut action = None;
+    let loc = &gs.location;
+    let origin = egui::Id::new((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, loc.system_address,
+        &loc.system, loc.star_pos.map(|p| p.map(f64::to_bits)), loc.last_arrival.0));
+    if st.origin.replace(origin).is_some_and(|prior| prior != origin) || loc.hyperspace {
+        st.near = Slot::default();
+        st.route = Slot::default();
+        st.near_query = None;
+        st.route_query = None;
+        st.shown = ROWS;
+    }
     let own = sf::own_grounds(gs);
+    if loc.hyperspace {
+        footnote(ui, "In transit · wait for arrival before searching for mining locations.");
+        your_grounds(ui, &own);
+        return None;
+    }
     let material = st.material;
     // Wide windows put this system and your grounds beside the search, where a long list doesn't push them away.
     widgets::split_min(ui, 0.68, 620.0, 308.0, |ui| search(ui, gs, st, spansh, rt, route_end, &own, &mut action), |ui| {
@@ -357,7 +374,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     if st.near.tick_result() {
         st.shown = ROWS;
     }
-    let origin = gs.location.star_pos;
+    let origin = gs.location.star_pos.filter(|p| p.iter().all(|x| x.is_finite()));
     controls_row(ui, |ui| {
         class_control(ui, st, own);
         volcanism_control(ui, st, own);
@@ -636,7 +653,9 @@ fn along_route(
     controls_row(ui, |ui| locations_control(ui, st));
     material_grounds(ui, st);
     let typed = st.to.trim().to_string();
-    let to = if typed.is_empty() { route_end.map(str::to_string) } else { Some(typed) };
+    let to = if typed.is_empty() {
+        route_end.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
+    } else { Some(typed) };
     if widgets::disclosure(ui, &mut st.show_options, "Options") {
         controls_row(ui, |ui| {
             arrival_option(ui, st);

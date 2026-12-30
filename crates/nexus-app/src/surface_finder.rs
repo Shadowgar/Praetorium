@@ -433,7 +433,13 @@ pub struct LocalBody {
 
 /// The landable planets of the commander's system that their scans described, most mining locations first.
 pub fn this_system(gs: &GameState) -> Vec<LocalBody> {
-    let Some(sys) = gs.exploration.systems.get(&gs.location.system_address) else { return Vec::new() };
+    let loc = &gs.location;
+    let Some(sys) = gs.exploration.systems.get(&loc.system_address) else { return Vec::new() };
+    if loc.hyperspace || loc.system_address == 0 || sys.address != loc.system_address
+        || (!loc.system.is_empty() && !sys.name.is_empty() && !sys.name.eq_ignore_ascii_case(&loc.system))
+    {
+        return Vec::new();
+    }
     let mut out: Vec<LocalBody> = sys
         .bodies
         .values()
@@ -760,6 +766,11 @@ mod tests {
         let list = this_system(&gs);
         assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["2", "1", "4"], "most locations first, the gas giant left out");
         assert_eq!(list[0].ground.map(|g| g.class), Some(Class::Icy));
+        gs.location.hyperspace = true;
+        assert!(this_system(&gs).is_empty());
+        gs.location.hyperspace = false;
+        gs.location.system = "Different".into();
+        assert!(this_system(&gs).is_empty());
     }
 
     /// Live: `cargo test -p nexus-app surface_finder -- --ignored --nocapture` (needs the internet).

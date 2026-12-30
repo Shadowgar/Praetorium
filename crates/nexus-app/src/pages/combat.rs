@@ -159,7 +159,13 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
         prefs.store(ui);
     }
 
+    if gs.location.hyperspace {
+        st.retire_commander_results();
+        footnote(ui, "In transit · nearby conflict search resumes after arrival.");
+        return None;
+    }
     let Some(db) = db else {
+        st.retire_commander_results();
         empty(ui, icon::DATABASE, "The galaxy database isn't open", "Wars are looked up in Praetorium's galaxy database, which couldn't be opened. Market › Database says why.");
         return action;
     };
@@ -172,7 +178,8 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
     let stale = st.asked.is_none() || retry || (!failed && st.asked.as_ref().is_some_and(|(_, at)| at.elapsed() >= REFRESH));
     if stale && !st.scan.busy() && !asked.system.is_empty() {
         let (db, system, address, pos) = (db.clone(), asked.system.clone(), asked.address, asked.pos);
-        if retry { st.scan.last = None; }
+        // A previous scan can be outside the selected age window during refresh.
+        st.scan.last = None;
         st.scan.run(ui.ctx(), move || {
             let origin = match pos {
                 Some(p) => Some(p),
@@ -235,7 +242,14 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) ->
     let mut action = None;
     // The current system is shown above, from the journal, unless someone has reported it since you arrived.
     let journal = gs.location.info.updated.0;
-    let hits: Vec<&ConflictHit> = scan.hits.iter().filter(|h| h.system_id64 != gs.location.system_address || h.updated_unix > journal).collect();
+    let local = |hit: &ConflictHit| {
+        if hit.system_id64 != 0 && gs.location.system_address != 0 {
+            hit.system_id64 == gs.location.system_address
+        } else {
+            !hit.system.trim().is_empty() && hit.system.eq_ignore_ascii_case(&gs.location.system)
+        }
+    };
+    let hits: Vec<&ConflictHit> = scan.hits.iter().filter(|h| !local(h) || h.updated_unix > journal).collect();
     let here = scan.hits.len() > hits.len();
     let within = match prefs.range.ly() {
         Some(ly) => format!("within {ly:.0} ly"),
@@ -279,7 +293,7 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) ->
         cards(ui, 2, 430.0, |c| {
             for hit in &hits {
                 c.add(|ui| {
-                    if let Some(a) = fight_card(ui, hit, false) {
+                    if let Some(a) = fight_card(ui, hit, if local(hit) { Report::LocalDatabase } else { Report::Nearby }) {
                         action = Some(a);
                     }
                 });
@@ -333,7 +347,14 @@ fn status_badge(status: ConflictStatus) -> (&'static str, Color32, &'static str)
 const DAYS_TIP: &str = "A conflict lasts up to seven days. Each day goes to the side that did more for itself (conflict zones won, bonds, missions), and it ends early once the other side can no longer catch up: usually when one side has won four days. Even days won at the end is a draw.";
 
 /// One fight: what, where, who, the score, and a route there.
-fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Journal,
+    LocalDatabase,
+    Nearby,
+}
+
+fn fight_card(ui: &mut Ui, hit: &ConflictHit, report: Report) -> Option<CombatAction> {
     let mut action = None;
     widgets::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -342,8 +363,9 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             badge(ui, hit.kind.label(), kind_color(hit.kind)).on_hover_text(kind_tip(hit.kind));
             let (text, color, tip) = status_badge(hit.status);
             badge(ui, text, color).on_hover_text(tip);
-            if here {
-                ui.label(RichText::new("You're here · Journal").font(display(size::CALLOUT)).color(pal::accent()));
+            if report != Report::Nearby {
+                let label = if report == Report::Journal { "You're here · Journal" } else { "Current system · Database" };
+                ui.label(RichText::new(label).font(display(size::CALLOUT)).color(pal::accent()));
             } else {
                 ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::text()));
             }
@@ -367,11 +389,11 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             });
         }
         let when = widgets::ago(Timestamp(hit.updated_unix));
-        about.push(if here { format!("as of your arrival, {when}") } else { format!("Database · reported {when}") });
+        about.push(if report == Report::Journal { format!("as of your arrival, {when}") } else { format!("Database · reported {when}") });
         ui.label(RichText::new(about.join(" · ")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(6.0);
         sides(ui, hit);
-        if !here {
+        if report == Report::Nearby && !hit.system.trim().is_empty() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if primary_button(ui, &format!("{}  Plot route", icon::NAVIGATION_ARROW)).on_hover_text("Plan the route on the Navigation page").clicked() {
@@ -465,7 +487,7 @@ fn faction_tip(s: &ConflictSide) -> String {
 /// place it is.
 fn here(ui: &mut Ui, gs: &GameState) {
     let loc = &gs.location;
-    if loc.system.is_empty() {
+    if loc.system.is_empty() || loc.hyperspace {
         return;
     }
     let info = &loc.info;
@@ -563,7 +585,7 @@ fn here(ui: &mut Ui, gs: &GameState) {
         cards(ui, 2, 430.0, |c| {
             for hit in &conflicts {
                 c.add(|ui| {
-                    fight_card(ui, hit, true);
+                    fight_card(ui, hit, Report::Journal);
                 });
             }
         });
@@ -585,11 +607,13 @@ const CRIMINAL_HERE: &str = "Criminal factions enforce their own laws with fines
 /// and zones of one intensity share theirs, so how many there are isn't known.)
 fn combat_signals(gs: &GameState) -> Vec<String> {
     let Some(sys) = gs.exploration.current_system() else { return Vec::new() };
-    if sys.address != gs.location.system_address {
+    if gs.location.hyperspace || sys.address == 0 || sys.address != gs.location.system_address
+        || (!sys.name.is_empty() && !sys.name.eq_ignore_ascii_case(&gs.location.system))
+    {
         return Vec::new();
     }
     // Odyssey writes a system's signals just before the jump that reaches it.
-    let since = Timestamp(gs.location.last_arrival.0 - 120);
+    let since = Timestamp(gs.location.last_arrival.0.saturating_sub(120));
     let mut out: Vec<String> = Vec::new();
     for s in sys.signals.iter().filter(|s| s.ts >= since) {
         // The key starts with the journal's own name for the signal: its symbol, the same in every game language.
@@ -1013,7 +1037,7 @@ fn design_02b_04_reports_and_actions() {
         });
     }
     scan.total = scan.hits.len();
-    screen.settle(|ui| { fight_card(ui, &scan.hits[0], true); });
+    screen.settle(|ui| { fight_card(ui, &scan.hits[0], Report::Journal); });
     screen.rect("You're here · Journal");
     screen.rect("Active");
     assert!(screen.find("Plot route").is_none());
@@ -1037,4 +1061,18 @@ fn design_02b_04_reports_and_actions() {
     screen.scroll(220.0, 160.0, 20000.0, &mut draw);
     screen.rect("Sector 02");
     assert!(matches!(action, Some(CombatAction::PlotTo(name)) if name == "Sector 02"));
+    scan.hits.truncate(1);
+    scan.total = 1;
+    scan.hits[0].updated_unix = 101;
+    screen.settle(|ui| { list(ui, &gs, &scan, prefs); });
+    screen.rect("Current system · Database");
+    assert!(screen.find("Plot route").is_none());
+    gs.location.hyperspace = true;
+    let mut st = CombatUi::new(None);
+    st.scan.last = Some(Ok(scan));
+    screen.settle(|ui| {
+        show(ui, &gs, None, crate::market::EddnReception::DatabaseUnavailable, &mut st);
+    });
+    screen.rect("In transit");
+    assert!(st.scan.last.is_none() && screen.find("Sector 01").is_none());
 }
