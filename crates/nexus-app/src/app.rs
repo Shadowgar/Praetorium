@@ -411,8 +411,7 @@ impl NexusApp {
             if self.navigation_scope != Some((model.source_generation(), model.active_generation())) {
                 return;
             }
-            self.nav.sync_ship(gs.fleet.current_ship_id);
-            self.nav.sync_carrier_identity(gs);
+            self.nav.sync_flight(gs);
             if let Some(p) = self.nav.planned.as_mut() {
                 p.advance_for(gs);
             }
@@ -1880,8 +1879,7 @@ impl NexusApp {
             self.last_jump_count = None;
         }
         if let Some(gs) = model.active() {
-            self.nav.sync_ship(gs.fleet.current_ship_id);
-            self.nav.sync_carrier_identity(gs);
+            self.nav.sync_flight(gs);
         }
     }
 

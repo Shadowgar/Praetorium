@@ -219,7 +219,30 @@ enum ShipPlotInputs {
     Exact { ship: Option<u64>, loadout: Option<String>, cargo: u32, options: ExactOptions },
 }
 
+// Compare routing inputs only. Fuel consumption, hull damage and a new
+// observation timestamp alone do not invalidate the remaining itinerary.
+#[derive(Clone, Copy, PartialEq)]
+struct FlightProfile {
+    range: f64,
+    mass: f64,
+    tank: f64,
+    cargo: i64,
+}
+
+impl FlightProfile {
+    fn read(gs: &GameState) -> Self {
+        let ship = gs.fleet.current();
+        Self {
+            range: ship.map_or(0., |s| s.max_jump_range),
+            mass: ship.map_or(0., |s| s.unladen_mass),
+            tank: ship.map_or(0., |s| s.fuel_main_capacity),
+            cargo: gs.inventory.cargo.total(),
+        }
+    }
+}
+
 pub struct NavUi {
+    flight_profile: Option<FlightProfile>,
     // Distinguish an initial observation from a ship becoming unknown.
     observed_ship: Option<Option<u64>>,
     ship_route_retired: bool,
@@ -296,7 +319,24 @@ impl Default for ExactOptions {
 }
 
 impl NavUi {
-    pub(crate) fn sync_ship(&mut self, id: Option<u64>) {
+    pub(crate) fn sync_flight(&mut self, gs: &GameState) {
+        self.sync_ship(gs.fleet.current_ship_id);
+        self.sync_carrier_identity(gs);
+        if let Some(previous) = self.flight_profile
+            && previous != FlightProfile::read(gs)
+        {
+            self.set_planned(None);
+            self.ship_route_retired = true;
+        }
+    }
+
+    fn activate_ship_route(&mut self, mut route: PlannedRoute, gs: &GameState) {
+        route.advance_for(gs);
+        self.set_planned(Some(route));
+        self.flight_profile = Some(FlightProfile::read(gs));
+    }
+
+    fn sync_ship(&mut self, id: Option<u64>) {
         if !self.observed_ship.replace(id).is_some_and(|old| old != id) {
             return;
         }
@@ -317,6 +357,7 @@ impl NavUi {
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
         self.ship_route_retired = false;
         self.carrier_route_retired = false;
+        self.flight_profile = None;
         self.planned = route;
         self.route_revision = self.route_revision.wrapping_add(1);
     }
@@ -484,6 +525,7 @@ impl Default for NavUi {
     fn default() -> Self {
         NavUi {
             observed_ship: None,
+            flight_profile: None,
             ship_route_retired: false,
             carrier_route_retired: false,
             workshop: None, empty_hold: false, active_options: None,
@@ -751,7 +793,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     }
     if st.ship_route_retired {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Ship changed. Check range and plot again before following the previous ship’s route.").color(pal::warn()));
+            ui.label(RichText::new("Ship, loadout or cargo changed. Check range and plot again.").color(pal::warn()));
             if ui.small_button("Dismiss").clicked() { st.ship_route_retired = false; }
         });
     }
@@ -1010,9 +1052,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                 if route.remaining().is_empty() {
                     st.job.last = Some(Err("The plotter returned no waypoints. Check your endpoints and plot again.".into()));
                 } else if st.workshop.is_none() {
-                    let mut route = route.clone();
-                    route.advance_for(gs);
-                    st.set_planned(Some(route));
+                    st.activate_ship_route(route.clone(), gs);
                     st.job = Slot::default();
                     st.ship_plot = None;
                 }
@@ -1695,6 +1735,36 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_flight_inputs_retire_only_the_bound_ship_plan() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(1);
+        gs.fleet.ships.insert(1, nexus_model::fleet::Ship::new(1, "adder"));
+        let mut nav = NavUi::default();
+        nav.sync_flight(&gs);
+        nav.to = "Achenar".into();
+        let route = |kind| PlannedRoute::new(kind, String::new(), String::new(), vec![]);
+        nav.activate_ship_route(route("Exact"), &gs);
+        gs.fleet.fuel_main = 8.;
+        gs.fleet.current_mut().unwrap().loadout_ts = Timestamp(99);
+        nav.sync_flight(&gs);
+        assert!(nav.planned.is_some());
+        gs.inventory.cargo.adjust("gold", None, 4, None);
+        nav.sync_flight(&gs);
+        assert!(nav.planned.is_none() && nav.ship_route_retired);
+        assert_eq!(nav.to, "Achenar");
+        assert!(nav.autoplot.is_none());
+        nav.activate_ship_route(route("Neutron"), &gs);
+        gs.fleet.current_mut().unwrap().max_jump_range = 19.;
+        nav.sync_flight(&gs);
+        assert!(nav.planned.is_none());
+        nav.activate_ship_route(route("Exact"), &gs);
+        nav.set_planned(Some(route("Tour")));
+        gs.fleet.current_mut().unwrap().unladen_mass = 12.;
+        nav.sync_flight(&gs);
+        assert_eq!(nav.planned.unwrap().kind, "Tour");
+    }
 
     #[test]
     fn ship_switch_retires_active_and_pending_ship_routes_only() {
