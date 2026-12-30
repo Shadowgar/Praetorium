@@ -964,10 +964,13 @@ impl Records<'_> {
         let exo = gs.objective_sample_estimate().map_or_else(|| "Unverified".into(), estimate);
         let mapping = estimate(gs.exploration.unsold_value());
         let rewards = self.mission.map_or(&[][..], |m| m.reward_rows.as_slice());
-        let proceeds = rewards
+        let market_gross = self.mission.filter(|m| m.trade)
+            .and_then(|m| m.gross_sale)
+            .map(|gross| format!("{} Cr", nexus_data::names::group_unsigned(gross)));
+        let proceeds = market_gross.as_deref().or_else(|| rewards
             .iter()
             .find(|r| r.label == "Objective-attributed Vista payout")
-            .map_or(UNKNOWN, |r| r.value.as_str());
+            .map(|r| r.value.as_str())).unwrap_or(UNKNOWN);
         let held = rewards
             .iter()
             .find(|r| r.label == "Held biological data estimate")
@@ -1002,10 +1005,12 @@ impl Records<'_> {
                     ui,
                     &[
                         ("Session net cash flow", delta.clone()),
-                        ("Mission realized proceeds", proceeds.into()),
+                        (if market_gross.is_some() { "Mission sale proceeds · gross" } else { "Mission realized proceeds" }, proceeds.into()),
                         (
                             "Receipts / attribution",
-                            if rewards.is_empty() {
+                            if market_gross.is_some() {
+                                "Journal market sale"
+                            } else if rewards.is_empty() {
                                 "Not established"
                             } else {
                                 "See activity records"

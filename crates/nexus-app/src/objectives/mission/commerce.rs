@@ -187,7 +187,7 @@ impl Trade {
         Some(Evidence {
             locator: event.cursor.clone(), at: event.at, kind,
             observation: Observed {
-                system: event_system, body: None, species: None, variant: None, commerce: Some(receipt),
+                system: event_system, body: None, species: None, variant: None, folded: vec![], commerce: Some(receipt),
             },
         })
     }
@@ -237,6 +237,32 @@ impl Trade {
 }
 
 impl Step {
+    // Only after validating the incoming transaction. Keep the newest locator
+    // of each group, every replay key and the exact sum, within V3 row limits.
+    pub(super) fn compact_receipts(&mut self) -> super::Outcome<()> {
+        let i = self.evidence.windows(2).position(|pair| {
+            pair[0].observation.folded.len() + pair[1].observation.folded.len() + 2 <= super::MAX_EVIDENCE
+        }).ok_or("Market receipt groups full. Reconcile against the journal before continuing.")?;
+        let old = &self.evidence[i];
+        let next = &self.evidence[i + 1];
+        let a = old.observation.commerce.ok_or("Missing receipt")?;
+        let b = next.observation.commerce.ok_or("Missing receipt")?;
+        if a.market != b.market || old.kind != next.kind {
+            return Err("Different market receipts".into());
+        }
+        let subtotal = Receipt {
+            market: a.market,
+            total: a.total.checked_add(b.total).ok_or("Receipt amount overflow")?,
+            tonnes: a.tonnes.checked_add(b.tonnes).ok_or("Receipt quantity overflow")?,
+        };
+        let old = self.evidence.remove(i);
+        let row = &mut self.evidence[i].observation;
+        row.commerce = Some(subtotal);
+        row.folded.push(old.locator.digest);
+        row.folded.extend(old.observation.folded);
+        Ok(())
+    }
+
     pub(super) fn totals(&self) -> Option<(u64, u64)> {
         self.evidence
             .iter()
@@ -273,10 +299,13 @@ impl Accepted {
                         },
                         value: format!("{} Cr", nexus_data::names::group_unsigned(r.total)),
                         basis: format!(
-                            "{} t {} · market {} · {}",
+                            "{} t {} · market {} · {}{}",
                             r.tonnes,
                             route.commodity,
                             r.market,
+                            if e.observation.folded.is_empty() { String::new() } else {
+                                format!("{} receipts through ", e.observation.folded.len() + 1)
+                            },
                             e.at.to_iso()
                         ),
                     });
@@ -340,6 +369,7 @@ impl Accepted {
             } else if step.evidence.len() > 1 {
                 let (tonnes, total) = step.totals()?;
                 let mut last = step.evidence.pop()?;
+                last.observation.folded.clear();
                 let receipt = last.observation.commerce.as_mut()?;
                 receipt.tonnes = tonnes;
                 receipt.total = total;

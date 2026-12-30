@@ -53,6 +53,14 @@ pub(crate) fn request_profile(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), Section::Commander));
 }
 
+pub(crate) fn retire_inspector(ctx: &egui::Context) {
+    let id = egui::Id::new("dashboard-details");
+    ctx.data_mut(|data| {
+        data.remove::<Section>(id);
+        data.remove::<bool>(id.with("expanded"));
+    });
+}
+
 fn guidance(o: &Objective, mission: Option<&MissionView>, cached: Option<&Guidance>) -> Guidance {
     let review = |label, action: &str, reason: &str| Guidance {
         label,

@@ -1284,7 +1284,9 @@ impl NexusApp {
                 if self.assistant.pending_trip() && self.assistant.alternative.is_none() {
                     let snapshot = self.objectives.local_snapshot(&model).filter(|(m,_)|
                         self.objectives.can_approve_trip() && m.pending_plan == self.assistant.objective_offer);
-                    let decision = ui.collapsing("Pending mission / Review trip", |ui| {
+                    let decision = egui::CollapsingHeader::new("Pending mission / Review trip")
+                        .id_salt(("trip", model.source_generation(), model.active_generation()))
+                        .show(ui, |ui| {
                         self.assistant.trip_controls(ui, &model, live, snapshot, &mut self.ask_ui.input)
                     }).body_returned.flatten();
                     if let Some(command) = decision && snapshot.is_some() {
@@ -2140,6 +2142,11 @@ impl eframe::App for NexusApp {
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
             self.objectives.refresh_recommendations(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
+                if epoch != 0 {
+                    pages::dashboard::retire_inspector(ctx);
+                    self.toasts.clear();
+                    self.board = Default::default();
+                }
                 let conversation_hidden = self.objective_ui.conversation_hidden;
                 self.objective_ui = Default::default();
                 self.objective_ui.conversation_hidden = conversation_hidden;

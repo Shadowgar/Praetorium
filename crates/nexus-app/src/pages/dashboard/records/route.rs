@@ -155,6 +155,7 @@ pub(in crate::pages::dashboard) struct View<'a> {
     current: bool,
     verified: bool,
     paused: bool,
+    mission_stop: Option<String>,
     replay: bool,
     arrived: bool,
     snapshot: Option<SnapshotStatus>,
@@ -296,6 +297,7 @@ impl<'a> View<'a> {
             current,
             verified,
             paused,
+            mission_stop: None,
             replay,
             arrived,
             snapshot,
@@ -316,6 +318,15 @@ impl<'a> View<'a> {
     pub(in crate::pages::dashboard) fn counts(&self) -> (usize, usize) {
         (self.fuel.scoopable, self.fuel.unknown)
     }
+    pub(in crate::pages::dashboard) fn with_mission(mut self, current: Option<&MissionView>) -> Self {
+        if let Some(leg) = current.and_then(|m| m.leg.as_ref())
+            && !self.arrived && (self.ahead == 0 || !leg.system.eq_ignore_ascii_case(self.dest()))
+        {
+            self.mission_stop = Some(leg.system.clone());
+        }
+        self
+    }
+
     fn dest(&self) -> &str {
         if self.ahead == 0 && let Some((system, _)) = self.g.jumping_to() { return system; }
         if let Some(n) = self.nodes.last() {
@@ -537,7 +548,8 @@ impl View<'_> {
         let start = index.saturating_sub(max / 2).min(count - max);
         let gap = r.width() / max as f32;
         let mut chosen = None;
-        let y = r.top() + 26.;
+        let compact = r.height() < 68.;
+        let y = r.top() + if compact { 16. } else { 26. };
         if count > max {
             let omitted = format!(
                 "{}–{} of {} · {} omitted",
@@ -563,7 +575,7 @@ impl View<'_> {
         for (i, n) in self.nodes[start..start + max].iter().enumerate() {
             let x = r.left() + gap * (i as f32 + 0.5);
             let mid = pos2(x, y);
-            let rect = Rect::from_min_size(pos2(x - gap / 2., r.top()), vec2(gap, 68.));
+            let rect = Rect::from_min_size(pos2(x - gap / 2., r.top()), vec2(gap, r.height().min(68.)));
             let leg = if n.origin {
                 if self.current { "HERE" } else { "—" }.into()
             } else {
@@ -613,9 +625,10 @@ impl View<'_> {
             p.circle_filled(mid, 6., tint);
             for (text, dy, font, color) in [
                 (n.class(), 6., FontId::monospace(10.), c.muted),
-                (&leg, 47., FontId::monospace(10.), c.text),
+                (&leg, if compact { 37. } else { 47. }, FontId::monospace(10.), c.text),
                 (quality, 60., FontId::proportional(9.), ring),
             ] {
+                if compact && dy != 37. { continue; }
                 let width = widgets::line_width(ui, text, font.clone()).min(gap - 1.);
                 line_at(
                     ui,
@@ -838,6 +851,13 @@ impl View<'_> {
             );
             y += 20.;
         }
+        if let Some(stop) = &self.mission_stop
+            && self.g.jumping_to().is_none() && bottom - y >= 50.
+        {
+            let label = if self.ahead > 0 { "Different route · Mission" } else { "Mission stop" };
+            line_at(ui, pos2(left, y + 7.), width, &format!("{label} / {stop}"), bold(11.), c.warn);
+            y += 16.;
+        }
         if let Some((_, class)) = self.g.jumping_to() {
             if bottom - y >= 16. {
                 line_at(ui, pos2(left, y + 8.), width, &self.risk(), bold(11.), if class == "N" { c.warn } else { c.text });
@@ -914,6 +934,9 @@ impl View<'_> {
             // A paused itinerary must not displace the fuel strip or its risk text.
             let reserve = if width >= 195. && !self.plan.is_some_and(|p| self.active && p.carrier().is_some()) { 47. } else { 16. };
 
+            let graph_h = if self.paused && graph_h == 68. && bottom - y < graph_h + reserve {
+                46.
+            } else { graph_h };
             if bottom - y >= graph_h + reserve {
                 if let Some(id) = self.graph(ui, band(y, graph_h), c, None) {
                     state.stop = Some(id);

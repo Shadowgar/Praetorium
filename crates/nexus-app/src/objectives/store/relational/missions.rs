@@ -531,7 +531,7 @@ pub(super) fn write(
             let retained = old_step.map_or(0, |old| {
                 old.evidence.iter().zip(&step.evidence).take_while(|(old, next)| old == next).count()
             });
-            // Only superseded provisional samples can leave an accepted step.
+            // Replace superseded provisional samples or compacted receipt groups atomically.
             for evidence in old_step.into_iter().flat_map(|old| &old.evidence).skip(retained) {
                 let locator = &evidence.locator;
                 tx.execute(

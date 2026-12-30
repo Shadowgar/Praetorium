@@ -1699,7 +1699,7 @@ pub(crate) fn pending_review(
 ) -> Option<PlanAction> {
     let mut action = None;
     egui::CollapsingHeader::new(format!("Pending proposal  /  {}", plan.offer.draft.title))
-        .id_salt("pending-ask-plan")
+        .id_salt(("pending-ask-plan", model.source_generation(), model.active_generation()))
         .show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("pending-plan-details")
                 .max_height((ui.available_height()*0.4).max(120.)).show(ui, |ui| {

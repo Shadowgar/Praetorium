@@ -1639,9 +1639,12 @@ mod tests {
         assert!(svc.sync_scope(&ai, &model));
         assert!(stopped.load(Ordering::Acquire));
         assert!(send.send(done("discard")).is_err());
-        let (_, stopped) = pending(&mut svc);
+        let (send, stopped) = pending(&mut svc);
+        send.send(done("stale trade proposal")).unwrap();
         svc.replace_source();
+        svc.poll();
         assert!(stopped.load(Ordering::Acquire));
+        assert!(svc.objective_offer.is_none() && svc.conv.is_empty());
         assert!(svc.scope.is_none() && svc.exchanges.is_empty());
     }
 

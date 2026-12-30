@@ -37,6 +37,8 @@ Keep the complete newer profile and its receipts together. Do not reset the data
 
 V3 stores individual market fills in the existing evidence rows, subject to the 24-record step limit and 1 MiB mission scope budget. Each fill needs a distinct journal line digest. Indistinguishable repeats count once. At a limit, retain the verified evidence and stop progression.
 
+Ordinary purchases and sales retain at most 24 evidence rows per step. On the next validated fill, two adjacent rows from the same step and market can share a subtotal at the later locator. Each group retains up to 24 distinct line digests including the locator. Quantities and amounts use checked addition. The original journal remains the source for individual lines and times. A full set of groups or a failed validation stops attribution for review. Existing blocked records are never automatically resumed. Keep the original journals and profile.
+
 Alpha.36 reads only one full transaction per trade step. In the prepared sibling only, completed split steps carry aggregate quantities and totals at the final locator. Incomplete purchase or sale rows remain only in the original, and affected open trades are blocked in the sibling. Use the original with the newer build to resume partial work or inspect individual receipts.
 
 Once a newer build has saved the pending proposal schema, even an empty table can prevent older readers opening the store. A V2 export alone does not remove that schema. Close the app and preserve the full profile and recovery files. Keep every copy private under the same account. Never point an older reader at the upgraded original.

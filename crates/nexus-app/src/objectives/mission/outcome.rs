@@ -239,7 +239,7 @@ impl Track {
         }
         if plan.choice.activity == Activity::Trade
             && matches!(event.event, Event::MarketBuy(_) | Event::MarketSell(_))
-            && (track.predates_approval(event.at) || plan.steps.iter().any(|s| s.evidence.iter().any(|e| e.locator.digest == event.cursor.digest))) {
+            && (track.predates_approval(event.at) || plan.steps.iter().any(|s| s.evidence.iter().any(|e| e.locator.digest == event.cursor.digest || e.observation.folded.contains(&event.cursor.digest)))) {
             // Matched commodity flows have their own cost basis and proceeds.
             return;
         }

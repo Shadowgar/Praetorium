@@ -1040,6 +1040,11 @@ fn researched_trade_mission_shows_interrupted_attribution() {
     trade_mission_fixture(false, true);
 }
 
+#[test]
+fn trade_receipt_boundary_reopens_both_steps_and_rejects_folded_replay() {
+    trade_mission_fixture(true, true);
+}
+
 fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     use crate::objectives::assessment::{AssessmentEvidence, AssessmentResult, Selection, assess};
     use crate::objectives::executive::DecisionContext;
@@ -1201,7 +1206,8 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
     );
 
     let name = match (travelling, interrupt) {
-        (_, true) => "researched-trade-interrupted",
+        (true, true) => "trade-receipt-boundary",
+        (false, true) => "researched-trade-interrupted",
         (true, false) => "researched-trade-travel",
         (false, false) => "researched-trade",
     };
@@ -1245,6 +1251,70 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         Some((0, Command::CreateActive(memory.objectives[0].draft.clone()))),
     );
     let id = saved.memory.active.unwrap();
+    if travelling && interrupt {
+        let Provenance::Trade { mut route } = choice.provenance else { panic!() };
+        route.tonnes = 25;
+        route.quoted_cost = 2500;
+        route.quoted_gross = 6250;
+        update(&mut store, &journal, Some((saved.revision, Command::AcceptMission(id, route.choice()))));
+        for (sale, market, system, step) in [(false, 50, 12345, 1), (true, 70, 2, 3)] {
+            journal.write("F100", system, json!({"event":"Docked","MarketID":market,"SystemAddress":system,
+                "StationName": if sale {"Buyer Port"} else {"Fixture Port"}}));
+            let line = |i: u64| {
+                let mut event = if sale {
+                    json!({"event":"MarketSell","MarketID":70,"Type":"Gold","Count":1,"SellPrice":250+i,"TotalSale":250+i})
+                } else {
+                    json!({"event":"MarketBuy","MarketID":50,"Type":"Gold","Count":1,"BuyPrice":100+i,"TotalCost":100+i})
+                };
+                event["timestamp"] = json!(format!("2026-12-03T17:0{}:{i:02}Z", u8::from(sale)));
+                event
+            };
+            for n in 1..=25 {
+                journal.write("F100", system, line(n));
+                if n < 23 { continue; }
+                let snapshot = update(&mut store, &journal, None);
+                let plan = &snapshot.memory.missions[0];
+                let s = &plan.steps[step];
+                let total = n * if sale {250} else {100} + n*(n+1)/2;
+                assert_eq!(s.totals(), Some((n, total)), "{:?}",plan.state);
+                assert_eq!(s.evidence.len(), (n as usize).min(MAX_EVIDENCE));
+                assert_eq!(s.completed_at.is_some(), n == 25);
+                if n == 25 {
+                    let mut invalid = plan.clone();
+                    let row = &mut invalid.steps[step].evidence[0];
+                    assert_eq!(row.observation.folded.len(), 1);
+                    row.observation.folded[0] = row.locator.digest;
+                    assert!(invalid.validate().is_err());
+                }
+                assert_eq!(plan.state == Lifecycle::Completed, sale && n == 25);
+                let view = snapshot.memory.mission_view(id).unwrap();
+                assert_eq!(view.acquisition_cost, Some(if sale {2825} else {total}));
+                assert_eq!(view.gross_sale, sale.then_some(total));
+                drop(store);
+                store = ProfileStore::open(&db).unwrap();
+                journal.write("F100", system, line(1));
+                let replay = update(&mut store, &journal, None);
+                assert_eq!(replay.memory.missions[0].steps, plan.steps);
+                assert_eq!(replay.memory.missions[0].state, plan.state);
+            }
+        }
+        let done = update(&mut store, &journal, None);
+        let view = done.memory.mission_view(id).unwrap();
+        assert!(view.completed && view.historical && view.leg.is_none());
+        assert!(view.rewards.join(" ").contains("3750 Cr commodity margin"));
+        assert_eq!(done.memory.active, Some(id));
+        assert_eq!(view.reward_rows.iter().filter(|row| row.basis.contains("2 receipts through")).count(), 2);
+        drop(store);
+        offline(profile, StorageAction::PrepareAlpha36).unwrap();
+        if let Some(exe) = std::env::var_os("PRAETORIUM_TEST_ALPHA36") {
+            let result = std::process::Command::new(exe)
+                .args(["--objective-storage", "recover-v3"])
+                .arg(profile.with_file_name("trade.alpha36-fallback"))
+                .output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        return;
+    }
     let approval = if !travelling && !interrupt {
         Command::ApproveIncomeTrip {
             draft,
@@ -1785,7 +1855,7 @@ fn recovery02_mapping_advice_after_completion() {
     accepted.outcome = Some(outcome::Track::new(&accepted.choice, Timestamp(5), true));
     accepted.steps[0].evidence.push(Evidence {
         locator: accepted.cursor.clone(), at: Timestamp(6), kind: Kind::Mapping,
-        observation: Observed { system: 10477373803, body: Some(1), species: None, variant: None, commerce: None },
+        observation: Observed { system: 10477373803, body: Some(1), species: None, variant: None, folded: vec![], commerce: None },
     });
     accepted.steps[0].completed_at = Some(Timestamp(6));
     accepted.state = Lifecycle::Completed;

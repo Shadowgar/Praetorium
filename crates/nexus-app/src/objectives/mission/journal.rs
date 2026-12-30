@@ -82,7 +82,7 @@ impl Observation {
             body: None,
             species: None,
             variant: None,
-            commerce: None,
+            folded: vec![], commerce: None,
         };
         let kind = match (task, &self.event) {
             (

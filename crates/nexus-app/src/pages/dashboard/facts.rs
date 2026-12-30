@@ -64,13 +64,14 @@ impl Activity {
     }
 }
 
-fn sale(event: &str) -> bool {
+fn transaction(event: &str) -> bool {
     matches!(
         event,
         "SellOrganicData"
             | "MultiSellExplorationData"
             | "SellExplorationData"
             | "MarketSell"
+            | "MarketBuy"
             | "RedeemVoucher"
     )
 }
@@ -102,8 +103,11 @@ pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activit
         })
         .map(|e| e.event.as_str());
     if l.docked {
-        if recent.clone().any(sale) {
-            return Redemption;
+        if let Some(event) = recent.clone().find(|name| transaction(name)) {
+            return match event {
+                "MarketBuy" | "MarketSell" => Trade,
+                _ => Redemption,
+            };
         }
         if local_market(gs).is_some() && !gs.inventory.cargo.items.is_empty() {
             return Trade;
@@ -469,6 +473,13 @@ mod tests {
         assert_eq!(classify(&gs), Trade);
         gs.feed.push_back(event("SellOrganicData"));
         assert_eq!(classify(&gs), Redemption);
+        gs.market = None;
+        gs.feed.push_back(event("MarketSell"));
+        assert_eq!(classify(&gs), Trade);
+        gs.feed.push_back(event("RedeemVoucher"));
+        assert_eq!(classify(&gs), Redemption);
+        gs.feed.push_back(event("MarketBuy"));
+        assert_eq!(classify(&gs), Trade);
         for mode in Activity::ALL {
             assert!(
                 !intelligence(&gs, mode, &[], &Source::Offline, &Connections::default()).is_empty()

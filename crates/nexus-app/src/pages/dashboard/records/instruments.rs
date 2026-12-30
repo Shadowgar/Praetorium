@@ -296,7 +296,7 @@ impl Instrument {
                 self.summary = "Objective priority".into();
                 self.source = "Mission journal".into();
                 self.aside.clear();
-                self.note = text.into();
+                self.note.clear();
                 self.items.retain(|item| item.name != text);
                 self.items.insert(0, Item::new("Next action", text, "", "Review in Objectives"));
             } else if !matches!(self.mode, Combat | Degraded) {

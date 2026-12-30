@@ -391,6 +391,28 @@ struct Placement {
     status: bool,
 }
 
+impl LayoutPlan {
+    // Only use free space below the market/mission pair. Short boards keep
+    // the compact summary. Never displace the market, watch or composer.
+    fn trade_decision(&mut self) {
+        for pair in self.tiles.windows(2) {
+            let [(Section::ActivityView, market), (Section::Objective, card)] = pair else { continue };
+            if market.left() != card.left() || market.bottom() >= card.top() { continue; }
+            let height = (self.ask.top() - 9. - card.top()).min(244.).min(market.height() - 1.);
+            if height >= 210. && height > card.height() {
+                let mut expanded = *card;
+                expanded.set_height(height);
+                if self.tiles.iter().all(|(s, r)| *s == Section::Objective || !expanded.intersects(*r))
+                    && let Some((_, rect)) = self.tiles.iter_mut().find(|(s, _)| *s == Section::Objective)
+                {
+                    *rect = expanded;
+                }
+            }
+            break;
+        }
+    }
+}
+
 impl Placement {
     fn valid_for(self, mode: Activity) -> bool {
         self.mode == mode && [self.goal, self.system, self.activity, self.route]
@@ -977,7 +999,9 @@ pub(crate) fn render(
         selected = Some(Section::Watch);
     }
     let commitment = current.map(|m| m.action.as_ref().map_or_else(|| m.status.clone(),
-        |action| format!("{} / {action}", m.status))).or_else(|| pending.map(str::to_owned));
+        |action| if m.trade && m.leg.is_some() {
+            action.lines().next().unwrap_or(action).to_owned()
+        } else { format!("{} / {action}", m.status) })).or_else(|| pending.map(str::to_owned));
     let docked = commitment.as_ref().filter(|_| shown == Docked && offers.is_empty()).map(std::slice::from_ref);
     let mut activity = facts::intelligence(gs, shown, docked.unwrap_or(options), source, &connections);
     if shown == Degraded {
@@ -986,7 +1010,7 @@ pub(crate) fn render(
         activity.push(format!("Feed · {}", connections.feed.as_deref().unwrap_or("No feed report")));
     }
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
-        matches!(mode, Survey | Sampling), connections.route);
+        matches!(mode, Survey | Sampling), connections.route).with_mission(current);
     b.route.bind(&route);
     let evaluations = if mode == Docked && offers.is_empty() {
         proposal.and_then(|p| p.mission.as_ref()).map(|m| m.candidate_records()).unwrap_or_default()
@@ -1037,7 +1061,10 @@ pub(crate) fn render(
         measured_fit
     };
     b.last_fit = Some(fit);
-    let plan = fit.compose(bounds, draft, b.thread, tight);
+    let mut plan = fit.compose(bounds, draft, b.thread, tight);
+    if arrangement == Trade && current.is_some_and(|m| m.trade) {
+        plan.trade_decision();
+    }
     #[cfg(test)]
     { b.rendered = plan.tiles.clone(); }
     for (section, rect) in plan.tiles {
@@ -1818,6 +1845,12 @@ mod tests {
             let market = tile(Section::ActivityView);
             assert!(market.height() > objective.height() && market.bottom() < objective.top());
             assert!(objective.height() <= 94.1 && objective.bottom() < layout.ask.top());
+            let mut loaded = layout;
+            loaded.trade_decision();
+            let expanded = loaded.tiles.iter().find(|p| p.0 == Section::Objective).unwrap().1;
+            assert_eq!(expanded.top(), objective.top());
+            assert!(expanded.bottom() < loaded.ask.top() && expanded.height() < market.height());
+            if height >= 700. { assert!(expanded.height() >= 210.); }
         }
     }
 

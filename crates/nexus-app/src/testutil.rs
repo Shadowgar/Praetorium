@@ -63,3 +63,21 @@ pub fn good(name: &str, buy: i64, stock: i64, sell: i64, demand: i64) -> Value {
     json!({ "name": name, "meanPrice": sell.max(buy), "buyPrice": buy, "stock": stock, "stockBracket": if stock > 0 { 2 } else { 0 },
             "sellPrice": sell, "demand": demand, "demandBracket": if demand > 0 { 2 } else { 0 } })
 }
+
+/// Seed only market observations for a new disposable desktop profile.
+/// The normal app owns all commander state and mission decisions.
+#[test]
+#[ignore = "creates a new offline desktop fixture directory"]
+fn offline_desktop_markets() {
+    let path = std::env::temp_dir().join(format!("praetorium-m1-desktop-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let db = GalaxyDb::open(path.join("galaxy.db")).unwrap();
+    if std::env::var_os("PRAETORIUM_TEST_R12_TRADE").is_some() {
+        station(&db, ("Colonia", 12345, 2.), "Jaques Station", 50, json!([good("gold",158333,192,0,0)]));
+        station(&db, ("Ratraii", 22222, 13.4), "Meridian Interstellar Exchange", 70, json!([good("gold",0,0,170000,250)]));
+    } else {
+        station(&db, ("Colonia", 12345, 2.), "Fixture Port", 50, json!([good("gold",1000,500,0,0)]));
+        station(&db, ("Horizon Sector AB-C d12-345", 22222, 6.), "Meridian Interstellar Exchange", 70, json!([good("gold",0,0,5400,500)]));
+    }
+    println!("Market fixture {}", path.display());
+}

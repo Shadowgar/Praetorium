@@ -203,6 +203,9 @@ pub(super) struct Observed {
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     commerce: Option<commerce::Receipt>,
+    // Earlier journal lines in the same bounded market subtotal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folded: Vec<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +287,13 @@ pub(crate) struct MissionView {
 }
 
 impl MissionView {
+    pub(crate) fn current_stop(&self) -> String {
+        match self.leg.as_ref().filter(|_| self.trade) {
+            Some(leg) => format!("{} · {}", leg.task, leg.target()),
+            None => self.status.clone(),
+        }
+    }
+
     pub(crate) fn route_warning(&self, end: &str) -> Option<String> {
         let leg = self.leg.as_ref()?;
         (!end.is_empty() && !leg.system.eq_ignore_ascii_case(end)).then(|| {
@@ -786,7 +796,9 @@ impl Accepted {
                     || self.steps[position - 1].completed_at.is_some());
             for (i, evidence) in step.evidence.iter().enumerate() {
                 let order = evidence.locator.order();
-                valid &= evidence.locator.valid()
+                valid &= (evidence.observation.folded.is_empty()
+                    || (self.choice.activity == Activity::Trade && matches!(step.task, Task::Acquire | Task::Sell)))
+                    && evidence.locator.valid()
                     && last < order
                     && order <= self.cursor.order()
                     && step.accepts(evidence)
@@ -822,7 +834,13 @@ impl Accepted {
                 let Provenance::Trade {route} = &self.choice.provenance else {return Err("Invalid trade.".into())};
                 let mut seen = std::collections::HashSet::new();
                 valid &= step.totals().is_some_and(|(qty,_)| qty <= route.tonnes)
-                    && step.evidence.iter().all(|e| seen.insert(e.locator.digest));
+                    && step.evidence.iter().all(|e| {
+                        let prior = &e.observation.folded;
+                        prior.len() < MAX_EVIDENCE
+                            && e.observation.commerce.is_some_and(|r| r.tonnes > prior.len() as u64 && r.total >= r.tonnes)
+                            && seen.insert(e.locator.digest)
+                            && prior.iter().all(|digest| seen.insert(*digest))
+                    });
             } else if step.task != Task::Sample {
                 valid &= step.evidence.len() <= 1;
             }
@@ -859,7 +877,7 @@ impl Accepted {
             return self.apply_extraction(event, &route.clone());
         }
         let candidate = if let Provenance::Trade { route } = &self.choice.provenance {
-            if self.steps.iter().flat_map(|s| &s.evidence).any(|e| e.locator.digest == event.cursor.digest) {
+            if self.steps.iter().flat_map(|s| &s.evidence).any(|e| e.locator.digest == event.cursor.digest || e.observation.folded.contains(&event.cursor.digest)) {
                 return Ok(());
             }
             if event.scoped && matches!(event.event,nexus_journal::Event::MarketBuy(_) | nexus_journal::Event::MarketSell(_))
@@ -917,6 +935,11 @@ impl Accepted {
                 self.sample_floor = Some(event.cursor.clone());
             }
             return Ok(());
+        }
+        if step.evidence.len() == MAX_EVIDENCE && self.choice.activity == Activity::Trade
+            && matches!(step.task, Task::Acquire | Task::Sell)
+        {
+            step.compact_receipts()?;
         }
         if step.evidence.len() >= MAX_EVIDENCE {
             return Err("The mission reached its evidence limit.".into());

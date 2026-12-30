@@ -242,7 +242,7 @@ impl<'a> View<'a> {
     }
     fn context(&self) -> String {
         if let Some(m) = self.mission.filter(|m| !m.historical) {
-            return format!("Accepted mission · {}", m.status);
+            return format!("Accepted mission · {}", m.current_stop());
         }
         if let Some(p) = self.proposal {
             let stage = if p.steps.is_empty() { "Research" } else { "Proposed" };
@@ -295,7 +295,15 @@ impl<'a> View<'a> {
         } else {
             format!("{} · {}", g.action, g.target)
         };
-        let reason = if !g.reason.is_empty() {
+        let reason = if let Some(m) = self.mission.filter(|m| m.trade && m.leg.is_some()) {
+            if let Some(gross) = m.gross_sale {
+                format!("{} gross proceeds · Review realized margin after purchase costs.", money(gross))
+            } else if let Some(cost) = m.acquisition_cost {
+                format!("{} purchase cost · No sale recorded yet.", money(cost))
+            } else {
+                "Verify the supplier and stock. Docking alone does not establish a purchase.".into()
+            }
+        } else if !g.reason.is_empty() {
             g.reason.clone()
         } else if self.mission.is_some_and(|m| !m.historical) {
             "Next unverified milestone in the accepted plan. Check journal coverage.".into()
@@ -578,14 +586,14 @@ impl View<'_> {
             if quick && button(ui, area(x+w-button_width,y+28.,button_width,24.),c,"Use mission system",true) {
                 *dest = leg.cloned().map(Action::PrepareLeg);
             }
-            line_at(
-                ui,
-                pos2(x, y + 39.),
-                if quick {w-button_width-6.} else {w},
-                hint,
-                bold(12.),
-                if warn { c.warn } else { c.muted },
-            );
+            let width = if quick { w - button_width - 6. } else { w };
+            let mut body = child(ui, area(x, y + 28. + extra, width, (remaining - 28. - extra).max(1.)));
+            let stop = leg.map(|l| format!("{} / {}", l.task, l.target()));
+            let text = if hint.starts_with("Bought ") || hint.starts_with("Sold ") {
+                hint
+            } else { stop.as_deref().unwrap_or(hint) };
+            wrapped(&mut body, text, 12., if remaining >= 62. + extra { 2 } else { 1 },
+                if warn { c.warn } else { c.muted });
             return open;
         }
         let full = remaining >= 215. + extra;
@@ -617,7 +625,7 @@ impl View<'_> {
         // Trade keeps a decision summary. The full ledger stays in Results.
         let show_ledger =
             !self.trade_summary && remaining >= 198. && self.mission.is_some_and(|m| !m.historical);
-        let show_progress = remaining >= 148.;
+        let show_progress = remaining >= 148. && (!self.trade_summary || remaining >= 204.);
         let foot = if show_ledger {
             75.
         } else if show_progress {
@@ -674,7 +682,14 @@ impl View<'_> {
         let stacked = !paired && frame.bottom() - at >= 90.;
         let end = frame.bottom() - if stacked { 63. } else if controls { 34. } else { 2. };
         let mut text = child(ui, area(dx, at, dw, (end - at).max(1.)));
-        let compact = leg.map(|leg| format!("{} / {}", leg.target(), leg.task));
+        let compact = leg.map(|leg| {
+            if let Some(action) = self.mission.filter(|m| m.trade).and_then(|m| m.action.as_deref())
+                && (action.starts_with("Bought ") || action.starts_with("Sold "))
+            {
+                return action.to_owned();
+            }
+            format!("{} / {}", leg.task, leg.target())
+        });
         wrapped(
             &mut text,
             compact.as_deref().unwrap_or(&decision),
@@ -955,8 +970,10 @@ impl View<'_> {
                             heading(ui, c, &act);
                             note(ui, c, &reason);
                             ui.add_space(9.);
-                            note(ui, c, &context);
-                            ui.add_space(10.);
+                            if !self.mission.is_some_and(|m| m.trade && m.leg.is_some()) {
+                                note(ui, c, &context);
+                                ui.add_space(10.);
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 let compare = self.proposal.is_some();
                                 let label = if compare { "Compare candidates" }
@@ -969,6 +986,10 @@ impl View<'_> {
                                 if let Some(leg) = self.mission.and_then(|m|m.leg.as_ref())
                                     && action(ui,c,"Use mission system") {
                                     *dest=Some(Action::PrepareLeg(leg.clone()));
+                                }
+                                if self.mission.is_some_and(|m| m.trade)
+                                    && action(ui, c, "Evidence & results") {
+                                    state.tab = 3;
                                 }
                                 if action(ui, c, "Inspect supporting context ↗") {
                                     *next = if self.mission.is_some_and(|m| m.blocked) {
@@ -1261,11 +1282,29 @@ impl View<'_> {
         let (paid, key, other) = self.ledger();
         let receipt = if self.mission.is_some_and(|m| m.gross_sale.is_some()) {
             "Journal sale · gross"
+        } else if self.mission.is_some_and(|m| m.trade && m.acquisition_cost.is_some()) {
+            "Purchase recorded · sale pending"
         } else if paid != "Unknown" && paid != UNKNOWN {
             "Matched Vista receipt"
         } else {
             "Unverified"
         };
+        if let Some(m) = self.mission.filter(|m| m.trade) {
+            ui.horizontal_wrapped(|ui| {
+                for step in &m.timeline {
+                    if let Some(quantity) = step.evidence.first()
+                        && (quantity.starts_with("Bought ") || quantity.starts_with("Sold "))
+                    {
+                        heading(ui, c, quantity);
+                    }
+                }
+                note(ui, c, m.journal_summary());
+            });
+            if let Some(action) = &m.action {
+                note(ui, c, action);
+            }
+            ui.add_space(6.);
+        }
         grid(ui, 2, |ui, i| {
             if i == 0 {
                 l.group(ui, "Outcome accounting", |ui| {
@@ -1305,7 +1344,7 @@ impl View<'_> {
                         note(ui, c, Objective::ARRIVAL_UNAVAILABLE)
                     }
                     if let Some(m) = self.mission {
-                        note(ui, c, &m.status);
+                        note(ui, c, m.current_stop());
                         for reward in &m.rewards {
                             ui.add_space(6.);
                             note(ui, c, reward)
@@ -1319,10 +1358,10 @@ impl View<'_> {
             if let Some(m) = self.mission
                 && !m.reward_rows.is_empty()
             {
-                note(ui, c, &m.status);
-                let rows = m
-                    .reward_rows
-                    .iter()
+                note(ui, c, m.current_stop());
+                let mut records: Vec<_> = m.reward_rows.iter().collect();
+                if m.trade { records.rotate_left(1); }
+                let rows = records.into_iter()
                     .map(|r| vec![r.label.into(), r.value.clone(), r.basis.clone()])
                     .collect::<Vec<_>>();
                 l.table(ui, &["Record", "Value", "Basis"], &rows, false);
