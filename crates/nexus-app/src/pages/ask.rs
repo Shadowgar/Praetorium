@@ -119,7 +119,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                             return true;
                         }
                         ui.push_id(record.name, |ui| {
-                            ui.label(record.line());
+                            ui.add(egui::Label::new(record.line()).wrap());
                             !ui.small_button(format!("Remove {}", record.name)).clicked()
                         }).inner
                     });
@@ -1159,6 +1159,45 @@ pub(super) fn render_exchanges(ui: &mut Ui, svc: &mut AssistantService, media: &
         }
         });
     }
+}
+
+#[test]
+fn six_dashboard_copies_survive_short_ask_and_keep_the_draft() {
+    use crate::interaction::Screen;
+    let mut screen = Screen::new(420., 475.);
+    let media = crate::game_media::Catalogue::load(&screen.ctx);
+    let mut svc = AssistantService::default();
+    let mut st = AskUi { input: "Keep this draft".into(), ..Default::default() };
+    let mut ai = AiSettings::default();
+    let gs = nexus_model::GameState::default();
+    let names = ["Current system", "Active objective", "Navigation", "Active ship",
+        "Activity intelligence", "Operational Watch"];
+    let mut select = |ui: &mut Ui| {
+        for name in names {
+            super::dashboard::attach(ui, &mut svc, name, &format!("{name} {}", "Long recorded value ".repeat(4)), &gs, Some(7));
+        }
+    };
+    // Select in reverse so each remaining button stays in view as copies wrap.
+    screen.settle(&mut select);
+    for name in names.into_iter().rev() {
+        screen.click(&format!("Attach {name}"), &mut select);
+    }
+    let copies = |s: &AssistantService| s.selections.iter().map(|r| r.line()).collect::<Vec<_>>();
+    let before = copies(&svc);
+    assert_eq!(before.len(), 6);
+    assert!(before.iter().all(|line| line.ends_with("journal time unknown")));
+    let mut draw = |ui: &mut Ui| {
+        assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((7,"Changed")), None), AskAction::None));
+    };
+    screen.settle(&mut draw);
+    screen.click(icon::PLUS, &mut draw);
+    let back = screen.rect("Return to composer");
+    screen.scroll(210., 310., -2400., &mut draw);
+    assert_eq!(back, screen.rect("Return to composer"));
+    screen.click("Return to composer", &mut draw);
+    assert_eq!(copies(&svc), before);
+    assert_eq!(st.input, "Keep this draft");
+    assert!(svc.exchanges.is_empty());
 }
 
 #[test]

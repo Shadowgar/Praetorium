@@ -1765,7 +1765,9 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub fn line(&self) -> String {
-        format!("{} · {} · journal {}", self.name, self.value, nexus_journal::Timestamp(self.observed).to_iso())
+        let at = nexus_journal::Timestamp(self.observed);
+        let time = if at.is_zero() { "time unknown".to_owned() } else { at.to_iso() };
+        format!("{} · {} · journal {}", self.name, self.value, time)
     }
 
     fn matches(&self, question: &str) -> bool {
