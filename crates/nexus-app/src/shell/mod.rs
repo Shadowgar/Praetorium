@@ -567,6 +567,7 @@ impl NexusApp {
                 StrokeKind::Inside,
             );
             let find = key == "search";
+            if find && !drawer { self.navigation_anchor = Some(r.id); }
             if find && !drawer && !self.directory_open && !self.restore_navigation_focus {
                 self.drawer_trigger = Some(r.id);
             }

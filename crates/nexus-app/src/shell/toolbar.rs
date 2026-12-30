@@ -228,6 +228,7 @@ impl NexusApp {
                     let width = if bar.width() < 480. { 36. } else { 92. };
                     let rect = Rect::from_min_size(pos2(bar.left() + 4., y - 17.), vec2(width, 34.));
                     let response = hit(ui, rect, "navigation-drawer", "Navigation", None, true);
+                    self.navigation_anchor = Some(response.id);
                     if !self.directory_open && !self.restore_navigation_focus { self.drawer_trigger = Some(response.id); }
                     if response.clicked() { self.drawer_open = true; }
                     if response.hovered() { ui.painter().rect_filled(rect, 4., c.tool_hover); }

@@ -171,6 +171,13 @@ fn design07_navigation() {
     assert_eq!(app.workspace_match, 1);
     screen.key(Key::ArrowUp, |ui| app.draw(ui));
     assert_eq!(app.workspace_match, 0);
+    screen.key(Key::ArrowDown, |ui| app.draw(ui));
+    screen.key(Key::Tab, |ui| app.draw(ui));
+    screen.key(Key::Enter, |ui| app.draw(ui));
+    assert_eq!(app.page, Page::Carrier);
+    assert!(!app.directory_open);
+    screen.frame(vec![shortcut.clone()], |ui| app.draw(ui));
+    screen.settle(|ui| app.draw(ui));
     screen.key(Key::Escape, |ui| app.draw(ui));
     assert!(app.workspace_search.is_empty() && !app.directory_open);
     screen.click_at(pos2(43.,73.), |ui| app.draw(ui));
@@ -244,8 +251,14 @@ fn design07_navigation() {
     assert!(!app.directory_open);
     assert!(screen.ctx.memory(|m| m.has_focus(trigger)));
     assert!(app.workspace_search.is_empty());
+    screen.frame(vec![shortcut.clone()], |ui| app.draw(ui));
     screen.size = vec2(680.0, 600.0);
     screen.settle(|ui| app.draw(ui));
+    assert!(app.directory_open);
+    screen.key(Key::Escape, |ui| app.draw(ui));
+    let anchor = app.navigation_anchor.unwrap();
+    assert_ne!(anchor, trigger);
+    assert!(screen.ctx.memory(|m| m.has_focus(anchor)));
     screen.click_at(pos2(55.0, 16.0), |ui| app.draw(ui));
     assert!(app.drawer_open);
     screen.frame(vec![shortcut], |ui| app.draw(ui));

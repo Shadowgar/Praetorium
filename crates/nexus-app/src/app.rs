@@ -81,6 +81,7 @@ pub struct NexusApp {
     directory_maximized: bool,
     drawer_trigger: Option<egui::Id>,
     restore_navigation_focus: bool,
+    navigation_anchor: Option<egui::Id>,
     focus_directory: bool,
     board: pages::dashboard::Board,
     #[cfg(debug_assertions)]
@@ -304,6 +305,7 @@ impl NexusApp {
             directory_maximized: false,
             drawer_trigger: None,
             restore_navigation_focus: false,
+            navigation_anchor: None,
             focus_directory: false,
             board: Default::default(),
             #[cfg(debug_assertions)]
@@ -2418,6 +2420,7 @@ impl NexusApp {
         let narrow = nav == 0.0;
         let colors = self.shell_colors(&ctx);
         self.navigation_shortcut(&ctx);
+        self.navigation_anchor = None;
         if !narrow {
             self.drawer_open = false;
             egui::Panel::left("nav").exact_size(nav).resizable(false)

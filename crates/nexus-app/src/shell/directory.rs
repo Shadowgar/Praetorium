@@ -97,7 +97,10 @@ impl NexusApp {
             }
         } else if self.restore_navigation_focus {
             if ctx.memory(|m| m.top_modal_layer().is_none()) {
-                if let Some(id) = self.drawer_trigger.take() {
+                // A resize may have replaced the sidebar search with the drawer button.
+                if let Some(id) = self.drawer_trigger.take()
+                    .filter(|id| ctx.read_response(*id).is_some()).or(self.navigation_anchor)
+                {
                     ctx.memory_mut(|m| m.request_focus(id));
                 }
                 self.restore_navigation_focus = false;
@@ -221,16 +224,17 @@ impl NexusApp {
             }
         }
         // Claim navigation keys before TextEdit can move its caret or relinquish focus.
-        let (up, down, enter) = if ui.memory(|m| m.has_focus(id)) {
+        let (up, down, enter, tab) = if ui.memory(|m| m.has_focus(id)) {
             ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
                     i.consume_key(Modifiers::NONE, Key::Enter),
+                    self.highlight_match && i.consume_key(Modifiers::NONE, Key::Tab),
                 )
             })
         } else {
-            (false, false, false)
+            (false, false, false, false)
         };
         let input = Rect::from_min_max(field.min + vec2(39., 10.), field.max - vec2(13., 10.));
         let response = ui.put(
@@ -311,7 +315,10 @@ impl NexusApp {
                             current && ui.memory(|m| m.has_focus(id)) && self.highlight_match;
                         let pinned = self.pinned(e);
                         let (open, pin) = result(ui, e, rect, c, pinned, selected);
-                        if reveal {
+                        if current && tab && e.target != Odyssey {
+                            open.request_focus();
+                            open.scroll_to_me(None);
+                        } else if reveal {
                             open.scroll_to_me(None);
                         }
                         if open.clicked() {
@@ -363,7 +370,8 @@ fn result(
     if can_pin {
         main.max.x -= 36.;
     }
-    let open = hit(ui, main, ("open", e.name), e.name, Some(selected), enabled);
+    let label = if enabled { e.name } else { "Odyssey · Unavailable" };
+    let open = hit(ui, main, ("open", e.name), label, Some(selected), enabled);
     if open.gained_focus() {
         open.scroll_to_me(None);
     }
