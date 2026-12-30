@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+### Source changes after Alpha.37
+
+- Frontier identifies the balance behind a journal conflict and uses the latest local confirmation even when the amount is unchanged. Carrier and sign-in errors have clearer labels.
+- The locked desktop overlay keeps its anchor across focus changes. Fleet shows exact observed rebuy.
+- Dashboard fits longer actions above the controls, shares the inspector tab row with terminology help and uses a compact itinerary when space is tight.
+
 ### 0.1.0-alpha.37 | Proposal continuity and integrated commodity trading
 
 - Review grouped receipts for frequent fills, see gross proceeds in session finances and reopen the appropriate commander record after a scope change.

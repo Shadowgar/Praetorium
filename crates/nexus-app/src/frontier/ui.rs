@@ -63,7 +63,7 @@ impl Frontier {
                     if self.auth_issue.is_some() || self.snapshot_issue.is_some() {
                         ui.collapsing("Sync details", |ui| {
                             if let Some(issue) = self.auth_issue {
-                                ui.label(issue.label());
+                                ui.label(format!("Sign-in or renewal · {}", issue.label()));
                             }
                             if self.snapshot_issue.is_some() {
                                 ui.label("The saved snapshot cache could not be read or written.");
@@ -158,6 +158,7 @@ fn show_records(group: &mut widgets::Group<'_>, model: &Model, cache: &super::Ca
 fn record_status(reading: Option<&super::Reading>, endpoint: Endpoint, local: &GameState, now: Timestamp) -> &'static str {
     let Some(reading) = reading else { return "Waiting for first sync" };
     match reading.issue {
+        Some(Error::Malformed) if endpoint == Endpoint::Carrier => "Unexpected carrier response",
         Some(Error::Unavailable | Error::Permissions) => "Unavailable",
         Some(Error::NoData) => "No data",
         Some(Error::Incomplete) => "Incomplete",
@@ -166,6 +167,7 @@ fn record_status(reading: Option<&super::Reading>, endpoint: Endpoint, local: &G
         None => reading.observation.as_ref().map_or("No record", |obs| match obs.assess(endpoint, local, now) {
             super::data::Evidence::Stale => "Stale",
             super::data::Evidence::UnknownAge => "Unknown observation time",
+            super::data::Evidence::Conflict if endpoint == Endpoint::Profile => "Journal conflict · credit balance",
             super::data::Evidence::Conflict => "Journal conflict",
             _ => "Available",
         }),
@@ -206,7 +208,11 @@ fn screenshot_cache(model: &Model) -> Option<super::Cache> {
 }
 
 fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &GameState, now: Timestamp) {
-    widgets::footnote(ui, &format!("{} / Retrieved {}", obs.assess(endpoint, local, now).label(), local_time(obs.received)));
+    let assessment = obs.assess(endpoint, local, now);
+    widgets::footnote(ui, &format!("{} / Retrieved {}", assessment.label(), local_time(obs.received)));
+    if obs.source_time.is_none() {
+        widgets::footnote(ui, "Provider observation time unknown. Retrieval time only.");
+    }
     if let Some(at) = obs.source_time {
         widgets::footnote(ui, &format!("Provider updated {}", local_time(at)));
     }
@@ -225,6 +231,11 @@ fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &Gam
             });
         }
         Payload::Profile(profile) => {
+            if let Some((_, balance)) = local.history.credit_samples.last() {
+                widgets::footnote(ui, &format!(
+                    "Balance comparison only · Local observation {} at {}. Fleet and modules are supplemental.",
+                    crate::widgets::credits(*balance), local_time(local.history.credit_observed_at)));
+            }
             egui::Grid::new("frontier-commander").show(ui, |ui| {
                 widgets::kv(ui, "Commander", profile.commander_name());
                 widgets::kv(ui, "Credit balance", credits(profile.credits()));

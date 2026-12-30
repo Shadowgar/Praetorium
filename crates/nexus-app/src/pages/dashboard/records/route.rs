@@ -934,8 +934,8 @@ impl View<'_> {
             // A paused itinerary must not displace the fuel strip or its risk text.
             let reserve = if width >= 195. && !self.plan.is_some_and(|p| self.active && p.carrier().is_some()) { 47. } else { 16. };
 
-            let graph_h = if self.paused && graph_h == 68. && bottom - y < graph_h + reserve {
-                46.
+            let graph_h = if bottom - y < graph_h + reserve {
+                graph_h - 22.
             } else { graph_h };
             if bottom - y >= graph_h + reserve {
                 if let Some(id) = self.graph(ui, band(y, graph_h), c, None) {
@@ -1924,6 +1924,12 @@ mod tests {
             v.sequence(ui, LayoutSpec(c), &mut selection);
         });
         screen.whole("of 40");
+        screen.whole("omitted");
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            let rect = ui.allocate_space(vec2(510., 60.)).1;
+            v.graph(ui, rect, c, None);
+        });
         screen.whole("omitted");
         assert_eq!(selection.stop, Some(v.nodes[39].id));
         g.cmdr.fid = "Another".into();

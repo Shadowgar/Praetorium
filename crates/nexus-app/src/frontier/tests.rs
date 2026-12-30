@@ -150,6 +150,10 @@ fn directory_market_shipyard_and_carrier_only_decode_known_fields() {
     let Payload::Carrier(carrier) = carrier else {
         panic!("wrong response type")
     };
+    for empty in ["null", "[]", "{}", r#"{"name":{"callsign":""}}"#] {
+        assert!(matches!(Payload::parse(Endpoint::Carrier,empty.as_bytes(),&scope),Err(Error::Incomplete)));
+    }
+    assert!(matches!(Payload::parse(Endpoint::Carrier,b"not JSON",&scope),Err(Error::Malformed)));
     assert_eq!(carrier.callsign(), Some("ABC-123"));
     assert_eq!((carrier.fuel, carrier.balance), (Some(423), None));
 }
@@ -173,6 +177,13 @@ fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downl
         response(endpoint, conflict, &scope, now).assess(endpoint, local, now),
         Evidence::Conflict
     );
+    let mut repeated = commander_at(Timestamp(now.0 - 100));
+    local_event(&mut repeated, now, "LoadGame",
+        r#"{"Commander":"Test Pilot","FID":"F42","Credits":1200,"Ship":"sidewinder","ShipID":1}"#, false);
+    let refreshed = repeated.active().unwrap();
+    assert_eq!(refreshed.history.credit_samples.len(),1);
+    assert_eq!(response(endpoint, conflict, &scope, Timestamp(now.0 - 15)).assess(endpoint, refreshed, now), Evidence::Stale);
+    assert_eq!(response(endpoint, conflict, &scope, now).assess(endpoint, refreshed, now), Evidence::Conflict);
     let mut cache = Reading::default();
     cache.set(Ok(agreed));
     let mut old = response(endpoint, conflict, &scope, Timestamp(now.0 - 60));

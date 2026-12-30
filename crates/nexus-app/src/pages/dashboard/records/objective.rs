@@ -690,25 +690,19 @@ impl View<'_> {
             }
             format!("{} / {}", leg.task, leg.target())
         });
-        wrapped(
-            &mut text,
-            compact.as_deref().unwrap_or(&decision),
-            if dh < 70. {
-                12.
-            } else if dh >= 116. {
-                16.
-            } else {
-                14.
-            },
-            if leg.is_some() && end - at >= 66. {
-                3
-            } else if end - at >= 41. {
-                2
-            } else {
-                1
-            },
-            c.text,
-        );
+        let action = compact.as_deref().unwrap_or(&decision);
+        let available = end - at;
+        let mut size = if dh >= 116. { 16. } else if dh >= 70. { 14. } else { 12. };
+        // Measure proportional text against the actual button boundary.
+        loop {
+            let galley = ui.painter().layout(action.into(), super::super::display(size), c.text, dw);
+            if size <= 12. || galley.size().y <= available {
+                let rows = galley.rows.iter().take_while(|row| row.rect().bottom() <= available).count();
+                wrapped(&mut text, action, size, rows.max(1), c.text);
+                break;
+            }
+            size -= 1.;
+        }
         let space = end - text.cursor().min.y;
         if space >= 14. {
             wrapped(
@@ -970,7 +964,7 @@ impl View<'_> {
                             heading(ui, c, &act);
                             note(ui, c, &reason);
                             ui.add_space(9.);
-                            if !self.mission.is_some_and(|m| m.trade && m.leg.is_some()) {
+                            if !fixed_summary && !self.mission.is_some_and(|m| m.trade && m.leg.is_some()) {
                                 note(ui, c, &context);
                                 ui.add_space(10.);
                             }

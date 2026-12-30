@@ -280,7 +280,19 @@ impl Payload {
                 }
                 Self::Shipyard(shipyard)
             }
-            Endpoint::Carrier => Self::Carrier(serde_json::from_slice(bytes).map_err(malformed)?),
+            Endpoint::Carrier => {
+                // A successful HTTP response may still lack a usable carrier.
+                // Keep prior evidence on incomplete data. Never infer ownership.
+                let value: serde_json::Value = serde_json::from_slice(bytes).map_err(malformed)?;
+                if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+                    return Err(Error::Incomplete);
+                }
+                let carrier: Carrier = serde_json::from_value(value).map_err(malformed)?;
+                if carrier.callsign().is_none_or(|s| s.trim().is_empty()) {
+                    return Err(Error::Incomplete);
+                }
+                Self::Carrier(carrier)
+            },
         })
     }
 }
@@ -336,7 +348,9 @@ impl Observation {
                 (
                     credit
                         .map(|((_, balance), remote)| u64::try_from(*balance).ok() == Some(remote)),
-                    credit.map(|((at, _), _)| *at),
+                    // The chart suppresses equal samples. Their newer observation
+                    // time still supersedes a conflicting provider balance.
+                    credit.map(|((at, _), _)| local.history.credit_observed_at.max(*at)),
                 )
             }
             Payload::Market(market) => {

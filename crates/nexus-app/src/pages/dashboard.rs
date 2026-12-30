@@ -565,7 +565,10 @@ fn wrapped(ui: &mut Ui, text: &str, size: f32, rows: usize, color: Color32) {
     let mut job = egui::text::LayoutJob::simple(text.into(), display(size), color, ui.available_width());
     job.wrap.max_rows = rows;
     let galley = ui.painter().layout_job(job);
-    let rect = ui.allocate_space(galley.size()).1;
+    let (id, rect) = ui.allocate_space(galley.size());
+    if galley.elided {
+        ui.interact(rect, id, egui::Sense::hover()).on_hover_text(text);
+    }
     ui.painter().galley(rect.min, galley, color);
 }
 

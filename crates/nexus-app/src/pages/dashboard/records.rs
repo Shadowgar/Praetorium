@@ -12,6 +12,10 @@ pub(super) mod objective;
 pub(super) mod instruments;
 
 pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
+    record_tabs(ui, c, titles, tab, None);
+}
+
+fn record_tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize, explain: Option<&mut bool>) {
         ui.spacing_mut().item_spacing = vec2(6., 6.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(10., 7.);
@@ -34,6 +38,9 @@ pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
                 if ui.add(button).clicked() {
                     *tab = i;
                 }
+            }
+            if let Some(show) = explain && action(ui, c, "Explain relevant terminology") {
+                *show = !*show;
             }
         });
         ui.spacing_mut().item_spacing = vec2(10., 0.);
@@ -212,13 +219,15 @@ impl Records<'_> {
             ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.visuals_mut().override_text_color = Some(c.text);
-            let (_, head) = ui.allocate_space(vec2(width, 68.));
+            let dense = max_height <= 740. && (goal.is_some() || route.is_some());
+            let inset = if dense { 8. } else { 0. };
+            let (_, head) = ui.allocate_space(vec2(width, 68. - inset * 2.));
             describe(ui, head, title);
             let margin = if small { 10. } else { 18. };
             let x = head.left() + margin;
             tracked(
                 ui,
-                pos2(x, head.top() + 24.),
+                pos2(x, head.top() + 24. - inset),
                 title,
                 bold(if small { 15. } else { 19. }),
                 -0.3,
@@ -232,10 +241,10 @@ impl Records<'_> {
                 sub.push_str(&format!(" · Current activity · {mode}"));
             }
             let text_width = (width - 2. * margin - 76.).max(1.);
-            system::line_at(ui, pos2(x, head.top() + 48.), text_width, &sub,
+            system::line_at(ui, pos2(x, head.top() + 48. - inset), text_width, &sub,
                 FontId::proportional(11.), c.muted);
             if widgets::line_width(ui, &sub, FontId::proportional(11.)) > text_width {
-                let bounds = Rect::from_min_size(pos2(x, head.top() + 39.), vec2(text_width, 18.));
+                let bounds = Rect::from_min_size(pos2(x, head.top() + 39. - inset), vec2(text_width, 18.));
                 ui.interact(bounds, id.with("scope"), egui::Sense::hover()).on_hover_text(&sub);
             }
             ui.painter()
@@ -288,8 +297,8 @@ impl Records<'_> {
                 && goal
                     .as_ref()
                     .is_some_and(|(view, _)| view.item.is_some_and(|o| o.draft.title.len() <= 100));
-            if let Some((_, state)) = &mut goal {
-                ui.add_space(8.);
+            if let Some((view, state)) = &mut goal && view.item.is_none() {
+                ui.add_space(if dense { 3. } else { 8. });
                 Frame::new().inner_margin(Margin::symmetric(margin as i8, 0)).show(ui, |ui| {
                     if action(ui, c, "Explain relevant terminology") {
                         state.explain = !state.explain;
@@ -303,19 +312,21 @@ impl Records<'_> {
                     .show(ui, |ui| view.summary(ui, LayoutSpec(c)));
             }
             // Measure the wrapped controls before sizing the scrollable record.
+            let mut explain = None;
             let tab_row: Option<(&[&str], &mut usize)> = if let Some((_, state)) = &mut system {
                 Some((&system::TABS, &mut state.tab))
             } else if let Some((_, state, _)) = &mut route {
                 Some((&route::TABS, &mut state.tab))
             } else if let Some((view, state)) = &mut goal && view.item.is_some() {
+                explain = Some(&mut state.explain);
                 Some((objective::TABS, &mut state.tab))
             } else {
                 None
             };
             if let Some((titles, tab)) = tab_row {
-                ui.add_space(5.);
+                ui.add_space(if dense { 1. } else { 5. });
                 Frame::new().inner_margin(Margin::symmetric(margin as i8, 0))
-                    .show(ui, |ui| tabs(ui, c, titles, tab));
+                    .show(ui, |ui| record_tabs(ui, c, titles, tab, explain));
             }
             let tabs_height = ui.cursor().top() - before_tabs;
             let height = (max_height - head.height() - tabs_height - footer - 3.

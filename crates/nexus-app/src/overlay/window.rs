@@ -362,7 +362,15 @@ impl Overlay {
         };
         // Keep the locked cockpit island off the desktop controls, including
         // the first docked frame. Preserve explicit visibility and editing.
-        let in_front = self.demo.is_some() || desktop_visible(prefs,self.in_front,ctx.input(|i|i.focused),view.moment);
+        let focused = ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
+            .is_some_and(|v| v.focused == Some(true) && v.minimized != Some(true)));
+        let obscures = focused && ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
+            .and_then(|v| v.inner_rect)).is_some_and(|root| {
+                let canvas = look.canvas() * draw::scale_of(ctx, &look);
+                self.position(ctx, prefs, canvas).is_some_and(|p| overlaps_header(p, canvas, root))
+            });
+        let in_front = self.demo.is_some() || (desktop_visible(prefs,self.in_front,focused,view.moment)
+            && visible_content(prefs, live, obscures, view.size, view.moment));
         let gone = view.size == Size::Gone;
         let view = if in_front { view } else { IslandView::default() };
         // See-through off, the window is the island's own: sized for this view before it shows (with nothing to show it
@@ -507,12 +515,8 @@ impl Overlay {
             Some(c) => (c.rect.size(), c.rect.min.to_vec2()),
             None => (canvas, Vec2::ZERO),
         };
-        let pos = self.position(ctx, prefs, canvas).map(|p| {
-            let root = ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
-                .filter(|v| v.minimized != Some(true) && v.focused == Some(true))
-                .and_then(|v| v.inner_rect));
-            root.map_or(p, |r| clear_header(p, canvas, r)) + offset
-        });
+        // Focus changes visibility only. Never move the saved gameplay anchor.
+        let pos = self.position(ctx, prefs, canvas).map(|p| p + offset);
         (pos, size, offset)
     }
 
@@ -623,13 +627,13 @@ impl Overlay {
     }
 }
 
-// Use a transient offset, preserving the commander's saved game position.
-fn clear_header(mut pos: Pos2, canvas: Vec2, root: Rect) -> Pos2 {
-    let header = Rect::from_min_size(root.min, Vec2::new(root.width(), 96.));
-    if Rect::from_min_size(pos, canvas).intersects(header) {
-        pos.y = header.bottom() + 6.;
-    }
-    pos
+fn overlaps_header(pos: Pos2, canvas: Vec2, root: Rect) -> bool {
+    Rect::from_min_size(pos, canvas).intersects(Rect::from_min_size(root.min, Vec2::new(root.width(), 96.)))
+}
+
+fn visible_content(prefs: &OverlayPrefs, live: bool, overlap: bool, size: Size, moment: Option<super::Moment>) -> bool {
+    if prefs.vr || !prefs.locked || moment == Some(super::Moment::Alert) { return true; }
+    !overlap && (live || size != Size::Minimal)
 }
 
 #[cfg(test)]
@@ -640,9 +644,14 @@ mod tests {
     fn overlay_clears_only_intersecting_header() {
         let root = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.));
         let size = Vec2::new(400., 100.);
-        assert!(clear_header(Pos2::ZERO, size, root).y > 96.);
+        assert!(overlaps_header(Pos2::ZERO, size, root));
+        let prefs = OverlayPrefs { locked: true, vr: false, ..Default::default() };
+        assert!(!visible_content(&prefs, true, true, Size::Compact, None));
+        assert!(visible_content(&prefs, true, false, Size::Compact, None));
+        assert!(!visible_content(&prefs, false, false, Size::Minimal, None));
+        assert!(visible_content(&prefs, true, true, Size::Expanded, Some(super::super::Moment::Alert)));
         for p in [Pos2::new(1300., 0.), Pos2::new(0., 200.)] {
-            assert_eq!(clear_header(p, size, root), p);
+            assert!(!overlaps_header(p, size, root));
         }
     }
 

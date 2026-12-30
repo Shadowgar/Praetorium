@@ -1,5 +1,11 @@
 # Praetorium — user guide
 
+## Development changes after Alpha.37
+
+In Accounts & Sync, expand the Frontier record to compare provider and local balance observations. The profile comparison covers credits only. Fleet information is supplemental. A retrieval time alone cannot establish when the provider observed the balance. An incomplete carrier response leaves any previous reading in place and does not establish ownership.
+
+The locked desktop overlay hides ordinary content when it would cover the focused application header and suppresses the idle minimal view offline. Its saved gameplay position stays fixed. In the objective inspector, terminology help wraps with the tabs. Hover over a shortened next action for the full text.
+
 ## Gameplay monitoring in Alpha.35
 
 Open the ship card to inspect headlights, landing gear, shields, night vision, cargo scoop, mass lock and available power allocations. Last known values include an observation time. After 30 seconds they no longer trigger current cockpit warnings. A vehicle or commander change requires fresh evidence.

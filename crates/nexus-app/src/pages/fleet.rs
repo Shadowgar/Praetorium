@@ -576,7 +576,7 @@ fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship) -> bool {
             widgets::facts(ui, &[
                 ("Hull value", short_credits(s.hull_value), pal::gold()),
                 ("Modules", short_credits(s.modules_value), pal::gold()),
-                ("Rebuy", short_credits(s.rebuy), pal::gold()),
+                ("Journal rebuy", if s.rebuy > 0 { crate::widgets::credits(s.rebuy) } else { "Unverified".into() }, pal::gold()),
             ]);
             ui.horizontal_wrapped(|ui| {
                 kv_inline(ui, "Loadout seen", if s.loadout_ts.is_zero() { "never".into() } else { s.loadout_ts.to_local_string("%d %b %Y") });
