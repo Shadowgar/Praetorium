@@ -570,7 +570,9 @@ pub fn show(
         return None;
     }
     if service.busy() {
-        if service.memory(model).is_none() {
+        if service.catching_up() {
+            ui.label("Updating mission progress from the journal. Saved progress is shown until the remaining events are processed.");
+        } else if service.memory(model).is_none() {
             ui.label("Loading objectives and notes…");
         }
     } else {

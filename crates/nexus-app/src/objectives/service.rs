@@ -204,6 +204,13 @@ impl ObjectiveService {
                     self.read_only = read_only;
                     self.issue = None;
                     let mut snapshot = snapshot;
+                    if more_journal {
+                        // A previous replacement offer may refer to a stop already
+                        // covered by the next batch. Recompute after catch-up.
+                        self.recovery_observed = None;
+                        self.recovery_inputs = None;
+                        self.recovery = None;
+                    }
                     snapshot.memory.recovery = self.recovery.clone();
                     self.snapshot = Some(snapshot);
                     self.observed = Some(observed);
@@ -232,7 +239,9 @@ impl ObjectiveService {
                 .iter()
                 .any(|o| o.status == Status::Running)
         });
-        if self.snapshot.is_none() || running && (self.more_journal || self.observed != Some(Observation::capture(model)))
+        // A suspended mission or a completed trip awaiting rewards can have
+        // another journal batch even when no objective is currently running.
+        if self.snapshot.is_none() || self.more_journal || running && self.observed != Some(Observation::capture(model))
         {
             if let Some(delay) = self
                 .refresh_at
@@ -306,14 +315,14 @@ impl ObjectiveService {
     }
 
     pub fn local_memory(&self, model: &Model) -> Option<&Memory> {
-        if self.pending.is_some() || self.issue().is_some() {
+        if self.busy() || self.issue().is_some() {
             return None;
         }
         self.memory(model)
     }
 
     pub(crate) fn local_snapshot(&self, model: &Model) -> Option<(&Memory, i64)> {
-        Some((self.memory(model)?, self.snapshot.as_ref()?.revision))
+        Some((self.local_memory(model)?, self.snapshot.as_ref()?.revision))
     }
 
     pub(crate) fn plan_input<'a>(&'a self, model: &'a Model, live: bool) -> Option<PlanInput<'a>> {
@@ -346,8 +355,12 @@ impl ObjectiveService {
             .is_some_and(|binding| binding.matches(model))
     }
 
+    pub fn catching_up(&self) -> bool {
+        self.more_journal && self.issue().is_none()
+    }
+
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.catching_up()
     }
 
     pub fn issue(&self) -> Option<&str> {
@@ -371,7 +384,7 @@ impl ObjectiveService {
     }
 
     pub fn submit(&mut self, command: Command, live: &Arc<RwLock<Model>>, model: &Model) -> bool {
-        if self.read_only || !self.is_bound(model) {
+        if self.read_only || self.catching_up() || !self.is_bound(model) {
             return false;
         }
         let revision = match &self.snapshot {
@@ -577,5 +590,42 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
         }
         let _ = result.try_send(Reply::Updated { id, output });
         wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_backlog_finishes_without_a_running_objective() {
+        let source = std::env::temp_dir();
+        let mut game = Model::default();
+        crate::objectives::tests::event(&mut game, 100, "LoadGame", r#"{"FID":"F1","Commander":"F1"}"#);
+        let live = Arc::new(RwLock::new(game));
+        let model = live.read();
+        let mut service = ObjectiveService::start(&source, false, || {});
+        let (send, work) = bounded(1);
+        let (result, receive) = bounded(1);
+        service.storage_issue = None;
+        service.send = Some(send);
+        service.receive = receive;
+        let now = Instant::now();
+        let reply = |id, more| {
+            result.send(Reply::Updated { id, output: Ok((Snapshot::default(),
+                Observation::capture(&model), false, more)) }).unwrap();
+        };
+        service.tick(Some(&source), &live, &model, now);
+        reply(work.try_recv().unwrap().id, true);
+        assert_eq!(service.tick(Some(&source), &live, &model, now), Some(REFRESH_INTERVAL));
+        assert!(service.busy() && service.memory(&model).is_some());
+        assert!(service.local_snapshot(&model).is_none());
+        assert!(!service.submit(Command::ResetScope, &live, &model));
+        service.tick(Some(&source), &live, &model, now + REFRESH_INTERVAL);
+        reply(work.try_recv().unwrap().id, false);
+        service.tick(Some(&source), &live, &model, now + REFRESH_INTERVAL);
+        assert!(!service.busy());
+        assert!(service.local_snapshot(&model).is_some());
+        assert!(work.try_recv().is_err());
     }
 }
