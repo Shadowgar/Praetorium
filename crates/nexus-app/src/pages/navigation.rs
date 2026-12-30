@@ -299,6 +299,7 @@ pub struct NavUi {
     /// Exact plotter options (as on spansh.co.uk/exact-plotter).
     pub exact: ExactOptions,
     job: Slot<Result<PlannedRoute, String>>,
+    request_sequence: u64,
     carrier_selection: Option<(CarrierKind, Option<u64>)>,
     carrier_plot: Option<CarrierPlot>,
     ship_plot: Option<ShipPlot>,
@@ -615,6 +616,7 @@ impl Default for NavUi {
             ship_to_carrier: false,
             planned: None,
             route_revision: 0,
+            request_sequence: 0,
             goto: None,
             autoplot: None,
             fell_back: false,
@@ -1149,6 +1151,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                     CarrierPlot { from, to, load }
                 });
                 st.job = Slot::default();
+                st.request_sequence = st.request_sequence.wrapping_add(1);
                 if let Some(fut) = make_request(gs, st, carrier, spansh) {
                     st.route_revision = st.route_revision.wrapping_add(1);
                     st.job.run_async(ui.ctx(), rt, fut);
@@ -2109,6 +2112,10 @@ mod tests {
 }
 
 impl NavUi {
+    pub(crate) fn failed_request(&self) -> Option<u64> {
+        (!self.job.busy() && matches!(self.job.last, Some(Err(_)))).then_some(self.request_sequence)
+    }
+
     pub(crate) fn route_request(&self) -> &'static str {
         if self.job.busy() { return "Route request pending"; }
         match &self.job.last {

@@ -201,7 +201,7 @@ pub(super) fn intelligence(
             if options.is_empty() {
                 rows.push("No ranked opportunities".into());
                 rows.push("Review an objective to compare supported options.".into());
-                if let Some(st) = &gs.location.station {
+                if let Some(st) = gs.location.station.as_ref().filter(|s| crate::station::station_time(gs, s).is_some()) {
                     for (service, label) in [
                         ("market", "Compare local demand in Market"),
                         ("exploration", "Review recorded cartography"),

@@ -41,6 +41,7 @@ pub(crate) struct Board {
     watch_scope: Option<egui::Id>,
     blocked_identity: Option<egui::Id>,
     sale_identity: Option<egui::Id>,
+    failure_identity: Option<egui::Id>,
     acknowledged: Vec<&'static str>,
     activity_row: usize,
     ship_tab: usize,
@@ -70,6 +71,7 @@ pub(crate) struct Connections {
     pub uploads: [&'static str; 4],
     pub totals: String,
     pub request: &'static str,
+    pub failed_request: Option<u64>,
     pub ai: bool,
     pub feed: Option<String>,
     pub sync: bool,
@@ -95,7 +97,7 @@ struct Notice {
     response: &'static str,
     page: Page,
 }
-fn reconcile_watch(b: &mut Board, gs: &GameState, blocked: Option<egui::Id>) {
+fn reconcile_watch(b: &mut Board, gs: &GameState, blocked: Option<egui::Id>, failed_request: Option<u64>) {
     let scope = egui::Id::new((
         &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, gs.fleet.current_ship_id,
     ));
@@ -104,12 +106,14 @@ fn reconcile_watch(b: &mut Board, gs: &GameState, blocked: Option<egui::Id>) {
         b.watch_key = None;
         b.watch_scope = Some(scope);
     }
-    let sale = gs.location.station.as_ref().filter(|_| gs.location.docked).map(|station| {
-        egui::Id::new((gs.location.system_address, station.market_id, &station.name,
-            gs.exploration.unsold_value()))
+    let sale = gs.location.station.as_ref().and_then(|station| {
+        let docked_at = crate::station::station_time(gs, station)?;
+        Some(egui::Id::new((gs.location.system_address, station.market_id, &station.name,
+            docked_at.0, gs.exploration.unsold_value())))
     });
     for (key, previous, current) in [
         ("Mission blocked", &mut b.blocked_identity, blocked),
+        ("Route request failed", &mut b.failure_identity, failed_request.map(egui::Id::new)),
         ("Cartography held", &mut b.sale_identity, sale),
     ] {
         if *previous != current {
@@ -194,7 +198,7 @@ fn queue(
             Page::Objectives,
         );
     }
-    if links.request.contains("failed") {
+    if links.failed_request.is_some() {
         add(
             "Before action",
             "Route request failed",
@@ -210,12 +214,8 @@ fn queue(
             Page::Settings,
         );
     }
-    if gs.location.docked
-        && gs
-            .location
-            .station
-            .as_ref()
-            .is_some_and(|st| st.has_service("exploration"))
+    if gs.location.station.as_ref()
+        .is_some_and(|st| crate::station::station_time(gs, st).is_some() && st.has_service("exploration"))
         && gs.exploration.unsold_value() > 0
     {
         add(
@@ -865,7 +865,7 @@ pub(crate) fn render(
     let blocked = current.filter(|m| m.blocked).map(|m| egui::Id::new((
         objective.map(|o| o.id), &m.destination, &m.status, &m.action, m.confirmed,
     )));
-    reconcile_watch(b, gs, blocked);
+    reconcile_watch(b, gs, blocked, connections.failed_request);
     let alerts = queue(gs, source, live, &connections, current);
     let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
         &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
@@ -2439,21 +2439,33 @@ mod tests {
     fn acknowledgements_follow_the_reported_mission_station_and_ship() {
         let mut gs = GameState::default();
         gs.location.docked = true;
-        gs.location.station = Some(Default::default());
+        gs.location.system_address = 1;
+        gs.location.system = "Sol".into();
+        let mut station = nexus_model::location::StationInfo::default();
+        station.system_address = 1;
+        station.system = "Sol".into();
+        station.name = "Port".into();
+        gs.location.station = Some(station);
         let mut b = Board::default();
         let first = Some(egui::Id::new(1));
         let next = Some(egui::Id::new(2));
-        reconcile_watch(&mut b, &gs, first);
-        b.acknowledged = vec!["Mission blocked", "Cartography held", "Low fuel"];
-        reconcile_watch(&mut b, &gs, first);
-        assert_eq!(b.acknowledged.len(), 3);
-        reconcile_watch(&mut b, &gs, next);
+        reconcile_watch(&mut b, &gs, first, Some(7));
+        b.acknowledged = vec!["Mission blocked", "Cartography held", "Low fuel", "Route request failed"];
+        reconcile_watch(&mut b, &gs, first, Some(7));
+        assert_eq!(b.acknowledged.len(), 4);
+        reconcile_watch(&mut b, &gs, first, Some(8));
+        assert!(!b.acknowledged.contains(&"Route request failed"));
+        reconcile_watch(&mut b, &gs, next, Some(8));
         assert_eq!(b.acknowledged, ["Cartography held", "Low fuel"]);
         gs.location.station.as_mut().unwrap().market_id = 45;
-        reconcile_watch(&mut b, &gs, next);
+        reconcile_watch(&mut b, &gs, next, Some(8));
+        assert_eq!(b.acknowledged, ["Low fuel"]);
+        b.acknowledged.push("Cartography held");
+        gs.location.hyperspace = true;
+        reconcile_watch(&mut b, &gs, next, Some(8));
         assert_eq!(b.acknowledged, ["Low fuel"]);
         gs.fleet.current_ship_id = Some(42);
-        reconcile_watch(&mut b, &gs, next);
+        reconcile_watch(&mut b, &gs, next, Some(8));
         assert!(b.acknowledged.is_empty());
     }
 
