@@ -402,7 +402,7 @@ impl DealsRequest {
             system_address: gs.location.system_address,
             query: DealQuery {
                 mode: p.abn_mode,
-                origin: gs.location.star_pos,
+                origin: market_origin(gs),
                 max_distance_ly: p.abn_radius,
                 min_ratio: p.abn_ratio,
                 min_pad: p.min_pad,
@@ -513,6 +513,8 @@ pub struct MarketUi {
     routes: Slot<Res<TradeRoute>>,
     /// The station the shown routes start at (`None`: routes around you).
     routes_from: Option<String>,
+    route_query: Option<TradeQuery>,
+    hotspot_query: Option<HotspotQuery>,
     /// Shopping trip: what's typed in its field, text that matched no commodity, the trip, what the plan asked for
     /// last (any change plans it again: the goods, what's aboard, the filters, where you are; `None`: plan again), and
     /// what the trip shown was planned for.
@@ -602,6 +604,8 @@ impl MarketUi {
             docked_market: None,
             routes: Slot::default(),
             routes_from: None,
+            route_query: None,
+            hotspot_query: None,
             trip_input: String::new(),
             trip_unknown: None,
             trip: Slot::default(),
@@ -1168,6 +1172,32 @@ fn vs_average(ui: &mut Ui, price: i64, average: Option<i64>, buying: bool) {
     ui.label(RichText::new(txt).color(col)).on_hover_text(format!("Galactic average {}", cr(avg)));
 }
 
+fn market_origin(gs: &GameState) -> Option<[f64; 3]> {
+    gs.location.star_pos.filter(|pos| !gs.location.hyperspace && pos.iter().all(|v| v.is_finite()))
+}
+
+fn current_station(gs: &GameState) -> Option<&nexus_model::location::StationInfo> {
+    gs.location.station.as_ref().filter(|s| s.market_id != 0 && crate::station::station_time(gs, s).is_some())
+}
+
+impl MarketUi {
+    fn match_routes(&mut self, query: Option<&TradeQuery>) {
+        if self.route_query.as_ref() != query {
+            self.routes = Slot::default();
+            self.routes_from = None;
+            self.route_query = None;
+        }
+    }
+
+    fn match_hotspots(&mut self, query: Option<&HotspotQuery>) {
+        if self.hotspot_query.as_ref() != query {
+            self.hotspots = Slot::default();
+            self.hotspot_prices = Slot::default();
+            self.hotspot_query = None;
+        }
+    }
+}
+
 /// Returns true when the price-alert rules changed (settings to save).
 pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut MarketUi, rt: &tokio::runtime::Handle, watches: &mut Vec<PriceWatch>) -> bool {
     st.page.tick_result();
@@ -1185,8 +1215,8 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
     st.trip.tick_result();
     st.here.tick_result();
     // The Station tab keeps the market you're docked at, and opens a market the moment you open it in the game.
-    st.docked_market = gs.location.station.as_ref().filter(|s| gs.location.docked && s.market_id != 0).map(|s| s.market_id);
-    if let Some(m) = gs.market.as_ref().filter(|m| m.market_id != 0)
+    st.docked_market = current_station(gs).map(|s| s.market_id);
+    if let Some(m) = crate::station::local_market(gs)
         && st.prefs.seen_docked != (m.market_id, m.timestamp.0)
     {
         st.prefs.seen_docked = (m.market_id, m.timestamp.0);
@@ -1253,7 +1283,7 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
     {
         crate::widgets::footnote(ui, note);
     }
-    let origin = gs.location.star_pos;
+    let origin = market_origin(gs);
     let ctx = ui.ctx().clone();
     let mut changed = false;
     // How many stations (and markets) the database knows, for what Services and Shopping trip say about its reach.
@@ -1277,7 +1307,7 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
             let ship_type = flown.map(|s| s.type_name.as_str()).filter(|n| !n.is_empty());
             let ship_name = ship_type.map_or_else(|| "your ship".to_string(), |n| format!("your {n}"));
             // Docked, routes can start at this station: buy here, sell elsewhere.
-            let docked = gs.location.station.as_ref().filter(|s| gs.location.docked && s.market_id != 0);
+            let docked = current_station(gs);
             if docked.is_some() {
                 if crate::widgets::segmented(ui, &mut st.prefs.routes_here, &[(false, "Around you"), (true, "From this station")]) {
                     // The other kind's results would read as this kind's.
@@ -1343,30 +1373,31 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
                 bar.field("", "", |ui| find |= crate::widgets::primary_button(ui, "Find routes").clicked());
             });
             ui.add_space(6.0);
-            let cargo = st.prefs.route_cargo.or(ship_cargo).unwrap_or(100);
-            if find && let Some(o) = origin {
-                let p = &st.prefs;
-                let q = TradeQuery {
-                    origin: o,
-                    // From a station, the hop is how far from here a route sells.
-                    radius_ly: if from.is_some() { p.hop } else { p.radius },
-                    max_hop_ly: p.hop,
-                    min_pad: p.min_pad,
-                    cargo_capacity: cargo.max(1),
-                    capital: gs.trade_capital(),
-                    max_age_hours: Some(p.max_age_h),
-                    include_carriers: p.carriers,
-                    include_planetary: p.planetary,
-                    from_market: from.map(|s| s.market_id),
-                    ..Default::default()
-                };
+            let cargo = p.route_cargo.or(ship_cargo).unwrap_or(100);
+            let query = origin.map(|o| TradeQuery {
+                origin: o,
+                // From a station, the hop is how far from here a route sells.
+                radius_ly: if from.is_some() { p.hop } else { p.radius },
+                max_hop_ly: p.hop,
+                min_pad: p.min_pad,
+                cargo_capacity: cargo.max(1),
+                capital: gs.trade_capital(),
+                max_age_hours: Some(p.max_age_h),
+                include_carriers: p.carriers,
+                include_planetary: p.planetary,
+                from_market: from.map(|s| s.market_id),
+                ..Default::default()
+            });
+            st.match_routes(query.as_ref());
+            if find && let Some(q) = query {
+                st.route_query = Some(q.clone());
                 st.routes_from = from.map(|s| s.name.clone());
                 let db = db.clone();
                 st.routes = Slot::default();
                 st.routes.run(&ctx, move || db.trade_routes(&q).map_err(|e| e.to_string()));
             }
             // The game writes a station's prices (Market.json) when its commodity market is opened.
-            if from.is_some_and(|s| gs.market.as_ref().is_none_or(|m| m.market_id != s.market_id)) {
+            if from.is_some() && crate::station::local_market(gs).is_none() {
                 crate::widgets::footnote(ui, "Open the commodity market in the game for this station's latest prices. Until then Praetorium uses what its database holds for it, if anything.");
             }
             if st.routes.last.is_none() && !st.routes.busy() {
@@ -1480,9 +1511,12 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
                 });
                 bar.field("", "", |ui| find |= crate::widgets::primary_button(ui, "Find hotspots").clicked());
             });
-            if find && let Some(o) = origin {
+            let query = origin.map(|origin| HotspotQuery { origin, signal: p.hotspot_signal.clone(), max_distance_ly: Some(p.max_dist), min_count: p.hotspot_min, limit: 50 });
+            st.match_hotspots(query.as_ref());
+            if find && let Some(q) = query {
+                let o = q.origin;
+                st.hotspot_query = Some(q.clone());
                 let p = &st.prefs;
-                let q = HotspotQuery { origin: o, signal: p.hotspot_signal.clone(), max_distance_ly: Some(p.max_dist), min_count: p.hotspot_min, limit: 50 };
                 let db2 = db.clone();
                 st.hotspots = Slot::default();
                 st.hotspots.run(&ctx, move || db2.hotspots_near(&q).map_err(|e| e.to_string()));
@@ -1556,7 +1590,7 @@ fn commodity_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) 
     if st.commodities.is_empty() {
         st.commodities = db.commodities();
     }
-    let origin = gs.location.star_pos;
+    let origin = market_origin(gs);
     let mut look_up: Option<String> = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
@@ -2736,12 +2770,12 @@ fn pins_panel(ui: &mut Ui, gs: &GameState, st: &mut MarketUi) -> Option<Nav> {
             ui.ctx().request_repaint();
         }
     }
-    let listed = carriers_here(gs);
+    let listed = if gs.location.hyperspace || gs.location.system_address == 0 { Vec::new() } else { carriers_here(gs) };
     let live = match &st.pins_live.last {
         Some(Ok(m)) => Some(m),
         _ => None,
     };
-    let here = gs.location.star_pos;
+    let here = market_origin(gs);
     let mut remove = None;
     let mut flip = None;
     crate::widgets::table(ui, "pins", |table| {
@@ -2885,7 +2919,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         );
         return None;
     }
-    let Some(origin) = gs.location.star_pos else {
+    let Some(origin) = market_origin(gs) else {
         st.plan = Slot::default();
         st.plan_key = None;
         empty(ui, icon::MAP_PIN, "Position unknown", "Jump or relog once so Praetorium knows where you are.");
@@ -3188,7 +3222,7 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
         );
         return None;
     }
-    let Some(origin) = gs.location.star_pos else {
+    let Some(origin) = market_origin(gs) else {
         st.trip = Slot::default();
         st.trip_key = None;
         empty(ui, icon::MAP_PIN, "Position unknown", "Jump or relog once so Praetorium knows where you are.");
@@ -3962,7 +3996,7 @@ fn market_list(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) {
             ui.spacing_mut().item_spacing.y = 2.0;
             let tiles = &st.prefs.tiles;
             // The station you're docked at, or else the last market the game showed you.
-            let docked = gs.location.station.as_ref().filter(|s| gs.location.docked && s.market_id != 0);
+            let docked = current_station(gs);
             match (docked, &gs.market) {
                 (Some(s), _) => {
                     list_heading(ui, "Docked at", |_| {});
@@ -4067,6 +4101,12 @@ fn station_search(ui: &mut Ui, db: &GalaxyDb, st: &mut MarketUi) -> Option<u64> 
 /// database still places here. Only markets the database has are listed until asked for the rest. "Open all" (and a
 /// screenshot run's first frame) asks for this system's markets side by side, through `open_here`.
 fn here_list(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, docked: Option<u64>, open: &mut Vec<u64>, open_here: &mut Option<Vec<u64>>) {
+    if gs.location.hyperspace || gs.location.system_address == 0 {
+        st.here = Slot::default();
+        st.here_key = None;
+        crate::widgets::footnote(ui, "Waiting for the journal to identify the current system.");
+        return;
+    }
     let listed = carriers_here(gs);
     let key = (gs.location.system_address, listed.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
     let stale = st.here_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60));
@@ -4128,7 +4168,7 @@ fn here_list(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, dock
     if std::mem::take(&mut st.autorun) {
         // A screenshot run of the Station tab: four markets side by side, this system's first, then the nearest stations'.
         let mut ids: Vec<u64> = openable.iter().copied().take(4).collect();
-        if let Some(origin) = gs.location.star_pos.filter(|_| ids.len() < 4) {
+        if let Some(origin) = market_origin(gs).filter(|_| ids.len() < 4) {
             let q = StationQuery { origin, services: Services::MARKET, limit: 12, ..Default::default() };
             for h in db.stations_near(&q).unwrap_or_default() {
                 if ids.len() < 4 && h.station.commodity_count > 5 && !ids.contains(&h.station.market_id) {
@@ -4324,7 +4364,7 @@ fn market_tiles(ui: &mut Ui, gs: &GameState, st: &mut MarketUi) -> Option<Nav> {
     if flash.is_some() {
         ui.ctx().request_repaint();
     }
-    let cx = TileCtx { loading: st.tiles_live.busy(), origin: gs.location.star_pos, prefs: &st.prefs, filter: &filter, best: &best, docked: st.docked_market, flash };
+    let cx = TileCtx { loading: st.tiles_live.busy(), origin: market_origin(gs), prefs: &st.prefs, filter: &filter, best: &best, docked: st.docked_market, flash };
     let area = ui.available_rect_before_wrap();
     let gap = 12.0;
     let cols = tile_columns(n, area.width(), area.height(), gap);
@@ -4906,7 +4946,7 @@ fn sell_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         empty(ui, icon::PACKAGE, "Nothing to sell", "No sellable cargo in your hold (mission cargo, stolen goods and limpets are left out).");
         return None;
     }
-    let Some(origin) = gs.location.star_pos else {
+    let Some(origin) = market_origin(gs) else {
         st.sell = Slot::default();
         st.sell_key = None;
         empty(ui, icon::MAP_PIN, "Position unknown", "Jump or relog once so Praetorium knows where you are.");
@@ -5228,7 +5268,7 @@ pub struct AlertRef {
 /// (with its filters), each a click away from being the alert's price.
 fn alert_reference(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) {
     let w = &st.new_watch;
-    let key = format!("{:?}", (w.commodity.trim().to_lowercase(), w.sell, w.max_ly, w.min_pad, w.carriers, w.min_qty, gs.location.star_pos));
+    let key = format!("{:?}", (w.commodity.trim().to_lowercase(), w.sell, w.max_ly, w.min_pad, w.carriers, w.min_qty, market_origin(gs)));
     let changed = st.alert_ref_key.as_deref() != Some(key.as_str());
     if changed {
         st.alert_ref = Slot::default();
@@ -5241,7 +5281,7 @@ fn alert_reference(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi
     };
     if changed || retry {
         st.alert_ref_key = Some(key);
-        let (db, origin) = (db.clone(), gs.location.star_pos);
+        let (db, origin) = (db.clone(), market_origin(gs));
         let q = CommodityQuery {
             commodity: w.commodity.trim().to_string(),
             mode: if w.sell { TradeMode::SellToStation } else { TradeMode::BuyFromStation },
@@ -5449,6 +5489,31 @@ mod tests {
         let updated = load_page(db, false, &bounded).unwrap().unwrap();
         assert_eq!((updated.latest[0].buy, updated.latest[0].updated_unix), (400, now - 60));
         assert_ne!(reported_age(updated.latest[0].updated_unix).0, "Age unknown");
+    }
+
+    #[test]
+    fn travel_and_changed_searches_retire_market_actions() {
+        let mut gs = GameState::default();
+        gs.location.star_pos = Some([1.0; 3]);
+        gs.location.hyperspace = true;
+        assert_eq!(market_origin(&gs), None);
+        let mut st = MarketUi::new(MarketPrefs::default());
+        let mut route = TradeQuery { from_market: Some(42), ..Default::default() };
+        st.route_query = Some(route.clone());
+        st.routes.last = Some(Ok(vec![]));
+        st.routes_from = Some("Port".into());
+        st.match_routes(Some(&route));
+        assert!(st.routes.last.is_some());
+        route.from_market = None;
+        st.match_routes(Some(&route));
+        assert!(st.routes.last.is_none() && st.routes_from.is_none());
+        let mut query = HotspotQuery { origin: [0.0; 3], signal: "Gold".into(), max_distance_ly: None, min_count: 1, limit: 50 };
+        st.hotspot_query = Some(query.clone());
+        st.hotspots.last = Some(Ok(vec![]));
+        st.hotspot_prices.last = Some(Ok(vec![]));
+        query.signal = "Platinum".into();
+        st.match_hotspots(Some(&query));
+        assert!(st.hotspots.last.is_none() && st.hotspot_prices.last.is_none());
     }
 
     #[test]

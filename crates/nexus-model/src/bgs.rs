@@ -161,17 +161,22 @@ impl Bgs {
 
     /// Totals per (system, faction, kind) since `since`, with the merits awarded in each system.
     pub fn summary(&self, since: Timestamp) -> Vec<SystemSummary> {
+        self.summary_between(since, Timestamp(i64::MAX))
+    }
+
+    /// Include both boundaries so the latest journal event counts at its recorded time.
+    pub fn summary_between(&self, since: Timestamp, through: Timestamp) -> Vec<SystemSummary> {
         use std::collections::BTreeMap;
         /// faction → kind → (amount, occurrences)
         type Factions<'a> = BTreeMap<&'a str, BTreeMap<BgsKind, (i64, u32)>>;
         // system → (its factions, its merits)
         let mut map: BTreeMap<&str, (Factions, i64)> = BTreeMap::new();
-        for a in self.actions.iter().filter(|a| a.ts >= since) {
+        for a in self.actions.iter().filter(|a| a.ts >= since && a.ts <= through) {
             let e = map.entry(a.system.as_str()).or_default().0.entry(a.faction.as_str()).or_default().entry(a.kind).or_default();
             e.0 += a.amount;
             e.1 += 1;
         }
-        for m in self.merits.iter().filter(|m| m.ts >= since && m.gained != 0) {
+        for m in self.merits.iter().filter(|m| m.ts >= since && m.ts <= through && m.gained != 0) {
             map.entry(m.system.as_str()).or_default().1 += m.gained;
         }
         map.into_iter()
@@ -264,6 +269,10 @@ mod tests {
         let found: Vec<_> = s.iter().map(|s| (s.system.as_str(), s.factions.len(), s.merits)).collect();
         assert_eq!(found, [("Alpha", 0, 5), ("Beta", 1, 37)], "a system with merits only has a card too");
         assert_eq!(b.merits_since(Timestamp::ZERO), 42);
+        assert!(b.summary_between(Timestamp::ZERO, Timestamp(9)).is_empty());
+        let at_sale = b.summary_between(Timestamp(10), Timestamp(10));
+        assert_eq!(at_sale.len(), 1);
+        assert_eq!((at_sale[0].merits, at_sale[0].factions.len()), (30, 1));
         let s = b.summary(Timestamp(15));
         assert_eq!(s.iter().map(|s| (s.system.as_str(), s.merits)).collect::<Vec<_>>(), [("Alpha", 5), ("Beta", 7)]);
         assert!(s[1].factions.is_empty(), "the sale was before the period");

@@ -73,20 +73,22 @@ fn show_at(ui: &mut Ui, gs: &GameState, st: &mut BgsPrefs, now: Timestamp) -> bo
         Period::SinceTick => last_tick(now, st.tick_hour_utc),
         Period::Day => Timestamp(now.0 - 86_400),
         Period::Week => Timestamp(now.0 - 7 * 86_400),
-        Period::All => Timestamp::ZERO,
+        Period::All => Timestamp(1),
     };
-    let first = gs.bgs.actions.iter().map(|a| a.ts).chain(gs.bgs.merits.iter().map(|m| m.ts)).min();
+    let first = gs.bgs.actions.iter().map(|a| a.ts).chain(gs.bgs.merits.iter().map(|m| m.ts)).filter(|t| t.0 > 0 && *t <= now).min();
     ui.label(RichText::new(counting(st.period, since, first)).small().color(pal::dim()));
     ui.add_space(6.0);
 
-    powerplay(ui, gs, since);
-    if !gs.location.system.trim().is_empty() {
+    powerplay(ui, gs, since, now);
+    if gs.location.hyperspace {
+        crate::widgets::footnote(ui, "Local faction report unavailable during hyperspace travel.");
+    } else if !gs.location.system.trim().is_empty() {
         system_report(ui, gs, now);
     } else {
         crate::widgets::footnote(ui, "Local faction report unavailable · system unknown");
     }
 
-    let summary = gs.bgs.summary(since);
+    let summary = gs.bgs.summary_between(since, now);
     if summary.is_empty() {
         empty(ui, icon::SCALES, "No BGS activity in this period", "Missions, bounties, bonds, trade and data sales are attributed to the factions they affect, and Powerplay merits to the system you were in.");
         return changed;
@@ -267,27 +269,32 @@ fn merits_here(ui: &mut Ui, merits: i64) {
         .on_hover_text("Powerplay merits the game awarded while you were in this system. The journal doesn't say which system an award counts for, so Praetorium places it where you were.");
 }
 
-fn powerplay(ui: &mut Ui, gs: &GameState, since: Timestamp) {
+fn powerplay(ui: &mut Ui, gs: &GameState, since: Timestamp, now: Timestamp) {
     card(ui, "Powerplay", |ui| {
-        let Some(pp) = &gs.cmdr.powerplay else {
+        let awards = gs.bgs.merits.iter().filter(|m| m.ts.0 > 0 && m.ts <= now);
+        let period = awards.clone().filter(|m| m.ts >= since).map(|m| m.gained).sum::<i64>();
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if let Some(pp) = &gs.cmdr.powerplay {
+            facts(ui, &[
+                ("Merits this period", group_digits(period), pal::accent()),
+                ("Power", pp.power.clone(), pal::purple()),
+                ("Rank", pp.rank.to_string(), pal::text()),
+                ("Total merits", group_digits(pp.merits), pal::gold()),
+                ("Pledged", crate::widgets::duration(pp.time_pledged_secs), pal::dim()),
+            ]);
+        } else {
             let status = if gs.cmdr.powerplay_observed { "Not pledged to a power." } else { "Powerplay affiliation unknown." };
             ui.label(RichText::new(status).color(pal::dim()));
-            return;
-        };
-        ui.spacing_mut().item_spacing.y = 4.0;
-        facts(ui, &[
-            ("Merits this period", group_digits(gs.bgs.merits_since(since)), pal::accent()),
-            ("Power", pp.power.clone(), pal::purple()),
-            ("Rank", pp.rank.to_string(), pal::text()),
-            ("Total merits", group_digits(pp.merits), pal::gold()),
-            ("Pledged", crate::widgets::duration(pp.time_pledged_secs), pal::dim()),
-        ]);
-        if gs.bgs.merits.len() > 1 {
+            if awards.clone().next().is_some() {
+                facts(ui, &[("Merits this period", group_digits(period), pal::accent())]);
+            }
+        }
+        if awards.clone().nth(1).is_some() {
             crate::widgets::section(ui, "Daily merits · all recorded days · local time");
             // Days are the commander's calendar days (local time), for the bars, the axis and the tooltip alike.
             let mut calendar = LocalDays::default();
             let mut per_day: std::collections::BTreeMap<i64, i64> = Default::default();
-            for m in &gs.bgs.merits {
+            for m in awards {
                 *per_day.entry(calendar.day(m.ts)).or_default() += m.gained;
             }
             // Whole days, so their dates are on the axis however few there are.
@@ -467,4 +474,12 @@ fn design_02b_04_merit_chart() {
         screen.settle(&mut draw);
         assert!(screen.labels().iter().any(|t| t.contains(&format!("\n{label}"))), "{:?}", screen.labels());
     }
+    gs.cmdr.powerplay = None;
+    gs.cmdr.powerplay_observed = true;
+    gs.bgs.merits.last_mut().unwrap().ts = Timestamp(now.0 + 1);
+    screen.settle(|ui| { show_at(ui, &gs, &mut st, now); });
+    screen.rect("Not pledged");
+    screen.whole("726");
+    screen.rect("Daily merits");
+    assert!(screen.find("98,765").is_none());
 }
