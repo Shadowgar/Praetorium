@@ -282,6 +282,28 @@ impl GameState {
         }
     }
 
+    /// Original plotted indices confirmed by a subsequent ship jump. The
+    /// departure row is not a visit. Repeated names require separate arrivals.
+    pub fn route_visits(&self) -> Vec<usize> {
+        let mut visits = Vec::new();
+        let Some(record) = self.route_record.as_ref().filter(|r|
+            !r.timestamp.is_zero() && self.route_clear_at.is_none() && r.route.len() > 1)
+        else { return visits };
+        let mut start = 1;
+        let first = self.history.jumps.partition_point(|j| j.ts <= record.timestamp);
+        for jump in &self.history.jumps[first..] {
+            if start == record.route.len() { break; }
+            if jump.carrier || jump.address == 0 || jump.ts <= record.timestamp { continue; }
+            if let Some(i) = record.route[start..].iter().position(|h|
+                h.system_address == jump.address && h.star_system.eq_ignore_ascii_case(&jump.system))
+            {
+                visits.push(start + i);
+                start += i + 1;
+            }
+        }
+        visits
+    }
+
     /// The plotted route still ahead. The system it was plotted from is dropped when the route arrives, and arrivals
     /// take the systems up to the one reached off it; read again mid-route (after a restart), the route still holds
     /// the systems behind, so everything after the current one is ahead.
@@ -2022,19 +2044,7 @@ impl GameState {
                     self.nav_route = r.route.clone();
                     // Rebuild progress on restart or a repeated file notification. The first
                     // occurrence is the plotted origin, never a subsequent return to it.
-                    let mut consumed = 0;
-                    if !r.timestamp.is_zero() {
-                        let first = self.history.jumps.partition_point(|j| j.ts <= r.timestamp);
-                        for jump in &self.history.jumps[first..] {
-                            if jump.carrier || jump.address == 0 || jump.ts <= r.timestamp { continue; }
-                            let start = consumed.max(1);
-                            if let Some(i) = r.route[start..].iter().position(|h|
-                                h.system_address == jump.address && h.star_system.eq_ignore_ascii_case(&jump.system))
-                            {
-                                consumed = start + i + 1;
-                            }
-                        }
-                    }
+                    let mut consumed = self.route_visits().last().map_or(0, |i| i + 1);
                     if consumed == 0 && self.location.system_address != 0
                         && r.route[0].system_address == self.location.system_address
                         && r.route[0].star_system.eq_ignore_ascii_case(&self.location.system)

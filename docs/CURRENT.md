@@ -2,6 +2,8 @@
 
 ## RECOVERY-01 · M1 source work after Alpha.38
 
+Companion itineraries resume from private commander and journal checkpoints when the arrival history matches. Missed objective stops remain due across refill detours. Dashboard separates confirmed visits from gaps in the journal. Local fuel comparisons use a 10% tank reserve or a higher configured Exact reserve. Commander review and explicit plotting remain required. Live ship, fuel and station access checks remain open.
+
 Draft PR #69 remains on HOLD. Alert delivery follows the current journal and commander. Changing ships retires Exact and Neutron plots. Logbook flags events added after a search. Display choices reopen without carrying journal searches or raw selections across scopes. Navigation separates skipped stops from visits, tracks repeated arrivals and retires plans on confirmed carrier replacement. Dashboard and full Ask share selected context. Ship instruments distinguish retained Status. Display reset reopens navigation groups and Manage favorites includes Welcome / About. Windows offline app tests passed 788 with 18 ignored through b978cf9. The final compact Objective changes passed 30 focused checks. Live operation and matched native parity remain open.
 
 Flight plots now retire after changed range, unladen mass, tank capacity or cargo. Compact Environment distinguishes earlier and undated scans. Objectives continues pending journal batches after the last running goal stops, withholds partial recommendations and returns narrow reviews to Mission. Logbook retries unavailable lines and copies original JSON or raw text.

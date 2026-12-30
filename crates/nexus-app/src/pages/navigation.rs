@@ -77,7 +77,7 @@ impl PlannedRoute {
         }
     }
 
-    fn required_stops(&self) -> bool {
+    pub(crate) fn required_stops(&self) -> bool {
         matches!(self.kind, "Road to riches" | "Bonus hunt" | "Exobiology" | "Surface mining" | "Trade run" | "Shopping trip" | "Tour")
     }
 

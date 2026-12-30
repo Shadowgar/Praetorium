@@ -1565,6 +1565,18 @@ impl View<'_> {
         mission: Option<&MissionView>,
     ) {
         let c = l.0;
+        let visits = self.g.route_visits();
+        let plot = record(self.g);
+        let cut = plot.len().saturating_sub(journal(self.g).len());
+        let companion = self.plan.filter(|_| self.active || self.nodes.is_empty());
+        let (visited, skipped) = if let Some(p) = companion {
+            (format!("{} matched stop{}", p.processed() - p.skipped(), if p.processed() - p.skipped() == 1 { "" } else { "s" }), p.skipped().to_string())
+        } else if let Some(&last) = visits.last() {
+            let missed = last.saturating_sub(visits.len());
+            (format!("{} journal arrivals", visits.len()), format!("{missed} passed without a matched jump"))
+        } else {
+            ("No matched journal jumps".into(), UNK.into())
+        };
         let mut pairs = vec![
             ("Route state", self.state().into()),
             ("Destination", self.dest().into()),
@@ -1589,8 +1601,8 @@ impl View<'_> {
                 "Distance travelled",
                 format!("{:.1} ly", self.g.session.distance_ly),
             ),
-            ("Visited history", "Only matched locations verified".into()),
-            ("Missed waypoints", "Not assessed".into()),
+            ("Visited history", visited),
+            ("Missed waypoints", skipped),
             ("Replot", "Commander review".into()),
         ];
         if self.active {
@@ -1603,10 +1615,20 @@ impl View<'_> {
         system::note(
             ui,
             c,
-            "Location or plan progress cannot verify skipped stops or mission completion.",
+            "A system visit does not confirm the objective task. Missing journal evidence leaves a visit unverified.",
         );
         ui.add_space(8.);
         navigation(ui, self.g, self.plan, advice, mission);
+        if let Some(plan) = self.plan.filter(|p| self.active && p.carrier().is_none())
+            && let (Some(next), Some(end)) = (plan.remaining().first(), journal(self.g).last())
+            && !next.system.eq_ignore_ascii_case(&end.star_system)
+        {
+            let ahead = journal(self.g).iter().any(|h| h.star_system.eq_ignore_ascii_case(&next.system));
+            if !ahead {
+                callout(ui, c, true, &format!("Recorded route ends at {} without the next waypoint {}. Check for a detour in Navigation.",
+                    end.star_system, next.system));
+            }
+        }
         if let Some(p) = self.plan {
             ui.label(
                 RichText::new(format!(
@@ -1622,22 +1644,30 @@ impl View<'_> {
                 .strong(),
             );
             for (i, w) in p.waypoints.iter().take(p.processed()).enumerate() {
-                let status = if p.visited(i) { "Visited" } else { "Skipped" };
+                let status = if p.visited(i) {
+                    "Visited"
+                } else if p.required_stops() {
+                    "Skipped · still required"
+                } else { "Skipped" };
                 system::note(ui, c, format!("{} · {status} · {}", i + 1, w.system));
             }
         }
-        let plot = record(self.g);
-        let cut = plot.len().saturating_sub(journal(self.g).len());
         for (i, h) in plot.iter().enumerate() {
             if i >= cut && !self.active {
                 break;
             }
             let label = if i >= cut {
                 "Journal route"
+            } else if i == 0 {
+                "Plotted origin"
+            } else if visits.binary_search(&i).is_ok() {
+                "Visited"
             } else if i + 1 == cut && matches_location(self.g, h) {
                 "Matched location"
+            } else if visits.last().is_some_and(|last| *last > i) {
+                "Passed · no matched jump"
             } else {
-                "Earlier or skipped"
+                "Earlier · unverified"
             };
             system::note(
                 ui,
@@ -2067,6 +2097,26 @@ mod tests {
         selection.bind(&view(&g));
         assert_eq!(selection.stop.unwrap().index, 1);
     }
+    #[test]
+    fn itinerary_shows_missed_required_occurrence_and_route_divergence() {
+        let g = game();
+        let mut stops = nav::active_route(&g, None);
+        stops[0].system = "Remote".into();
+        let mut p = PlannedRoute::new("Exobiology", String::new(), String::new(), stops);
+        p.advance("Stop 2");
+        let v = View::new(&g, Some(&p), &Source::Offline, false, true, false, None);
+        assert_eq!(v.next().unwrap().id.index, 0);
+        let mut screen = Screen::new(750., 950.);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.progress(ui, LayoutSpec(c), None, None);
+        });
+        screen.rect("1 matched stop");
+        screen.rect("Skipped · still required · Remote");
+        screen.rect("Visited · Stop 2");
+        screen.rect("Recorded route ends at Stop 5 without the next waypoint Remote");
+    }
+
     #[test]
     fn m1_travel_watch_keeps_scope_and_copy_target() {
         let mut g = game();

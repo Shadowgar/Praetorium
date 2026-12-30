@@ -1345,6 +1345,21 @@ fn route_loop_keeps_each_return_after_arrival_and_reread() {
     feed(&mut m, &[&jump("2026-10-01T10:04:00Z", "Beta", 200, 10.)]);
     m.apply_companion(&route, true, &mut Alerts::live());
     assert_eq!(ahead(&m), ["Gamma"]);
+    assert_eq!(m.active().unwrap().route_visits(), [1,2,3]);
+}
+
+#[test]
+fn route_visit_indices_exclude_detours_and_skipped_stops() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let route = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.), ("Gamma", 300, 20.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    feed(&mut m, &[&jump("2026-10-01T10:02:00Z", "Elsewhere", 500, 9.),
+        &jump("2026-10-01T10:03:00Z", "Gamma", 300, 20.)]);
+    assert_eq!(m.active().unwrap().route_visits(), [2]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(m.active().unwrap().route_visits(), [2]);
+    assert!(ahead(&m).is_empty());
 }
 
 #[test]
