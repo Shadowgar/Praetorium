@@ -240,6 +240,7 @@ struct Item {
     evidence: String,
     graphic: Graphic,
     key: Option<String>,
+    workspace: Option<Page>,
     caution: bool,
 }
 impl Item {
@@ -256,6 +257,10 @@ impl Item {
             state: state.into(),
             ..Default::default()
         }
+    }
+    fn workspace(mut self, page: Page) -> Self {
+        self.workspace = Some(page);
+        self
     }
     fn graphic(mut self, g: Graphic) -> Self {
         self.graphic = g;
@@ -446,6 +451,16 @@ impl Instrument {
                     let mut item =
                         Item::new(o.short_action(), &o.destination, &o.outcome, &o.requires)
                             .evidence(format!("{}\n{}", o.action, o.evidence));
+                    use crate::objectives::opportunities::Activity as Kind;
+                    item.workspace = Some(match o.activity {
+                        Kind::Map | Kind::Survey => Page::Exploration,
+                        Kind::Sample | Kind::Redeem => Page::Exobiology,
+                        Kind::Travel => Page::Navigation,
+                        Kind::Trade => Page::Market,
+                        Kind::Mining => Page::Mining,
+                        Kind::Service | Kind::Prepare => Page::Fleet,
+                        Kind::Replace => Page::Objectives,
+                    });
                     item.key = Some(o.id.clone());
                     self.items.push(item);
                 }
@@ -483,6 +498,11 @@ impl Instrument {
                         state,
                     )
                     .evidence(text);
+                    item.workspace = match key.split('/').next() {
+                        Some("map") => Some(Page::Exploration),
+                        Some("sample" | "redeem") => Some(Page::Exobiology),
+                        _ => None,
+                    };
                     item.key = Some(key.clone());
                     if let Some(n) = gain {
                         item.graphic = Graphic::Bar(n as f32 / max as f32, None);
@@ -825,6 +845,7 @@ impl Instrument {
                         bio.map_or_else(|| "Unknown".into(), credits),
                         "Held estimate",
                     )
+                    .workspace(Page::Exobiology)
                     .evidence(at(1)),
                 );
                 self.items.push(
@@ -834,6 +855,7 @@ impl Instrument {
                         credits(maps),
                         "Held estimate",
                     )
+                    .workspace(Page::Exploration)
                     .evidence(at(0)),
                 );
                 self.items.push(
@@ -1402,12 +1424,35 @@ impl Instrument {
         });
     }
 
+    // A recorded row can survive reordering, never key reuse or a change of activity.
+    fn current(&self, item: &Item, live: &Self) -> bool {
+        if self.identity != live.identity || self.mode != live.mode {
+            return false;
+        }
+        if let Some(key) = &item.key {
+            let unique = |view: &Self| view.items.iter().filter(|r| r.key.as_ref() == Some(key)).count() == 1;
+            if key.trim().is_empty() || !unique(self) || !unique(live) {
+                return false;
+            }
+        }
+        live.items.iter().any(|r| {
+            r.key == item.key && r.workspace == item.workspace && r.name == item.name
+                && r.sub == item.sub && r.value == item.value && r.state == item.state
+                && r.evidence == item.evidence
+        })
+    }
+
+    pub(in crate::pages::dashboard) fn destination(&self, index: usize, live: &Self) -> Option<Page> {
+        let item = self.items.get(index)?;
+        self.current(item, live).then_some(item.workspace.unwrap_or_else(|| self.mode.page()))
+    }
+
     pub(in crate::pages::dashboard) fn inspect(
         &self,
         ui: &mut Ui,
         c: Colors,
         index: &mut usize,
-        can_open: impl Fn(&str) -> bool,
+        live: &Self,
     ) -> Option<String> {
         let l = LayoutSpec(c);
         let mut open = None;
@@ -1456,6 +1501,10 @@ impl Instrument {
             } else {
                 Self::panel(ui, c, "Selected evidence", |ui| {
                     if let Some(item) = self.items.get(*index) {
+                        if !self.current(item, live) {
+                            ui.colored_label(c.warn, "Recorded selection changed or unavailable · Reopen to refresh");
+                            return;
+                        }
                         ui.label(RichText::new(&item.name).font(bold(18.)).color(c.text));
                         if !item.sub.is_empty() {
                             system::note(ui, c, &item.sub);
@@ -1489,17 +1538,8 @@ impl Instrument {
                             system::note(ui, c, &item.evidence);
                         }
                         if let Some(key) = &item.key {
-                            if can_open(key) {
-                                if ui.button("Open in Alternatives ↗").clicked() {
-                                    open = Some(key.clone());
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new(
-                                        "Candidate no longer available · Reopen to refresh",
-                                    )
-                                    .color(c.warn),
-                                );
+                            if ui.button("Open in Alternatives ↗").clicked() {
+                                open = Some(key.clone());
                             }
                         }
                     }
@@ -1553,6 +1593,7 @@ impl Instrument {
                 ui.columns(3, |cols| {
                     if cols[0].selectable_label(n == *index, &item.name).clicked() {
                         *index = n;
+                        cols[0].ctx().request_discard("Refresh selected evidence and workspace together");
                     }
                     if !item.sub.is_empty() {
                         caption(&mut cols[0], &item.sub);
@@ -1599,6 +1640,41 @@ mod targeted_review {
             &[],
             &[],
         )
+    }
+
+    #[test]
+    fn specialist_handoffs_follow_unique_unchanged_records() {
+        use crate::objectives::opportunities::Activity as Kind;
+        let gs = GameState::default();
+        let offer = |activity, id: &str| Opportunity {
+            activity, id: id.into(), destination: id.into(), action: "Review".into(),
+            outcome: "Unknown".into(), requires: "Verify".into(), evidence: format!("Evidence for {id}"),
+        };
+        let map = offer(Kind::Map, "map/1/2");
+        let sample = offer(Kind::Sample, "sample/1/3/4");
+        let build = |offers: &[&Opportunity]| Instrument::new(
+            Docked, Id::new("review"), String::new(), &[], Some(&gs), offers, &[], &[],
+        );
+        let snapshot = build(&[&map, &sample]);
+        let current = build(&[&sample, &map]);
+        assert_eq!(snapshot.destination(0, &current), Some(Page::Exploration));
+        assert_eq!(snapshot.destination(1, &current), Some(Page::Exobiology));
+        assert_eq!(snapshot.destination(2, &current), None);
+        assert_eq!(snapshot.destination(1, &build(&[&map])), None);
+        assert_eq!(snapshot.destination(1, &build(&[&sample, &sample])), None);
+        let mut changed = sample.clone();
+        changed.evidence = "New observations".into();
+        assert_eq!(snapshot.destination(1, &build(&[&changed])), None);
+        changed = sample.clone();
+        changed.destination = "Another body".into();
+        assert_eq!(snapshot.destination(1, &build(&[&changed])), None);
+        let mut other = current.clone();
+        other.identity = Id::new("another commander");
+        assert_eq!(snapshot.destination(0, &other), None);
+        assert_eq!(snapshot.destination(0, &view(&gs, Degraded)), None);
+        let held = view(&gs, Redemption);
+        assert_eq!(held.destination(0, &held), Some(Page::Exobiology));
+        assert_eq!(held.destination(1, &held), Some(Page::Exploration));
     }
 
     #[test]

@@ -1337,12 +1337,17 @@ pub(crate) fn render(
             };
             ui.data_mut(|d| d.insert_temp(opener, focused));
         }
-        if matches!(section, Section::Current | Section::ActivityView) && b.inspection.is_none() {
-            b.inspection = Some(if section == Section::Current {
-                let rows = facts::intelligence(gs, mode, options, source, &connections);
-                instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
-                    .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
-            } else { instrument.clone() });
+        let inspecting_activity = matches!(section, Section::Current | Section::ActivityView);
+        // Validate both inspectors against the active frame, including when the tile is pinned.
+        let active = (inspecting_activity && shown != mode).then(|| {
+            let rows = facts::intelligence(gs, mode, options, source, &connections);
+            instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
+                .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
+                .priority(commitment.as_deref())
+        });
+        let live_view = active.as_ref().unwrap_or(&instrument);
+        if inspecting_activity && b.inspection.is_none() {
+            b.inspection = Some(if section == Section::Current { live_view } else { &instrument }.clone());
         }
         let mut close = false;
         let mut next = section;
@@ -1533,15 +1538,11 @@ pub(crate) fn render(
                                 if shown != mode && section == Section::ActivityView {
                                     ui.label(format!("Pinned view · live context follows {}", mode.label()));
                                 }
-                                let keys = offers.iter().map(|o| o.id.as_str())
-                                    .chain(evaluations.iter().map(|r| r.0.as_str())).collect::<Vec<_>>();
-                                let available = |key: &str| view.identity == panel.identity && !key.is_empty() &&
-                                    keys.iter().filter(|k| **k == key).count() == 1;
-                                if let Some(key) = view.inspect(ui, colors, &mut b.activity_row, available) {
-                                    b.goal.inspect_candidate(key);
+                                if let Some(key) = view.inspect(ui, colors, &mut b.activity_row, live_view) {
+                                    b.goal.inspect_candidate(key, &panel);
                                     next = Section::Objective;
                                 }
-                                if view.mode == Survey {
+                                if view.mode == Survey && view.identity == panel.identity && mode == Survey {
                                     ui.label("Current survey evidence");
                                     survey(ui, gs, true);
                                 }
@@ -1643,10 +1644,14 @@ pub(crate) fn render(
                 if inspecting && let Some(view) = &b.inspection {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        if link(ui, &format!("Open {} workspace ↗", view.mode.page().label())).clicked() {
-                            destination = Some(Action::Open(view.mode.page()));
+                        if let Some(page) = view.destination(b.activity_row, live_view) {
+                            if link(ui, &format!("Open {} workspace ↗", page.label())).clicked() {
+                                destination = Some(Action::Open(page));
+                            }
+                            if page != view.mode.page() && link(ui, &format!("Open {} workspace ↗", view.mode.page().label())).clicked() {
+                                destination = Some(Action::Open(view.mode.page()));
+                            }
                         }
-                        if view.mode == Redemption { shortcuts(ui, &[Page::Exobiology, Page::Exploration], &mut destination); }
                         shortcuts(ui, &[Page::Logbook], &mut destination);
                     });
                 }
@@ -2223,6 +2228,7 @@ mod tests {
         screen.whole("SELECTED CANDIDATE");
         screen.key(Key::Escape,&mut draw);
         screen.click("Full view",&mut draw);
+        screen.rect("Open Exploration workspace");
         screen.click("Open Objectives workspace",&mut draw);
         assert!(opened.get());
     }

@@ -39,9 +39,36 @@ pub(in crate::pages::dashboard) struct Selection {
     candidate: usize,
     pub(super) explain: bool,
     activity_key: Option<String>,
+    reviewed: Option<ReviewedCandidate>,
 }
+
+#[derive(PartialEq)]
+struct ReviewedCandidate {
+    offer: Option<Opportunity>,
+    evaluation: Option<(String, String, String)>,
+}
+
+impl ReviewedCandidate {
+    fn resolve(key: &str, options: &[&Opportunity], evaluated: &[(String, String, String)]) -> Option<Self> {
+        let mut offers = options.iter().copied().filter(|o| o.id == key);
+        let mut records = evaluated.iter().filter(|r| r.0 == key);
+        let offer = offers.next();
+        let evaluation = records.next();
+        if key.trim().is_empty() || (offer.is_none() && evaluation.is_none())
+            || offers.next().is_some() || records.next().is_some()
+        {
+            return None;
+        }
+        Some(Self { offer: offer.cloned(), evaluation: evaluation.cloned() })
+    }
+}
+
 impl Selection {
-    pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, key: String) {
+    pub(in crate::pages::dashboard) fn inspect_candidate(&mut self, key: String, view: &View<'_>) {
+        let evaluated = view.proposal.and_then(|p| p.mission.as_ref())
+            .map(|m| m.candidate_records()).unwrap_or_default();
+        self.reviewed = ReviewedCandidate::resolve(&key, &view.options(), &evaluated);
+        self.candidate = usize::MAX;
         self.tab = 2;
         self.activity_key = Some(key);
     }
@@ -56,6 +83,8 @@ impl Selection {
             let carry = self.identity == Some(v.identity) && self.tab == 2 && self.activity_key.is_some();
             *self = Self {
                 activity_key: if carry { self.activity_key.take() } else { None },
+                reviewed: if carry { self.reviewed.take() } else { None },
+                candidate: if carry { usize::MAX } else { 0 },
                 tab: if carry { 2 } else { 0 },
                 identity: Some(v.identity),
                 proposal: v.proposal.map(Arc::downgrade).unwrap_or_default(),
@@ -1220,7 +1249,8 @@ impl View<'_> {
                 (id == Some(key)).then_some(i)
             });
             state.candidate = match (matching.next(), matching.next()) {
-                (Some(i), None) => i,
+                (Some(i), None) if state.reviewed.is_some()
+                    && ReviewedCandidate::resolve(key, &options, &evaluated) == state.reviewed => i,
                 _ => usize::MAX,
             };
         }
@@ -1252,7 +1282,9 @@ impl View<'_> {
                             if ui.add(btn).clicked() {
                                 state.activity_key = options.get(j).map(|o| o.id.clone())
                                     .or_else(|| choices[j].1.map(|r| r.0.clone()));
-                                state.candidate = j
+                                state.reviewed = state.activity_key.as_deref()
+                                    .and_then(|key| ReviewedCandidate::resolve(key, &options, &evaluated));
+                                state.candidate = if state.reviewed.is_some() { j } else { usize::MAX };
                             }
                             ui.add_space(5.);
                         }
@@ -1265,7 +1297,7 @@ impl View<'_> {
                 self.preview(ui, c, state, dest);
                 ui.add_space(6.);
                 if state.candidate == usize::MAX {
-                    note(ui,c,"The inspected candidate is no longer uniquely available. Choose a current record.");
+                    note(ui,c,"The inspected candidate changed or is no longer uniquely available. Choose a current record.");
                 }else if let Some(item)=options.get(state.candidate){
                     heading(ui,c,&item.destination);
                     note(ui,c,&item.action);
@@ -1822,6 +1854,24 @@ mod tests {
         }
     }
     #[test]
+    fn reviewed_candidate_rejects_reused_keys_and_ambiguous_evaluations() {
+        let (model, memory) = mapping_fixture();
+        let plan = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+        let mission = plan.mission.as_ref().unwrap();
+        let offers = mission.ranked_opportunities();
+        let records = mission.candidate_records();
+        let key = &offers[0].id;
+        let reviewed = ReviewedCandidate::resolve(key, &offers, &records).unwrap();
+        let mut changed = (*offers[0]).clone();
+        changed.action = "Different mission".into();
+        assert!(ReviewedCandidate::resolve(key, &[&changed], &records).as_ref() != Some(&reviewed));
+        let mut duplicate = records.clone();
+        duplicate.push(records.iter().find(|r| &r.0 == key).unwrap().clone());
+        assert!(ReviewedCandidate::resolve(key, &offers, &duplicate).is_none());
+        assert!(ReviewedCandidate::resolve(key, &[offers[0], offers[0]], &records).is_none());
+    }
+
+    #[test]
     fn activity_review_key_survives_reorder_and_removal() {
         let (model, memory) = mapping_fixture();
         let mut screen = Screen::new(1250., 850.);
@@ -1843,10 +1893,10 @@ mod tests {
             let v = View::new(model.active().unwrap(), Some(&memory), None, None, Some(&plan), true, Access::Editable);
             state.bind(&v);
             if revision == 1 {
-                state.inspect_candidate(v.options()[0].id.clone());
+                state.inspect_candidate(v.options()[0].id.clone(), &v);
             }
             if revision == 3 {
-                state.inspect_candidate("some-other-record".into());
+                state.inspect_candidate("some-other-record".into(), &v);
             }
             screen.settle(|ui| {
                 let l = LayoutSpec(Colors::new(ui.ctx().theme(), Default::default(), false));
