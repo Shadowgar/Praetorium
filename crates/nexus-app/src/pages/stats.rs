@@ -43,7 +43,13 @@ pub fn open_tab(ctx: &egui::Context, name: Option<&str>) {
     ctx.data_mut(|d| d.insert_persisted(tab_id(), tab));
 }
 
-pub fn show(ui: &mut Ui, gs: &GameState) {
+pub fn show_scoped(ui: &mut Ui, gs: &GameState, generation: (u64, u64)) {
+    // A different journal directory can contain the same commander and ShipIDs.
+    // Keep view preferences, but never reuse the previous source's totals or selection.
+    ui.push_id(("statistics-source", generation), |ui| show(ui, gs));
+}
+
+fn show(ui: &mut Ui, gs: &GameState) {
     let mut tab: u8 = ui.data_mut(|d| *d.get_persisted_mut_or(tab_id(), CAREER));
     if let Some(t) = widgets::tabs(ui, tab, &TABS)
         && t != tab
@@ -66,7 +72,7 @@ pub fn show(ui: &mut Ui, gs: &GameState) {
 /// Work the page does once rather than every frame: kept under `slot` while `key` stays the same.
 fn cached<T: Send + Sync + 'static>(ui: &Ui, slot: &str, key: impl std::hash::Hash + std::fmt::Debug, make: impl FnOnce() -> T) -> Arc<T> {
     let id = egui::Id::new(("stats-cache", slot));
-    let key = egui::Id::new(key);
+    let key = ui.id().with(key);
     if let Some((k, v)) = ui.data(|d| d.get_temp::<(egui::Id, Arc<T>)>(id))
         && k == key
     {
@@ -1282,7 +1288,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState) {
     });
     ui.add_space(GAP);
     // The ship picked in the table, or the one with the most time.
-    let sel_id = egui::Id::new(("stats-ship", &gs.cmdr.fid, &gs.cmdr.name));
+    let sel_id = ui.id().with(("stats-ship", &gs.cmdr.fid, &gs.cmdr.name));
     let picked: Option<Option<u64>> = ui.data(|d| d.get_temp::<Option<u64>>(sel_id));
     let selected = picked.filter(|p| rows.iter().any(|r| r.s.ship == *p)).unwrap_or(rows[0].s.ship);
     let mut clicked = None;
@@ -1507,7 +1513,7 @@ fn all_tab(ui: &mut Ui, gs: &GameState) {
     };
     let c = Career::new(stats);
     let zeros_id = egui::Id::new("stats-show-zeros");
-    let search_id = egui::Id::new("stats-search");
+    let search_id = ui.id().with(("stats-search", &gs.cmdr.fid, &gs.cmdr.name));
     let mut zeros: bool = ui.data_mut(|d| *d.get_persisted_mut_or(zeros_id, false));
     let mut search: String = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
@@ -1839,6 +1845,25 @@ mod design_02b_05 {
                 assert!(Arc::ptr_eq(&v, &cached(ui, "test", (&gs.cmdr.fid, bucket), || unreachable!())));
             });
         }
+    }
+
+    #[test]
+    fn switching_journal_roots_recomputes_identical_commander_periods() {
+        let mut gs = GameState::default();
+        gs.cmdr.fid = "F1".into();
+        let now = Timestamp::now();
+        gs.history.credit_samples = vec![(Timestamp(now.0 - 90 * 86400), 1000), (now, 3500)];
+        let mut screen = Screen::new(1080., 800.);
+        let mut draw = |ui: &mut Ui| show_scoped(ui, &gs, (1, 1));
+        screen.settle(&mut draw);
+        screen.click("Activity", &mut draw);
+        let period = |screen: &Screen| screen.ctx.data(|d| d.get_temp::<(egui::Id, Arc<Period>)>(
+            egui::Id::new(("stats-cache", "period")))).unwrap().1;
+        let original = period(&screen);
+        gs.history.credit_samples.clear();
+        screen.settle(|ui| show_scoped(ui, &gs, (2, 1)));
+        assert!(!Arc::ptr_eq(&original, &period(&screen)));
+        screen.rect("no balance");
     }
 
     #[test]

@@ -1509,7 +1509,7 @@ impl NexusApp {
             }
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),
             Page::Logbook => pages::logbook::show(ui, gs, &mut self.log, &self.core.index),
-            Page::Statistics => pages::stats::show(ui, gs),
+            Page::Statistics => pages::stats::show_scoped(ui, gs, (model.source_generation(), model.active_generation())),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
                 let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
