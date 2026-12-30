@@ -85,7 +85,7 @@ impl AlertHistory {
     pub fn show(&mut self, bell: &egui::Response) {
         let ctx = bell.ctx.clone();
         let max_h = (ctx.content_rect().height() * 0.62).clamp(160.0, 620.0);
-        let frame = widgets::popover_frame(&ctx.style_of(egui::Theme::Dark));
+        let frame = widgets::popover_frame(&ctx.style_of(ctx.theme()));
         let (items, since) = (&self.items, self.since);
         let mut clear = false;
         egui::Popup::from_response(bell)
@@ -108,9 +108,9 @@ impl AlertHistory {
                 });
                 let started = since.to_local_string("%H:%M");
                 let note = if items.len() >= KEEP {
-                    format!("Since Praetorium started at {started}, newest first: the last {KEEP}.")
+                    format!("Since the current alert log began at {started}, newest first: the last {KEEP}.")
                 } else {
-                    format!("Since Praetorium started at {started}, newest first.")
+                    format!("Since the current alert log began at {started}, newest first.")
                 };
                 ui.add(egui::Label::new(RichText::new(note).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);

@@ -155,7 +155,7 @@ pub struct Core {
     /// All discovered journal events. Raw reads check the indexed file and line identity.
     pub index: Arc<RwLock<JournalIndex>>,
     pub status: Arc<RwLock<CoreStatus>>,
-    pub alerts: Receiver<Alert>,
+    pub alerts: Receiver<((u64, u64), Alert)>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
     stop: Arc<AtomicBool>,
@@ -236,7 +236,7 @@ fn run(
     status: Arc<RwLock<CoreStatus>>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
-    alert_tx: Sender<Alert>,
+    alert_tx: Sender<((u64, u64), Alert)>,
     stop: Arc<AtomicBool>,
     repaint: impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -289,7 +289,7 @@ fn replay_and_follow(
     status: &RwLock<CoreStatus>,
     subscribers: &RwLock<Vec<Sender<LiveMsg>>>,
     scope_listener: &ScopeListener,
-    alert_tx: &Sender<Alert>,
+    alert_tx: &Sender<((u64, u64), Alert)>,
     stop: &AtomicBool,
     repaint: &impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -422,6 +422,7 @@ fn replay_and_follow(
                 break;
             }
         }
+        let alert_scope;
         let mut alerts = Alerts::live();
         alerts.high_value_threshold = scan_alert_threshold.load(Ordering::Relaxed);
         quiet.high_value_threshold = alerts.high_value_threshold;
@@ -447,6 +448,7 @@ fn replay_and_follow(
                             continue;
                         }
                         if m.active_generation() != commander_generation {
+                            alerts.items.clear();
                             update_scope(&m);
                             status.write().reset_snapshots();
                         }
@@ -524,6 +526,7 @@ fn replay_and_follow(
                             let previous = m.active_generation();
                             begin_file(&mut m, &mut current, &f);
                             if m.active_generation() != previous {
+                                alerts.items.clear();
                                 update_scope(&m);
                                 status.write().reset_snapshots();
                             }
@@ -550,6 +553,11 @@ fn replay_and_follow(
                     }
                 }
             }
+            // A watch batch may span a commander change. Never relabel earlier alerts.
+            alert_scope = (m.source_generation(), m.active_generation());
+            if m.verified_fid().is_none() {
+                alerts.items.clear();
+            }
         }
         {
             let mut st = status.write();
@@ -565,7 +573,7 @@ fn replay_and_follow(
             return false;
         }
         for a in alerts.items {
-            let _ = alert_tx.send(a);
+            let _ = alert_tx.send((alert_scope, a));
         }
         if !forward.is_empty() {
             let mut subs = subscribers.write();

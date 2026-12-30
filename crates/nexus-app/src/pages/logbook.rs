@@ -8,7 +8,7 @@ use nexus_journal::{JournalIndex, Timestamp};
 use parking_lot::RwLock;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     #[default]
     Activity,
@@ -27,9 +27,21 @@ pub struct LogbookUi {
     pub detail: Option<(usize, String)>,
     pub search: String,
     /// Entry indices matching the full-text search.
-    search_hits: Slot<Result<Vec<usize>, String>>,
+    search_hits: Slot<Result<(usize, Vec<usize>), String>>,
     searched: String,
     source_generation: Option<u64>,
+}
+
+impl LogbookUi {
+    pub fn preference(&self) -> Tab {
+        // All-commanders access stays an explicit choice in each scope.
+        if self.tab == Tab::Journal { Tab::Activity } else { self.tab }
+    }
+
+    pub fn retire_scope(&mut self) {
+        let tab = self.preference();
+        *self = Self { tab, ..Default::default() };
+    }
 }
 
 pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
@@ -197,7 +209,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     }
     // Rows: newest first, optionally filtered by event type and/or search hits.
     let hits = match &st.search_hits.last {
-        Some(Ok(hits)) => Some(hits.as_slice()),
+        Some(Ok((_, hits))) => Some(hits.as_slice()),
         _ if !st.search.trim().is_empty() => Some(&[][..]),
         _ => None,
     };
@@ -207,7 +219,11 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     });
     let kind = st.event.map(|id| idx.name(id)).unwrap_or("All events");
     let status = if st.search_hits.busy() { "Searching…" }
-        else if !st.search.is_empty() && st.search_hits.last.is_none() { "Select Search to scan journal files" }
+        else if matches!(&st.search_hits.last, Some(Err(_))) { "Search incomplete" }
+        else if matches!(&st.search_hits.last, Some(Ok((count, _))) if *count < idx.len()) {
+            "New events available · select Search to refresh"
+        }
+        else if !st.search.trim().is_empty() && st.search_hits.last.is_none() { "Select Search to scan journal files" }
         else if rows.len() == 0 && idx.is_empty() { "No events indexed" }
         else if rows.len() == 0 { "No matching events" } else { "Newest first" };
     widgets::footnote(ui, &format!("{kind} · {} events · {status}", rows.len()));
@@ -277,7 +293,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
 }
 
 /// Scans every journal file for `needle` (lower-case) and returns matching entry indices.
-fn full_text_search(index:&Arc<RwLock<JournalIndex>>,needle:&str)->Result<Vec<usize>,String>{
+fn full_text_search(index:&Arc<RwLock<JournalIndex>>,needle:&str)->Result<(usize, Vec<usize>),String>{
     let (mut reader,entries,generation)={
         let idx=index.read();
         (idx.line_reader(),idx.entries.clone(),idx.source_generation)
@@ -290,7 +306,7 @@ fn full_text_search(index:&Arc<RwLock<JournalIndex>>,needle:&str)->Result<Vec<us
         let line=reader.read_line(entry).ok_or("Journal file changed or could not be read.")?;
         if line.to_ascii_lowercase().contains(needle){hits.push(i);}
     }
-    Ok(hits)
+    Ok((entries.len(), hits))
 }
 
 // Direct reverse indexing on the common unfiltered path. Only filters
@@ -481,7 +497,8 @@ mod tests {
         }
         std::fs::write(&path, journal).unwrap();
         let index = Arc::new(RwLock::new(index));
-        let hits = full_text_search(&index, "marker").unwrap();
+        let (scanned, hits) = full_text_search(&index, "marker").unwrap();
+        assert_eq!(scanned, 3);
         assert_eq!(hits, [0, 1, 2]);
         let gs = GameState::default();
         let mut screen = Screen::new(1580.0, 580.0);
@@ -501,6 +518,12 @@ mod tests {
         }
         screen.settle(&mut draw);
         screen.rect("3 events · Newest");
+        let extra = index.read().entries[0];
+        index.write().entries.push(extra);
+        screen.settle(&mut draw);
+        screen.whole("New events available");
+        index.write().entries.pop();
+        screen.settle(&mut draw);
         screen.whole("nexus-logbook-fixture-long-filename");
         let first = screen.text.iter().find(|t| t.0.contains("nexus-logbook-fixture")).unwrap().1;
         screen.click_at(first.center(), &mut draw);

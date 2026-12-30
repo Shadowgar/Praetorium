@@ -149,6 +149,18 @@ pub fn index(ui: &mut Ui, state: &mut SettingsUi, compact: bool) -> Option<super
 }
 
 impl SettingsUi {
+    pub(crate) fn restore_section(&mut self, ctx: &egui::Context, storage: &dyn eframe::Storage) {
+        if let Some(saved) = eframe::get_value::<String>(storage, "settings-section")
+            && let Some(&section) = SETTINGS_SECTIONS.iter().find(|&&name| name == saved)
+        {
+            self.select(ctx, section);
+        }
+    }
+
+    pub(crate) fn save_section(&self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "settings-section", &self.section.unwrap_or(APPEARANCE));
+    }
+
     fn select(&mut self, ctx: &egui::Context, section: &'static str) {
         self.section = Some(section);
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
@@ -192,7 +204,13 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
             footnote(ui, "System follows your operating system appearance.");
             ui.horizontal_wrapped(|ui| {
                 for (theme, label) in [(ThemePreference::System, "System"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")] {
-                    appearance_choice(ui, &mut appearance.theme, theme, label);
+                    let candidate = match theme {
+                        ThemePreference::System => ui.ctx().system_theme().unwrap_or(ui.ctx().theme()),
+                        ThemePreference::Light => egui::Theme::Light,
+                        ThemePreference::Dark => egui::Theme::Dark,
+                    };
+                    appearance_choice(ui, &mut appearance.theme, theme, label)
+                        .on_hover_ui(|ui| appearance_sample(ui, candidate, appearance.accent));
                 }
             });
             ui.add_space(16.0);
@@ -205,7 +223,8 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
                     let mut name = egui::text::LayoutJob::default();
                     name.append("●  ", 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), color));
                     name.append(label, 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), pal::text()));
-                    appearance_choice(ui, &mut appearance.accent, accent, name);
+                    appearance_choice(ui, &mut appearance.accent, accent, name)
+                        .on_hover_ui(|ui| appearance_sample(ui, ui.ctx().theme(), accent));
                 }
             });
             ui.add_space(16.0);
@@ -236,14 +255,28 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
     });
 }
 
-fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) {
+fn appearance_sample(ui: &mut Ui, theme: egui::Theme, accent: crate::theme::Accent) {
+    // A scoped painter previews both surfaces without changing the window preference.
+    let _palette = crate::theme::for_draw(theme, accent);
+    egui::Frame::new().fill(pal::card()).inner_margin(10).corner_radius(6).show(ui, |ui| {
+        ui.set_width(176.);
+        ui.label(RichText::new("Sample species analyses").color(pal::text()));
+        ui.label(RichText::new("2 of 3").color(pal::accent()).strong());
+        widgets::bar(ui, 2. / 3., pal::accent(), 7., None);
+        ui.label(RichText::new("Last species unknown").color(pal::warn()));
+    });
+}
+
+fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) -> egui::Response {
     let selected = *value == choice;
     let button = egui::Button::selectable(selected, text).min_size(egui::vec2(98.0, 40.0))
         .fill(if selected { pal::accent_bg() } else { pal::field() })
         .stroke(egui::Stroke::new(1.0, if selected { pal::accent() } else { pal::boundary() }));
-    if ui.add(button).clicked() {
+    let response = ui.add(button);
+    if response.clicked() {
         *value = choice;
     }
+    response
 }
 
 fn jump_to_section(ui: &mut Ui, title: &str) {

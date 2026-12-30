@@ -496,6 +496,9 @@ impl NexusApp {
                     ui.close();
                 }
             });
+        if !open && self.alert_history.is_open() {
+            self.alert_history.toggle();
+        }
         ui.data_mut(|d| d.insert_temp(key, open));
     }
 }

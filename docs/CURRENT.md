@@ -1,5 +1,9 @@
 # Praetorium development checkpoint
 
+## RECOVERY-01 · M1 source work after Alpha.38
+
+Draft PR #69 remains on HOLD. Alert delivery follows the current journal and commander. Changing ships retires Exact and Neutron plots. Logbook flags events added after a search. Display choices reopen without carrying journal searches or raw selections across scopes. Installed Alpha.38 and rollback remain unchanged. No acceptance or advancement.
+
 ## RECOVERY-01 · Alpha.31 development
 
 Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.

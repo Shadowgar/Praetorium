@@ -299,6 +299,13 @@ impl Overlay {
         self.see_through
     }
 
+    pub fn retire_scope(&mut self) {
+        self.rhythm = Rhythm::default();
+        self.key = None;
+        self.inputs = Inputs::default();
+        self.alerted = true;
+    }
+
     /// An alert the app raised: the island may open for it.
     pub fn alert(&mut self, a: &Alert) {
         self.rhythm.alert(a);

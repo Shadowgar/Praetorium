@@ -75,7 +75,7 @@ pub struct NexusApp {
     workspace_search: String,
     workspace_match: usize,
     highlight_match: bool,
-    closed_nav_groups: std::collections::HashSet<&'static str>,
+    closed_nav_groups: std::collections::HashSet<String>,
     drawer_open: bool,
     directory_open: bool,
     directory_maximized: bool,
@@ -98,6 +98,7 @@ pub struct NexusApp {
     page: Page,
     toasts: Vec<Toast>,
     /// Every alert of this run, behind the bell in the toolbar.
+    alert_scope: Option<(u64, u64)>,
     alert_history: crate::alert_history::AlertHistory,
     speaker: Speaker,
     applied_scale: f32,
@@ -278,6 +279,16 @@ impl NexusApp {
         );
         let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
         let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
+        let mut settings_ui = pages::settings::SettingsUi::default();
+        if let Some(storage) = cc.storage {
+            settings_ui.restore_section(&cc.egui_ctx, storage);
+        }
+        let mut log = pages::logbook::LogbookUi::default();
+        log.tab = cc.storage.and_then(|s| eframe::get_value(s, "logbook-tab")).unwrap_or_default();
+        log.retire_scope();
+        let mut objective_ui = pages::objectives::ObjectiveUi::default();
+        objective_ui.conversation_hidden = cc.storage
+            .and_then(|s| eframe::get_value(s, "hide-objective-conversation")).unwrap_or(false);
         NexusApp {
             brand_icon,
             game_media: crate::game_media::Catalogue::load(&cc.egui_ctx),
@@ -286,7 +297,7 @@ impl NexusApp {
             workspace_search: String::new(),
             workspace_match: 0,
             highlight_match: false,
-            closed_nav_groups: Default::default(),
+            closed_nav_groups: cc.storage.and_then(|s| eframe::get_value(s, "closed-nav-groups")).unwrap_or_default(),
             drawer_open: false,
             directory_open: false,
             directory_maximized: false,
@@ -312,6 +323,7 @@ impl NexusApp {
             } else {
                 Vec::new()
             },
+            alert_scope: None,
             alert_history,
             speaker,
             applied_scale: 0.0,
@@ -326,12 +338,12 @@ impl NexusApp {
             eng: pages::engineering::EngineeringUi::new(ov.tab.as_deref()),
             missions: pages::missions::MissionsUi::default(),
             combat: pages::combat::CombatUi::new(ov.tab.as_deref()),
-            log: Default::default(),
+            log,
             navigation_scope: None,
             map,
             binds: Default::default(),
             hud: pages::hud::HudUi::new(ov.tab.as_deref()),
-            settings_ui: Default::default(),
+            settings_ui,
             nav: pages::navigation::NavUi::new(ov.tab.as_deref()),
             rt,
             spansh: nexus_spansh::Spansh::gen2(isolated, 2),
@@ -352,7 +364,7 @@ impl NexusApp {
             },
             ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
             objectives,
-            objective_ui: Default::default(),
+            objective_ui,
             mcp,
             agents_spansh,
             overrides: ov,
@@ -399,6 +411,7 @@ impl NexusApp {
             if self.navigation_scope != Some((model.source_generation(), model.active_generation())) {
                 return;
             }
+            self.nav.sync_ship(gs.fleet.current_ship_id);
             if let Some(p) = self.nav.planned.as_mut() {
                 p.advance_for(gs);
             }
@@ -524,9 +537,20 @@ impl NexusApp {
 
     fn drain_alerts(&mut self) {
         // Journal alerts first, then price alerts from the market watcher.
-        let mut incoming: Vec<Alert> = self.core.alerts.try_iter().collect();
+        let mut incoming = Vec::new();
         {
             let model = self.core.model.read();
+            let scope = (model.source_generation(), model.active_generation());
+            if self.alert_scope.replace(scope).is_some_and(|old| old != scope) {
+                self.alert_history = Default::default();
+                self.toasts.clear();
+                self.overlay.retire_scope();
+            }
+            for (origin, alert) in self.core.alerts.try_iter() {
+                if origin == scope && model.verified_fid().is_some() {
+                    incoming.push(alert);
+                }
+            }
             self.market.set_watch_scope(Some(&model));
             self.market.drain_price_alerts(&mut incoming);
         }
@@ -677,7 +701,7 @@ impl NexusApp {
         // The alert history, at the far right as macOS keeps its notifications.
         let unseen = self.alert_history.unseen();
         let tip = match unseen {
-            0 => "Alerts: every banner shown since Praetorium started, newest first, with its time".to_string(),
+            0 => "Alerts: every banner in the current alert log, newest first, with its time".to_string(),
             1 => "1 new alert since you last looked. Click for the alert history.".to_string(),
             n => format!("{n} new alerts since you last looked. Click for the alert history."),
         };
@@ -1818,7 +1842,7 @@ impl NexusApp {
 
     fn retire_navigation_results(&mut self) {
         self.nav = Default::default();
-        self.log = Default::default();
+        self.log.retire_scope();
         self.colo = Default::default();
         self.map = Default::default();
         self.exo.retire_commander_results();
@@ -1840,6 +1864,9 @@ impl NexusApp {
             }
             self.navigation_scope = Some(scope);
             self.last_jump_count = None;
+        }
+        if let Some(gs) = model.active() {
+            self.nav.sync_ship(gs.fleet.current_ship_id);
         }
     }
 
@@ -2172,7 +2199,6 @@ impl eframe::App for NexusApp {
             if epoch != self.objectives.scope_epoch() {
                 if epoch != 0 {
                     pages::dashboard::retire_inspector(ctx);
-                    self.toasts.clear();
                     self.board = Default::default();
                 }
                 let conversation_hidden = self.objective_ui.conversation_hidden;
@@ -2291,6 +2317,10 @@ impl eframe::App for NexusApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "page", &self.page);
+        self.settings_ui.save_section(storage);
+        eframe::set_value(storage, "logbook-tab", &self.log.preference());
+        eframe::set_value(storage, "closed-nav-groups", &self.closed_nav_groups);
+        eframe::set_value(storage, "hide-objective-conversation", &self.objective_ui.conversation_hidden);
         eframe::set_value(storage, "appearance", &self.appearance);
         // The framework checkpoint also captures edits without a debounce timestamp,
         // such as preference changes while the welcome screen is still open.

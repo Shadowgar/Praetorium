@@ -34,7 +34,7 @@ fn design07_sheets_and_confirmation() {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Store(std::collections::HashMap<String, String>);
 
 impl eframe::Storage for Store {
@@ -284,6 +284,33 @@ fn design07_navigation() {
     let options = screen.rect("GAME & SERVICES").left() - 38.;
     screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
     screen.whole(icon::BELL);
+    screen.click(icon::BELL, |ui| app.draw(ui));
+    assert!(app.alert_history.is_open());
+    screen.click_at(pos2(800., 620.), |ui| app.draw(ui));
+    assert!(!app.alert_history.is_open());
+    app.drain_alerts();
+    app.notify(demo_alerts().into_iter().next().unwrap());
+    assert_eq!(app.alert_history.unseen(), 1);
+    app.core.model.write().set_source_generation(991);
+    app.drain_alerts();
+    assert_eq!(app.alert_history.unseen(), 0);
+    assert!(app.toasts.is_empty());
+    screen.settle(|ui| app.draw(ui));
+    if screen.find(icon::BELL).is_none() {
+        screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
+    }
+    let enabled = app.settings.overlay.enabled;
+    let locked = app.settings.overlay.locked;
+    if !enabled { screen.click(icon::PICTURE_IN_PICTURE, |ui| app.draw(ui)); }
+    assert!(app.settings.overlay.enabled);
+    screen.click(if locked { icon::LOCK_SIMPLE } else { icon::LOCK_SIMPLE_OPEN }, |ui| app.draw(ui));
+    eframe::App::save(&mut app, &mut Store::default());
+    let (saved, problem) = crate::settings::Settings::load(&dir);
+    assert!(problem.is_none());
+    assert!(saved.overlay.enabled);
+    assert_eq!(saved.overlay.locked, !locked);
+    screen.click(icon::PICTURE_IN_PICTURE, |ui| app.draw(ui));
+    assert!(!app.settings.overlay.enabled);
     for (glyph, choice) in [
         (icon::SUN, egui::ThemePreference::Light),
         (icon::MOON, egui::ThemePreference::Dark),
@@ -327,8 +354,28 @@ fn design07_navigation() {
     screen.click("Light", |ui| app.draw(ui));
     assert_eq!(app.appearance.theme, egui::ThemePreference::Light);
     app.open_workspace(Page::Dashboard);
+    app.settings_ui.show_about(&screen.ctx);
+    app.log.tab = pages::logbook::Tab::Jumps;
+    app.log.filter = "private search".into();
+    app.closed_nav_groups.insert("Operations".into());
+    app.objective_ui.conversation_hidden = true;
     let mut store = Store::default();
     eframe::App::save(&mut app, &mut store);
+    let path = dir.join("fixture-ui.json");
+    std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    drop(app);
+    let store: Store = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    cc.storage = Some(&store);
+    let ov = Overrides { journal_dir: Some(dir.join("fixture-journals")), mute: true, ..Default::default() };
+    let app = NexusApp::new(&cc, dir, None, None, ov, false);
+    assert_eq!(app.log.tab, pages::logbook::Tab::Jumps);
+    assert!(app.log.filter.is_empty());
+    assert_eq!(cc.egui_ctx.data(|d| d.get_temp::<&'static str>(egui::Id::new("settings-section-jump"))), Some("About & support"));
+    assert!(app.closed_nav_groups.contains("Operations"));
+    assert!(app.objective_ui.conversation_hidden);
+    assert_eq!(app.appearance.theme, egui::ThemePreference::Light);
+    assert_eq!(app.appearance.accent, crate::theme::Accent::Blue);
     assert_eq!(eframe::get_value::<Page>(&store, "page"), Some(Page::Dashboard));
     assert_eq!(eframe::get_value::<crate::theme::Appearance>(&store, "appearance").unwrap().collapsed, Some(true));
 }

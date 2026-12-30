@@ -424,7 +424,7 @@ impl NexusApp {
                             if closed {
                                 self.closed_nav_groups.remove(group);
                             } else {
-                                self.closed_nav_groups.insert(group);
+                                self.closed_nav_groups.insert(group.to_owned());
                             }
                         }
                     } else {

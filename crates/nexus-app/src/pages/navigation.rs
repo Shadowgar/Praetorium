@@ -190,6 +190,9 @@ enum ShipPlotInputs {
 }
 
 pub struct NavUi {
+    // Distinguish an initial observation from a ship becoming unknown.
+    observed_ship: Option<Option<u64>>,
+    ship_route_retired: bool,
     workshop: Option<Box<crate::refit::Order>>,
     empty_hold: bool,
     active_options: Option<ExactOptions>,
@@ -262,7 +265,26 @@ impl Default for ExactOptions {
 }
 
 impl NavUi {
+    pub(crate) fn sync_ship(&mut self, id: Option<u64>) {
+        if !self.observed_ship.replace(id).is_some_and(|old| old != id) {
+            return;
+        }
+        // A workshop projection and carrier jumps are independent of the piloted ship.
+        let pending = self.workshop.is_none() && (self.ship_plot.is_some()
+            || self.ship_to_carrier || matches!(self.autoplot, Some(Planner::Exact | Planner::Neutron)));
+        if pending {
+            self.retire_pending_plot();
+            self.ship_to_carrier = false;
+        }
+        let active = self.planned.as_ref().is_some_and(|route| matches!(route.kind, "Exact" | "Neutron"));
+        if active {
+            self.set_planned(None);
+        }
+        self.ship_route_retired |= active || pending;
+    }
+
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
+        self.ship_route_retired = false;
         self.planned = route;
         self.route_revision = self.route_revision.wrapping_add(1);
     }
@@ -417,6 +439,8 @@ impl NavUi {
 impl Default for NavUi {
     fn default() -> Self {
         NavUi {
+            observed_ship: None,
+            ship_route_retired: false,
             workshop: None, empty_hold: false, active_options: None,
             planner: Planner::InGame,
             from: String::new(),
@@ -674,6 +698,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    if st.ship_route_retired {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Ship changed. Check range and plot again before following the previous ship’s route.").color(pal::warn()));
+            if ui.small_button("Dismiss").clicked() { st.ship_route_retired = false; }
+        });
+    }
     // Keep the active leg in sight while editing an alternative, before long forms and timers.
     if st.planner != Planner::InGame || ui.available_width() < 830.0 {
         let active = active_route(gs, st.planned.as_ref());
@@ -1598,6 +1628,27 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ship_switch_retires_active_and_pending_ship_routes_only() {
+        let mut nav = NavUi::default();
+        nav.sync_ship(Some(1));
+        nav.to = "Achenar".into();
+        for kind in ["Exact", "Neutron", "Carrier", "Squadron carrier", "Tour"] {
+            nav.set_planned(Some(PlannedRoute::new(kind, String::new(), String::new(), vec![])));
+            nav.sync_ship(Some(1));
+            assert!(nav.planned.is_some());
+            nav.ship_plot = Some(ship_plot(&GameState::default(), &nav));
+            nav.sync_ship(Some(2));
+            assert!(nav.ship_plot.is_none() && nav.ship_route_retired);
+            assert_eq!(nav.planned.is_none(), matches!(kind, "Exact" | "Neutron"));
+            assert_eq!(nav.to, "Achenar");
+            nav.sync_ship(Some(1));
+        }
+        nav.route_ship_to_carrier("Sol");
+        nav.sync_ship(None);
+        assert!(nav.autoplot.is_none() && !nav.ship_to_carrier);
+    }
 
     #[test]
     fn phase01dd_ship_plot_options_and_endpoints_retire_pending_results() {
