@@ -206,5 +206,24 @@ mod tests {
         r.advance("Home");
         assert!(r.remaining().is_empty());
         assert!(r.complete(), "the in-game route takes over");
+        assert_eq!(r.skipped(), 1);
+        assert!(r.visited(0) && !r.visited(1) && r.visited(2) && r.visited(3));
+        assert!(r.end_label().contains("skipped"));
+
+        let mut loop_route = PlannedRoute::new("Loop", String::new(), String::new(), vec![w("A"), w("B"), w("Home")]);
+        let mut game = nexus_model::GameState::default();
+        game.location.system = "Home".into();
+        loop_route.advance_for(&game);
+        assert_eq!(loop_route.remaining().len(), 3);
+        for (i, system) in ["A", "B", "Home"].into_iter().enumerate() {
+            game.history.jumps.push(nexus_model::history::JumpRecord {
+                ts: nexus_journal::Timestamp(i as i64 + 1), ship: Some(7),
+                system: system.into(), address: i as u64 + 1, pos: None,
+                dist: 10., fuel_used: 1., carrier: false,
+            });
+        }
+        loop_route.advance_for(&game);
+        assert!(loop_route.complete());
+        assert_eq!(loop_route.skipped(), 0);
     }
 }

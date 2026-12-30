@@ -412,6 +412,7 @@ impl NexusApp {
                 return;
             }
             self.nav.sync_ship(gs.fleet.current_ship_id);
+            self.nav.sync_carrier_identity(gs);
             if let Some(p) = self.nav.planned.as_mut() {
                 p.advance_for(gs);
             }
@@ -1121,6 +1122,13 @@ impl NexusApp {
                     &mut self.ask_ui.input, context, &mut self.board, &mut self.settings.dashboard,
                     &mut self.assistant, proposal, connections,
                 );
+                if std::mem::take(&mut self.board.reset_navigation_groups) {
+                    self.closed_nav_groups.clear();
+                } else if previous.favorites != self.settings.dashboard.favorites
+                    || previous.about_pinned != self.settings.dashboard.about_pinned
+                {
+                    self.closed_nav_groups.remove(shell::PINNED);
+                }
                 if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
                 self.appearance.collapsed = self.board.sidebar_collapsed.take();
                 if let Some(destination) = destination {
@@ -1614,7 +1622,8 @@ impl NexusApp {
             None => {}
         }
         // A route explicitly picked on a page becomes the active Praetorium route.
-        if let Some(route) = follow {
+        if let Some(mut route) = follow {
+            route.advance_for(gs);
             self.nav.set_planned(Some(route));
             self.nav.pick(pages::navigation::Planner::InGame);
             self.page = Page::Navigation;
@@ -1872,6 +1881,7 @@ impl NexusApp {
         }
         if let Some(gs) = model.active() {
             self.nav.sync_ship(gs.fleet.current_ship_id);
+            self.nav.sync_carrier_identity(gs);
         }
     }
 

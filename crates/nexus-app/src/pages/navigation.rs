@@ -42,8 +42,10 @@ pub struct PlannedRoute {
     /// The route on Spansh's website; empty for tours planned here.
     pub web_url: String,
     pub waypoints: Vec<Waypoint>,
-    /// Waypoints already reached.
+    /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
+    visited: Vec<usize>,
+    history_cursor: Option<usize>,
     /// The system we were in when progress was last checked.
     at: String,
     /// The carrier's journal identity and the time through which its movement has been considered.
@@ -53,17 +55,17 @@ pub struct PlannedRoute {
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, at: String::new(), carrier_progress: None }
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, visited: Vec::new(), history_cursor: None, at: String::new(), carrier_progress: None }
     }
 
-    /// Follows the commander along the route: arriving at a waypoint (or one further on) marks it
-    /// reached. Only arrivals count, so a loop that starts and ends here isn't finished at once.
+    /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
     pub fn advance(&mut self, here: &str) {
         if here.is_empty() || self.at.eq_ignore_ascii_case(here) {
             return;
         }
         self.at = here.to_string();
         if let Some(i) = self.waypoints[self.done.min(self.waypoints.len())..].iter().position(|w| w.system.eq_ignore_ascii_case(here)) {
+            self.visited.push(self.done + i);
             self.done += i + 1;
         }
     }
@@ -73,7 +75,20 @@ impl PlannedRoute {
         &self.waypoints[self.done.min(self.waypoints.len())..]
     }
 
-    /// Every stop has been reached: the in-game route takes over.
+    pub(crate) fn visited(&self, index: usize) -> bool {
+        self.visited.binary_search(&index).is_ok()
+    }
+
+    pub(crate) fn skipped(&self) -> usize {
+        self.done.saturating_sub(self.visited.len())
+    }
+
+    pub(crate) fn end_label(&self) -> &'static str {
+        if self.skipped() == 0 { "Route complete" } else { "Route ended · stops skipped" }
+    }
+
+    /// The itinerary is exhausted and the in-game route takes over. This does
+    /// not establish a visit to every waypoint or completion of a mission.
     pub fn complete(&self) -> bool {
         self.remaining().is_empty() && !self.waypoints.is_empty()
     }
@@ -93,7 +108,22 @@ impl PlannedRoute {
 
     pub fn advance_for(&mut self, gs: &GameState) {
         let Some(kind) = self.carrier() else {
-            self.advance(&gs.location.system);
+            let jumps = &gs.history.jumps;
+            if let Some(start) = self.history_cursor.replace(jumps.len()) {
+                // Multiple journal arrivals can be delivered between UI frames.
+                for jump in jumps.get(start..).unwrap_or_default() {
+                    self.advance(&jump.system);
+                }
+            } else if self.at.is_empty() && !self.remaining().first()
+                .is_some_and(|w| w.system.eq_ignore_ascii_case(&gs.location.system))
+            {
+                // A tour may end at its departure system without listing it first.
+                self.at.clone_from(&gs.location.system);
+                return;
+            }
+            if !gs.location.hyperspace {
+                self.advance(&gs.location.system);
+            }
             return;
         };
         let carrier = gs.carrier_of(kind);
@@ -193,6 +223,7 @@ pub struct NavUi {
     // Distinguish an initial observation from a ship becoming unknown.
     observed_ship: Option<Option<u64>>,
     ship_route_retired: bool,
+    carrier_route_retired: bool,
     workshop: Option<Box<crate::refit::Order>>,
     empty_hold: bool,
     active_options: Option<ExactOptions>,
@@ -285,6 +316,7 @@ impl NavUi {
 
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
         self.ship_route_retired = false;
+        self.carrier_route_retired = false;
         self.planned = route;
         self.route_revision = self.route_revision.wrapping_add(1);
     }
@@ -402,6 +434,18 @@ impl NavUi {
         }
     }
 
+    // Viewing the other carrier does not change the owner of an active route.
+    pub(crate) fn sync_carrier_identity(&mut self, gs: &GameState) {
+        if let Some(plan) = &self.planned
+            && let (Some(kind), Some((id, _))) = (plan.carrier(), plan.carrier_progress)
+            && let Some(current) = gs.carrier_of(kind).id
+            && current != id
+        {
+            self.set_planned(None);
+            self.carrier_route_retired = true;
+        }
+    }
+
     pub fn sync_carrier_selection(&mut self, gs: &GameState, choice: CarrierKind, now: Timestamp) {
         let selection = crate::pages::carrier::pick(gs, choice, now).map(|kind| (kind, gs.carrier_of(kind).id));
         if selection != self.carrier_selection {
@@ -441,6 +485,7 @@ impl Default for NavUi {
         NavUi {
             observed_ship: None,
             ship_route_retired: false,
+            carrier_route_retired: false,
             workshop: None, empty_hold: false, active_options: None,
             planner: Planner::InGame,
             from: String::new(),
@@ -698,6 +743,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    if st.carrier_route_retired {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(pal::warn(), "Carrier changed. Plot again with the current carrier’s location and load.");
+            if ui.small_button("Dismiss").clicked() { st.carrier_route_retired = false; }
+        });
+    }
     if st.ship_route_retired {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Ship changed. Check range and plot again before following the previous ship’s route.").color(pal::warn()));
@@ -861,7 +912,11 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             if st.carrier_plot.is_some() && st.job.tick_result()
                 && let Some(Ok(route)) = &st.job.last
             {
-                st.set_planned(Some(route.clone()));
+                if route.remaining().is_empty() {
+                    st.job.last = Some(Err("No carrier jumps returned. Check your endpoints and plot again.".into()));
+                } else {
+                    st.set_planned(Some(route.clone()));
+                }
             }
             let busy = st.job.busy() && (request.is_none() || st.carrier_plot.is_some());
             let label = if busy { format!("{} Plotting…", icon::HOURGLASS) } else { "Plot route".to_string() };
@@ -955,7 +1010,9 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
                 if route.remaining().is_empty() {
                     st.job.last = Some(Err("The plotter returned no waypoints. Check your endpoints and plot again.".into()));
                 } else if st.workshop.is_none() {
-                    st.set_planned(Some(route.clone()));
+                    let mut route = route.clone();
+                    route.advance_for(gs);
+                    st.set_planned(Some(route));
                     st.job = Slot::default();
                     st.ship_plot = None;
                 }
@@ -1469,12 +1526,22 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
             }
         });
         ui.add_space(8.0);
+        if p.skipped() > 0 {
+            ui.collapsing(format!("{} skipped · review required stops", p.skipped()), |ui| {
+                for (index, stop) in p.waypoints.iter().take(p.done).enumerate() {
+                    if !p.visited(index) {
+                        ui.label(format!("Stop {} · {}", index + 1, stop.system));
+                    }
+                }
+                note(ui, "Check the objective separately. Passing a stop does not confirm the required activity.");
+            });
+        }
         if p.complete() {
             if route.is_empty() {
-                empty(ui, icon::FLAG_CHECKERED, "Route complete", "You've reached every stop. Plot a route in the galaxy map and it shows here, or plan another one above.");
+                empty(ui, icon::FLAG_CHECKERED, p.end_label(), "Plot another route in the galaxy map or choose a planner above.");
                 return;
             }
-            ui.add(egui::Label::new(RichText::new(format!("{} Tour complete, showing the route plotted in the game.", icon::FLAG_CHECKERED)).size(size::FOOTNOTE).color(pal::dim())).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("{} {}. Showing the route plotted in the game.", icon::FLAG_CHECKERED, p.end_label())).size(size::FOOTNOTE).color(pal::dim())).wrap());
             ui.add_space(8.0);
         }
     } else if !route.is_empty() {
@@ -1535,8 +1602,8 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                 widgets::footnote(ui, "First distance measured from your ship.");
             }
             if let Some(p) = progress {
-                ui.label(format!("{} / {} waypoints reached", p.done, p.waypoints.len()));
-                widgets::bar(ui, p.done as f32 / p.waypoints.len() as f32, pal::accent(), 6.0, None);
+                ui.label(format!("{} / {} waypoints reached", p.visited.len(), p.waypoints.len()));
+                widgets::bar(ui, p.visited.len() as f32 / p.waypoints.len().max(1) as f32, pal::accent(), 6.0, None);
             }
             ui.separator();
             fieldwork::facts(ui, &[
@@ -1806,6 +1873,20 @@ mod tests {
         squadron.advance_for(&gs);
         assert_eq!(gs.squadron_carrier.jumps.len(), 1);
         assert_eq!(squadron.remaining()[0].system, "Gamma");
+
+        let mut nav = NavUi::default();
+        nav.set_planned(Some(personal));
+        let revision = nav.route_revision;
+        nav.sync_carrier_selection(&gs, CarrierKind::Squadron, seen);
+        nav.sync_carrier_identity(&gs);
+        assert_eq!(nav.route_revision, revision);
+        gs.carrier.id = Some(3);
+        nav.sync_carrier_identity(&gs);
+        assert!(nav.planned.is_none() && nav.carrier_route_retired);
+        assert_ne!(nav.route_revision, revision);
+        nav.set_planned(Some(squadron));
+        nav.sync_carrier_identity(&gs);
+        assert!(nav.planned.is_some() && !nav.carrier_route_retired);
     }
 
     #[test]

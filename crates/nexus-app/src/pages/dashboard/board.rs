@@ -26,6 +26,7 @@ pub(crate) struct Board {
     pub(crate) pending_review: bool,
     // Frame-local edit of the shell's appearance preference.
     pub sidebar_collapsed: Option<bool>,
+    pub reset_navigation_groups: bool,
     managing_favorites: bool,
     thread: bool,
     voice_tab: usize,
@@ -520,6 +521,7 @@ impl Board {
         self.last_fit = None;
         self.retained = None;
         self.sidebar_collapsed = None;
+        self.reset_navigation_groups = true;
         self.managing_favorites = false;
     }
 }
@@ -607,6 +609,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.strong("Favorite workspaces");
+            ui.checkbox(&mut p.about_pinned, "Welcome / About");
             let count = (ui.available_width() / 200.).floor().clamp(1., 4.) as usize;
             ui.columns(count, |columns| {
                 for (i, page) in Page::GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).enumerate() {
@@ -1808,6 +1811,7 @@ mod tests {
         board.sidebar_collapsed = Some(true);
         board.reset_display(&mut settings.dashboard);
         assert_eq!(board.sidebar_collapsed, None);
+        assert!(board.reset_navigation_groups);
         assert_eq!(settings.dashboard, original.dashboard);
         assert!(!settings.tts_enabled);
         std::fs::remove_file(dir.join("settings.json")).unwrap();
@@ -2193,9 +2197,27 @@ mod tests {
     }
 
     #[test]
+    fn preferences_can_remove_about_and_reset_groups() {
+        let mut screen = Screen::new(1040., 800.);
+        let mut board = Board::default();
+        let mut prefs = Preferences { about_pinned: true, ..Default::default() };
+        screen.settle(|ui| preferences(ui, &mut prefs, &mut board, &mut Section::Display, Combat));
+        screen.click("Manage favorites", |ui| preferences(ui, &mut prefs, &mut board, &mut Section::Display, Combat));
+        screen.click("Welcome / About", |ui| preferences(ui, &mut prefs, &mut board, &mut Section::Display, Combat));
+        assert!(!prefs.about_pinned);
+        screen.click("Reset display preferences", |ui| preferences(ui, &mut prefs, &mut board, &mut Section::Display, Combat));
+        assert!(board.reset_navigation_groups && !board.managing_favorites);
+    }
+
+    #[test]
     fn preferences_and_help_keep_header_actions_available() {
-        for (width, height, preferences) in [(705., 409., "Prefs"), (1200., 740., "Preferences")] {
+        for (width, height, preferences) in [(705., 409., "Prefs"), (1200., 740., "Preferences"), (1040., 680., "Preferences")] {
             let mut screen = Screen::new(width, height);
+            if width == 1040. {
+                crate::theme::apply(&screen.ctx, crate::theme::Appearance {
+                    theme: egui::ThemePreference::Light, ..Default::default()
+                });
+            }
             let media = Catalogue::load(&screen.ctx);
             let gs = GameState::default();
             let mut board = Board::default();
@@ -2203,6 +2225,7 @@ mod tests {
             let mut service = crate::assistant::AssistantService::default();
             let mut draft = String::from("Keep my draft");
             let mut draw = |ui: &mut Ui| {
+                let _palette = crate::theme::for_draw(ui.ctx().theme(), Default::default());
                 let action = render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
                     live: true, media: &media, planned: None }, &mut draft,
                     Context { access: Access::Loading, guidance: None, source: Source::Offline },

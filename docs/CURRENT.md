@@ -2,7 +2,9 @@
 
 ## RECOVERY-01 · M1 source work after Alpha.38
 
-Draft PR #69 remains on HOLD. Alert delivery follows the current journal and commander. Changing ships retires Exact and Neutron plots. Logbook flags events added after a search. Display choices reopen without carrying journal searches or raw selections across scopes. Installed Alpha.38 and rollback remain unchanged. No acceptance or advancement.
+Draft PR #69 remains on HOLD. Alert delivery follows the current journal and commander. Changing ships retires Exact and Neutron plots. Logbook flags events added after a search. Display choices reopen without carrying journal searches or raw selections across scopes. Navigation separates skipped stops from visits, tracks repeated arrivals and retires plans on confirmed carrier replacement. Dashboard and full Ask share selected context. Ship instruments distinguish retained Status. Display reset reopens navigation groups and Manage favorites includes Welcome / About. Windows offline app tests passed 783 with 18 ignored before the last route and display edits, then 47 focused tests passed. Live operation and matched native parity remain open.
+
+Installed Alpha.38 and rollback remain unchanged. No acceptance or advancement.
 
 ## RECOVERY-01 · Alpha.31 development
 

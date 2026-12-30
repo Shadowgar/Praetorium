@@ -53,7 +53,7 @@ const COMMAND: &str = "Command";
 const OPERATIONS: &str = "Operations";
 const ASSETS: &str = "Assets";
 const RECORDS: &str = "Records & setup";
-const PINNED: &str = "Pinned";
+pub(super) const PINNED: &str = "Pinned";
 const fn entry(
     group: &'static str,
     name: &'static str,

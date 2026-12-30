@@ -343,8 +343,8 @@ impl<'a> View<'a> {
                     "Recorded arrival"
                 };
             }
-            if self.plan.is_some_and(PlannedRoute::complete) {
-                return "Plan complete";
+            if let Some(plan) = self.plan.filter(|p| p.complete()) {
+                return plan.end_label();
             }
             if self.g.route_clear_at.is_some() {
                 return "Cleared";
@@ -1611,7 +1611,7 @@ impl View<'_> {
                     "{} · {} · {}",
                     p.kind,
                     if p.complete() {
-                        "Plan complete"
+                        p.end_label()
                     } else {
                         "Companion plan"
                     },
@@ -1619,8 +1619,9 @@ impl View<'_> {
                 ))
                 .strong(),
             );
-            for w in &p.waypoints[..p.waypoints.len() - p.remaining().len()] {
-                system::note(ui, c, format!("Passed or skipped · {}", w.system));
+            for (i, w) in p.waypoints.iter().take(p.waypoints.len() - p.remaining().len()).enumerate() {
+                let status = if p.visited(i) { "Visited" } else { "Skipped" };
+                system::note(ui, c, format!("{} · {status} · {}", i + 1, w.system));
             }
         }
         let plot = record(self.g);
