@@ -66,6 +66,7 @@ impl FleetUi {
 
     pub fn retire_commander_results(&mut self) {
         self.selected = None;
+        self.plan.retire_ship_context();
         self.buy = BuyUi::default();
     }
 
@@ -340,11 +341,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue, sp
 
 /// The ships and the selected one's loadout. Returns a ship whose "Plan changes" was clicked.
 fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -> Option<u64> {
+    st.selected = st.selected.filter(|id| gs.fleet.ships.contains_key(id));
     if gs.fleet.ships.is_empty() {
         empty(ui, icon::ROCKET, "No ships yet", "Your ships appear once the game records them: the one you fly when you start the game, the others when you open a shipyard.");
         return None;
     }
-    let selected = st.selected.or(gs.fleet.current_ship_id);
+    let selected = st.selected.or_else(|| gs.fleet.current().map(|ship| ship.id));
     let mut ships: Vec<&Ship> = gs.fleet.ships.values().collect();
     ships.sort_by(|a, b| (Some(b.id) == gs.fleet.current_ship_id).cmp(&(Some(a.id) == gs.fleet.current_ship_id)).then(b.total_value().cmp(&a.total_value())));
     let mut plan = None;
@@ -357,6 +359,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for s in &ships {
                     let name = if s.name.trim().is_empty() { s.type_name.clone() } else { s.name.clone() };
+                    let name = if Some(s.id) == gs.fleet.current_ship_id { format!("Active · {name}") } else { name };
                     if crate::widgets::pill(ui, selected == Some(s.id), &name).clicked() {
                         st.selected = Some(s.id);
                     }
@@ -364,7 +367,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
             });
             ui.add_space(crate::widgets::GAP);
             if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-                && ship_detail(ui, media, s)
+                && ship_detail(ui, media, s, gs)
             {
                 plan = Some(s.id);
             }
@@ -386,7 +389,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         ui.vertical(|ui| {
             egui::ScrollArea::vertical().id_salt(("fleet-loadout", selected)).auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-                    && ship_detail(ui, media, s)
+                    && ship_detail(ui, media, s, gs)
                 {
                     plan = Some(s.id);
                 }
@@ -519,7 +522,18 @@ fn build_buttons(ui: &mut Ui, right_to_left: bool) -> Option<BuildButton> {
 }
 
 /// The selected ship's loadout. Returns true when "Plan changes" was clicked.
-fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship) -> bool {
+fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship, gs: &GameState) -> bool {
+    let status = match gs.fleet.current() {
+        Some(active) if active.id == s.id => "Active ship",
+        Some(_) => "Other ship",
+        None => "Active ship unconfirmed",
+    };
+    let recorded = if s.loadout_ts.is_zero() {
+        "Loadout time unknown".to_owned()
+    } else {
+        format!("Loadout recorded {}", s.loadout_ts.to_local_string("%Y-%m-%d %H:%M"))
+    };
+    ui.label(RichText::new(format!("{status} · Ship {} · {recorded}", s.id)).small().color(pal::dim()));
     let mut plan = false;
     card(ui, "Loadout", |ui| {
         let name = RichText::new(s.display_name()).font(display(22.0));
@@ -1432,11 +1446,13 @@ fn design_02b_03_ship_and_offer() {
     let mut st = FleetUi::default();
     let mut draw = |ui: &mut Ui| { ships_tab(ui, &gs, &mut st, &media); };
     screen.settle(&mut draw);
+    screen.whole("Active · Dawn");
     screen.click("Far Horizon", &mut draw);
     screen.settle(&mut draw);
     for width in [489.0, 715.0, 716.0, 717.0, 1049.0, 1050.0, 1051.0, 490.0] {
         screen.size.x = width;
         screen.settle(&mut draw);
+        screen.whole("Other ship · Ship 2");
         screen.whole("31.24 ly");
         screen.whole("Mass Manager");
         screen.whole("G5 Increased FSD Range");
