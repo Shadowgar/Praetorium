@@ -284,6 +284,31 @@ fn design07_navigation() {
     let options = screen.rect("GAME & SERVICES").left() - 38.;
     screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
     screen.whole(icon::BELL);
+    for (glyph, choice) in [
+        (icon::SUN, egui::ThemePreference::Light),
+        (icon::MOON, egui::ThemePreference::Dark),
+        (icon::MONITOR, egui::ThemePreference::System),
+    ] {
+        screen.click(glyph, |ui| app.draw(ui));
+        assert_eq!(app.appearance.theme, choice);
+        crate::theme::apply(&screen.ctx, app.appearance);
+        screen.settle(|ui| app.draw(ui));
+    }
+    screen.click("Accent", |ui| app.draw(ui));
+    screen.settle(|ui| app.draw(ui));
+    for (_, label) in crate::theme::Accent::OPTIONS { screen.rect(label); }
+    screen.click("Blue", |ui| app.draw(ui));
+    assert_eq!(app.appearance.accent, crate::theme::Accent::Blue);
+    let mut prefs = Store::default();
+    eframe::App::save(&mut app, &mut prefs);
+    let restored = eframe::get_value::<crate::theme::Appearance>(&prefs, "appearance").unwrap();
+    assert_eq!(restored.theme, egui::ThemePreference::System);
+    assert_eq!(restored.accent, crate::theme::Accent::Blue);
+    assert_eq!(restored.collapsed, Some(true));
+    screen.settle(|ui| app.draw(ui));
+    if screen.find(icon::BELL).is_none() {
+        screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
+    }
     screen.click(icon::CHART_BAR, |ui| app.draw(ui));
     screen.whole("Model attempts");
     screen.key(Key::Escape, |ui| app.draw(ui));
@@ -291,6 +316,16 @@ fn design07_navigation() {
     screen.key(Key::PageDown, |ui| app.draw(ui));
     screen.click("Open Accounts & sync", |ui| app.draw(ui));
     assert_eq!(app.page, Page::Accounts);
+    app.settings_ui.show_about(&screen.ctx);
+    app.open_workspace(Page::Dashboard);
+    screen.settle(|ui| app.draw(ui));
+    screen.click_at(pos2(options, 24.), |ui| app.draw(ui));
+    screen.click(icon::PALETTE, |ui| app.draw(ui));
+    assert_eq!(app.page, Page::Settings);
+    screen.settle(|ui| app.draw(ui));
+    screen.rect("Choose how Praetorium looks");
+    screen.click("Light", |ui| app.draw(ui));
+    assert_eq!(app.appearance.theme, egui::ThemePreference::Light);
     app.open_workspace(Page::Dashboard);
     let mut store = Store::default();
     eframe::App::save(&mut app, &mut store);

@@ -154,6 +154,14 @@ impl SettingsUi {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
     }
 
+    pub(crate) fn opening_appearance(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|d| d.get_temp::<&'static str>(egui::Id::new("settings-section-jump")) == Some(APPEARANCE))
+    }
+
+    pub(crate) fn show_appearance(&mut self, ctx: &egui::Context) {
+        self.select(ctx, APPEARANCE);
+    }
+
     pub(crate) fn show_about(&mut self, ctx: &egui::Context) {
         self.select(ctx, "About & support");
     }

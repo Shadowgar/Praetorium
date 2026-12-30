@@ -768,7 +768,11 @@ impl NexusApp {
                 self.appearance.accent = accent;
             }
         }
-        let trigger = ui.add(egui::Button::new(RichText::new("Accent").size(12.0)).frame(false));
+        // Keep the hit target stable even when a non-shortcut accent is active.
+        let name = Accent::OPTIONS.iter().find(|(a, _)| *a == selected).map_or("Accent", |(_, name)| *name);
+        let trigger = ui.add(egui::Button::new(RichText::new("Accent").size(12.0).color(selected.colors(ui.ctx().theme()).0))
+            .frame(false).min_size(Vec2::new(50., 24.))).on_hover_text(format!("Accent · {name}"));
+        trigger.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Accent · {name}")));
         egui::Popup::menu(&trigger).frame(widgets::popover_frame(ui.style())).show(|ui| {
             for (accent, label) in Accent::OPTIONS {
                 if ui.selectable_label(selected == accent, label).clicked() {
@@ -1720,7 +1724,11 @@ impl NexusApp {
         }
         // Scrolls: with the settings banner above it, a short window would otherwise cut off the folder's buttons.
         let mut ai_changed = false;
-        egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]).show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]);
+        if settings_page && cx.ui.opening_appearance(ui.ctx()) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             if let Some((icon, title, hint)) = journal_problem {
                 widgets::empty(ui, icon, title, hint);
                 ui.vertical_centered(|ui| {
@@ -2025,7 +2033,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
 /// A round glass toolbar button; its glyph is orange while what it switches is `on`.
 fn toolbar_button(ui: &mut Ui, glyph: &str, tip: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, tip));
     let p = ui.painter();
     let fill = if resp.hovered() { pal::card_hi() } else { pal::card() };
     p.rect_filled(rect, CornerRadius::same(8), fill);

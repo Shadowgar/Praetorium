@@ -488,7 +488,8 @@ impl NexusApp {
                     )
                     .inner;
                 if settings {
-                    self.page = Page::Settings;
+                    self.settings_ui.show_appearance(ui.ctx());
+                    self.open_workspace(Page::Settings);
                 }
                 self.toolbar_action(ui, action);
                 if settings || action.is_some() {
