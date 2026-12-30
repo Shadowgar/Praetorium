@@ -4,7 +4,7 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
-### Source changes after Alpha.37
+### 0.1.0-alpha.38 | Operational and financial continuity
 
 - Added session reconciliation and transaction inspection, with separate cargo basis, operating costs, asset movements, transfers and unexplained differences.
 - Connected Holdings, Results, Ask and Market to recorded financial evidence. Exposed conditional rewards, uncertain redemptions, demand-limited cargo estimates and all eligible visible depots. Replayed financial receipts are filtered per commander.

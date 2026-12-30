@@ -1,6 +1,6 @@
 # Praetorium — user guide
 
-## Development changes after Alpha.37
+## Alpha.38 development changes
 
 Open the credit balance to inspect **Session finances**. **Reconcile cash** compares the opening observation with journal movements and the latest balance. A tracked value includes later transactions. Unexplained differences stay separate. **Transactions** shows the signed ledger. Cargo margin covers sales with supported cost evidence before operating expenses.
 
