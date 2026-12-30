@@ -250,7 +250,7 @@ impl<'a> View<'a> {
             };
             nodes.push(Node {
                 id: Stop {
-                    index: base + i,
+                    index: active_plan.map_or(base + i, |p| p.original_index(i)),
                     address,
                 },
                 w,
@@ -1619,7 +1619,7 @@ impl View<'_> {
                 ))
                 .strong(),
             );
-            for (i, w) in p.waypoints.iter().take(p.waypoints.len() - p.remaining().len()).enumerate() {
+            for (i, w) in p.waypoints.iter().take(p.processed()).enumerate() {
                 let status = if p.visited(i) { "Visited" } else { "Skipped" };
                 system::note(ui, c, format!("{} · {status} · {}", i + 1, w.system));
             }

@@ -668,7 +668,7 @@ impl Settings {
 
 /// Writes a settings file only this user account may read: Linux and macOS keep API keys unencrypted (no DPAPI).
 /// Created that way, and a file left from before is made so too.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

@@ -113,6 +113,7 @@ pub struct NexusApp {
     combat: pages::combat::CombatUi,
     log: pages::logbook::LogbookUi,
     navigation_scope: Option<(u64, u64)>,
+    itineraries: Option<pages::navigation::recovery::Store>,
     map: pages::galaxy_map::MapUi,
     binds: pages::bindings::BindsUi,
     hud: pages::hud::HudUi,
@@ -339,6 +340,7 @@ impl NexusApp {
             combat: pages::combat::CombatUi::new(ov.tab.as_deref()),
             log,
             navigation_scope: None,
+            itineraries: (owns_profile && live_run).then(Default::default),
             map,
             binds: Default::default(),
             hud: pages::hud::HudUi::new(ov.tab.as_deref()),
@@ -1321,8 +1323,8 @@ impl NexusApp {
             Page::Mining => {
                 // Where to mine plans towards the end of the active route when no destination is typed.
                 let route_end = match &self.nav.planned {
-                    Some(p) => p.waypoints.last().map(|w| w.system.clone()),
-                    None => gs.route_remaining().last().map(|h| h.star_system.clone()),
+                    Some(p) if !p.complete() => p.remaining().last().map(|w| w.system.clone()),
+                    _ => gs.route_remaining().last().map(|h| h.star_system.clone()),
                 };
                 let (changed, action, route) = pages::mining::show(ui, gs, &mut self.settings.mining, &mut self.mining_ui, &self.spansh, self.rt.handle(), route_end.as_deref());
                 settings_changed |= changed;
@@ -1848,6 +1850,7 @@ impl NexusApp {
     }
 
     fn retire_navigation_results(&mut self) {
+        if let Some(store) = &mut self.itineraries { store.unbind(); }
         self.nav = Default::default();
         self.log.retire_scope();
         self.colo = Default::default();
@@ -2184,6 +2187,11 @@ impl eframe::App for NexusApp {
                 ctx.request_repaint_after(delay);
             }
             self.sync_navigation_scope(&model);
+            if let (Some(store), Some(dir), Some(gs), Some(scope)) =
+                (&mut self.itineraries, source.as_deref(), model.active(), self.navigation_scope)
+            {
+                store.bind(&self.data_dir, dir, scope, gs, &mut self.nav);
+            }
             self.buyers.update(ctx, (model.source_generation(), model.active_generation()), model.active(),
                 self.market.db.as_ref(), self.market_ui.prefs.sell_radius, self.market_ui.prefs.max_age_h);
             let live = self.live_run() && game_live(source.is_some(), last_live, model.active());
@@ -2304,6 +2312,13 @@ impl eframe::App for NexusApp {
             let _palette = crate::theme::for_draw(ui.ctx().theme(), appearance.accent);
             crate::theme::enhanced_contrast(self.settings.dashboard.contrast);
             self.draw(ui);
+        }
+        if let Some(store) = &mut self.itineraries {
+            let model = self.core.model.read();
+            let generation = (model.source_generation(), model.active_generation());
+            if let Some(gs) = model.active().filter(|_| self.navigation_scope == Some(generation)) {
+                store.checkpoint(generation, gs, &mut self.nav);
+            }
         }
         if appearance.theme != self.appearance.theme || appearance.accent != self.appearance.accent {
             crate::theme::apply(ui.ctx(), self.appearance);

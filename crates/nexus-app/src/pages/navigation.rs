@@ -5,6 +5,7 @@
 //! and finds the nearest Fleet Carrier Administration.
 
 use super::fieldwork;
+pub(crate) mod recovery;
 use crate::jobs::Slot;
 use crate::theme::{display, pal, size};
 use crate::tours::limits;
@@ -21,7 +22,7 @@ use nexus_spansh::{CarrierRouteRequest, GalaxyAlgorithm, GalaxyRouteRequest, Neu
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A route waypoint, whichever planner produced it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Waypoint {
     pub system: String,
     pub pos: Option<[f64; 3]>,
@@ -45,6 +46,8 @@ pub struct PlannedRoute {
     /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
     visited: Vec<usize>,
+    // Only allocate a filtered itinerary for out-of-order visits.
+    outstanding: Option<(Vec<usize>, Vec<Waypoint>)>,
     history_cursor: Option<usize>,
     /// The system we were in when progress was last checked.
     at: String,
@@ -55,7 +58,7 @@ pub struct PlannedRoute {
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, visited: Vec::new(), history_cursor: None, at: String::new(), carrier_progress: None }
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
     }
 
     /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
@@ -64,14 +67,35 @@ impl PlannedRoute {
             return;
         }
         self.at = here.to_string();
-        if let Some(i) = self.waypoints[self.done.min(self.waypoints.len())..].iter().position(|w| w.system.eq_ignore_ascii_case(here)) {
-            self.visited.push(self.done + i);
-            self.done += i + 1;
+        if let Some(i) = self.remaining().iter().position(|w| w.system.eq_ignore_ascii_case(here)) {
+            let index = self.original_index(i);
+            let slot = self.visited.partition_point(|&j| j < index);
+            self.visited.insert(slot, index);
+            self.done = self.done.max(index + 1);
+            self.reconcile();
         }
+    }
+
+    fn required_stops(&self) -> bool {
+        matches!(self.kind, "Road to riches" | "Bonus hunt" | "Exobiology" | "Surface mining" | "Trade run" | "Shopping trip" | "Tour")
+    }
+
+    fn reconcile(&mut self) {
+        self.outstanding = (self.required_stops() && self.skipped() > 0).then(|| {
+            self.waypoints.iter().enumerate().filter(|(i, _)| !self.visited(*i))
+                .map(|(i, w)| (i, w.clone())).unzip()
+        });
+    }
+
+    pub(crate) fn processed(&self) -> usize { self.done }
+
+    pub(crate) fn original_index(&self, remaining: usize) -> usize {
+        self.outstanding.as_ref().map_or(self.done + remaining, |(indices, _)| indices[remaining])
     }
 
     /// Waypoints still ahead.
     pub fn remaining(&self) -> &[Waypoint] {
+        if let Some((_, stops)) = &self.outstanding { return stops; }
         &self.waypoints[self.done.min(self.waypoints.len())..]
     }
 
@@ -84,7 +108,7 @@ impl PlannedRoute {
     }
 
     pub(crate) fn end_label(&self) -> &'static str {
-        if self.skipped() == 0 { "Route complete" } else { "Route ended · stops skipped" }
+        if self.required_stops() { "All stops visited · check objective evidence" } else if self.skipped() == 0 { "Route complete" } else { "Route ended · stops skipped" }
     }
 
     /// The itinerary is exhausted and the in-game route takes over. This does
@@ -221,7 +245,7 @@ enum ShipPlotInputs {
 
 // Compare routing inputs only. Fuel consumption, hull damage and a new
 // observation timestamp alone do not invalidate the remaining itinerary.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct FlightProfile {
     range: f64,
     mass: f64,
@@ -242,6 +266,7 @@ impl FlightProfile {
 }
 
 pub struct NavUi {
+    pub(crate) recovery_notice: Option<&'static str>,
     flight_profile: Option<FlightProfile>,
     // Distinguish an initial observation from a ship becoming unknown.
     observed_ship: Option<Option<u64>>,
@@ -357,6 +382,7 @@ impl NavUi {
     pub(crate) fn set_planned(&mut self, route: Option<PlannedRoute>) {
         self.ship_route_retired = false;
         self.carrier_route_retired = false;
+        self.recovery_notice = None;
         self.flight_profile = None;
         self.planned = route;
         self.route_revision = self.route_revision.wrapping_add(1);
@@ -525,6 +551,7 @@ impl Default for NavUi {
     fn default() -> Self {
         NavUi {
             observed_ship: None,
+            recovery_notice: None,
             flight_profile: None,
             ship_route_retired: false,
             carrier_route_retired: false,
@@ -785,6 +812,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    if let Some(message) = st.recovery_notice {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(pal::warn(), message);
+            if ui.small_button("Dismiss").clicked() { st.recovery_notice = None; }
+        });
+    }
     if st.carrier_route_retired {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(pal::warn(), "Carrier changed. Plot again with the current carrier’s location and load.");
