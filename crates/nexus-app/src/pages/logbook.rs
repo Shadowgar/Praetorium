@@ -389,7 +389,7 @@ mod tests {
         gs.history.jumps.push(JumpRecord { ts, ship: None, system: "Lave".into(), address: 1, pos: None, dist: 34.75, fuel_used: 4.13, carrier: false });
         gs.history.docks.push(DockRecord { ts, station: "Galileo".into(), station_type: "Orbis".into(), system: "Sol".into(), market_id: 1 });
         for amount in [-9876543210, 12345678901] {
-            gs.history.ledger.push(LedgerEntry { ts, ship: None, category: LedgerCategory::Trade, amount, note: "Recorded".into() });
+            gs.history.ledger.push(LedgerEntry { ts, ship: None, purpose: Default::default(), category: LedgerCategory::Trade, amount, note: "Recorded".into() });
         }
         let mut screen = Screen::new(w, h);
         let mut state = LogbookUi::default();

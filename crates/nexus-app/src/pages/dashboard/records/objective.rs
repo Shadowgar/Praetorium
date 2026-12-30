@@ -902,6 +902,9 @@ impl View<'_> {
                     }
                 }
                 note(ui, c, m.journal_summary());
+                if let Some((qty, cost)) = m.held_cost {
+                    note(ui, c, format!("Unsold by receipts · {qty} t · {} Cr cost basis. Verify cargo aboard.",nexus_data::names::group_unsigned(cost)));
+                }
             });
         }
         let Some(o) = self.item else {
@@ -1363,6 +1366,12 @@ impl View<'_> {
                 l.table(ui, &["Record", "Value", "Basis"], &rows, false);
                 ui.add_space(9.);
             }
+            let flow = self.gs.cash_flow();
+            if !self.gs.session.start.is_zero() {
+                note(ui, c, format!("Current session · all activities · cash movement {} · operating costs {} · cargo margin {}",
+                    credits(flow.movement), credits(flow.operating()), super::financial::margin(&flow)));
+            }
+            if action(ui, c, "Inspect holdings ↗") { *next = Section::Holdings; }
             if action(ui, c, "Open financial details ↗") {
                 *next = Section::Session
             }

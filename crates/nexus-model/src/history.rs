@@ -149,6 +149,8 @@ impl LedgerCategory {
 
 #[derive(Debug, Clone)]
 pub struct LedgerEntry {
+    /// Extra classification within a historical category, independent of display copy.
+    pub purpose: crate::finance::Purpose,
     pub ts: Timestamp,
     pub ship: Option<u64>,
     pub category: LedgerCategory,
@@ -449,7 +451,7 @@ impl History {
 
     pub(crate) fn ledger_for_ship(&mut self, ts: Timestamp, ship: Option<u64>, category: LedgerCategory, amount: i64, note: impl Into<String>) {
         if amount != 0 {
-            self.ledger.push(LedgerEntry { ts, ship, category, amount, note: note.into() });
+            self.ledger.push(LedgerEntry { ts, ship, category, amount, purpose: Default::default(), note: note.into() });
         }
     }
 

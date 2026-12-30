@@ -2,6 +2,10 @@
 
 ## Development changes after Alpha.37
 
+Open the credit balance to inspect **Session finances**. **Reconcile cash** compares the opening observation with journal movements and the latest balance. A tracked value includes later transactions. Unexplained differences stay separate. **Transactions** shows the signed ledger. Cargo margin covers sales with supported cost evidence before operating expenses.
+
+**Holdings** separates unsold cargo, unredeemed data, conditional mission rewards and voucher awards from commander cash. An unitemized sale or a combined voucher may leave the remainder uncertain. **Fleet & storage** includes materials, locker, active missions, both carrier types, timers and visible construction depots. From **Evidence & results**, use **Inspect holdings** or **Open financial details** to compare the mission with the wider session.
+
 For an accepted commodity trade, expand **Station access & trade evidence** in Navigation, Objectives, Market or the Dashboard route and environment details. **Inspect mission market** opens the matched stop without changing the mission. Compare remaining tonnes with dated stock or demand. Pad fit and listed services do not grant docking permission. Use **Receipts & balance** for journal totals, recorded costs and the last confirmed balance. **Station & quote** keeps the original projection separate.
 
 Use **Previous stop**, **Next stop** and **Last stop** on long itineraries. A refuel receipt records an expense. The previous tank reading stays marked as retained until telemetry supplies a new total.

@@ -6,6 +6,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ### Source changes after Alpha.37
 
+- Added session reconciliation and transaction inspection, with separate cargo basis, operating costs, asset movements, transfers and unexplained differences.
+- Connected Holdings, Results, Ask and Market to recorded financial evidence. Exposed conditional rewards, uncertain redemptions, demand-limited cargo estimates and all eligible visible depots. Replayed financial receipts are filtered per commander.
+
 - Connected accepted trade stops to station, access, ship fit, market and receipt evidence across Dashboard, Navigation, Objectives and Market. Corrected local demand matching for journal commodity names.
 - Added long itinerary controls and neutron warnings. Distinguished empty reservoirs, missing measurements and retained fuel after refueling.
 

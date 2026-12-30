@@ -1427,6 +1427,7 @@ fn trade_mission_fixture(travelling: bool, interrupt: bool) {
         );
         let v = part.memory.current_mission(id).unwrap();
         assert_eq!(v.acquisition_cost, Some(360));
+        assert_eq!(v.held_cost, Some((4,360)));
         assert!(v.action.unwrap().contains("Buy 6 t more"));
         assert_eq!(v.leg.unwrap().system, "Colonia");
         drop(store);

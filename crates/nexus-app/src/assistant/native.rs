@@ -353,6 +353,15 @@ impl AssistantService {
                     native_evidence.push("The selected game records have no confirmed credit balance.".into());
                     "I don't have a recorded credit balance for you.".into()
                 };
+                if let Some(Block::Card {body, ..}) = &mut card
+                    && !state.session.start.is_zero() && state.journal_login_in_session && state.session.start >= session_start {
+                    let flow = state.cash_flow();
+                    body.push(Block::text(format!("Session ledger movement {} · Operating costs {}. Held assets are separate.",
+                        crate::widgets::credits(flow.movement), crate::widgets::credits(flow.operating()))));
+                    if let Some(diff) = flow.unexplained.filter(|n| *n != 0) {
+                        body.push(Block::text(format!("Unexplained difference {}.", crate::widgets::credits(diff))));
+                    }
+                }
                 blocks.push(Block::text(answer.clone()));
                 blocks.extend(card);
                 answers.push(answer);

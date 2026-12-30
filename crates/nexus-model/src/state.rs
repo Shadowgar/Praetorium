@@ -128,6 +128,7 @@ pub struct GameState {
     pub purchased_hulls: Vec<(Timestamp,u64,Option<u64>)>,
     pub bgs: Bgs,
     pub session: Session,
+    pub financial: crate::finance::FinancialScope,
     pub nav_route: Vec<RouteHop>,
     pub nav_route_revision: u64,
     /// Immutable admitted record, before progression consumes the origin and reached stops.
@@ -217,6 +218,10 @@ impl GameState {
     }
 
     fn money(&mut self, ts: Timestamp, cat: LedgerCategory, amount: i64, note: impl Into<String>) {
+        self.money_for(ts,cat,amount,note,crate::finance::Purpose::Standard);
+    }
+
+    fn money_for(&mut self, ts: Timestamp, cat: LedgerCategory, amount: i64, note: impl Into<String>, purpose: crate::finance::Purpose) {
         if amount == 0 {
             return;
         }
@@ -225,15 +230,21 @@ impl GameState {
         } else {
             self.history.ledger(ts, cat, amount, note);
         }
+        if let Some(entry) = self.history.ledger.last_mut() { entry.purpose = purpose; }
         // A late transaction remains in the ledger, but a later absolute
         // observation already includes it. Do not debit the balance twice.
         if ts >= self.history.credit_observed_at {
             self.cmdr.credits = self.cmdr.credits.saturating_add(amount);
             self.history.credit_adjusted_at = Some(ts.max(self.history.credit_adjusted_at.unwrap_or_default()));
         }
-        if cat != LedgerCategory::Transfer {
+        if cat != LedgerCategory::Transfer && self.session.active() && ts >= self.session.start {
             self.session.record_money(amount);
         }
+    }
+
+    /// Ship inventory supported by matching refinery events, excluding mixed provenance.
+    pub fn refined_holding(&self, symbol: &str) -> Option<i64> {
+        self.refined_cargo.get(symbol).copied().filter(|qty| *qty>0 && self.inventory.cargo.count(symbol)==*qty)
     }
 
     fn check_refined_cargo(&mut self) {
@@ -319,6 +330,7 @@ impl GameState {
     /// Applies one journal event.
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         let ts = ctx.ts;
+        if self.financial.duplicate(ctx) { return; }
         // A re-read final leg must not increment distance or overwrite a newer arrival.
         if !ts.is_zero() && match event {
             Event::FSDJump(a) => ts < self.location.last_arrival || ts < self.jump_started
@@ -394,6 +406,7 @@ impl GameState {
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
                 self.fleet.on_load_game(l, ts);
                 self.session = Session::start(ts, self.cmdr.credits);
+                self.financial.start(l.credits, self.history.ledger.len(), self.history.deeds.len());
                 if let Some(credits) = l.credits {
                     self.history.credit_sample(ts, credits);
                 }
@@ -848,6 +861,8 @@ impl GameState {
                 };
                 let lost = self.exploration.unsold_value() + self.exobio.unsold_value();
                 self.history.deaths.push(DeathRecord { ts, ship: self.aboard(), system: self.location.system.clone(), killers: killers.clone() });
+                self.financial.bounties.settle(ts, 0);
+                self.financial.bonds.settle(ts, 0);
                 self.exploration.on_death();
                 self.exobio.on_death();
                 self.passenger_death = self.location.in_passenger_ship();
@@ -931,7 +946,7 @@ impl GameState {
             Event::ShipyardTransfer(t) => {
                 let here = self.here_station();
                 self.fleet.on_shipyard_transfer(t, (&here.0, here.1.as_deref(), here.2), ts);
-                self.money(ts, LedgerCategory::Ships, -t.transfer_price, "Ship transfer");
+                self.money_for(ts, LedgerCategory::Ships, -t.transfer_price, "Ship transfer", crate::finance::Purpose::DeliveryFee);
             }
             Event::ShipyardRedeem(_) => {}
             Event::ShipRedeemed(r) => {
@@ -945,7 +960,7 @@ impl GameState {
                     && self.fleet.request_transfer(m,st.market_id,ts) {
                     let cost=m.transfer_cost.filter(|n|*n>=0);
                     self.fitting_expenses.push((ts,old_ship,cost.map(|n|n as u64)));
-                    if let Some(fee)=cost { self.money(ts,LedgerCategory::Outfitting,-fee,"Module transfer"); }
+                    if let Some(fee)=cost { self.money_for(ts,LedgerCategory::Outfitting,-fee,"Module transfer", crate::finance::Purpose::DeliveryFee); }
                 }
             }
             Event::StoredModules(m) => self.fleet.on_stored_modules(m, ts),
@@ -960,7 +975,7 @@ impl GameState {
                 self.money(ts, LedgerCategory::Outfitting, m.sell_price.unwrap_or(0), "Module sold");
             }
             Event::ModuleStore(m) | Event::ModuleRetrieve(m) | Event::ModuleSwap(m) => {
-                self.money(ts, LedgerCategory::Outfitting, -m.cost.unwrap_or(0), "Module storage");
+                self.money_for(ts, LedgerCategory::Outfitting, -m.cost.unwrap_or(0), "Module storage", crate::finance::Purpose::DeliveryFee);
             }
             Event::Repair(r) | Event::RepairAll(r) => {
                 if matches!(event, Event::RepairAll(_)) {
@@ -1133,7 +1148,8 @@ impl GameState {
                     self.bgs.on_market_sell(s, ts, &here);
                 }
                 let name = s.kind_localised.clone().unwrap_or_else(|| s.kind.clone());
-                let basis = s.avg_price_paid.filter(|price| *price > 0 || mined).map(|price| price.saturating_mul(s.count));
+                let basis = s.avg_price_paid.filter(|price| s.count > 0 && s.total_sale > 0 && (*price > 0 || mined))
+                    .and_then(|price| price.checked_mul(s.count));
                 let cat = match basis {
                     Some(cost) => {
                         let profit = s.total_sale.saturating_sub(cost);
@@ -1398,6 +1414,7 @@ impl GameState {
                 }
             }
             Event::Bounty(b) => {
+                self.financial.bounties.earn(ts, b.total_reward.or(b.reward).unwrap_or(0));
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: b.total_reward.or(b.reward).unwrap_or(0), bond: false });
                 let done = self.missions.on_bounty(b,if self.journal_arrival_in_session && !self.location.hyperspace {&self.location.system}else{""},ts);
@@ -1413,6 +1430,7 @@ impl GameState {
                 }
             }
             Event::FactionKillBond(k) | Event::CapShipBond(k) => {
+                self.financial.bonds.earn(ts, k.reward);
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: k.reward, bond: true });
             }
@@ -1427,6 +1445,11 @@ impl GameState {
                     "codex" | "scannable" => LedgerCategory::Exploration,
                     _ => LedgerCategory::Other,
                 };
+                match cat {
+                    LedgerCategory::Bounties => self.financial.bounties.settle(ts, r.amount),
+                    LedgerCategory::CombatBonds => self.financial.bonds.settle(ts, r.amount),
+                    _ => {}
+                }
                 self.money(ts, cat, r.amount, format!("{} voucher", r.kind));
             }
 
@@ -1484,7 +1507,7 @@ impl GameState {
                     (true, true) => (LedgerCategory::Carrier, "Deposited to the squadron carrier"),
                     (true, false) => (LedgerCategory::Carrier, "Withdrew from the squadron carrier"),
                 };
-                self.money(ts, cat, amount, note);
+                self.money_for(ts, cat, amount, note, crate::finance::Purpose::CarrierTransfer);
                 if let Some(balance) = t.player_balance.filter(|v|*v>=0)
                     && ts>=self.history.credit_observed_at && self.history.credit_adjusted_at.is_none_or(|at|ts>=at) {
                     self.cmdr.credits = balance;
@@ -2326,6 +2349,8 @@ impl Model {
             gs.fitting_changed=Timestamp::default();
             gs.awaiting_loadout=false;
             gs.history.ledger.clear();
+            gs.financial = Default::default();
+            gs.session = Default::default();
             gs.history.credit_samples.clear();
             gs.history.credit_observed_at = Timestamp::default();
             gs.history.credit_adjusted_at = None;
@@ -2479,6 +2504,107 @@ mod dashboard_fuel_tests {
     fn journal(model: &mut Model, ts: i64, name: &str, line: &str) {
         let event = Event::parse(name, line).unwrap();
         model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn financial_redemption_and_uncertain_samples() {
+        let mut model=Model::default();
+        journal(&mut model,10,"LoadGame",r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        let sample = r#"{"ScanType":"Analyse","SystemAddress":100,"Body":2,"Species":"$Codex_Ent_Stratum_07_Name;"}"#;
+        journal(&mut model,11,"ScanOrganic",sample);
+        let g=model.active().unwrap();
+        assert_eq!(g.objective_sample_estimate(),Some(19_010_800));
+        assert_eq!(g.cash_flow().current(),Some(500));
+        for _ in 0..2 {
+            journal(&mut model,12,"SellOrganicData",r#"{"MarketID":52,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":19010800,"Bonus":0}]}"#);
+        }
+        let g=model.active().unwrap();
+        assert!(g.exobio.unsold.is_empty());
+        assert_eq!(g.cash_flow().receipts,19_010_800);
+        journal(&mut model,13,"ScanOrganic",&sample.replace("100","101"));
+        journal(&mut model,14,"SellOrganicData",r#"{"MarketID":52,"BioData":[]}"#);
+        let g=model.active().unwrap();
+        assert_eq!(g.exobio.unsold.len(),1);
+        assert!(g.objective_sample_estimate().is_none());
+        assert_eq!(g.cash_flow().current(),Some(19_011_300));
+    }
+
+    #[test]
+    fn financial_same_timestamp_distinct_lines_and_same_opening() {
+        let mut m=Model::default();
+        let login=r#"{"Commander":"A","FID":"F1","Credits":1000}"#;
+        journal(&mut m,10,"LoadGame",login);
+        journal(&mut m,11,"RepairAll",r#"{"Cost":90}"#);
+        journal(&mut m,11,"RefuelAll",r#"{"Amount":2,"Cost":90}"#);
+        assert_eq!(m.active().unwrap().cash_flow().operating(),180);
+        journal(&mut m,12,"Shutdown","{}");
+        journal(&mut m,13,"LoadGame",login);
+        journal(&mut m,11,"RepairAll",r#"{"Cost":90}"#);
+        let g=m.active().unwrap();
+        assert_eq!(g.history.credit_samples.len(),1);
+        assert_eq!(g.cash_flow().opening,Some(1000));
+        assert_eq!(g.cash_flow().unexplained,Some(0));
+        assert_eq!(g.session_ledger().count(),0);
+    }
+
+    #[test]
+    fn financial_mixed_activity_rebuild_corrections_and_scope() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"Credits":10000}"#;
+        let buy = r#"{"MarketID":5,"Type":"gold","Count":10,"TotalCost":1000,"BuyPrice":100}"#;
+        let part = r#"{"MarketID":6,"Type":"gold","Count":4,"TotalSale":600,"AvgPricePaid":100}"#;
+        let load = |m: &mut Model| {
+            journal(m, 10, "LoadGame", login);
+            journal(m, 11, "Cargo", r#"{"Vessel":"Ship","Count":2,"Inventory":[{"Name":"silver","Count":2}]}"#);
+            journal(m, 12, "MarketBuy", buy);
+            journal(m, 13, "MarketSell", part);
+            journal(m, 14, "RefuelPartial", r#"{"Cost":50,"Amount":2}"#);
+            journal(m, 12, "MarketBuy", buy);
+            journal(m, 13, "MarketSell", part);
+            journal(m, 14, "RefuelPartial", r#"{"Amount":2,"Cost":50}"#);
+        };
+        load(&mut model);
+        let mut rebuilt = Model::default();
+        load(&mut rebuilt);
+        for m in [&model,&rebuilt] {
+            let g=m.active().unwrap();
+            let f=g.cash_flow();
+            assert_eq!(g.inventory.cargo.count("gold"),6);
+            assert_eq!((f.opening,f.current(),f.unexplained),(Some(10000),Some(9550),Some(0)));
+            assert_eq!((f.movement,f.margin,f.operating(),f.cost_sold),(-450,200,50,400));
+        }
+        let m=&mut rebuilt;
+        journal(m,15,"MarketSell",r#"{"MarketID":6,"Type":"gold","Count":6,"TotalSale":900,"AvgPricePaid":100}"#);
+        journal(m,16,"MarketSell",r#"{"MarketID":6,"Type":"silver","Count":2,"TotalSale":300}"#);
+        journal(m,17,"Bounty",r#"{"TotalReward":500}"#);
+        assert_eq!(m.active().unwrap().financial.bounties.awarded,500);
+        assert_eq!(m.active().unwrap().cash_flow().receipts,0);
+        for _ in 0..2 {journal(m,18,"RedeemVoucher",r#"{"Type":"bounty","Amount":400}"#);}
+        journal(m,19,"MissionAccepted",r#"{"MissionID":72,"Name":"Delivery","Reward":850}"#);
+        assert_eq!(m.active().unwrap().missions.active[&72].reward,Some(850));
+        for t in [20,21] {journal(m,t,"MissionCompleted",r#"{"MissionID":72,"Reward":800}"#);}
+        journal(m,22,"RepairAll",r#"{"Cost":60}"#);
+        journal(m,23,"BuyDrones",r#"{"TotalCost":40,"Count":2}"#);
+        journal(m,24,"PayFines",r#"{"Amount":25}"#);
+        journal(m,25,"ModuleBuy",r#"{"BuyPrice":1000}"#);
+        journal(m,26,"ShipyardTransfer",r#"{"TransferPrice":100}"#);
+        journal(m,27,"CarrierBankTransfer",r#"{"CarrierID":23,"Deposit":300}"#);
+        let g=m.active().unwrap();
+        let f=g.cash_flow();
+        assert!(!g.missions.active.contains_key(&72));
+        assert_eq!(g.inventory.cargo.total(),0);
+        assert_eq!((f.sales,f.unpriced_sales,f.margin,f.receipts),(1800,300,500,1200));
+        assert_eq!((f.assets_bought,f.operating(),f.transfers),(1000,275,-300));
+        assert_eq!((g.financial.bounties.awarded,g.financial.bounties.redeemed),(0,400));
+        assert!(g.financial.bounties.uncertain);
+        assert_eq!((f.movement,f.current()),(425,Some(10425)));
+        status(m,28,flags::IN_MAIN_SHIP,0,r#","Balance":10500"#);
+        assert_eq!(m.active().unwrap().cash_flow().unexplained,Some(75));
+        journal(m,29,"LoadGame",r#"{"Commander":"B","FID":"F2","Credits":40}"#);
+        assert_eq!(m.active().unwrap().cash_flow().movement,0);
+        journal(m,30,"LoadGame",r#"{"Commander":"A","FID":"F1"}"#);
+        assert_eq!(m.active().unwrap().cash_flow().opening,None);
+        assert_eq!(m.active().unwrap().cash_flow().unexplained,None);
     }
 
     #[test]

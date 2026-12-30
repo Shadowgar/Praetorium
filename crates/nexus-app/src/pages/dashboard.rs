@@ -945,13 +945,8 @@ fn system_readings(ui: &mut Ui, system: Option<&nexus_model::exploration::System
 
 fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
     ui.vertical(|ui| {
-        ui.label(format!("Unredeemed estimates · Cartographics {} · Exobiology {}",
-            records::estimate(gs.exploration.unsold_value()), gs.objective_sample_estimate().map_or_else(|| "Unverified".into(), records::estimate)));
-        if gs.exobio.doubtful_sales().next().is_some() {
-            meta(ui, "Some samples may already have been sold. The biological estimate may be overstated.");
-        }
         Grid::new("holdgrid").max_col_width((ui.available_width() - 96.0).max(86.0)).num_columns(2).min_row_height(18.0).spacing([8.0, 2.0]).show(ui, |ui| {
-            kv(ui, "Ships owned", if gs.fleet.ships.is_empty() { "None recorded".into() } else { format!("{} ({} recorded value)", gs.fleet.ships.len(), credits(gs.fleet.total_value())) });
+            kv(ui, "Ships owned", if gs.fleet.ships.is_empty() { "None recorded".into() } else { format!("{} ({} recorded value)", gs.fleet.ships.len(), if gs.fleet.total_value()>0 { credits(gs.fleet.total_value()) } else { "Unknown".into() }) });
             let m = &gs.inventory.materials;
             kv(
                 ui,
@@ -973,7 +968,7 @@ fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
             let glyph = if kind == CarrierKind::Squadron { icon::USERS_THREE } else { icon::ANCHOR };
             ui.label(RichText::new(format!("{glyph} {}", crate::pages::carrier::carrier_name(kind, c))).font(display(size::HEADLINE)).color(pal::text()));
             let what = if kind == CarrierKind::Squadron { "Squadron carrier · " } else { "" };
-            sub(ui, format!("{what}{} · Last confirmed: {} · {} t tritium · {}", c.callsign, c.system.as_deref().unwrap_or("unknown"), c.fuel, short_credits(c.finance.carrier_balance)), pal::dim());
+            sub(ui, format!("{what}{} · Last confirmed: {} · {} t tritium · {}", c.callsign, c.system.as_deref().unwrap_or("unknown"), c.fuel, if c.balance_updated.is_zero() { "Bank unavailable".into() } else { short_credits(c.finance.carrier_balance) }), pal::dim());
             if let Some(line) = crate::pages::carrier::decommission_line(c) {
                 sub(ui, line, pal::bad());
             }
@@ -982,7 +977,7 @@ fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        for d in gs.colonisation.active_depots(nexus_journal::Timestamp::now()).filter(|d| !hidden_depots.contains(&d.market_id)).take(2) {
+        for d in gs.colonisation.active_depots(nexus_journal::Timestamp::now()).filter(|d| !hidden_depots.contains(&d.market_id)) {
             ui.add_space(6.0);
             sub(ui, format!("{} {} · {:.0}%", icon::BUILDINGS, d.station.clone().unwrap_or_else(|| d.system.clone()), d.progress * 100.0), pal::text());
             bar(ui, d.progress as f32, pal::good(), 6.0, None);
@@ -992,10 +987,18 @@ fn holdings(ui: &mut Ui, gs: &GameState, hidden_depots: &[u64]) {
 
 fn balance_samples(gs: &GameState) -> Vec<(Timestamp, i64)> {
     let start = gs.session.start;
-    let end = gs.session.end.unwrap_or(gs.last_event);
-    gs.history.credit_samples.iter().copied()
-        .filter(|(at, _)| !start.is_zero() && (start..=end).contains(at))
-        .collect()
+    let end = gs.session.end.unwrap_or(gs.last_event.max(gs.history.credit_observed_at));
+    let mut samples = Vec::new();
+    if start.is_zero() { return samples; }
+    if let Some(opening) = gs.financial.opening { samples.push((start, opening)); }
+    for point in gs.history.credit_samples.iter().copied().filter(|(at, _)| (start..=end).contains(at)) {
+        if samples.last() != Some(&point) { samples.push(point); }
+    }
+    if let Some((_, value)) = gs.history.credit_samples.last() {
+        let point = (gs.history.credit_observed_at, *value);
+        if (start..=end).contains(&point.0) && samples.last() != Some(&point) { samples.push(point); }
+    }
+    samples
 }
 
 fn session_balance(ui: &mut Ui, gs: &GameState) {
@@ -1043,6 +1046,41 @@ fn session_balance(ui: &mut Ui, gs: &GameState) {
 mod tests {
     use super::*;
     use crate::interaction::Screen;
+
+    #[test]
+    fn holdings_carriers_timer_depot_and_empty_assets() {
+        use nexus_model::{carrier::PendingJump,colonisation::Depot};
+        let mut g=GameState::default();
+        let now=Timestamp::now();
+        g.inventory.materials.updated=now;
+        g.inventory.materials.raw.insert("iron".into(),11);
+        g.inventory.ship_locker.updated=now;
+        g.inventory.ship_locker.items.insert("sample".into(),nexus_model::inventory::LockerItem{name:"sample".into(),count:7});
+        g.fleet.ships.insert(12,nexus_model::fleet::Ship::new(12,"cutter"));
+        for (id,c) in [(1,&mut g.carrier),(2,&mut g.squadron_carrier)] {
+            c.id=Some(id);
+            c.name=format!("Vessel {id}");
+            c.callsign=format!("ABC-00{id}");
+            c.pending_jump=Some(PendingJump{system:format!("Jump {id}"),system_address:10+id,body:None,body_id:None,
+                departure:Some(Timestamp(now.0+500)),requested:now});
+        }
+        for id in 1..=5 {
+            let mut d=Depot{market_id:id,system:format!("Site {id}"),updated:now,progress:0.5,..Default::default()};
+            if id!=5 { d.my_contributions.insert("Gold".into(),2); }
+            g.colonisation.depots.insert(id,d);
+        }
+        let mut screen=Screen::new(820.,1000.);
+        screen.settle(|ui|holdings(ui,&g,&[1]));
+        for label in ["Ships owned","Materials","11 raw","Ship locker","7 items","Active missions","Vessel 1","Vessel 2","Jump 1","Jump 2","Site 2","Site 3","Site 4"] {
+            screen.rect(label);
+        }
+        assert!(screen.find("Site 1").is_none() && screen.find("Site 5").is_none());
+        g.carrier.decommission=Some(nexus_model::carrier::Decommission {requested:now,scrap_time:now,refund:100});
+        screen.settle(|ui|holdings(ui,&g,&[]));
+        assert!(screen.find("Vessel 1").is_none());
+        screen.rect("Vessel 2");
+        screen.rect("Site 1");
+    }
 
     #[test]
     fn fixed_dashboard_keyboard_details() {
@@ -1238,6 +1276,8 @@ mod tests {
         screen.settle(&mut draw);
         screen.whole("Session finances");
         screen.click("Holdings", &mut draw);
+        screen.click("Fleet & storage", &mut draw);
+        screen.settle(&mut draw);
         screen.whole("Ships owned");
         screen.key(egui::Key::Escape, &mut draw);
         for (tile, detail) in [

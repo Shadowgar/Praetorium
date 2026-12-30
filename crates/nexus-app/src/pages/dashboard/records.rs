@@ -10,6 +10,7 @@ pub(super) mod route;
 pub(super) mod environment;
 pub(super) mod objective;
 pub(super) mod instruments;
+mod financial;
 
 pub(super) fn tabs(ui: &mut Ui, c: Colors, titles: &[&str], tab: &mut usize) {
     record_tabs(ui, c, titles, tab, None);
@@ -411,7 +412,7 @@ impl Records<'_> {
                         (Section::Connections,_)=>self.connections(ui,layout,destination),
                         (Section::Commander,Some(gs))=>self.commander(ui,layout,gs,next),
                         (Section::Session,Some(gs))=>self.finance(ui,layout,gs,destination),
-                        (Section::Holdings,Some(gs))=>layout.group(ui,"Holdings",|ui|holdings(ui,gs,self.hidden_depots)),
+                        (Section::Holdings,Some(gs))=>self.holdings_record(ui,layout,gs,destination),
                         _=>{
                             layout.group(ui,"Journal coverage",|ui|{
                                 ui.label("No active commander record is available. Check the journal source in Settings.");
@@ -752,10 +753,10 @@ impl Records<'_> {
         } else {
             ("RETAINED", b.confirmed)
         };
-        let delta = if gs.session.start.is_zero() {
+        let delta = if gs.session.start.is_zero() || gs.financial.opening.is_none() || b.confirmed_at < gs.session.start {
             UNKNOWN.into()
         } else {
-            let n = value.saturating_sub(gs.session.start_credits);
+            let n = value.saturating_sub(gs.financial.opening.unwrap_or_default());
             format!(
                 "{}{}{}",
                 if b.tracked.is_some() { "≈ " } else { "" },
@@ -904,7 +905,7 @@ impl Records<'_> {
                 ui,
                 &[
                     ("Credits", format!("{amount} · {}", basis.to_lowercase())),
-                    ("Session cash flow", delta),
+                    ("Session balance change", delta),
                     (
                         "Career statistics",
                         if c.statistics.is_some() {
@@ -947,7 +948,11 @@ impl Records<'_> {
         destination: &mut Option<Action>,
     ) {
         let s = &gs.session;
-        let (basis, cash, delta) = self.cash(gs);
+        let (basis, cash, change) = self.cash(gs);
+        let flow = gs.cash_flow();
+        // A correction changes the observed balance without becoming a receipt.
+        let difference = flow.unexplained.filter(|v| *v != 0);
+        let delta = if difference.is_some() { credits(flow.movement) } else { change.clone() };
         let balance = self.services.balance;
         let elapsed = if s.start.is_zero() {
             UNKNOWN.into()
@@ -983,8 +988,9 @@ impl Records<'_> {
             &format!("Session net cash flow · {delta}"),
             &note,
         );
+        financial::reconciliation(ui, l, gs, &flow);
         let exo = gs.objective_sample_estimate().map_or_else(|| "Unverified".into(), estimate);
-        let mapping = estimate(gs.exploration.unsold_value());
+        let mapping = financial::mapping(gs);
         let rewards = self.mission.map_or(&[][..], |m| m.reward_rows.as_slice());
         let market_gross = self.mission.filter(|m| m.trade)
             .and_then(|m| m.gross_sale)
@@ -993,10 +999,13 @@ impl Records<'_> {
             .iter()
             .find(|r| r.label == "Objective-attributed Vista payout")
             .map(|r| r.value.as_str())).unwrap_or(UNKNOWN);
-        let held = rewards
+        let cargo_cost = self.mission.and_then(|m| m.held_cost).map(|(qty,cost)| {
+            format!("{} Cr · {} t unsold by receipts",nexus_data::names::group_unsigned(cost),qty)
+        });
+        let held = cargo_cost.as_deref().unwrap_or_else(|| rewards
             .iter()
             .find(|r| r.label == "Held biological data estimate")
-            .map_or(UNKNOWN, |r| r.value.as_str());
+            .map_or(UNKNOWN, |r| r.value.as_str()));
         let cargo = &gs.inventory.cargo;
         let capacity = gs.fleet.measurements.cargo_capacity.or_else(|| {
             gs.fleet
@@ -1019,7 +1028,7 @@ impl Records<'_> {
             .find(|(k, _)| *k != CarrierKind::Squadron)
             .map_or_else(
                 || "None recorded".into(),
-                |(_, c)| format!("{} · {}", c.callsign, credits(c.finance.carrier_balance)),
+                |(_, c)| format!("{} · {}", c.callsign, if c.balance_updated.is_zero(){UNKNOWN.into()}else{credits(c.finance.carrier_balance)}),
             );
         l.grid(ui, 3, |ui, i| match i {
             0 => l.group(ui, "Cash & settlement", |ui| {
@@ -1048,7 +1057,7 @@ impl Records<'_> {
                     ui,
                     &[
                         ("Cargo occupancy", occupancy.clone()),
-                        ("Relevant held estimate", held.into()),
+                        ("Held estimate / cost", held.into()),
                         ("Biological data", exo.clone()),
                         ("Mapping data", mapping.clone()),
                     ],
@@ -1089,6 +1098,12 @@ impl Records<'_> {
                     "Net cash movement".into(),
                 ],
             ];
+            if let Some(gap) = difference {
+                rows.push(vec!["Balance change".into(), change, format!("{} unexplained · excluded from cash flow",credits(gap))]);
+            }
+            if let Some(cost) = &cargo_cost {
+                rows.push(vec!["Open purchase basis".into(),cost.clone(),"Verify cargo still aboard".into()]);
+            }
             if rewards.is_empty() {
                 rows.push(vec![
                     "Mission realized".into(),
@@ -1116,11 +1131,11 @@ impl Records<'_> {
             } else {
                 format!(
                     concat!(
-                        "Recorded income {} · Spent {} · {} jumps · {:.0} ly · ",
+                        "Ledger movement {} · Operating costs {} · {} jumps · {:.0} ly · ",
                         "{} scanned / {} mapped · {} organics analysed · {} missions completed"
                     ),
-                    credits(s.income),
-                    credits(s.expenses.saturating_neg()),
+                    credits(flow.movement),
+                    credits(flow.operating()),
                     s.jumps,
                     s.distance_ly,
                     s.bodies_scanned,
@@ -1129,6 +1144,10 @@ impl Records<'_> {
                     s.missions_completed
                 )
             };
+            if !s.start.is_zero() {
+                summary.push_str(&format!(" · Realized cargo margin {} · Unexplained difference {}",
+                    financial::margin(&flow), financial::difference(&flow)));
+            }
             if gs.exobio.doubtful_sales().next().is_some() {
                 summary.push_str(
                     " · Some biological samples may already have sold. Estimate may be overstated.",
@@ -1452,12 +1471,42 @@ mod tests {
     use crate::objectives::assessment::BalanceEvidence;
 
     #[test]
+    fn holdings_doubtful_sale_and_market_dispatch() {
+        use nexus_journal::events::{ScanOrganic,SellOrganicData};
+        let mut gs=GameState::default();
+        gs.exobio.on_scan_organic(&ScanOrganic{
+            system_address:100, body:2, species:"$Codex_Ent_Stratum_07_Name;".into(),
+            scan_type:"Analyse".into(), ..Default::default()
+        }, Timestamp(10),None,"Alpha","Alpha 2",true);
+        assert_eq!(gs.objective_sample_estimate(),Some(95_054_000));
+        gs.exobio.on_sell(&SellOrganicData::default(), Timestamp(12));
+        let services=Connections::default();
+        let records=Records{
+            gs:Some(&gs),mission:None,hidden_depots:&[],objective:None,live:false,
+            status:"Retained",observed:false,services:&services,watch:None,activity:None
+        };
+        let mut screen=Screen::new(1040.,680.);
+        let mut destination=None;
+        let mut expanded=false;
+        let mut section=Section::Holdings;
+        let mut draw=|ui:&mut Ui|{
+            records.show(ui.ctx(),&mut section,&mut expanded,&mut destination,None,None,None,None);
+        };
+        screen.settle(&mut draw);
+        screen.rect("A sale omitted its samples");
+        assert!(screen.find("95,054,000").is_none());
+        screen.click("Market",&mut draw);
+        assert!(matches!(destination,Some(Action::Open(Page::Market))));
+    }
+
+    #[test]
     fn toolbar_record_transitions() {
         let mut screen = Screen::new(1440., 760.);
         let mut gs = GameState::default();
         gs.cmdr.name = "Test".into();
         gs.session.start = Timestamp(100);
         gs.session.start_credits = 900;
+        gs.financial.opening = Some(900);
         gs.history.credit_samples.push((Timestamp(101), 1000));
         let services = Connections {
             verified: true,
@@ -1503,6 +1552,21 @@ mod tests {
         screen.key(Key::PageDown, &mut draw);
         screen.click("Credits & holdings", &mut draw);
         screen.whole("CASH BALANCE · TRACKED ESTIMATE");
+        screen.click("Holdings", &mut draw);
+        screen.settle(&mut draw);
+        screen.whole("COMMANDER CASH · TRACKED ESTIMATE");
+        screen.rect("OUTSTANDING DATA");
+        screen.rect("CLAIMS & INVENTORY");
+        screen.click("Session finances", &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Reconcile cash", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("BALANCE RECONCILIATION");
+        screen.click("Transactions", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("No cash receipts");
+        screen.click("Overview", &mut draw);
+        screen.settle(&mut draw);
         screen.key(Key::PageDown, &mut draw);
         screen.click("Balance history", &mut draw);
         screen.key(Key::PageDown, &mut draw);

@@ -280,6 +280,7 @@ pub(crate) struct MissionView {
     pub reward_rows: Vec<RewardRow>,
     pub trade: bool,
     pub acquisition_cost: Option<u64>,
+    pub held_cost: Option<(u64,u64)>,
     pub gross_sale: Option<u64>,
     pub timeline: Vec<TimelineStep>,
     pub analyses: Vec<(String, Timestamp)>,
@@ -635,6 +636,13 @@ impl Memory {
             settlement,
             trade: plan.choice.activity == Activity::Trade,
             acquisition_cost,
+            held_cost: route.filter(|r| !r.mining && plan.state == Lifecycle::Running).and_then(|_| {
+                let (bought, cost) = plan.steps.iter().find(|s| s.task == Task::Acquire)?.totals()?;
+                let sold = plan.steps.iter().find(|s| s.task == Task::Sell).and_then(Step::totals).unwrap_or_default().0;
+                if bought <= sold || cost == 0 { return None; }
+                let realized = (u128::from(cost) * u128::from(sold) + u128::from(bought)/2) / u128::from(bought);
+                Some((bought - sold, cost.checked_sub(realized.try_into().ok()?)?))
+            }),
             gross_sale,
             destination: plan.choice.destination(),
             blocked: plan.state == Lifecycle::Blocked,

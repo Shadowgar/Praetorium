@@ -1337,7 +1337,7 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
                     });
                 });
                 bar.field("Credits", "When the balance is unknown, routes are sized without a credit limit.", |ui| {
-                    let credits = gs.trade_capital().map(short_credits).unwrap_or_else(|| "Unknown".into());
+                    let credits = market_funds(gs);
                     ui.label(RichText::new(credits).font(display(size::CALLOUT)).color(pal::text()));
                 });
                 bar.field("", "", |ui| find |= crate::widgets::primary_button(ui, "Find routes").clicked());
@@ -2916,7 +2916,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         );
         bar.field("Run limits", "The run uses this hold and these credits. The automatic pad and price-age filters apply to newly found stops. Check the pads at manually pinned stops.", |ui| {
             let pad = pad.map_or_else(|| "Any pad".into(), |p| format!("{p} pad search"));
-            let text = format!("{pad} · {} t, {} t free · {}", capacity, (capacity - cargo_used).max(0), short_credits(gs.cmdr.credits));
+            let text = format!("{pad} · {} t, {} t free · {}", capacity, (capacity - cargo_used).max(0), market_funds(gs));
             ui.label(RichText::new(text).font(display(size::CALLOUT)).color(pal::text()));
         });
         bar.field("", "", |ui| again = crate::widgets::button(ui, &format!("{} Plan again", icon::ARROWS_CLOCKWISE)).clicked());
@@ -2935,7 +2935,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         origin,
         cargo_capacity: capacity,
         cargo_used,
-        credits: gs.cmdr.credits,
+        credits: gs.trade_capital().unwrap_or_default(),
         hold: finder::sellable_hold(gs),
         use_hold: p.plan_hold,
         min_pad: pad,
@@ -2971,9 +2971,9 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             return;
         }
         ui.spacing_mut().item_spacing = egui::vec2(32.0, 8.0);
-        crate::widgets::stat(ui, "Profit", short_credits(plan.profit()), if plan.profit() >= 0 { pal::good() } else { pal::bad() });
+        crate::widgets::stat(ui, "Projected profit", short_credits(plan.profit()), if plan.profit() >= 0 { pal::good() } else { pal::bad() });
         crate::widgets::stat(ui, "Spend", short_credits(plan.cost), pal::cyan());
-        crate::widgets::stat(ui, "Earn", short_credits(plan.revenue), pal::gold());
+        crate::widgets::stat(ui, "Projected proceeds", short_credits(plan.revenue), pal::gold());
         crate::widgets::stat(ui, "Stops", plan.stops.len().to_string(), pal::text());
         crate::widgets::stat(ui, "Straight-line distance", format!("{:.0} ly", plan.distance_ly), pal::text())
             .on_hover_text("Sum of the straight lines between the stops; the jumps you fly add a little.");
@@ -3258,8 +3258,10 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
                 ui.add(egui::Label::new(RichText::new(format!("{} Still to buy of the amounts set: {to_buy} t, more than the {free} t free in your hold.", icon::WARNING)).color(pal::warn())).wrap());
             }
         }
-        if spend > gs.cmdr.credits.max(0) {
-            ui.add(egui::Label::new(RichText::new(format!("{} They cost about {}, more than your {}.", icon::WARNING, short_credits(spend), short_credits(gs.cmdr.credits))).color(pal::warn())).wrap());
+        if spend > 0 && gs.trade_capital().is_none() {
+            ui.colored_label(pal::warn(), "Purchase affordability unverified · no recorded commander balance.");
+        } else if gs.trade_capital().is_some_and(|cash| spend > cash) {
+            ui.add(egui::Label::new(RichText::new(format!("{} Estimated cost {} exceeds funds of {}.", icon::WARNING, short_credits(spend), market_funds(gs))).color(pal::warn())).wrap());
         }
         if trip.stops.is_empty() {
             empty(ui, icon::PATH, "No trip to fly", "No good on the list has a seller the trip can use; the notes above say why.");
@@ -3488,6 +3490,13 @@ fn pin_route(prefs: &mut MarketPrefs, r: &TradeRoute) {
             prefs.toggle_pin(pin);
         }
     }
+}
+
+fn market_funds(gs: &GameState) -> String {
+    gs.trade_capital().map_or_else(|| "Unknown".into(), |n| {
+        let basis = if gs.history.credit_adjusted_at.is_some() { "tracked" } else { "recorded" };
+        format!("{} · {basis}", short_credits(n))
+    })
 }
 
 /// `from`: the station the routes start at, when they were searched from one.
