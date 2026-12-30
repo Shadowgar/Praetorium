@@ -20,8 +20,7 @@ pub enum Tab {
 
 struct EventDetail {
     index: usize,
-    raw: Option<String>,
-    pretty: Option<String>,
+    read: Slot<Result<(String, Option<String>), String>>,
 }
 
 #[derive(Default)]
@@ -35,10 +34,16 @@ pub struct LogbookUi {
     /// Entry indices matching the full-text search.
     search_hits: Slot<Result<(usize, Vec<usize>), String>>,
     searched: String,
+    search_scope: Arc<()>,
     source_generation: Option<u64>,
 }
 
 impl LogbookUi {
+    fn cancel_search(&mut self) {
+        self.search_scope = Arc::new(());
+        self.search_hits = Slot::default();
+    }
+
     pub fn preference(&self) -> Tab {
         // All-commanders access stays an explicit choice in each scope.
         if self.tab == Tab::Journal { Tab::Activity } else { self.tab }
@@ -157,7 +162,9 @@ pub fn show_without_commander(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLoc
 }
 
 fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
-    let generation = index.read().source_generation;
+    // Scope the controls, search results and detail to the same index snapshot.
+    let idx = index.read();
+    let generation = idx.source_generation;
     if st.source_generation != Some(generation) {
         st.source_generation = Some(generation);
         st.selected = None;
@@ -165,10 +172,9 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         st.event = None;
         st.search.clear();
         st.searched.clear();
-        st.search_hits = Slot::default();
+        st.cancel_search();
     }
     st.search_hits.tick_result();
-    let idx = index.read();
     let width = ui.available_width();
     ui.horizontal_wrapped(|ui| {
         let current = st.event.map(|id| idx.name(id).to_string()).unwrap_or_else(|| "All events".into());
@@ -189,7 +195,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         let needle = st.search.trim().to_ascii_lowercase();
         if needle != st.searched {
             st.selected = None;
-            st.search_hits = Slot::default();
+            st.cancel_search();
             st.searched.clear();
         }
         let go = crate::widgets::primary_button(ui, "Search").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -198,13 +204,15 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             st.searched.clone_from(&needle);
             st.search_hits.last = None;
             let index = index.clone();
-            st.search_hits.run(ui.ctx(), move || full_text_search(&index, &needle));
+            st.search_scope = Arc::new(());
+            let scope = Arc::downgrade(&st.search_scope);
+            st.search_hits.run(ui.ctx(), move || full_text_search(&index, &needle, generation, || scope.strong_count() == 0));
         }
         if !st.search.is_empty() && ui.small_button("Clear").clicked() {
             st.search.clear();
             st.searched.clear();
             st.selected = None;
-            st.search_hits = Slot::default();
+            st.cancel_search();
         }
         if st.search_hits.busy() {
             ui.spinner();
@@ -256,32 +264,47 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         });
     };
     let details = |ui: &mut Ui, selected: Option<usize>, detail: &mut Option<EventDetail>| {
-        egui::ScrollArea::vertical().id_salt(("jsondetail", selected))
+        if detail.as_ref().is_some_and(|entry| Some(entry.index) != selected || entry.index >= idx.len()) {
+            *detail = None;
+        }
+        egui::ScrollArea::vertical().id_salt(("jsondetail", generation, selected))
             .max_height((if inspector.is_some() { height } else { height * 0.43 }).max(132.0))
             .show(ui, |ui| {
             if let Some(i) = selected.filter(|&i| idx.entries.get(i).is_some()) {
-                if detail.as_ref().is_none_or(|entry| entry.index != i) {
-                    let raw = idx.read_line(&idx.entries[i]);
-                    let pretty = raw.as_ref()
-                        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                        .and_then(|value| serde_json::to_string_pretty(&value).ok());
-                    *detail = Some(EventDetail { index: i, raw, pretty });
-                }
+                // Replacing the slot disconnects late results from the previous selection.
+                let pending = detail.get_or_insert_with(|| {
+                    let mut reader = idx.line_reader();
+                    let entry = idx.entries[i];
+                    let mut read = Slot::default();
+                    read.run(ui.ctx(), move || {
+                        let raw = reader.read_line(&entry)
+                            .ok_or_else(|| "Journal line unavailable or changed.".to_owned())?;
+                        let pretty = serde_json::from_str::<serde_json::Value>(&raw).ok()
+                            .and_then(|value| serde_json::to_string_pretty(&value).ok());
+                        Ok((raw, pretty))
+                    });
+                    EventDetail { index: i, read }
+                });
+                pending.read.tick_result();
                 let e = &idx.entries[i];
                 card(ui, "", |ui| {
                     ui.add(egui::Label::new(RichText::new(idx.name(e.name)).font(display(17.0))).wrap());
                     let owner = idx.owner(e).unwrap_or("Unknown commander");
                     widgets::footnote(ui, &format!("{owner} · byte {}", e.offset));
-                    if let Some(EventDetail { raw: Some(raw), pretty, .. }) = detail.as_ref() {
+                    let result = detail.as_ref().and_then(|entry| entry.read.last.as_ref());
+                    if let Some(Ok((raw, pretty))) = result {
                         let action = if pretty.is_some() { "Copy JSON" } else { "Copy raw line" };
                         if ui.small_button(format!("{} {action}", icon::COPY)).clicked() {
                             ui.ctx().copy_text(raw.clone());
                         }
                         let text = pretty.as_ref().unwrap_or(raw);
                         ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(pal::text())).wrap());
-                    } else {
-                        ui.colored_label(pal::warn(), "Journal line unavailable or changed.");
+                    } else if let Some(Err(message)) = result {
+                        ui.colored_label(pal::warn(), message.as_str());
                         if ui.button("Retry reading event").clicked() { *detail = None; }
+                    } else {
+                        ui.spinner();
+                        ui.label("Reading journal event…");
                     }
                 });
             } else {
@@ -304,18 +327,28 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
 }
 
 /// Scans every journal file for `needle` (lower-case) and returns matching entry indices.
-fn full_text_search(index:&Arc<RwLock<JournalIndex>>,needle:&str)->Result<(usize, Vec<usize>),String>{
-    let (mut reader,entries,generation)={
-        let idx=index.read();
-        (idx.line_reader(),idx.entries.clone(),idx.source_generation)
-    };
-    let mut hits=Vec::new();
-    for (i,entry) in entries.iter().enumerate(){
-        if i%512==0 && index.read().source_generation!=generation {
-            return Err("Journal source changed.".into());
+fn full_text_search(
+    index: &Arc<RwLock<JournalIndex>>,
+    needle: &str,
+    generation: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<(usize, Vec<usize>), String> {
+    let (mut reader, entries) = {
+        let idx = index.read();
+        if cancelled() || idx.source_generation != generation {
+            return Err("Journal search superseded.".into());
         }
-        let line=reader.read_line(entry).ok_or("Journal file changed or could not be read.")?;
-        if line.to_ascii_lowercase().contains(needle){hits.push(i);}
+        (idx.line_reader(), idx.entries.clone())
+    };
+    let mut hits = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if cancelled() || (i % 512 == 0 && index.read().source_generation != generation) {
+            return Err("Journal search superseded.".into());
+        }
+        let line = reader.read_line(entry).ok_or("Journal file changed or could not be read.")?;
+        if line.to_ascii_lowercase().contains(needle) {
+            hits.push(i);
+        }
     }
     Ok((entries.len(), hits))
 }
@@ -508,11 +541,22 @@ mod tests {
         }
         std::fs::write(&path, &journal).unwrap();
         let index = Arc::new(RwLock::new(index));
-        let (scanned, hits) = full_text_search(&index, "marker").unwrap();
+        let generation = index.read().source_generation;
+        assert!(full_text_search(&index, "marker", generation.wrapping_add(1), || false).is_err());
+        assert!(full_text_search(&index, "marker", generation, || true).is_err());
+        let (scanned, hits) = full_text_search(&index, "marker", generation, || false).unwrap();
         assert_eq!(scanned, 3);
         assert_eq!(hits, [0, 1, 2]);
         let gs = GameState::default();
         let mut screen = Screen::new(1580.0, 580.0);
+        let wait_for_detail = |screen: &mut Screen, draw: &mut dyn FnMut(&mut Ui)| {
+            for _ in 0..100 {
+                if screen.find("Reading journal event").is_none() { return; }
+                std::thread::yield_now();
+                screen.frame(vec![], &mut *draw);
+            }
+            panic!("journal event did not finish loading");
+        };
         let mut st = LogbookUi::default();
         let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
         screen.settle(&mut draw);
@@ -539,6 +583,7 @@ mod tests {
         let first = screen.text.iter().find(|t| t.0.contains("nexus-logbook-fixture")).unwrap().1;
         screen.click_at(first.center(), &mut draw);
         screen.rect("Unknown commander · byte 29");
+        wait_for_detail(&mut screen, &mut draw);
         screen.click("Copy JSON", &mut draw);
         let json: serde_json::Value = serde_json::from_str(screen.copied.last().unwrap()).unwrap();
         assert_eq!(json["value"], "marker unknown");
@@ -563,16 +608,19 @@ mod tests {
         let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
         screen.size = egui::vec2(490.0, 545.0);
         screen.settle(&mut draw);
+        wait_for_detail(&mut screen, &mut draw);
         screen.rect("Copy raw line");
         std::fs::write(&path, []).unwrap();
         st.detail = None;
         let mut draw = |ui: &mut Ui| show_without_commander(ui, &mut st, &index);
         screen.settle(&mut draw);
+        wait_for_detail(&mut screen, &mut draw);
         screen.rect("Retry reading event");
         assert!(screen.find("Copy raw line").is_none() && screen.find("Copy JSON").is_none());
         std::fs::write(&path, &journal).unwrap();
         screen.click("Retry reading event", &mut draw);
         screen.settle(&mut draw);
+        wait_for_detail(&mut screen, &mut draw);
         screen.click("Copy raw line", &mut draw);
         assert_eq!(screen.copied.last().unwrap(), "marker second");
         index.write().source_generation += 1;
