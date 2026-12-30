@@ -49,6 +49,8 @@ fn mark(nav: &NavUi) -> Option<Mark> {
 pub(crate) struct Store {
     bound: Option<((u64, u64), PathBuf, String)>,
     written: Option<Mark>,
+    commander: String,
+    source: PathBuf,
 }
 
 impl Store {
@@ -57,13 +59,18 @@ impl Store {
     }
 
     pub(crate) fn bind(&mut self, dir: &Path, source: &Path, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
-        if self.bound.as_ref().is_some_and(|b| b.0 == generation) {
-            return;
+        if let Some((previous, _, _)) = &self.bound {
+            if *previous == generation && self.commander == gs.cmdr.fid && self.source == source {
+                return;
+            }
+            // Never move an in-memory route to another commander's file.
+            self.unbind();
+            *nav = NavUi::default();
         }
         let Some(path) = source.to_str().filter(|_| source.is_absolute()) else {
             return;
         };
-        if gs.cmdr.fid.is_empty() {
+        if gs.cmdr.fid.trim().is_empty() {
             return;
         }
         let mut digest = Sha256::new();
@@ -72,6 +79,8 @@ impl Store {
         digest.update(gs.cmdr.fid.as_bytes());
         let key: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
         let file = dir.join(format!("itinerary-{key}.json"));
+        self.commander.clone_from(&gs.cmdr.fid);
+        self.source = source.to_owned();
         self.bound = Some((generation, file.clone(), key.clone()));
         self.written = None;
         if nav.planned.is_some() {
@@ -115,27 +124,27 @@ impl Store {
     pub(crate) fn checkpoint(&mut self, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
         let Some((bound, file, key)) = &self.bound else { return };
         let current = mark(nav);
-        if generation != *bound { return; }
+        if generation != *bound || self.commander != gs.cmdr.fid { return; }
         let retry = std::mem::take(&mut nav.retry_recovery_write);
         if !retry && current == self.written {
             return;
         }
-        let result = match nav
-            .planned
-            .as_ref()
-            .and_then(|route| Saved::capture(key, route, nav, gs))
-        {
+        // Only clearing a route removes its checkpoint. An incomplete capture must
+        // leave the last recoverable itinerary intact, including during a detour.
+        let result = match nav.planned.as_ref() {
             None => match std::fs::remove_file(file) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
             },
-            Some(saved) => {
-                let tmp = file.with_extension("json.tmp");
-                serde_json::to_vec(&saved)
-                    .map_err(std::io::Error::other)
-                    .and_then(|data| crate::settings::write_private(&tmp, &data))
-                    .and_then(|_| std::fs::rename(tmp, file))
-            }
+            Some(route) => Saved::capture(key, route, nav, gs)
+                .ok_or_else(|| std::io::Error::other("Incomplete route evidence"))
+                .and_then(|saved| {
+                    let tmp = file.with_extension("json.tmp");
+                    serde_json::to_vec(&saved)
+                        .map_err(std::io::Error::other)
+                        .and_then(|data| crate::settings::write_private(&tmp, &data))
+                        .and_then(|_| std::fs::rename(tmp, file))
+                }),
         };
         nav.recovery_write_failed = result.is_err();
         // Suppress repeated disk attempts every frame. A new change or an
@@ -148,19 +157,29 @@ impl Saved {
     fn capture(scope: &str, p: &PlannedRoute, nav: &NavUi, gs: &GameState) -> Option<Self> {
         let mut snapshot = Self::single(scope, p, nav, gs)?;
         if let Some(previous) = &nav.refill.resume {
+            if p.kind != "Exact" || !previous.required_stops() {
+                return None;
+            }
             snapshot.resume = Some(Box::new(Self::single(scope, previous, nav, gs)?));
         }
         Some(snapshot)
     }
 
     fn single(scope: &str, p: &PlannedRoute, nav: &NavUi, gs: &GameState) -> Option<Self> {
-        if !KINDS.contains(&p.kind) || p.waypoints.is_empty() {
+        if !KINDS.contains(&p.kind) || p.waypoints.is_empty()
+            || p.waypoints.iter().any(|s| s.system.trim().is_empty())
+            || p.visited.windows(2).any(|w| w[0] >= w[1])
+            || p.visited.last().is_some_and(|i| *i >= p.waypoints.len())
+        {
             return None;
         }
         if p.carrier().is_some() && p.carrier_progress.is_none() {
             return None;
         }
         let flight = if matches!(p.kind, "Exact" | "Neutron") {
+            if nav.observed_ship.is_some_and(|old| old != gs.fleet.current_ship_id) {
+                return None;
+            }
             Some((
                 gs.fleet.current_ship_id?,
                 nav.flight_profile.unwrap_or_else(|| FlightProfile::read(gs)),
@@ -370,6 +389,40 @@ mod tests {
         nav.set_planned(None);
         store.checkpoint((2, 3), &g, &mut nav);
         assert!(!file.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_capture_and_same_generation_identity_changes_protect_the_previous_route() {
+        let dir = std::env::temp_dir().join(format!("praetorium-route-scope-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut g = game();
+        let mut nav = NavUi::default();
+        let mut store = Store::default();
+        let generation = (1, 1);
+        store.bind(&dir, &dir, generation, &g, &mut nav);
+        nav.set_planned(Some(route("Tour")));
+        store.checkpoint(generation, &g, &mut nav);
+        let file = store.bound.as_ref().unwrap().1.clone();
+        let previous = std::fs::read(&file).unwrap();
+        nav.set_planned(Some(route("Exact")));
+        store.checkpoint(generation, &g, &mut nav);
+        assert!(nav.recovery_write_failed);
+        assert_eq!(std::fs::read(&file).unwrap(), previous);
+        g.cmdr.fid = "F2".into();
+        nav.set_planned(None);
+        store.checkpoint(generation, &g, &mut nav);
+        assert_eq!(std::fs::read(&file).unwrap(), previous);
+        nav.set_planned(Some(route("Tour")));
+        store.bind(&dir, &dir, generation, &g, &mut nav);
+        assert!(nav.planned.is_none() && !nav.recovery_write_failed);
+        store.checkpoint(generation, &g, &mut nav);
+        assert!(!store.bound.as_ref().unwrap().1.exists());
+        g.cmdr.fid = "F1".into();
+        store.bind(&dir, &dir, generation, &g, &mut nav);
+        assert_eq!(nav.planned.as_ref().unwrap().kind, "Tour");
+        nav.set_planned(None);
+        store.checkpoint(generation, &g, &mut nav);
         std::fs::remove_dir(dir).unwrap();
     }
 
