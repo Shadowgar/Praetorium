@@ -493,12 +493,18 @@ impl View<'_> {
         format!("{main} / {cap} t")
     }
     fn fuel_bar(&self, ui: &Ui, r: Rect, c: Colors) {
-        let label = if self.tank.observed {
-            "Recorded fuel"
+        let label = if self.tank.main.is_none() {
+            "Fuel unverified"
+        } else if self.tank.observed {
+            "Observed fuel"
         } else {
             "Last recorded fuel"
         };
         let value = self.fuel_text();
+        let source = self.fuel_source();
+        ui.interact(r, ui.id().with(("route-fuel", r.top().to_bits())), egui::Sense::hover())
+            .on_hover_text(&source);
+
         let w = widgets::line_width(ui, &value, bold(11.));
         let color = if self.tank.observed { c.blue } else { c.muted };
         line_at(
@@ -532,7 +538,7 @@ impl View<'_> {
                 },
             );
         }
-        describe(ui, r, &format!("{label} {value}"));
+        describe(ui, r, &format!("{label} {value} · {source}"));
     }
     fn graph(&self, ui: &Ui, r: Rect, c: Colors, selected: Option<Stop>) -> Option<Stop> {
         let count = self.nodes.len();
@@ -730,6 +736,16 @@ impl View<'_> {
         for (title, page) in [(detail, None), ("Open", Some(Page::Navigation))] {
             let size = widgets::line_width(ui, title, FontId::proportional(10.)) + 21.;
             if edge - size < left + 108. {
+                if page.is_some() && edge - left >= 133. {
+                    let rect = Rect::from_center_size(pos2(edge - 11., center), vec2(22., head - 1.));
+                    let open = hit(ui, rect, "navigation-compact", "Open Navigation workspace", None, true)
+                        .on_hover_text("Open Navigation workspace");
+                    icons::paint(ui, "expand", rect.center(), 13., c.accent);
+                    focus(ui, &open, c);
+                    if open.clicked() {
+                        *dest = Some(Action::Open(Page::Navigation));
+                    }
+                }
                 break;
             }
             let rect =
@@ -841,15 +857,20 @@ impl View<'_> {
             } else {
                 self.next_name().into()
             };
-            line_at(
-                ui,
-                pos2(left, y + 9.),
-                width,
-                &text,
-                bold(if high { 15. } else { 11. }),
-                c.text,
-            );
-            y += 20.;
+            let font = bold(if high { 15. } else { 11. });
+            if high && self.g.jumping_to().is_some() && bottom - y >= 60.
+                && widgets::line_width(ui, &text, font.clone()) > width
+            {
+                let mut job = egui::text::LayoutJob::simple(text, font, c.text, width);
+                job.wrap.max_rows = 2;
+                let name = ui.painter().layout_job(job);
+                let height = name.size().y;
+                ui.painter().galley(pos2(left, y), name, c.text);
+                y += height + 2.;
+            } else {
+                line_at(ui, pos2(left, y + 9.), width, &text, font, c.text);
+                y += 20.;
+            }
         }
         if let Some(stop) = &self.mission_stop
             && self.g.jumping_to().is_none() && bottom - y >= 50.
@@ -860,8 +881,35 @@ impl View<'_> {
         }
         if let Some((_, class)) = self.g.jumping_to() {
             if bottom - y >= 16. {
-                line_at(ui, pos2(left, y + 8.), width, &self.risk(), bold(11.), if class == "N" { c.warn } else { c.text });
+                // The destination is already above. Keep the warning visible for long names.
+                let kind = match class {
+                    "N" => "Neutron star",
+                    c if c.starts_with('D') => "White dwarf",
+                    "" => "Class unknown",
+                    _ => &nexus_data::exploration::star_description(class),
+                };
+                let caution = class == "N" || class.starts_with('D');
+                let text = format!("{kind} · awaiting arrival");
+                line_at(ui, pos2(left, y + 8.), width, &text, bold(11.), if caution { c.warn } else { c.text });
                 y += 16.;
+            }
+            if bottom - y >= 18. {
+                let context = if self.ahead > 0 {
+                    format!("Retained itinerary · {} stops · {}", self.ahead, self.dest())
+                } else if self.g.route_clear_at.is_some() {
+                    "Route cleared · jump still in progress".into()
+                } else {
+                    "StartJump · no remaining itinerary".into()
+                };
+                line_at(ui, pos2(left, y + 8.), width, &context, FontId::proportional(11.), c.muted);
+                y += 19.;
+            }
+            if let Some(stop) = &self.mission_stop && bottom - y >= 18. {
+                line_at(ui, pos2(left, y + 8.), width, &format!("Mission stop · {stop}"), bold(11.), c.text);
+                y += 19.;
+            }
+            if self.tank.main.is_some() && bottom - y >= 24. && width >= 195. {
+                self.fuel_bar(ui, band(y, 22.), c);
             }
         } else if let Some(n) = self.next() {
             let badge = format!("{} class", n.class());
@@ -975,20 +1023,27 @@ impl View<'_> {
             let warn = self.fuel.non_scoopable > 0 || self.fuel.unknown > 0;
             let color = if warn { c.warn } else { c.muted };
             icons::paint(ui, "info", pos2(left + 7., y + 7.), 14., color);
-            let mut risk = self.risk();
-            if warn
-                && bottom - y < 28.
-                && widgets::line_width(ui, &risk, FontId::proportional(11.)) > width - 19.
-            {
-                risk = format!(
-                    "{} no scoop · longest {} · {} unknown · Check fuel",
-                    self.fuel.non_scoopable, self.fuel.longest_non_scoopable, self.fuel.unknown
-                );
+            let full = self.risk();
+            let lines = ((bottom - y) / 14.).floor().max(1.) as usize;
+            let fit = |text: String| {
+                let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(11.), color, width - 19.);
+                job.wrap.max_rows = lines;
+                ui.painter().layout_job(job)
+            };
+            let mut g = fit(full.clone());
+            if g.elided && self.ahead > 0 {
+                let f = &self.fuel;
+                let brief = if warn {
+                    format!("Check fuel · {} non-scoop · run {} · {} unknown", f.non_scoopable, f.longest_non_scoopable, f.unknown)
+                } else {
+                    "Scoopable arrivals · burn unknown".into()
+                };
+                g = fit(brief);
+                if g.elided {
+                    g = fit(if warn { "Check fuel · see route risks" } else { "Fuel burn unknown" }.into());
+                }
             }
-            let mut job =
-                egui::text::LayoutJob::simple(risk, FontId::proportional(11.), color, width - 19.);
-            job.wrap.max_rows = ((bottom - y) / 14.).floor().max(1.) as usize;
-            let g = ui.painter().layout_job(job);
+            describe(ui, band(y, bottom - y), &full);
             ui.painter().galley(pos2(left + 19., y), g, color);
         }
         open
@@ -1566,6 +1621,9 @@ impl View<'_> {
         if self.tank.main.is_none() {
             return "Main tank unknown".into();
         }
+        if self.tank.ratio().is_none() {
+            return format!("{} · {} · capacity missing or incompatible · no ratio", self.tank.source, stamp(self.tank.at));
+        }
         format!(
             "{} · {} · {}",
             self.tank.source,
@@ -1896,11 +1954,23 @@ mod tests {
         assert_eq!(monitor::tank(&g, &source, true).ratio(), None);
         g.fleet.measurements.fuel_capacity = Some(32.);
         assert_eq!(monitor::tank(&g, &source, true).ratio(), Some(0.));
+        let mut v = view(&g);
+        v.tank = monitor::tank(&g, &source, true);
+        assert!(v.tank.observed);
+        let mut screen = Screen::new(244., 60.);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.fuel_bar(ui, ui.available_rect_before_wrap(), c);
+        });
+        screen.whole("Observed fuel");
+        screen.whole("0.0 / 32 t");
         g.location.in_srv = true;
         assert_eq!(monitor::tank(&g, &source, true).main, None);
         g.fleet.measurements.fuel = Some(16.);
+        g.fleet.measurements.fuel_observed_at = Timestamp(125);
         let t = monitor::tank(&g, &source, true);
         assert!(!t.observed);
+        assert_eq!(t.at, Timestamp(125));
         assert_eq!(t.ratio(), Some(0.5));
     }
     #[test]
@@ -1975,6 +2045,53 @@ mod tests {
             .1;
         screen.click_at(link.center(), &mut draw);
         assert_eq!(screen.copied, ["Stop 1"]);
+    }
+
+    #[test]
+    fn m1_transit_card_keeps_warning_until_arrival_after_clear() {
+        use nexus_journal::{Event, EventCtx, raw::scan_line};
+        let mut g = game();
+        let mut alerts = nexus_model::Alerts::live();
+        let mut apply = |g: &mut GameState, line: &str| {
+            let (ts, name) = scan_line(line).unwrap();
+            g.apply(&EventCtx { ts, name, line, live: true }, &Event::parse(name, line).unwrap(), &mut alerts);
+        };
+        apply(&mut g, r#"{"timestamp":"2026-12-10T19:25:02Z","event":"StartJump","JumpType":"Hyperspace","StarSystem":"Long Survey Sector AB-C d12-12345","SystemAddress":12345,"StarClass":"N"}"#);
+        apply(&mut g, r#"{"timestamp":"2026-12-10T19:25:03Z","event":"NavRouteClear"}"#);
+        let v = view(&g);
+        assert_eq!(v.next_name(), "Long Survey Sector AB-C d12-12345");
+        let mut screen = Screen::new(238., 154.);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.card(ui, ui.available_rect_before_wrap(), c, &mut Selection::default(), &mut None);
+        });
+        screen.whole("Neutron star · awaiting arrival");
+        assert!(screen.rect("Long Survey Sector AB-C d12-12345").height() > 18.);
+        apply(&mut g, r#"{"timestamp":"2026-12-10T19:25:04Z","event":"FSDJump","StarSystem":"Long Survey Sector AB-C d12-12345","SystemAddress":12345,"StarPos":[1,2,3],"JumpDist":15.0}"#);
+        assert_eq!(view(&g).state(), "Cleared");
+        assert!(!view(&g).risk().contains("awaiting"));
+    }
+
+    #[test]
+    fn m1_retained_tank_and_paused_risk_remain_scoped() {
+        let mut g = game();
+        g.location.landed = true;
+        g.fleet.measurements.fuel = Some(16.);
+        g.fleet.measurements.fuel_capacity = Some(32.);
+        let v = view(&g);
+        assert!(v.paused && !v.tank.observed);
+        assert_eq!(v.tank.ratio(), Some(0.5));
+        assert!(v.fuel_source().contains("retained"));
+        let mut screen = Screen::new(242., 267.);
+        let mut state = Selection::default();
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.card(ui, ui.available_rect_before_wrap(), c, &mut state, &mut None);
+        });
+        assert!(screen.rect("Check fuel").height() <= 28.);
+        screen.whole("Last recorded fuel");
+        g.fleet.measurements.fuel_capacity = Some(8.);
+        assert!(view(&g).fuel_source().contains("no ratio"));
     }
 
     #[test]

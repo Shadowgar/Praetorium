@@ -50,12 +50,17 @@ impl Desktop {
     pub fn game_monitor(&self) -> Option<[i32; 4]> {
         #[cfg(windows)]
         {
-            win::game_monitor()
+            win::monitor(None)
         }
         #[cfg(not(windows))]
         {
             None
         }
+    }
+
+    #[cfg(windows)]
+    pub fn nearest_monitor(&self, x: i32, y: i32) -> Option<[i32; 4]> {
+        win::monitor(Some((x, y)))
     }
 
     /// Windows: the overlay window (found by `title` among this thread's windows) never becomes the active window while
@@ -180,14 +185,19 @@ mod win {
         }
     }
 
-    pub fn game_monitor() -> Option<[i32; 4]> {
+    pub fn monitor(point: Option<(i32, i32)>) -> Option<[i32; 4]> {
         let class = wide(super::GAME_CLASS);
         let empty = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: empty, rcWork: empty, dwFlags: 0 };
         // SAFETY: the class name is NUL-terminated and outlives the call; MONITORINFO says its own size.
         unsafe {
-            let game = FindWindowW(class.as_ptr(), std::ptr::null());
-            let monitor = if game.is_null() { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) } else { MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST) };
+            let monitor = if let Some((x, y)) = point {
+                MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)
+            } else {
+                let game = FindWindowW(class.as_ptr(), std::ptr::null());
+                if game.is_null() { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+                else { MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST) }
+            };
             if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
                 return None;
             }

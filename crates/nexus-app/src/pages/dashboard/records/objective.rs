@@ -1014,11 +1014,10 @@ impl View<'_> {
                         });
                     }
                 });
-                ui.add_space(10.);
+                ui.add_space(if fixed_summary { 5. } else { 10. });
                 l.group(ui, "Goal identity & constraints", |ui| {
-                    l.facts(
-                        ui,
-                        &[
+                    // The fixed summary already carries the goal type and mission.
+                    let mut fields = vec![
                             ("Goal", format!("#{} · {title}", o.id)),
                             ("Type", goal),
                             ("Mission", context),
@@ -1032,8 +1031,11 @@ impl View<'_> {
                                 },
                             ),
                             ("Description", known(&o.draft.description).into()),
-                        ],
-                    );
+                    ];
+                    if fixed_summary {
+                        fields.drain(1..3);
+                    }
+                    l.facts(ui, &fields);
                     supporting(ui,c,next);
                 });
             }
@@ -1042,7 +1044,7 @@ impl View<'_> {
             3 => self.results(ui, l, o, next),
             _ => self.lifecycle(ui, l),
         }
-        ui.add_space(10.);
+        ui.add_space(if fixed_summary { 4. } else { 10. });
         ui.horizontal_wrapped(|ui| {
             if action(ui, c, "Review in Objectives ↗") {
                 *dest = Some(self.review())

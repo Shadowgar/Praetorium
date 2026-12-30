@@ -571,6 +571,9 @@ mod tests {
         assert_eq!(fleet.measurements.cargo_capacity, None);
         assert_eq!(fleet.measurements.hull_health, None);
         assert_eq!(fleet.measurements.fuel, Some(0.0));
+        fleet.observe_dashboard_fuel(None, nexus_journal::Timestamp(101));
+        assert_eq!(fleet.measurements.fuel_observed_at, ts);
+        assert!(!fleet.measurements.fuel_current);
 
         fleet.on_loadout(&loadout, r#"{"FuelCapacity":{"Main":0},"CargoCapacity":0}"#, ts);
         assert_eq!(fleet.measurements.fuel_capacity, Some(0.0));

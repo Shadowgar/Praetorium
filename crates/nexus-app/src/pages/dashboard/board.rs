@@ -235,7 +235,7 @@ fn split(r: Rect, frac: f32, horizontal: bool, gap: f32) -> (Rect, Rect) {
 fn watch_bounds(bounds: Rect, tight: bool) -> Rect {
     let mut watch = bounds;
     let session = bounds.width() >= 900. && bounds.height() >= 617.;
-    watch.max.y = watch.top() + if !session { 36. } else if tight { 86. } else { 94. };
+    watch.max.y = watch.top() + if !session { 36. } else if tight { 84. } else { 92. };
     watch
 }
 
@@ -892,7 +892,7 @@ pub(crate) fn render(
     let roomy = band.height() > 60.;
     let mut controls = band;
     if roomy {
-        band.min.y += if tight { 34. } else { 36. };
+        band.min.y += if tight { 32. } else { 34. };
         controls.max.y = band.top() - 4.;
     }
     let mut strip = child(ui, controls);
@@ -1802,8 +1802,8 @@ mod tests {
         let travel=layout(bounds,62.,false,Travel,true,245.,225.,false,false);
         let center=travel.tiles.iter().find(|p|p.0==Section::Route).unwrap().1;
         assert!(center.contains(egui::pos2(bounds.center().x,center.center().y)));
-        assert_eq!(watch_bounds(bounds,false).height()-36.,58.);
-        assert_eq!(watch_bounds(bounds,true).height()-34.,52.);
+        assert_eq!(watch_bounds(bounds,false).height()-34.,58.);
+        assert_eq!(watch_bounds(bounds,true).height()-32.,52.);
         let idle = make(62., false, false);
         let multiline = make(117., false, false);
         assert_eq!(idle.tiles.len(), multiline.tiles.len());

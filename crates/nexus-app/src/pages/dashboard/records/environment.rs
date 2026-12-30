@@ -997,11 +997,16 @@ impl View<'_> {
         }
         let remaining = bottom - start;
         if remaining < 23. {
+            // A short card can still expose a complete, scoped reading on one line.
+            if remaining >= 14. && let Some(field) = self.summary.first() {
+                let text = format!("{} · {}", field.key, field.value);
+                line_at(ui, pos2(x, start + 7.), width, &text, bold(11.), field.tone.color(c));
+            }
             return opened;
         }
         let rows = if remaining >= 94. && self.summary.len() > 4 {
             3
-        } else if remaining >= 50. {
+        } else if remaining >= 48. && self.summary.len() > 2 {
             2
         } else {
             1
@@ -1141,7 +1146,7 @@ impl View<'_> {
             );
         }
     }
-    fn workspace(&self) -> Page {
+    pub(super) fn workspace(&self) -> Page {
         if self.mode == Redemption {
             Page::Exobiology
         } else {
@@ -1241,6 +1246,7 @@ impl Panel<'_, '_> {
         l: LayoutSpec,
         next: &mut Section,
         dest: &mut Option<Action>,
+        footer: bool,
     ) {
         let v = self.view;
         let c = l.0;
@@ -1325,25 +1331,28 @@ impl Panel<'_, '_> {
                 });
             }
         });
-        ui.add_space(10.);
-        ui.spacing_mut().item_spacing = vec2(7., 6.);
-        ui.horizontal_wrapped(|ui| {
-            let primary = v.workspace();
-            if action(ui, c, &format!("Open {} workspace →", primary.label())) {
-                *dest = Some(Action::Open(primary));
-            }
-            for page in [
-                Page::Exploration,
-                Page::Exobiology,
-                Page::Bgs,
-                Page::Market,
-                Page::Navigation,
-            ] {
-                if page != primary && link(ui, page.label()).clicked() {
-                    *dest = Some(Action::Open(page));
-                }
-            }
-        });
+        if !footer {
+            ui.add_space(10.);
+            ui.spacing_mut().item_spacing = vec2(7., 6.);
+            ui.horizontal_wrapped(|ui| links(ui, c, v.workspace(), dest));
+        }
+    }
+}
+
+pub(super) fn links(ui: &mut Ui, c: Colors, primary: Page, dest: &mut Option<Action>) {
+    if action(ui, c, &format!("Open {} workspace →", primary.label())) {
+        *dest = Some(Action::Open(primary));
+    }
+    for page in [
+        Page::Exploration,
+        Page::Exobiology,
+        Page::Bgs,
+        Page::Market,
+        Page::Navigation,
+    ] {
+        if page != primary && link(ui, page.label()).clicked() {
+            *dest = Some(Action::Open(page));
+        }
     }
 }
 
@@ -1404,6 +1413,27 @@ mod tests {
         let name = screen.rect(&v.subject);
         assert!(name.height() > 18.);
         assert!(name.bottom() < screen.rect(&v.summary[0].key.to_uppercase()).top());
+    }
+
+    #[test]
+    fn m1_short_environment_retains_first_scoped_reading() {
+        let mut g = game();
+        assert!(view(&g, Trade).summary.is_empty());
+        g.location.docked = true;
+        let mut station = StationInfo::default();
+        station.name = "Port".into();
+        station.system = "Fixture".into();
+        station.system_address = 17;
+        station.market_id = 42;
+        g.location.station = Some(station);
+        let v = view(&g, Trade);
+        let mut screen = Screen::new(330., 69.);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            v.card(ui, ui.available_rect_before_wrap(), c);
+        });
+        let first = &v.summary[0];
+        screen.whole(&format!("{} · {}", first.key, first.value));
     }
 
     fn status(st: Status) -> Source {
@@ -1660,6 +1690,10 @@ mod tests {
         assert!(opened.take().is_some_and(|a| a.0 == Section::Current));
         screen.click("Open Exploration workspace", &mut draw);
         assert!(nav.take() == Some(Page::Exploration));
+        for page in [Page::Market, Page::Navigation] {
+            screen.click(page.label(), &mut draw);
+            assert!(nav.take() == Some(page));
+        }
         screen.click("Close", &mut draw);
         assert!(closed.get());
     }

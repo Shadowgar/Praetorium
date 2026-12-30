@@ -61,6 +61,7 @@ enum Error {
     RefreshRequired,
     TooLarge,
     Unavailable,
+    Unsupported,
     VerificationPending,
 }
 
@@ -90,6 +91,7 @@ impl Error {
             Self::RefreshRequired => "Frontier authorization needs refreshing",
             Self::TooLarge => "Frontier response exceeded the size limit",
             Self::Unavailable => "Endpoint unavailable",
+            Self::Unsupported => "Endpoint not supported",
             Self::VerificationPending => {
                 "Account verification pending. Retry Frontier verification"
             }
@@ -240,7 +242,7 @@ impl Reading {
                     self.observation = Some(next);
                 }
             }
-            Err(Error::NoData | Error::Permissions | Error::Unavailable | Error::Identity) => {
+            Err(Error::NoData | Error::Identity) => {
                 self.observation = None
             }
             Err(_) => {}
@@ -599,13 +601,24 @@ impl Frontier {
             Ok(ResultOf::Token(Err(issue), _)) => {
                 self.limits.backoff(Some(issue), Instant::now());
                 if Self::terminal(issue) {
-                    self.clear(Some(issue), ctx);
+                    // Token refusal stops renewal. Only explicit disconnect or
+                    // failed account verification clears the scoped store.
+                    self.invalidate_access();
+                    self.pending = None;
+                    self.follow = None;
+                    self.auth_issue = Some(issue);
                 } else {
                     self.defer_auth(issue);
                 }
             }
             Ok(ResultOf::Verified(Ok(session))) => {
                 self.pending = None;
+                if session.expires.saturating_duration_since(Instant::now()) <= TOKEN_MARGIN {
+                    // Rotation is already durable. Do not fetch or spin on a short lease.
+                    self.invalidate_access();
+                    self.defer_auth(Error::RefreshRequired);
+                    return;
+                }
                 self.auth_failures = 0;
                 self.auth_issue = None;
                 self.cache.write().active_until = Some(session.expires);
@@ -633,7 +646,7 @@ impl Frontier {
                 let now = Instant::now();
                 let delay = match issue {
                     None | Some(Error::NoData) => endpoint.freshness(),
-                    Some(Error::Unavailable | Error::Permissions) => Duration::from_secs(3600),
+                    Some(Error::Unsupported | Error::Unavailable | Error::Permissions) => Duration::from_secs(3600),
                     _ => endpoint.cooldown(),
                 };
                 self.due.insert(endpoint, now + delay);
@@ -642,9 +655,16 @@ impl Frontier {
                     cache.snapshots.entry(endpoint).or_default().set(outcome);
                     if matches!(
                         issue,
-                        None | Some(Error::NoData | Error::Unavailable | Error::Permissions)
+                        None | Some(Error::NoData | Error::Unavailable | Error::Unsupported | Error::Permissions)
                     ) {
-                        Some(cache.snapshots.clone())
+                        let mut saved = cache.snapshots.clone();
+                        // Alpha.37 understands Unavailable on disk.
+                        for record in saved.values_mut() {
+                            if record.issue == Some(Error::Unsupported) {
+                                record.issue = Some(Error::Unavailable);
+                            }
+                        }
+                        Some(saved)
                     } else {
                         None
                     }
@@ -665,6 +685,10 @@ impl Frontier {
     fn defer_auth(&mut self, issue: Error) {
         self.auth_issue = Some(issue);
         let delay = (5 * 2u64.pow(self.auth_failures.min(6))).min(300);
+        let delay = match issue {
+            Error::Provider | Error::Malformed | Error::RefreshRequired => delay.max(60),
+            _ => delay,
+        };
         self.auth_failures = self.auth_failures.saturating_add(1);
         self.limits.auth = Some(Instant::now() + Duration::from_secs(delay));
     }

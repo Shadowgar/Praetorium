@@ -354,6 +354,8 @@ impl Records<'_> {
                     area = area.vertical_scroll_offset(0.);
                 }
             }
+            let environment_links = environment.as_ref().filter(|_| width >= 900.)
+                .map(|panel| panel.view.workspace());
             if let Some(panel) = &environment {
                 area = area.id_salt(("environment", panel.view.identity));
             }
@@ -396,7 +398,7 @@ impl Records<'_> {
                         return;
                     }
                     if let Some(panel) = environment {
-                        panel.inspect(ui, layout, next, destination);
+                        panel.inspect(ui, layout, next, destination, environment_links.is_some());
                         return;
                     }
                     match (section,self.gs){
@@ -427,7 +429,7 @@ impl Records<'_> {
             );
             row.spacing_mut().item_spacing = vec2(7., 5.);
             if let Some((label, tint)) = self.watch.filter(|_| urgent.is_none()) {
-                let reserve = if system_links { 520. } else if section == Section::Route && width >= 735. {
+                let reserve = if environment_links.is_some() { 690. } else if system_links { 520. } else if section == Section::Route && width >= 735. {
                     240.
                 } else if finance { 216. } else { 0. };
                 let long = format!("Watch · {label}");
@@ -449,6 +451,9 @@ impl Records<'_> {
             }
             if section == Section::Route && width >= 735. {
                 route::links(&mut row, destination);
+            }
+            if let Some(primary) = environment_links {
+                environment::links(&mut row, c, primary, destination);
             }
             if system_links {
                 system::links(&mut row,destination);

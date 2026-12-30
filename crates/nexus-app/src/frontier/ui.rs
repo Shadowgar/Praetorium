@@ -35,6 +35,10 @@ impl Frontier {
                         if fixture.is_some() || matches!(self.stored, Stored::Refresh(_)) {
                             ui.label(if self.busy() {
                                 "Synchronizing"
+                            } else if self.auth_issue.is_some_and(Self::terminal) {
+                                "Sync paused"
+                            } else if !self.automatic && fixture.is_none() {
+                                "Automatic sync off"
                             } else {
                                 "Automatic sync on"
                             });
@@ -60,6 +64,15 @@ impl Frontier {
                         }
                     }
                     drop(cache);
+                    if self.auth_issue.is_some_and(|issue| !Self::terminal(issue))
+                        && let Some(until) = self.limits.auth.max(self.limits.provider)
+                    {
+                        let remaining = until.saturating_duration_since(Instant::now());
+                        if !remaining.is_zero() {
+                            widgets::footnote(ui, &format!("Renewal deferred · {} s remaining", remaining.as_secs().max(1)));
+                            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                        }
+                    }
                     if self.auth_issue.is_some() || self.snapshot_issue.is_some() {
                         ui.collapsing("Sync details", |ui| {
                             if let Some(issue) = self.auth_issue {
@@ -80,7 +93,8 @@ impl Frontier {
                     }
                     ui.horizontal_wrapped(|ui| {
                         let has_credential = matches!(self.stored, Stored::Refresh(_));
-                        if !has_credential
+                        let paused = self.auth_issue.is_some_and(Self::terminal);
+                        if (!has_credential || paused)
                             && !self.busy()
                             && widgets::button(ui, if self.auth_issue.is_some() {
                                     "Reconnect"
@@ -91,7 +105,7 @@ impl Frontier {
                         {
                             self.connect(&ctx, rt);
                         }
-                        if has_credential {
+                        if has_credential && !paused {
                             let sync = ui.add_enabled_ui(!self.busy(), |ui| widgets::button(ui, "Sync now")).inner;
                             if sync.on_disabled_hover_text("Wait for the current Frontier operation to finish.").clicked() {
                                 self.due.clear();
@@ -146,6 +160,10 @@ fn show_records(group: &mut widgets::Group<'_>, model: &Model, cache: &super::Ca
                         widgets::footnote(ui, issue.label());
                     }
                     if let Some(obs) = &reading.observation {
+                        if reading.issue.is_some() || !connected {
+                            let age = now.secs_since(obs.received).max(0);
+                            widgets::footnote(ui, &format!("Retained record · retrieved {} h {} min ago · unverified", age / 3600, age / 60 % 60));
+                        }
                         show_snapshot(ui, obs, endpoint, local, now);
                     } else if let Some(at) = reading.last_success {
                         widgets::footnote(ui, &format!("Last checked {}", local_time(at)));
@@ -159,7 +177,10 @@ fn record_status(reading: Option<&super::Reading>, endpoint: Endpoint, local: &G
     let Some(reading) = reading else { return "Waiting for first sync" };
     match reading.issue {
         Some(Error::Malformed) if endpoint == Endpoint::Carrier => "Unexpected carrier response",
-        Some(Error::Unavailable | Error::Permissions) => "Unavailable",
+        Some(Error::Unavailable) => "Unavailable",
+        Some(Error::Unsupported) => "Unsupported",
+        Some(Error::Permissions) => "Permission denied",
+        Some(Error::RefreshRequired) => "Authorization required",
         Some(Error::NoData) => "No data",
         Some(Error::Incomplete) => "Incomplete",
         Some(_) if reading.observation.is_some() => "Last check failed · saved record",
@@ -184,6 +205,9 @@ fn design_02a_r5_endpoint_labels_distinguish_waiting_unavailable_and_partial() {
     assert_eq!(record_status(None, Endpoint::Profile, &local, Timestamp(1000)), "Waiting for first sync");
     assert_eq!(status(Some(Error::Unavailable)), "Unavailable");
     assert_eq!(status(Some(Error::Incomplete)), "Incomplete");
+    assert_eq!(status(Some(Error::Unsupported)), "Unsupported");
+    assert_eq!(status(Some(Error::Permissions)), "Permission denied");
+    assert_eq!(status(Some(Error::RefreshRequired)), "Authorization required");
     assert_eq!(status(Some(Error::Network)), "Error");
     assert_eq!(status(Some(Error::NoData)), "No data");
 }
@@ -231,10 +255,10 @@ fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &Gam
             });
         }
         Payload::Profile(profile) => {
-            if let Some((_, balance)) = local.history.credit_samples.last() {
+            if let Some((at, balance)) = local.history.credit_samples.last() {
                 widgets::footnote(ui, &format!(
                     "Balance comparison only · Local observation {} at {}. Fleet and modules are supplemental.",
-                    crate::widgets::credits(*balance), local_time(local.history.credit_observed_at)));
+                    crate::widgets::credits(*balance), local_time(local.history.credit_observed_at.max(*at))));
             }
             egui::Grid::new("frontier-commander").show(ui, |ui| {
                 widgets::kv(ui, "Commander", profile.commander_name());

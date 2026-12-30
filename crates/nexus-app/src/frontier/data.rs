@@ -248,6 +248,59 @@ pub(super) enum Payload {
     Carrier(Carrier),
 }
 
+// Only fixed shape labels reach diagnostics. Never log field values or arbitrary keys.
+fn shape(value: Option<&serde_json::Value>) -> &'static str {
+    use serde_json::Value::*;
+    match value {
+        None => "missing",
+        Some(Null) => "null",
+        Some(Array(a)) if a.is_empty() => "empty-array",
+        Some(Array(_)) => "array",
+        Some(Object(_)) => "object",
+        Some(String(_)) => "string",
+        Some(Number(_)) => "number",
+        Some(Bool(_)) => "boolean",
+    }
+}
+
+fn carrier_response(bytes: &[u8]) -> Result<Carrier, Error> {
+    use serde_json::Value;
+    let mut value: Value = serde_json::from_slice(bytes).map_err(|e| {
+        tracing::warn!(class = ?e.classify(), "Frontier carrier JSON");
+        if bytes.iter().all(u8::is_ascii_whitespace) { Error::Incomplete } else { Error::Malformed }
+    })?;
+    let root = shape(Some(&value));
+    let name = shape(value.get("name"));
+    let callsign = shape(value.pointer("/name/callsign"));
+    let balance = shape(value.get("balance"));
+    let fuel = shape(value.get("fuel"));
+    let system = shape(value.get("currentStarSystem"));
+    let result = if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        Err(Error::Incomplete)
+    } else {
+        for field in ["balance", "fuel"] {
+            if let Some(slot) = value.get_mut(field)
+                && let Some(s) = slot.as_str()
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = s.parse::<u64>()
+            {
+                *slot = n.into();
+            }
+        }
+        serde_json::from_value::<Carrier>(value).map_err(|_| Error::Malformed).and_then(|carrier| {
+            if carrier.callsign().is_none_or(|s| s.trim().is_empty()) {
+                Err(Error::Incomplete)
+            } else {
+                Ok(carrier)
+            }
+        })
+    };
+    if let Err(issue) = &result {
+        tracing::warn!(root, name, callsign, balance, fuel, system, ?issue, "Frontier carrier shape");
+    }
+    result
+}
+
 impl Payload {
     pub(super) fn parse(endpoint: Endpoint, bytes: &[u8], scope: &Scope) -> Result<Self, Error> {
         let malformed = |_| Error::Malformed;
@@ -280,19 +333,7 @@ impl Payload {
                 }
                 Self::Shipyard(shipyard)
             }
-            Endpoint::Carrier => {
-                // A successful HTTP response may still lack a usable carrier.
-                // Keep prior evidence on incomplete data. Never infer ownership.
-                let value: serde_json::Value = serde_json::from_slice(bytes).map_err(malformed)?;
-                if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
-                    return Err(Error::Incomplete);
-                }
-                let carrier: Carrier = serde_json::from_value(value).map_err(malformed)?;
-                if carrier.callsign().is_none_or(|s| s.trim().is_empty()) {
-                    return Err(Error::Incomplete);
-                }
-                Self::Carrier(carrier)
-            },
+            Endpoint::Carrier => Self::Carrier(carrier_response(bytes)?),
         })
     }
 }

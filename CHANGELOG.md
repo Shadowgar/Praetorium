@@ -6,6 +6,9 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ### Source changes after Alpha.37
 
+- Frontier separates token refusal, cooldown, permission and endpoint failures. Saved records show retrieval age. Carrier diagnostics describe field types without recording payloads.
+- Windows brings off-screen overlay positions back onto the nearest monitor. Dashboard keeps transit warnings separate from route clearing, fits constrained fuel guidance and keeps Environment workspace links in reach.
+
 - Frontier identifies the balance behind a journal conflict and uses the latest local confirmation even when the amount is unchanged. Carrier and sign-in errors have clearer labels.
 - The locked desktop overlay keeps its anchor across focus changes. Fleet shows exact observed rebuy.
 - Dashboard fits longer actions above the controls, shares the inspector tab row with terminology help and uses a compact itinerary when space is tight.

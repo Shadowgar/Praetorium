@@ -436,7 +436,7 @@ impl Overlay {
             self.sent.shown_at = Some(painted);
             s.hidden = false;
             ctx.request_repaint_of(self.id);
-        } else if !show && self.sent.visible == Some(true) {
+        } else if !show && self.sent.visible != Some(false) {
             ctx.send_viewport_cmd_to(self.id, ViewportCommand::Visible(false));
             self.sent.visible = Some(false);
             s.hidden = true;
@@ -545,7 +545,22 @@ impl Overlay {
     /// Where the window goes: where it was dragged, or at its anchor on the game's monitor (points).
     fn position(&self, ctx: &Context, prefs: &OverlayPrefs, canvas: Vec2) -> Option<Pos2> {
         if let Some([x, y]) = prefs.position {
-            return Some(Pos2::new(x, y));
+            let saved = Pos2::new(x, y);
+            #[cfg(windows)]
+            {
+                let ppp = ctx.input(|i| i.raw.viewports.get(&self.id)
+                    .and_then(|v| v.native_pixels_per_point).or(i.viewport().native_pixels_per_point))
+                    .unwrap_or(1.) * ctx.zoom_factor();
+                let center = saved + canvas * 0.5;
+                if let Some([left, top, w, h]) = self.desktop.nearest_monitor(
+                    (center.x * ppp).round() as i32, (center.y * ppp).round() as i32)
+                {
+                    let origin = Pos2::new(left as f32, top as f32) / ppp;
+                    let room = (Vec2::new(w as f32, h as f32) / ppp - canvas).max(Vec2::ZERO);
+                    return Some(saved.clamp(origin, origin + room));
+                }
+            }
+            return Some(saved);
         }
         let info = |id: ViewportId| ctx.input(|i| i.raw.viewports.get(&id).cloned());
         let (own, root) = (info(self.id), info(ViewportId::ROOT));
