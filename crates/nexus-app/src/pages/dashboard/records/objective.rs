@@ -376,6 +376,15 @@ impl<'a> View<'a> {
                 .unwrap_or_else(|| "Time unknown".into())
         )
     }
+    fn available_leg(&self) -> Option<&crate::objectives::mission::MissionLeg> {
+        if matches!(self.access, Access::Loading | Access::Unavailable | Access::Unbound)
+            || !self.item.is_some_and(|o| o.status == GoalStatus::Running)
+        {
+            return None;
+        }
+        self.mission.filter(|m| !m.historical && !m.suspended && !m.blocked && !m.completed)
+            .and_then(|m| m.leg.as_ref())
+    }
     fn primary(&self) -> (&'static str, Section, usize) {
         if self.mission.is_some_and(|m| m.blocked) {
             ("Check connections", Section::Connections, 0)
@@ -417,10 +426,7 @@ impl View<'_> {
             .interact(r, ui.id().with("Active objective"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (decision, reason) = self.decision();
-        let leg = self
-            .mission
-            .filter(|m| !m.historical && !m.suspended && !m.blocked)
-            .and_then(|m| m.leg.as_ref());
+        let leg = self.available_leg();
         let info = format!(
             "Active objective · {} · {} · {} · {} · {} · {}",
             self.item.map_or("", |o| o.draft.title.as_str()),
@@ -493,7 +499,11 @@ impl View<'_> {
         let area = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
         let Some(o) = self.item else {
             let (title, why, label) = self.empty();
-            if h - head >= 49. {
+            // Use the same thresholds for reserving text and moving the
+            // action below it, including the heights between layout steps.
+            let has_title = h - head >= 49.;
+            let has_reason = h - head >= 90.;
+            if has_title {
                 line_at(
                     ui,
                     pos2(x, y + 16.),
@@ -503,21 +513,26 @@ impl View<'_> {
                     c.text,
                 );
             }
-            if h - head >= 90. {
+            if has_reason {
                 let mut text = child(ui, area(x, y + 32., w, 34.));
                 wrapped(&mut text, why, 12., 2, c.muted);
             }
             if h - head >= 24. {
-                let by = if h - head >= 98. {
+                let by = if has_reason {
                     y + 68.
-                } else if h - head >= 52. {
+                } else if has_title {
                     y + 29.
                 } else {
                     y + 1.
                 };
+                let height = (r.bottom() - by - 1.).clamp(19., 28.);
+                // The tile has its own child UI. Keep the native button's
+                // minimum and padding inside the space reserved for it.
+                ui.spacing_mut().interact_size.y = height;
+                ui.spacing_mut().button_padding.y = ((height - 16.) * 0.5).clamp(1., 5.);
                 if button(
                     ui,
-                    area(x, by, w.min(152.), (r.bottom() - by - 2.).clamp(19., 28.)),
+                    area(x, by, w.min(152.), height),
                     c,
                     label,
                     true,
@@ -598,8 +613,10 @@ impl View<'_> {
             let text = if hint.starts_with("Bought ") || hint.starts_with("Sold ") {
                 hint
             } else { stop.as_deref().unwrap_or(hint) };
-            wrapped(&mut body, text, 12., if remaining >= 62. + extra { 2 } else { 1 },
-                if warn { c.warn } else { c.muted });
+            let available = remaining - 30. - extra;
+            let layout = ui.painter().layout(text.into(), super::super::display(12.), c.text, width);
+            let lines = layout.rows.iter().take_while(|row| row.rect().bottom() <= available).count();
+            wrapped(&mut body, text, 12., lines.max(1), if warn { c.warn } else { c.muted });
             return open;
         }
         let full = remaining >= 215. + extra;
@@ -903,7 +920,7 @@ impl View<'_> {
             ui.horizontal_wrapped(|ui| {
                 if let Some(leg) = &m.leg {
                     heading(ui, c, &format!("Next stop / {}", leg.target()));
-                    if action(ui, c, "Use mission system") {
+                    if self.available_leg().is_some() && action(ui, c, "Use mission system") {
                         *dest = Some(Action::PrepareLeg(leg.clone()));
                     }
                 }
@@ -986,7 +1003,7 @@ impl View<'_> {
                                     .fill(c.accent).min_size(vec2(0.,28.))).clicked() {
                                     state.tab = if compare { 2 } else { 1 }
                                 }
-                                if let Some(leg) = self.mission.and_then(|m|m.leg.as_ref())
+                                if let Some(leg) = self.available_leg()
                                     && action(ui,c,"Use mission system") {
                                     *dest=Some(Action::PrepareLeg(leg.clone()));
                                 }
@@ -1528,6 +1545,58 @@ mod tests {
         screen.rect("Route ends at Detour");
         screen.click("Review evidence", &mut draw);
         assert!(evidence);
+    }
+
+    #[test]
+    fn short_trade_tile_uses_free_lines_and_waits_for_journal_before_handoff() {
+        let (model, mut memory) = mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let mut m = memory.current_mission(memory.active.unwrap()).unwrap();
+        let leg = m.leg.as_mut().unwrap();
+        leg.system = "Praea Euq AB-C d10-123".into();
+        leg.site = "Charles Darwin Orbital Research Station".into();
+        let stop = format!("{} / {}", leg.task, leg.target());
+        m.action = None;
+        let mut screen = Screen::new(365., 114.);
+        for access in [Access::Editable, Access::Loading, Access::Unavailable] {
+            let mut view = View::new(model.active().unwrap(), Some(&memory), Some(&m), None, None, true, access);
+            view.trade_summary = true;
+            screen.settle(|ui| {
+                let c = Colors::new(egui::Theme::Light, Default::default(), false);
+                view.card(ui, ui.available_rect_before_wrap(), c, &mut Selection::default(), &mut None);
+            });
+            assert_eq!(screen.find("Use mission system").is_some(), access == Access::Editable);
+            if access == Access::Editable {
+                assert!(screen.rect(&stop).height() > 30.);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_empty_objective_keeps_text_clear_of_create() {
+        let gs = GameState::default();
+        let memory = Memory::default();
+        let view = View::new(&gs, Some(&memory), None, None, None, true, Access::Editable);
+        let mut screen = Screen::new(330., 120.);
+        for remaining in [48., 49., 51., 52., 89., 90., 97., 98.] {
+            screen.size.y = remaining + 21.;
+            let mut action = None;
+            let mut draw = |ui: &mut Ui| {
+                let rect = ui.available_rect_before_wrap();
+                let c = Colors::new(egui::Theme::Light, Default::default(), false);
+                view.card(ui, rect, c, &mut Selection::default(), &mut action);
+            };
+            screen.settle(&mut draw);
+            let button = screen.rect("Create objective");
+            for (text, threshold) in [("No active objective", 49.), ("Choose a goal", 90.)] {
+                assert_eq!(screen.find(text).is_some(), remaining >= threshold);
+                if remaining >= threshold {
+                    assert!(screen.rect(text).bottom() < button.top());
+                }
+            }
+            screen.click("Create objective", &mut draw);
+            assert!(matches!(action, Some(Action::Create)));
+        }
     }
 
     #[test]

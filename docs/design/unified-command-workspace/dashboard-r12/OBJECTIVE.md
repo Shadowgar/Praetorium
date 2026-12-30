@@ -34,7 +34,7 @@ The left side of each pair shows the R12 demonstration. The right side shows Win
 | S06-06 | Selection checked | The mixed-list interaction test checked the detail text for both ranked offers, an additional unranked evaluation and a rejected candidate. Conditional, unranked and rejected records keep the planner's reasons. Comparison adds no ranking. |
 | S06-07 | Fixture and interaction checked | Accounting keeps receipts, goal progress, estimates and costs separate. The financial details action opens Session finances. |
 | S06-08 | Bounded check | Lifecycle shows real tracking, changes, saved records and mission status. No simulated state controls. The interactive Paused and Completed fixtures open the saved record on the Dashboard while the active objective ID stays empty. |
-| S06-09 | Bounded check | [Constrained comparison](objective-evidence/compact.png) and [light appearance](objective-evidence/native-decision-light.png). No new outer scroll. Compact buttons and fields depend on space. Board allocation and shared detail density remain open. |
+| S06-09 | Bounded check | [Constrained comparison](objective-evidence/compact.png) and [light appearance](objective-evidence/native-decision-light.png). No new outer scroll. The empty card reserves its action separately at eight short heights. A 365 × 114 trade fixture wraps the stop and withholds handoff during journal processing. Compact buttons and fields depend on space. Board allocation and shared detail density remain open. |
 
 ## Functional parity
 
