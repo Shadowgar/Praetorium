@@ -710,7 +710,7 @@ pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>,
     };
     let ship = gs.aboard().and_then(|_| gs.fleet.current());
     let (target, plotted) = destination.unwrap_or((
-        if loc.hyperspace { "Unavailable" } else { "No plotted route" }, Timestamp::default()
+        if loc.hyperspace || gs.route_pending_at.is_some() { "Unavailable" } else { "No plotted route" }, Timestamp::default()
     ));
     [
         ("Current system", system, arrival.unwrap_or_default()),

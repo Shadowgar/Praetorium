@@ -325,6 +325,8 @@ impl<'a> View<'a> {
             p.waypoints.last().map_or(UNK, |w| &w.system)
         } else if self.g.route_clear_at.is_some() {
             "Route cleared"
+        } else if self.g.route_pending_at.is_some() {
+            "Awaiting route file"
         } else if self.g.route_record.is_some() {
             "Empty route record"
         } else {
@@ -351,7 +353,7 @@ impl<'a> View<'a> {
             if self.g.route_clear_at.is_some() {
                 return "Cleared";
             }
-            if self.g.route_record.is_some()
+            if self.g.route_pending_at.is_some() || self.g.route_record.is_some()
                 || self.snapshot.is_some_and(|s| {
                     matches!(
                         s,
@@ -1779,6 +1781,7 @@ impl View<'_> {
         let g = self.g;
         let ts = g
             .route_clear_at
+            .or(g.route_pending_at)
             .or_else(|| g.route_record.as_ref().map(|r| r.timestamp));
         let location = if self.replay {
             "Replay"
@@ -1933,6 +1936,16 @@ mod tests {
         g.route_clear_at = Some(Timestamp(10));
         assert_eq!(view(&g).state(), "Cleared");
     }
+    #[test]
+    fn pending_plot_has_no_destination_or_copy_target() {
+        let mut g = game();
+        g.nav_route.clear();
+        g.route_pending_at = Some(Timestamp(11));
+        assert_eq!(view(&g).state(), "Unverified");
+        assert_eq!(view(&g).dest(), "Awaiting route file");
+        assert!(view(&g).next().is_none());
+    }
+
     #[test]
     fn carrier_plan_and_occurrence_binding() {
         let mut g = game();

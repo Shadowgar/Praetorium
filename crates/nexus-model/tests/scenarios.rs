@@ -1363,6 +1363,33 @@ fn route_visit_indices_exclude_detours_and_skipped_stops() {
 }
 
 #[test]
+fn route_replot_withdraws_old_destination_and_rejects_delayed_snapshots() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let old = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.)]);
+    m.apply_companion(&old, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute"}"#]);
+    let new = nexus_journal::Companion::parse(nexus_journal::CompanionKind::NavRoute,
+        r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute","Route":[{"StarSystem":"Gamma","SystemAddress":300}]}"#).unwrap();
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_pending_at.is_some());
+    m.apply_companion(&old, true, &mut Alerts::live());
+    assert!(ahead(&m).is_empty());
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:01:59Z","event":"NavRouteClear"}"#]);
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRouteClear"}"#]);
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_clear_at.is_some());
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute"}"#]);
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, LOGIN);
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_record.is_none());
+}
+
+#[test]
 fn route_missing_positions_and_clear_are_distinct() {
     let mut m = Model::default();
     feed(&mut m, LOGIN);

@@ -634,6 +634,9 @@ impl SnapshotScope {
         if model.verified_fid().is_some()
             && let Some(kind) = CompanionKind::from_event_name(name)
         {
+            if kind == CompanionKind::NavRoute && self.announced.get(&kind).is_some_and(|(at, _)| timestamp < *at) {
+                return;
+            }
             self.announced.insert(kind, (timestamp, name == "NavRouteClear"));
         }
     }
@@ -802,6 +805,21 @@ mod tests {
         apply(&mut model, &mut snapshots, no_fid);
         assert!(model.verified_fid().is_none());
         assert_eq!(model.active().unwrap().cmdr.credits, 0);
+    }
+
+    #[test]
+    fn delayed_clear_does_not_displace_a_newer_route_announcement() {
+        let mut model = Model::default();
+        let mut snapshots = SnapshotScope::default();
+        model.begin_journal_session(start());
+        apply(&mut model, &mut snapshots, OWNER_A);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:32Z","event":"NavRoute"}"#);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:31Z","event":"NavRouteClear"}"#);
+        let plotted = Companion::parse(CompanionKind::NavRoute,
+            r#"{"timestamp":"2026-09-05T00:13:32Z","event":"NavRoute","Route":[{"StarSystem":"Beta","SystemAddress":200}]}"#).unwrap();
+        assert_eq!(snapshots.admit(&model, &plotted), SnapshotStatus::Current);
+        model.apply_companion(&plotted, false, &mut Alerts::disabled());
+        assert_eq!(model.active().unwrap().route_remaining()[0].star_system, "Beta");
     }
 
     #[test]

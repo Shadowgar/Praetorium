@@ -143,6 +143,8 @@ pub struct GameState {
     /// Immutable admitted record, before progression consumes the origin and reached stops.
     pub route_record: Option<Arc<nexus_journal::companion::NavRouteFile>>,
     pub route_clear_at: Option<Timestamp>,
+    /// A journal plot announcement without a matching NavRoute.json yet.
+    pub route_pending_at: Option<Timestamp>,
     pub route_missing_positions: Vec<usize>,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
@@ -372,6 +374,20 @@ impl GameState {
             self.feed.pop_front();
         }
         self.feed.push_back(FeedItem { ts, event: event.to_string(), text });
+    }
+
+    fn route_evidence_at(&self) -> Timestamp {
+        self.route_pending_at.or(self.route_clear_at)
+            .or_else(|| self.route_record.as_ref().map(|r| r.timestamp)).unwrap_or_default()
+    }
+
+    fn retire_route(&mut self) {
+        self.route_record = None;
+        self.route_missing_positions.clear();
+        self.route_clear_at = None;
+        self.route_pending_at = None;
+        self.nav_route.clear();
+        self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
     }
 
     /// Applies one journal event.
@@ -889,12 +905,13 @@ impl GameState {
             }
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
-            Event::NavRouteClear(_) => {
-                self.route_record = None;
-                self.route_missing_positions.clear();
-                self.route_clear_at = Some(ts);
-                self.nav_route.clear();
-                self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
+            Event::NavRoute(_) | Event::NavRouteClear(_) if ts >= self.route_evidence_at().max(self.session.start) => {
+                self.retire_route();
+                if matches!(event, Event::NavRouteClear(_)) {
+                    self.route_clear_at = Some(ts);
+                } else {
+                    self.route_pending_at = Some(ts);
+                }
             }
             Event::FuelScoop(f) if !self.location.in_passenger_ship() => {
                 self.fleet.fuel_main = f.total;
@@ -2056,6 +2073,13 @@ impl GameState {
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
             Companion::NavRoute(r, raw) => {
+                if r.timestamp < self.route_evidence_at()
+                    || self.route_pending_at.is_some_and(|at| r.timestamp != at)
+                    || self.route_clear_at.is_some_and(|at| r.timestamp <= at && r.event != "NavRouteClear")
+                {
+                    return;
+                }
+                self.route_pending_at = None;
                 self.route_record = Some(r.clone());
                 self.route_clear_at = (r.event == "NavRouteClear").then_some(r.timestamp);
                 self.route_missing_positions.clear();
@@ -2468,6 +2492,11 @@ impl Model {
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
                 gs.journal_docking_in_scope = false;
+                if gs.route_record.is_some() || gs.route_pending_at.is_some()
+                    || gs.route_clear_at.is_some() || !gs.nav_route.is_empty()
+                {
+                    gs.retire_route();
+                }
                 gs.location.station = None;
                 gs.location.docking = None;
                 gs.location.docked = false;

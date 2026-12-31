@@ -1678,16 +1678,19 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
         ui.add_space(8.0);
     }
     if route.is_empty() {
-        let hint = match st.planner {
-            Planner::InGame => "This shows the route plotted in the game's galaxy map, and nothing is plotted there now. Plot one in the galaxy map and it appears here at once, or let a planner above plan one.",
-            _ => "Plot one above, or in the game's galaxy map: either shows here.",
+        let (title, destination, hint) = if gs.route_pending_at.is_some() {
+            ("Awaiting route file", "Unverified",
+             "The journal announced a new route. Check NavRoute.json or replot in the galaxy map if the stops do not appear.")
+        } else {
+            ("No route plotted", "Not set", "No remaining stops are available. Plot a route in the galaxy map or choose a planner above.")
         };
         fieldwork::panel(ui, |ui| {
-            fieldwork::heading(ui, "No route plotted", crate::presentation::Evidence {
-                source: "In-game route".into(), observed_at: None,
+            fieldwork::heading(ui, title, crate::presentation::Evidence {
+                source: "In-game route".into(), observed_at: gs.route_pending_at.or(gs.route_clear_at),
             });
-            let current = if gs.location.system.is_empty() { "Unknown" } else { &gs.location.system };
-            fieldwork::facts(ui, &[("Current system", current.to_owned(), pal::text()), ("Destination", "Not set".into(), pal::dim())]);
+            let located = gs.journal_arrival_in_session || gs.journal_docked();
+            let current = if !located || gs.location.hyperspace || gs.location.system.is_empty() { "Unknown" } else { &gs.location.system };
+            fieldwork::facts(ui, &[("Current system", current.to_owned(), pal::text()), ("Destination", destination.into(), pal::dim())]);
             widgets::footnote(ui, hint);
         });
         return;
