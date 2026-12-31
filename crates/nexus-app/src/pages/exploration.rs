@@ -504,7 +504,7 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
                 if ui.link(RichText::new(&s.name).color(pal::text())).on_hover_text("Click to copy").clicked() {
                     ui.ctx().copy_text(s.name.clone());
                 }
-                ui.label(RichText::new(s.jumps.max(1).to_string()).color(pal::dim()));
+                ui.label(RichText::new(s.jumps.to_string()).color(pal::dim()));
                 ui.label(RichText::new(short_credits(s.value() as i64)).color(pal::gold()));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;

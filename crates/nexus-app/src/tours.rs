@@ -19,6 +19,22 @@ pub mod limits {
     pub const SYSTEMS: RangeInclusive<u32> = 1..=2000;
 }
 
+/// Zero denotes an unknown leg throughout the active route.
+pub(crate) fn leg_jumps(a: Option<[f64; 3]>, b: Option<[f64; 3]>, range: f64) -> u32 {
+    let Some((a, b)) = a.zip(b) else { return 0 };
+    if !range.is_finite() || range <= 0.0 { return 0; }
+    let n = (distance(a, b) / range).ceil();
+    if n >= 1.0 && n <= f64::from(u32::MAX) { n as u32 } else { 0 }
+}
+
+pub(crate) fn jump_label(route: &[Waypoint]) -> String {
+    match route.iter().try_fold(0u64, |n, w| (w.jumps > 0).then(|| n.checked_add(u64::from(w.jumps))).flatten()) {
+        Some(1) => "1 jump".into(),
+        Some(n) => format!("{n} jumps"),
+        None => "jumps unknown".into(),
+    }
+}
+
 /// The current ship's jump range, within what Spansh plans with.
 pub fn jump_range(gs: &GameState) -> f64 {
     let r = gs.fleet.current().map(|s| (s.max_jump_range * 10.0).round() / 10.0).filter(|r| *r > 0.0).unwrap_or(20.0);
@@ -124,7 +140,7 @@ pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]
         match systems.iter_mut().find(|x| x.system.eq_ignore_ascii_case(&s.system)) {
             Some(x) => {
                 x.note = format!("{}, {}", x.note, s.note);
-                x.value += s.value;
+                x.value = x.value.saturating_add(s.value);
             }
             None => systems.push(s),
         }
@@ -142,18 +158,13 @@ pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]
             None => 0,
         };
         let s = systems.remove(next);
-        let leg = match (here, s.pos) {
-            (Some(a), Some(b)) => distance(a, b),
-            _ => 0.0,
-        };
-        if s.pos.is_some() {
-            here = s.pos;
-        }
+        let jumps = leg_jumps(here, s.pos, range_ly);
+        here = s.pos;
         ordered.push(Waypoint {
             system: s.system,
             pos: s.pos,
             star_class: None,
-            jumps: (leg / range_ly.max(1.0)).ceil().max(1.0) as u32,
+            jumps,
             neutron: false,
             refuel: false,
             scoopable: None,
@@ -177,6 +188,17 @@ mod tests {
         assert_eq!(wider_radii(25).collect::<Vec<_>>(), vec![100, 250, 500, 1000]);
         assert_eq!(wider_radii(250).collect::<Vec<_>>(), vec![500, 1000]);
         assert_eq!(wider_radii(1000).count(), 0);
+    }
+
+    #[test]
+    fn unknown_legs_do_not_become_one_jump() {
+        let mut missing = stop("Unknown", 20.0, "A");
+        missing.pos = None;
+        let r = tour_through("Test", String::new(), None, 50.0, vec![missing, stop("Far", 300.0, "B")]);
+        assert_eq!(r.waypoints.iter().map(|w| w.jumps).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(jump_label(&r.waypoints), "jumps unknown");
+        assert_eq!(leg_jumps(Some([0.0; 3]), Some([f64::NAN; 3]), 50.0), 0);
+        assert_eq!(leg_jumps(Some([0.0; 3]), Some([1.0; 3]), f64::INFINITY), 0);
     }
 
     #[test]

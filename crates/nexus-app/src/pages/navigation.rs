@@ -1721,7 +1721,6 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     }
     let fuel = fuel_evidence(&route);
     let neutrons = route.iter().filter(|w| w.neutron).count();
-    let jumps: u32 = route.iter().map(|w| w.jumps.max(1)).sum();
     let summary = if legs.iter().all(Option::is_some) {
         format!("{total:.0} ly")
     } else if legs.iter().any(Option::is_some) {
@@ -1752,7 +1751,7 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                 ("Destination", destination.clone(), pal::text()),
                 ("Remaining", summary, pal::text()),
             ]);
-            ui.label(format!("{} · {}", count(route.len() as u64, "waypoint"), count(u64::from(jumps), "jump")));
+            ui.label(format!("{} · {}", count(route.len() as u64, "waypoint"), crate::tours::jump_label(&route)));
             ui.separator();
             ui.label(RichText::new("Fuel stars").font(display(size::HEADLINE)));
             if fuel.unknown > 0 && fuel.scoopable == 0 {
@@ -1807,7 +1806,7 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
                         };
                         ui.colored_label(color, text);
                     }
-                    4 => { ui.label(w.jumps.max(1).to_string()); }
+                    4 => { ui.label(if w.jumps == 0 { "—".into() } else { w.jumps.to_string() }); }
                     5 => { ui.label(legs[i].map_or_else(|| "Unknown".into(), |d| format!("{d:.1} ly"))); }
                     _ => {
                         if let Some(v) = w.value.filter(|v| *v > 0) {

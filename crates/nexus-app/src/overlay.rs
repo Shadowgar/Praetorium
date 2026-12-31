@@ -488,7 +488,7 @@ fn target(label: String, dist_m: f64, bearing: f64, heading: f64) -> Target {
 fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
     let loc = &gs.location;
     let (next, jumps, neutron_in) = match src.route {
-        Some(p) => summarise(p.remaining().iter().map(|w| (w.system.as_str(), w.star_class.as_deref().unwrap_or_default(), w.jumps.max(1), w.neutron))),
+        Some(p) => summarise(p.remaining().iter().map(|w| (w.system.as_str(), w.star_class.as_deref().unwrap_or_default(), w.jumps, w.neutron))),
         None => summarise(gs.route_remaining().iter().map(|h| (h.star_system.as_str(), h.star_class.as_str(), 1, h.star_class == "N"))),
     };
     let fsd = loc.fsd_target.as_ref().filter(|t| !t.name.is_empty() && t.system_address != loc.system_address);
@@ -502,19 +502,23 @@ fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
         return None;
     }
     let fuel = gs.fleet.current().filter(|s| s.fuel_main_capacity > 0.0).map(|s| (gs.fleet.fuel_main / s.fuel_main_capacity * 100.0).round().clamp(0.0, 100.0) as u8);
-    // Where the route ends: every stop of the game's route has its position, a planned one's usually does.
+    let aligned = fsd.is_none_or(|t| next.is_none_or(|(name, _)| name.eq_ignore_ascii_case(&t.name)));
+    let plotted_len = gs.route_record.as_ref().map_or(gs.nav_route.len(), |r| r.route.len());
     let last = match src.route {
         Some(p) => p.remaining().last().map(|w| (w.system.as_str(), w.pos)),
-        None => gs.route_remaining().last().map(|h| (h.star_system.as_str(), Some(h.star_pos))),
+        None => gs.route_remaining().last().map(|h| {
+            let known = plotted_len.checked_sub(1).is_some_and(|i| !gs.route_missing_positions.contains(&i));
+            (h.star_system.as_str(), known.then_some(h.star_pos))
+        }),
     };
-    let destination = last.filter(|(s, _)| !s.is_empty()).map(|(s, pos)| Destination {
+    let destination = last.filter(|(s, _)| aligned && !s.is_empty()).map(|(s, pos)| Destination {
         system: s.to_string(),
-        tenths_ly: pos.zip(crate::station::departure_pos(gs)).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        tenths_ly: pos.filter(|p| p.iter().all(|v| v.is_finite())).zip(crate::station::departure_pos(gs)).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
     });
     Some(Jump {
         on_clipboard: src.auto_copy && next.is_some_and(|(s, _)| s.eq_ignore_ascii_case(&system)),
-        jumps_left: (jumps > 0).then_some(jumps).or_else(|| fsd.and_then(|t| t.remaining_jumps)),
-        neutron_in,
+        jumps_left: if aligned && next.is_some() { (jumps > 0).then_some(jumps) } else { fsd.and_then(|t| t.remaining_jumps) },
+        neutron_in: neutron_in.filter(|_| aligned),
         system,
         star_class,
         fuel,
@@ -531,12 +535,13 @@ fn ly_words(ly: f64) -> String {
 /// The route ahead from its stops (system, star class, jumps to it, neutron): the next stop, the jumps left, and the
 /// jumps to the first neutron star.
 fn summarise<'a>(stops: impl Iterator<Item = (&'a str, &'a str, u32, bool)>) -> (Option<(&'a str, &'a str)>, u32, Option<u32>) {
-    let (mut next, mut jumps, mut neutron) = (None, 0, None);
+    let (mut next, mut jumps, mut neutron) = (None, 0u32, None);
     for (system, class, n, is_neutron) in stops {
         if next.is_none() {
             next = Some((system, class));
         }
-        jumps += n;
+        let Some(total) = jumps.checked_add(n).filter(|_| n > 0) else { return (next, 0, neutron) };
+        jumps = total;
         if is_neutron && neutron.is_none() {
             neutron = Some(jumps);
         }
@@ -735,7 +740,7 @@ fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
         let free = gs.fleet.current().map(|s| i64::from(s.cargo_capacity) - gs.inventory.cargo.total()).filter(|f| *f > 0);
         Some(free.map_or(pin.qty, |f| f.min(pin.qty))).filter(|n| *n > 0)
     };
-    let then = src.route.and_then(|r| r.remaining().iter().find(|w| !w.system.eq_ignore_ascii_case(&loc.system)).map(|w| (w.system.clone(), w.jumps.max(1))));
+    let then = src.route.and_then(|r| r.remaining().iter().find(|w| !w.system.eq_ignore_ascii_case(&loc.system)).map(|w| (w.system.clone(), w.jumps)));
     Some(Trade {
         name,
         callsign,
@@ -1329,7 +1334,7 @@ fn trade_card(t: &Trade) -> Card {
     };
     let mut spread = vec![vec![text(format!("{} Cr/t", group_digits(t.price)), Style::Label, Tint::White), text(format!("· {}", ago(t.age_secs)), Style::Caption, Tint::Dim)]];
     if let Some((system, jumps)) = &t.then {
-        spread.push(vec![text(format!("Then {system}, {}", plural(*jumps, "jump", "jumps")), Style::Caption, Tint::Dim)]);
+        spread.push(vec![text(if *jumps == 0 { format!("Then {system} · jumps unknown") } else { format!("Then {system}, {}", plural(*jumps, "jump", "jumps")) }, Style::Caption, Tint::Dim)]);
     }
     let rows = vec![Row::Header { lead: Some(icon(glyph::PACKAGE, Tint::Blue, 30)), top: span(top, Style::Caption, Tint::Dim), bottom: span(what, Style::Title, Tint::White), right }, Row::Spread(spread)];
     Card { moment: Moment::Trade, compact, expanded: Some(Expanded { rows }) }
@@ -1836,6 +1841,10 @@ mod tests {
 
     #[test]
     fn reads_the_route_ahead() {
+        for n in [0, u32::MAX] {
+            let (_, jumps, neutron) = summarise([("A", "K", n, false), ("B", "N", 1, true)].into_iter());
+            assert_eq!((jumps, neutron), (0, None));
+        }
         let stops = [("A", "K", 1, false), ("B", "N", 1, true), ("C", "M", 2, false)];
         let (next, jumps, neutron) = summarise(stops.iter().copied());
         assert_eq!((next, jumps, neutron), (Some(("A", "K")), 4, Some(2)));
@@ -1897,6 +1906,9 @@ mod tests {
         gs.location.hyperspace = true;
         assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
         gs.location.hyperspace = false;
+        gs.route_missing_positions.push(2);
+        assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
+        gs.route_missing_positions.clear();
         let j = read_jump(&gs, &src).expect("a route");
         assert_eq!((j.system.as_str(), j.jumps_left), ("Uszaa", Some(2)));
         assert_eq!(j.destination, Some(Destination { system: "Orrere".into(), tenths_ly: Some(234) }), "straight-line distance from here");

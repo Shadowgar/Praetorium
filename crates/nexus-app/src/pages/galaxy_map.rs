@@ -725,7 +725,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 fieldwork::leg(ui, crate::station::departure(gs).unwrap_or("Unknown"), &next.system, distance);
                 ui.separator();
                 fieldwork::heading(ui, "Itinerary", crate::presentation::Evidence {
-                    source: format!("{} waypoints · {} jumps", route.len(), route.iter().map(|w| u64::from(w.jumps.max(1))).sum::<u64>()),
+                    source: format!("{} waypoints · {}", route.len(), crate::tours::jump_label(&route)),
                     observed_at: None,
                 });
                 fieldwork::rows(ui, "map-stops", route.len(), 32.0, |ui, i| {

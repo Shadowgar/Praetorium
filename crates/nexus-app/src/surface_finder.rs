@@ -352,10 +352,7 @@ fn bodies_note<'a>(bodies: impl Iterator<Item = &'a Candidate>) -> String {
 
 /// The route for Navigation: the stops in order, then the destination.
 pub fn route_plan(stops: &[RouteStop], from: Option<[f64; 3]>, to: &str, to_pos: Option<[f64; 3]>, range_ly: f64) -> PlannedRoute {
-    let jumps = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| match (a, b) {
-        (Some(a), Some(b)) => (distance(a, b) / range_ly.max(1.0)).ceil().max(1.0) as u32,
-        _ => 1,
-    };
+    let jumps = |a, b| crate::tours::leg_jumps(a, b, range_ly);
     let waypoint = |system: &str, pos: Option<[f64; 3]>, jumps: u32, note: String| Waypoint {
         system: system.to_string(),
         pos,
