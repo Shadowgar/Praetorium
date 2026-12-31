@@ -173,6 +173,8 @@ pub struct GameState {
     journal_docking_in_scope: bool,
     prev_flags: u32,
     defensive_status: Option<(Timestamp, u32)>,
+    /// Latest live target snapshot only. No carry-forward of fields between scan stages.
+    pub ship_target: Option<(Timestamp, Box<ev::ShipTargeted>)>,
     attack_warning: Option<Timestamp>,
     pending_star_class: Option<(String, String)>,
     pending_star_address: Option<u64>,
@@ -429,6 +431,19 @@ impl GameState {
         };
         if let Some((id,cost))=expense {
             self.fitting_expenses.push((ts,id,cost.and_then(|n| u64::try_from(n).ok())));
+        }
+        if let Event::ShipTargeted(target) = event
+            && ts >= self.last_event && self.ship_target.as_ref().is_none_or(|(at, _)| ts >= *at)
+        {
+            self.ship_target = (ctx.live && target.target_locked && self.in_own_main_ship()
+                && self.journal_arrival_in_session && !self.location.hyperspace
+                && ts >= self.location.last_arrival.max(self.session.start) && ts > self.fleet.measurements.since)
+                .then(|| (ts, target.clone()));
+        }
+        if matches!(ctx.name, "StartJump" | "SupercruiseEntry" | "SupercruiseExit" | "Embark"
+            | "JoinACrew" | "LaunchSRV" | "LaunchFighter" | "Bounty" | "FactionKillBond" | "CapShipBond")
+        {
+            self.ship_target = None;
         }
         if ctx.name == "UnderAttack" && ctx.live && alerts.enabled
             && self.in_own_main_ship() && !self.location.hyperspace
@@ -1711,6 +1726,7 @@ impl GameState {
                 | Event::Loadout(_) | Event::Docked(_) | Event::Shutdown(_) | Event::Disembark(_) | Event::Died(_))
         {
             self.jet_cone_observation = None;
+            self.ship_target = None;
             self.defensive_status = None;
             self.prev_flags = 0;
             self.attack_warning = None;
@@ -2672,6 +2688,30 @@ mod dashboard_fuel_tests {
         assert_eq!(gs.exobio.receipts[0].samples.len(), 2);
         assert_eq!(gs.cash_flow().receipts, 250);
         assert_eq!(gs.objective_facts.organic_proceeds().0, 250);
+    }
+
+    #[test]
+    fn target_lock_uses_latest_stage_and_clears_on_unlock_and_departure() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        gs.journal_arrival_in_session = true;
+        let mut alerts = Alerts::disabled();
+        let apply = |gs: &mut GameState, alerts: &mut Alerts, ts, live, line: &str| {
+            let name = "ShipTargeted";
+            gs.apply(&EventCtx { ts: Timestamp(ts), name, line, live }, &Event::parse(name, line).unwrap(), alerts);
+        };
+        let scan = r#"{"TargetLocked":true,"Ship":"Anaconda","Faction":"Blue"}"#;
+        apply(&mut gs, &mut alerts, 1, false, scan);
+        assert!(gs.ship_target.is_none());
+        apply(&mut gs, &mut alerts, 2, true, scan);
+        assert_eq!(gs.ship_target.as_ref().unwrap().1.faction.as_deref(), Some("Blue"));
+        apply(&mut gs, &mut alerts, 3, true, r#"{"TargetLocked":true,"Ship":"Viper"}"#);
+        assert!(gs.ship_target.as_ref().unwrap().1.faction.is_none());
+        apply(&mut gs, &mut alerts, 4, true, r#"{"TargetLocked":false}"#);
+        assert!(gs.ship_target.is_none());
+        apply(&mut gs, &mut alerts, 5, true, scan);
+        gs.apply(&EventCtx { ts: Timestamp(6), name: "StartJump", line: "{}", live: true }, &Event::Other, &mut alerts);
+        assert!(gs.ship_target.is_none());
     }
 
     #[test]
