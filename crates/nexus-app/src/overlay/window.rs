@@ -221,6 +221,8 @@ pub struct Overlay {
 /// What the island's inputs are read from: when none of it changed, the model isn't read again.
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
+    scope: u64,
+    fuel_percent: Option<u8>,
     objective: u64,
     events: u64,
     status: u64,
@@ -237,18 +239,40 @@ struct Key {
 impl Key {
     fn of(gs: &GameState, src: &Sources<'_>, ticking: bool) -> Key {
         Key {
+            scope: hash((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start, gs.fleet.current_ship_id, gs.location.system_address, gs.journal_arrival_in_session)),
+            fuel_percent: src.fuel_percent,
             objective: hash(src.objective),
             events: gs.events_applied,
             status: gs.status_writes,
-            pins: hash(src.pins.iter().map(|p| (p.market_id, p.pinned_unix, p.sell_here, p.price, p.qty)).collect::<Vec<_>>()),
+            pins: hash(src.pins.iter().map(|p| (p.market_id, p.pinned_unix, p.sell_here, p.price, p.qty, &p.system, &p.station, &p.symbol, &p.name, p.carrier)).collect::<Vec<_>>()),
             // The stops ahead, where they start and where the route ends (not every stop: a route can have thousands).
-            route: hash(src.route.map(|r| (r.remaining().len(), r.waypoints.len(), r.remaining().first().map(|w| w.system.as_str()), r.waypoints.last().map(|w| w.system.as_str())))),
+            route: hash(src.route.map(|r| (r.id, r.remaining().len(), r.waypoints.len(), r.remaining().first().map(|w| w.system.as_str()), r.waypoints.last().map(|w| w.system.as_str())))),
             deposits: src.mining.deposits.len(),
             auto_copy: src.auto_copy,
             high_value: src.high_value,
             clock: ticking.then_some(src.now),
         }
     }
+}
+
+#[test]
+fn overlay_key_retires_old_commander_tank_and_replaced_itinerary() {
+    let mut gs = GameState::default();
+    let prefs = crate::pages::mining::MiningPrefs::default();
+    let mut src = Sources { fuel_percent: Some(25), objective: None, route: None, pins: &[], mining: &prefs,
+        auto_copy: false, high_value: 0, now: 0 };
+    let before = Key::of(&gs, &src, false);
+    gs.cmdr.fid = "A".into();
+    let commander = Key::of(&gs, &src, false);
+    assert_ne!(commander, before);
+    src.fuel_percent = None;
+    assert_ne!(Key::of(&gs, &src, false), commander);
+    let route = || crate::pages::navigation::PlannedRoute::new("Tour", String::new(), String::new(), vec![]);
+    let (a, b) = (route(), route());
+    src.route = Some(&a);
+    let original = Key::of(&gs, &src, false);
+    src.route = Some(&b);
+    assert_ne!(Key::of(&gs, &src, false), original);
 }
 
 fn hash(v: impl Hash) -> u64 {

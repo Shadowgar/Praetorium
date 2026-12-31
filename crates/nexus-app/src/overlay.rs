@@ -431,6 +431,7 @@ pub struct CarrierJump {
 
 /// What [`Inputs::read`] needs besides the model.
 pub struct Sources<'a> {
+    pub fuel_percent: Option<u8>,
     pub objective: Option<&'a (String, String)>,
     pub route: Option<&'a PlannedRoute>,
     pub pins: &'a [Pin],
@@ -502,7 +503,7 @@ fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
     if system.is_empty() && arriving.is_none() {
         return None;
     }
-    let fuel = gs.fleet.current().filter(|s| s.fuel_main_capacity > 0.0).map(|s| (gs.fleet.fuel_main / s.fuel_main_capacity * 100.0).round().clamp(0.0, 100.0) as u8);
+    let fuel = src.fuel_percent;
     let aligned = fsd.is_none_or(|t| next.is_none_or(|(name, _)| name.eq_ignore_ascii_case(&t.name)));
     let plotted_len = gs.route_record.as_ref().map_or(gs.nav_route.len(), |r| r.route.len());
     let last = match src.route {
@@ -551,7 +552,9 @@ fn summarise<'a>(stops: impl Iterator<Item = (&'a str, &'a str, u32, bool)>) -> 
 }
 
 fn read_arrival(gs: &GameState, high_value: i64) -> Option<Arrival> {
-    let sys = gs.exploration.current_system().filter(|s| s.address == gs.location.system_address)?;
+    let origin = crate::station::departure(gs)?;
+    let sys = gs.exploration.current_system().filter(|s| s.address != 0 && s.address == gs.location.system_address
+        && s.name.eq_ignore_ascii_case(origin))?;
     let (mut valuable, mut first, mut bio_bodies) = (false, false, 0);
     let mut highlights: Vec<String> = Vec::new();
     for b in sys.bodies.values() {
@@ -763,8 +766,9 @@ fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
         return None;
     }
     let loc = &gs.location;
+    let origin = crate::station::departure(gs)?;
     let listed = carriers_here(gs);
-    let pin = src.pins.iter().find(|p| p.system.eq_ignore_ascii_case(&loc.system) || (p.carrier && presence(&listed, &p.station) == Presence::Here))?;
+    let pin = src.pins.iter().find(|p| p.system.eq_ignore_ascii_case(origin) || (p.carrier && presence(&listed, &p.station) == Presence::Here))?;
     let (name, callsign, presence) = if pin.carrier {
         let cs = pin.station.trim().to_ascii_uppercase();
         let signal = listed.iter().find(|(_, c)| *c == cs).and_then(|(s, _)| s.trim().rsplit_once(char::is_whitespace)).map(|(name, _)| name.trim().to_string()).filter(|s| !s.is_empty());
@@ -794,18 +798,19 @@ fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
 
 fn read_docked(gs: &GameState, pins: &[Pin]) -> Option<Docked> {
     let loc = &gs.location;
-    let st = loc.station.as_ref().filter(|_| loc.docked)?;
+    let st = loc.station.as_ref()?;
+    crate::station::station_time(gs, st).filter(|at| *at >= gs.session.start)?;
     Some(Docked {
         station: st.display_name().to_owned(),
         system: loc.system.clone(),
         market_id: st.market_id,
         exobio: if st.has_service("vistagenomics") {
-            crate::objectives::opportunities::biological_value(crate::objectives::opportunities::biological_records(gs)).map(|(_, conditional)| conditional)
+            crate::objectives::opportunities::biological_value(crate::objectives::opportunities::biological_records(gs)).map(|(base, _)| base)
         } else { Some(0) },
         carto: if st.has_service("exploration") {
             crate::objectives::opportunities::cartographic_value(gs).map(|v| crate::objectives::opportunities::station_carto(v, st.is_fleet_carrier()))
         } else { Some(0) },
-        orders: pins.iter().filter(|p| p.market_id == st.market_id).map(|p| (!p.sell_here, p.name.clone(), p.price)).take(2).collect(),
+        orders: pins.iter().filter(|p| st.market_id != 0 && p.market_id == st.market_id).map(|p| (!p.sell_here, p.name.clone(), p.price)).take(2).collect(),
     })
 }
 
@@ -1392,7 +1397,7 @@ fn docked_card(d: &Docked) -> Card {
             lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Pinned here", Style::Label, Tint::Dim)],
             trail: vec![text(format!("{} {name}", if *buy { "Buy" } else { "Sell" }), Style::Value, Tint::Blue)],
         },
-        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Sell here", Style::Label, Tint::Dim)], trail: vec![text(quote(total), Style::Value, Tint::Gold)] },
+        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Est. base", Style::Label, Tint::Dim)], trail: vec![text(quote(total), Style::Value, Tint::Gold)] },
     };
     let mut rows = vec![Row::Header {
         lead: Some(icon(glyph::BUILDINGS, Tint::White, 30)),
@@ -1830,7 +1835,7 @@ mod tests {
         let i = Inputs { context: ctx(Activity::Docked), docked: Some(docked), ..Inputs::default() };
         assert_eq!(r.view(&i, false, 0.0).size, Size::Expanded);
         let v = r.view(&i, false, 6.0);
-        assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Sell here".into(), "101.8 M".into())));
+        assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Est. base".into(), "101.8 M".into())));
     }
 
     #[test]
@@ -1997,7 +2002,7 @@ mod tests {
         gs.journal_arrival_in_session = true;
         gs.nav_route = vec![hop("Leesti", 1, 0.0), hop("Uszaa", 2, 14.2), hop("Orrere", 3, 23.44)];
         let mining = MiningPrefs::default();
-        let src = Sources { objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
+        let mut src = Sources { fuel_percent: None, objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
         gs.location.hyperspace = true;
         assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
         gs.location.hyperspace = false;
@@ -2006,6 +2011,9 @@ mod tests {
         gs.route_missing_positions.clear();
         let j = read_jump(&gs, &src).expect("a route");
         assert_eq!((j.system.as_str(), j.jumps_left), ("Uszaa", Some(2)));
+        assert_eq!(j.fuel, None);
+        src.fuel_percent = Some(0);
+        assert_eq!(read_jump(&gs, &src).unwrap().fuel, Some(0));
         assert_eq!(j.destination, Some(Destination { system: "Orrere".into(), tenths_ly: Some(234) }), "straight-line distance from here");
         let mut r = Rhythm::default();
         let mut i = Inputs { context: ctx(Activity::Supercruise), jump: Some(j.clone()), ..Inputs::default() };

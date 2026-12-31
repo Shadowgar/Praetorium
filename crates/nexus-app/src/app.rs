@@ -2440,16 +2440,24 @@ impl NexusApp {
     /// and what it asks of the main window.
     fn overlay_logic(&mut self, ctx: &egui::Context) {
         // Read and let go before the model is locked: the core thread takes the two the other way round.
-        let (phase_live, last_live) = {
+        let (phase_live, last_live, cockpit) = {
             let status = self.core.status.read();
-            (matches!(status.phase, Phase::Live), status.last_live)
+            (matches!(status.phase, Phase::Live), status.last_live, status.cockpit.clone())
         };
         let requests = {
             let model = self.core.model.read();
             let gs = model.active();
             // The journal is followed live and the game is running (as the page header's "Live" says).
             let live = game_live(phase_live, last_live, gs);
+            let now = nexus_journal::Timestamp::now();
+            let source = cockpit.view(&model, live, self.game_process.running(), now);
+            let fuel_percent = gs.and_then(|g| {
+                let (main, _) = pages::dashboard::navigation_fuel(g, &source, live)?;
+                let capacity = g.fleet.measurements.fuel_capacity?;
+                Some((100.0 * main / capacity).round().clamp(0., 100.) as u8)
+            });
             let src = crate::overlay::Sources {
+                fuel_percent,
                 // A finished tour hands over to the in-game route, as on Navigation and for the clipboard.
                 route: self.nav.planned.as_ref().filter(|p| !p.complete()),
                 objective: self.assistant.executive.overlay_for(&model, live),
@@ -2457,7 +2465,7 @@ impl NexusApp {
                 mining: &self.settings.mining,
                 auto_copy: !crate::launch::local_only() && self.settings.auto_copy_next_system,
                 high_value: self.settings.high_value_threshold,
-                now: nexus_journal::Timestamp::now().0,
+                now: now.0,
             };
             self.overlay.logic(ctx, gs, &src, &mut self.settings.overlay, live)
         };
