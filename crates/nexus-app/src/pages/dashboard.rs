@@ -439,6 +439,7 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
 pub enum Action {
     Receipt(super::Page, nexus_journal::Timestamp, i64),
     Holdings(super::Page),
+    CombatClaims(Option<bool>),
     SurveyBody(u64, u32),
     SampleBody(u64, u32),
     MarketGood(u64, String),

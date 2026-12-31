@@ -1,30 +1,10 @@
 use super::*;
-use nexus_model::finance::{CashFlow, Claims};
+use nexus_model::finance::CashFlow;
+use crate::pages::combat::claim;
 
 fn amount(value: Option<i64>) -> String {
     value.map_or_else(|| UNKNOWN.into(), credits)
 }
-fn claim(c: &Claims) -> String {
-    let recorded = if c.awarded > 0 {
-        format!("{} awarded since last settlement", credits(c.awarded))
-    } else {
-        "No new award recorded".into()
-    };
-    let paid = if c.redeemed > 0 {
-        format!(" · {} redeemed in records", credits(c.redeemed))
-    } else {
-        String::new()
-    };
-    format!(
-        "{recorded}{paid}{}",
-        if c.uncertain {
-            " · residual unknown"
-        } else {
-            ""
-        }
-    )
-}
-
 pub(super) fn mapping(g: &GameState) -> String {
     let total = g.exploration.unsold_value();
     if total <= 0 && g.exploration.unsold().next().is_some() {

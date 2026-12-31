@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 /// made.
 #[derive(Default)]
 pub struct MissionsUi {
+    wing: wing::Checklist,
     get: WhereToGet,
     undo: Option<Undo>,
 }
@@ -84,8 +85,11 @@ fn shown(history: &[MissionRecord], cleared: Option<Timestamp>) -> impl Iterator
 }
 
 /// Returns true when `prefs` changed (to be saved), and what a "where to get it" panel asks the Market page to open.
+mod wing;
+
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut MissionsPrefs, src: &Sources) -> (bool, Option<Goto>) {
     let now = Timestamp::now();
+    wing::show(ui, gs, now, &mut st.wing);
     let stacks = gs.missions.massacre_stacks_at(now);
     if !stacks.is_empty() {
         for s in &stacks {

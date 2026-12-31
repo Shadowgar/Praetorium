@@ -247,6 +247,7 @@ struct Item {
     market: Option<(u64, String)>,
     resource: Option<String>,
     sale: Option<(nexus_journal::Timestamp, i64)>,
+    bond: Option<bool>,
     ambiguous: bool,
     caution: bool,
 }
@@ -839,6 +840,16 @@ impl Instrument {
                             .caution()
                             .evidence(at(0)),
                     );
+                }
+                if !gs.session.start.is_zero() {
+                    for (bond, label, claim) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
+                        let mut row = Item::new(label, "Awards since settlement",
+                            if claim.awarded > 0 { credits(claim.awarded) } else { "None recorded".into() }, "Journal")
+                            .workspace(Page::Combat).evidence(crate::pages::combat::claim(claim))
+                            .origin((gs.session.start, bond, claim.awarded, claim.redeemed, claim.last_settlement));
+                        row.bond = Some(bond);
+                        self.items.push(row);
+                    }
                 }
                 self.items.push(
                     Item::new(
@@ -1491,7 +1502,7 @@ impl Instrument {
         live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
                 && r.workspace == item.workspace && r.name == item.name
-                && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
+                && r.bond == item.bond && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
                 && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
                 && r.value == item.value && r.state == item.state && r.evidence == item.evidence
         })
@@ -1518,6 +1529,7 @@ impl Instrument {
     pub(in crate::pages::dashboard) fn handoff(&self, index: usize, live: &Self) -> Option<Action> {
         let current = self.current(self.items.get(index)?, live)?;
         let page = current.workspace.unwrap_or_else(|| self.mode.page());
+        if self.mode == Combat { return Some(Action::CombatClaims(current.bond)); }
         if let Some((at, amount)) = current.sale {
             return Some(Action::Receipt(page, at, amount));
         }
@@ -1964,6 +1976,18 @@ mod targeted_review {
         std::sync::Arc::make_mut(gs.market.as_mut().unwrap()).items[0].demand = None;
         assert_eq!(view(&gs, Trade).items[0].state, "Demand unverified");
         assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
+    }
+
+    #[test]
+    fn combat_claim_links_follow_session_and_settlement() {
+        let mut gs = GameState::default();
+        gs.session.start = nexus_journal::Timestamp(1);
+        gs.financial.bonds.awarded = 500;
+        let before = view(&gs, Combat);
+        let i = before.items.iter().position(|r| r.bond == Some(true)).unwrap();
+        assert!(matches!(before.handoff(i, &before), Some(Action::CombatClaims(Some(true)))));
+        gs.financial.bonds.redeemed = 500;
+        assert!(before.handoff(i, &view(&gs, Combat)).is_none());
     }
 
     #[test]

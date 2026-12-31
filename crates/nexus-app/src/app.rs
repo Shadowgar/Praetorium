@@ -1153,6 +1153,11 @@ impl NexusApp {
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
                         }
+                        pages::dashboard::Action::CombatClaims(bond) => {
+                            self.combat.claim_kind = bond;
+                            self.combat.tab = pages::combat::Tab::Encounters;
+                            self.page = Page::Combat;
+                        }
                         pages::dashboard::Action::Receipt(page, at, amount) => {
                             match page {
                                 Page::Exploration => self.explo.inspect_sales(Some((at, amount))),

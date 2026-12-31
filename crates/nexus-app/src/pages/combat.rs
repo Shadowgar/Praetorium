@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 pub enum Tab {
     #[default]
     Fights,
+    Encounters,
     Guide,
 }
 
@@ -106,6 +107,7 @@ struct Asked {
 }
 
 pub struct CombatUi {
+    pub claim_kind: Option<bool>,
     pub tab: Tab,
     scan: Slot<Result<ConflictScan, String>>,
     asked: Option<(Asked, Instant)>,
@@ -113,13 +115,14 @@ pub struct CombatUi {
 
 impl CombatUi {
     pub fn retire_commander_results(&mut self) {
+        self.claim_kind = None;
         self.scan = Slot::default();
         self.asked = None;
     }
 
     /// `tab` from the command line (`guide` opens How to fight legally).
     pub fn new(tab: Option<&str>) -> CombatUi {
-        CombatUi { tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
+        CombatUi { claim_kind: None, tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
     }
 }
 
@@ -134,17 +137,228 @@ const REFRESH: Duration = Duration::from_secs(60);
 
 pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
     st.scan.tick_result();
-    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Guide, "How to fight legally")]) {
+    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Encounters, "Session claims"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
     }
     ui.add_space(10.0);
     match st.tab {
         Tab::Fights => fights(ui, gs, db, feed, st),
+        Tab::Encounters => {
+            encounters(ui, gs, &mut st.claim_kind);
+            None
+        }
         Tab::Guide => {
             guide(ui, gs);
             None
         }
     }
+}
+
+use crate::widgets::credits;
+use nexus_model::finance::Claims;
+
+pub(crate) fn claim(c: &Claims) -> String {
+    let recorded = if c.awarded > 0 {
+        format!("{} awarded since last settlement", credits(c.awarded))
+    } else {
+        "No new award recorded".into()
+    };
+    let paid = if c.redeemed > 0 {
+        format!(" · {} redeemed in records", credits(c.redeemed))
+    } else {
+        String::new()
+    };
+    format!(
+        "{recorded}{paid}{}",
+        if c.uncertain {
+            " · residual unknown"
+        } else {
+            ""
+        }
+    )
+}
+
+#[derive(Debug, PartialEq)]
+struct Encounter {
+    at: Timestamp,
+    bond: bool,
+    redeemed: bool,
+    amount: i64,
+    ship: Option<u64>,
+}
+
+fn records(gs: &GameState, filter: Option<bool>) -> Vec<Encounter> {
+    use nexus_model::history::{Deed, LedgerCategory};
+    let awards = gs.session_deeds().filter_map(|d| {
+        let Deed::Kill { reward, bond } = d.deed else { return None };
+        Some(Encounter { at: d.ts, bond, redeemed: false, amount: reward, ship: d.ship })
+    });
+    let receipts = gs.session_ledger().filter_map(|e| {
+        let bond = match e.category {
+            LedgerCategory::Bounties => false,
+            LedgerCategory::CombatBonds => true,
+            _ => return None,
+        };
+        Some(Encounter { at: e.ts, bond, redeemed: true, amount: e.amount, ship: None })
+    });
+    let mut rows: Vec<_> = awards.chain(receipts).filter(|e| filter.is_none_or(|b| b == e.bond)).collect();
+    rows.sort_by_key(|e| std::cmp::Reverse(e.at));
+    rows
+}
+
+fn costs_and_contracts(ui: &mut Ui, gs: &GameState, now: Timestamp) {
+    use nexus_model::{history::LedgerCategory as C, finance::Purpose};
+    let mut amounts = [0i64; 6];
+    let mut unknown = 0;
+    for entry in gs.session_ledger() {
+        let index = match entry.category {
+            C::Repairs => 0,
+            C::Ammo => 1,
+            C::Rebuy => 2,
+            C::Fines => 3,
+            _ if entry.purpose == Purpose::DeliveryFee => 4,
+            C::Missions if entry.amount > 0 => 5,
+            _ => continue,
+        };
+        if entry.amount == 0 { unknown += 1; }
+        if index == 5 || entry.amount < 0 {
+            amounts[index] = amounts[index].saturating_add(entry.amount.saturating_abs());
+        }
+    }
+    ui.collapsing("Session costs and mission receipts", |ui| {
+        footnote(ui, "All activities in this session. No combat profit is inferred. Restock can include limpets and vehicles.");
+        for (label, value) in ["Repairs", "Ammo and restock", "Rebuys", "Fines and bounties paid", "Delivery fees", "Mission payments"]
+            .into_iter().zip(amounts)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label);
+                ui.strong(if value > 0 { credits(value) } else { "None recorded".into() });
+            });
+        }
+        if unknown > 0 { ui.label(format!("{unknown} events without a confirmed amount")); }
+    });
+    let mut missions = gs.missions.active.values().filter(|m| m.is_massacre() && !m.redirected
+        && m.expiry.is_none_or(|expiry| expiry > now)).peekable();
+    if missions.peek().is_some() {
+        ui.collapsing("Pending massacre rewards", |ui| {
+            footnote(ui, "Local kill estimates can overlap. These offers are excluded from receipts until the journal reports completion.");
+            for m in missions {
+                let reward = m.reward.filter(|r| *r > 0).map_or_else(|| "Reward unknown".into(), credits);
+                let expiry = m.expiry.map_or_else(|| "Deadline unknown".into(), |t| t.to_local_string("Due %d %b %H:%M"));
+                ui.label(format!("{} · {} · {} · {reward} · {expiry}", m.title, m.faction, m.destination_system.as_deref().unwrap_or("Destination unknown")));
+                if m.kills_remaining() == 0 { ui.label("Estimated target reached. Check the mission panel."); }
+                else { ui.label(format!("Estimated remaining · {}", m.kills_remaining())); }
+            }
+        });
+    }
+}
+
+/// Rows are newest first. Exclude isolated kills and long gaps from the
+/// observed cadence, and keep the entire recorded wall interval separately.
+fn pace(rows: &[Encounter], start: Timestamp, end: Timestamp, gap: i64) -> (u64, i64, u64, i64) {
+    let mut previous: Option<Timestamp> = None;
+    let (mut count, mut intervals, mut seconds) = (0, 0, 0i64);
+    for row in rows.iter().filter(|r| !r.redeemed && r.at >= start && r.at <= end) {
+        count += 1;
+        if let Some(later) = previous {
+            let elapsed = later.secs_since(row.at);
+            if elapsed > 0 && elapsed <= gap {
+                intervals += 1;
+                seconds = seconds.saturating_add(elapsed);
+            }
+        }
+        previous = Some(row.at);
+    }
+    (count, end.secs_since(start).max(0), intervals, seconds)
+}
+
+fn pacing(ui: &mut Ui, gs: &GameState, rows: &[Encounter]) {
+    ui.collapsing("Encounter pace and planning assumptions", |ui| {
+        let id = ui.id().with((&gs.cmdr.fid, gs.session.start));
+        let (mut gap, mut travel, mut collection) = ui.data_mut(|data| data.get_temp::<(i64, i64, i64)>(id)).unwrap_or((5, 0, 0));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Count gaps up to");
+            ui.add(egui::DragValue::new(&mut gap).range(1..=60).suffix(" min"));
+        });
+        let (n, wall, intervals, active) = pace(rows, gs.session.start, gs.session.end.unwrap_or(gs.last_event), gap * 60);
+        if wall > 0 {
+            ui.label(format!("{n} encounters · {:.1} recorded minutes · {:.1} per wall hour", wall as f64 / 60.0, n as f64 * 3600.0 / wall as f64));
+        }
+        if active > 0 {
+            ui.label(format!("{intervals} short gaps · {:.1} estimated active minutes · {:.1} intervals per active hour",
+                active as f64 / 60.0, intervals as f64 * 3600.0 / active as f64));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Travel");
+                ui.add(egui::DragValue::new(&mut travel).range(0..=1440).suffix(" min"));
+                ui.label("Collection and turn-in");
+                ui.add(egui::DragValue::new(&mut collection).range(0..=1440).suffix(" min"));
+            });
+            for stack in gs.missions.massacre_stacks_at(gs.session.end.unwrap_or_else(Timestamp::now)) {
+                if stack.kills_remaining <= 0 { continue; }
+                let minutes = |seconds: i64, events: u64| seconds as f64 * stack.kills_remaining as f64 / (60.0 * events as f64) + (travel + collection) as f64;
+                let a = minutes(active, intervals);
+                let b = minutes(wall, n);
+                ui.label(format!("{} · {:.0}–{:.0} min for {} eligible kills at these two rates", stack.target_faction, a.min(b), a.max(b), stack.kills_remaining));
+            }
+        } else {
+            ui.label("Two distinct encounter times inside the gap limit are needed for active pace.");
+        }
+        footnote(ui, "Uses the selected award types through the last journal observation. The estimate assumes each future kill qualifies. Travel and collection start at zero. Check target eligibility and deadlines in Missions.");
+        ui.data_mut(|data| data.insert_temp(id, (gap, travel, collection)));
+    });
+}
+
+fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>) {
+    egui::ScrollArea::vertical().id_salt(("combat-claims", gs.session.start, *filter)).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [(None, "All claims"), (Some(false), "Bounties"), (Some(true), "Combat bonds")] {
+                ui.selectable_value(filter, value, label);
+            }
+        });
+        if gs.session.start.is_zero() { ui.label("Waiting for a journal session."); return; }
+        for (bond, label, data) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
+            if filter.is_none_or(|v| v == bond) {
+                card(ui, label, |ui| { ui.label(claim(data)); });
+            }
+        }
+        footnote(ui, "Awards record encounters. Only redeemed vouchers count as cash. A redemption may cover several factions or earlier sessions. Verify claims and contract progress in game.");
+        costs_and_contracts(ui, gs, gs.session.end.unwrap_or_else(Timestamp::now));
+        let rows = records(gs, *filter);
+        pacing(ui, gs, &rows);
+        if rows.is_empty() { ui.label("No matching events recorded in this session."); }
+        for row in rows {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(row.at.to_local_string("%d %b %H:%M:%S"));
+                ui.strong(if row.bond { "Combat bond" } else { "Bounty" });
+                ui.label(if row.redeemed { "Redeemed" } else { "Awarded" });
+                ui.label(if row.amount > 0 { credits(row.amount) } else { "Amount unconfirmed".into() });
+                if let Some(ship) = row.ship { ui.label(format!("Ship {ship}")); }
+            });
+        }
+    });
+}
+
+#[test]
+fn encounter_records_bound_sessions_and_do_not_assign_receipts_to_kills() {
+    use nexus_model::history::{Deed, DeedRecord, LedgerEntry, LedgerCategory};
+    let mut gs = GameState::default();
+    gs.session.start = Timestamp(5);
+    gs.session.end = Some(Timestamp(10));
+    for t in [4, 5, 7, 11] {
+        gs.history.deeds.push(DeedRecord { ts: Timestamp(t), deed: Deed::Kill { reward: 100, bond: t == 7 }, ship: Some(8) });
+    }
+    gs.history.ledger.push(LedgerEntry { ts: Timestamp(10), ship: Some(9), category: LedgerCategory::Bounties,
+        amount: 450, note: String::new(), purpose: Default::default() });
+    let bounty = records(&gs, Some(false));
+    assert_eq!(bounty.len(), 2);
+    assert!(bounty[0].redeemed && bounty[0].ship.is_none() && bounty[0].amount == 450);
+    assert_eq!(bounty[1].ship, Some(8));
+    assert_eq!(records(&gs, Some(true)).len(), 1);
+    let all = records(&gs, None);
+    assert_eq!(all.len(), 3);
+    assert_eq!(pace(&all, Timestamp(5), Timestamp(10), 2), (2, 5, 1, 2));
+    assert_eq!(pace(&all, Timestamp(5), Timestamp(10), 1), (2, 5, 0, 0));
 }
 
 fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {

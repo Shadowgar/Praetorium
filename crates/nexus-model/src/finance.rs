@@ -199,6 +199,13 @@ impl CashFlow {
     }
 }
 impl GameState {
+    pub fn session_deeds(&self) -> impl DoubleEndedIterator<Item = &crate::history::DeedRecord> {
+        self.history.deeds.iter().skip(self.financial.deed_start).filter(|entry| {
+            !self.session.start.is_zero() && entry.ts >= self.session.start
+                && self.session.end.is_none_or(|end| entry.ts <= end)
+        })
+    }
+
     pub fn session_ledger(&self) -> impl DoubleEndedIterator<Item = &LedgerEntry> {
         self.history
             .ledger

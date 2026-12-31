@@ -2639,6 +2639,30 @@ mod dashboard_fuel_tests {
     }
 
     #[test]
+    fn combat_replay_keeps_awards_out_of_cash_and_deduplicates_redemptions() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        for _ in 0..2 {
+            journal(&mut model, 11, "Bounty", r#"{"TotalReward":200}"#);
+            journal(&mut model, 12, "FactionKillBond", r#"{"Reward":75}"#);
+        }
+        let g = model.active().unwrap();
+        assert_eq!(g.session_deeds().count(), 2);
+        assert_eq!((g.financial.bounties.awarded, g.financial.bonds.awarded), (200, 75));
+        assert_eq!(g.cash_flow().current(), Some(500));
+        for _ in 0..2 {
+            journal(&mut model, 13, "RedeemVoucher", r#"{"Type":"bounty","Amount":200}"#);
+            journal(&mut model, 14, "RepairAll", r#"{"Cost":50}"#);
+            journal(&mut model, 15, "BuyAmmo", r#"{"Cost":10}"#);
+        }
+        let g = model.active().unwrap();
+        assert_eq!(g.financial.bounties.redeemed, 200);
+        assert_eq!(g.financial.bonds.awarded, 75);
+        assert_eq!(g.cash_flow().current(), Some(640));
+        assert_eq!(g.session_ledger().count(), 3);
+    }
+
+    #[test]
     fn financial_redemption_and_uncertain_samples() {
         let mut model=Model::default();
         journal(&mut model,10,"LoadGame",r#"{"Commander":"A","FID":"F1","Credits":500}"#);
