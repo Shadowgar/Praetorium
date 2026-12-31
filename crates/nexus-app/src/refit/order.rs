@@ -142,7 +142,7 @@ impl Order {
         nexus_update::sha256_bytes(&[plan.to_loadout().to_string().as_bytes()]).to_vec()
     }
     pub(crate) fn still_applicable(&self, game: &GameState) -> bool {
-        if let Some(j)=&self.journey && (j.quoted_market!=game.location.station.as_ref().filter(|_|game.location.docked).map(|s|s.market_id)
+        if let Some(j)=&self.journey && (j.quoted_market!=itinerary::current_market(game)
             || j.storage_time!=game.fleet.stored_modules_updated.0 || j.stock_time!=itinerary::current_stock(game)) {return false;}
         if self.journey.is_some() && (self.live_plan(game).is_none() || game.fleet.measurements.pending_craft.is_some()
             || game.fleet.current_ship_id!=self.ship) {return false;}

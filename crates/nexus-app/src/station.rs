@@ -44,20 +44,20 @@ pub(crate) fn station_time(g: &GameState, s: &StationInfo) -> Option<Timestamp> 
     Some(l.last_arrival)
 }
 pub(crate) fn local_market(g: &GameState) -> Option<&nexus_journal::companion::MarketFile> {
-    let station = g.location.station.as_ref()?;
-    let arrival = station_time(g, station)?;
     g.market.as_deref().filter(|m| {
-        station.market_id != 0
-            && m.market_id == station.market_id
-            && !m.timestamp.is_zero()
-            && m.timestamp >= arrival
-            && m.timestamp <= Timestamp::now()
-            && m.star_system.eq_ignore_ascii_case(&station.system)
-            && (m.station_name.is_empty()
-                || [&station.name, &station.journal_name]
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&m.station_name)))
+        matches_visit(g, m.market_id, &m.star_system, &m.station_name, m.timestamp)
     })
+}
+
+/// Market, outfitting and shipyard files must describe the same confirmed visit.
+pub(crate) fn matches_visit(g: &GameState, market: u64, system: &str, name: &str, at: Timestamp) -> bool {
+    let Some(station) = g.location.station.as_ref() else { return false };
+    market != 0 && station.market_id == market
+        && !at.is_zero() && at <= Timestamp::now()
+        && station_time(g, station).is_some_and(|arrival| at >= arrival)
+        && system.eq_ignore_ascii_case(&station.system)
+        && (name.is_empty() || [&station.name, &station.journal_name]
+            .iter().any(|candidate| candidate.eq_ignore_ascii_case(name)))
 }
 
 pub(crate) fn offer<'a>(

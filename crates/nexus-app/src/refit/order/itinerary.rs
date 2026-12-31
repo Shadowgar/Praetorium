@@ -70,13 +70,8 @@ fn exchanges(requirements: &[(String, u32)], game: &GameState) -> trader::Shoppi
 }
 
 pub(super) fn current_stock(gs: &GameState) -> Option<i64> {
-    let st = gs.location.station.as_ref()?;
     let stock = gs.outfitting.as_ref()?;
-    (gs.location.docked
-        && st.market_id != 0
-        && st.market_id == stock.market_id
-        && stock.star_system.eq_ignore_ascii_case(&gs.location.system)
-        && stock.timestamp >= gs.location.last_arrival
+    (crate::station::matches_visit(gs, stock.market_id, &stock.star_system, &stock.station_name, stock.timestamp)
         && stock.timestamp >= gs.cmdr.last_login
         && (0..3600).contains(
             &nexus_journal::Timestamp::now()
@@ -99,35 +94,35 @@ fn local_price(gs: &GameState, symbol: &str) -> Option<u64> {
     u64::try_from(item.buy_price).ok()
 }
 
-fn supplies(gs: &GameState, item: &str) -> Option<(u64, u64)> {
-    let fleet = &gs.fleet;
-    let market = gs
-        .location
-        .station
-        .as_ref()
-        .filter(|s| gs.location.docked && s.market_id != 0)?
-        .market_id;
-    if fleet.stored_modules_updated <= gs.fitting_changed
-        || fleet.stored_modules_updated < gs.location.last_arrival
-        || fleet.stored_modules_updated < gs.cmdr.last_login
-        || fleet.stored_modules_updated > gs.last_event
+pub(super) fn current_market(gs: &GameState) -> Option<u64> {
+    let station = gs.location.station.as_ref()?;
+    crate::station::station_time(gs, station)?;
+    (station.market_id != 0).then_some(station.market_id)
+}
+
+fn stored_quote(gs: &GameState, m: &nexus_model::fleet::StoredModuleInfo) -> Option<(u64, u64)> {
+    let station = gs.location.station.as_ref()?;
+    let visit = crate::station::station_time(gs, station)?;
+    let market = station.market_id;
+    let updated = gs.fleet.stored_modules_updated;
+    if market == 0 || updated <= gs.fitting_changed || updated < visit
+        || updated < gs.cmdr.last_login || updated > gs.last_event
+        || m.hot || m.in_transit || m.engineering.is_some()
     {
         return None;
     }
-    fleet
-        .stored_modules
-        .iter()
-        .filter(|m| m.name.eq_ignore_ascii_case(item) && !m.hot && !m.in_transit && m.engineering.is_none())
-        .filter_map(|m| {
-            if m.market_id == Some(market) {
-                Some((0, 0))
-            } else if m.quoted_at == market {
-                Some((m.transfer_cost?, m.transfer_seconds?))
-            } else {
-                None
-            }
-        })
-        .min()
+    if m.market_id == Some(market) {
+        Some((0, 0))
+    } else if m.quoted_at == market {
+        Some((m.transfer_cost?, m.transfer_seconds?))
+    } else {
+        None
+    }
+}
+
+fn supplies(gs: &GameState, item: &str) -> Option<(u64, u64)> {
+    gs.fleet.stored_modules.iter().filter(|m| m.name.eq_ignore_ascii_case(item))
+        .filter_map(|m| stored_quote(gs, m)).min()
 }
 
 impl Order {
@@ -446,12 +441,7 @@ impl Order {
                 .map(|pos| pos.map(f64::to_bits)),
             home,
             source: changes,
-            quoted_market: gs
-                .location
-                .station
-                .as_ref()
-                .filter(|_| gs.location.docked)
-                .map(|s| s.market_id),
+            quoted_market: current_market(gs),
             storage_time: gs.fleet.stored_modules_updated.0,
             stock_time: current_stock(gs),
         });
@@ -816,12 +806,31 @@ fn integrated_mining_transfer_quote() {
     use nexus_journal::Timestamp;
     let mut gs = GameState::default();
     gs.location.docked = true;
-    gs.location.station = Some(Default::default());
+    gs.location.system = "Fixture".into();
+    gs.location.system_address = 42;
+    let mut port = nexus_model::location::StationInfo::default();
+    port.name = "Port".into();
+    port.system = "Fixture".into();
+    port.system_address = 42;
+    gs.location.station = Some(port);
     gs.location.station.as_mut().unwrap().market_id = 55;
     gs.last_event = Timestamp(10);
     let items=serde_json::from_str(r#"{"MarketID":55,"Items":[{"Name":"$int_refinery_size2_class1_name;","MarketID":66,"TransferCost":231,"TransferTime":345,"StarSystem":"Other"}]}"#).unwrap();
     gs.fleet.on_stored_modules(&items, Timestamp(10));
     assert_eq!(supplies(&gs, "int_refinery_size2_class1"), Some((231, 345)));
+    let mut second = gs.fleet.stored_modules[0].clone();
+    second.transfer_cost = Some(900);
+    second.transfer_seconds = Some(1200);
+    gs.fleet.stored_modules.push(second);
+    assert_eq!(stored_quote(&gs, &gs.fleet.stored_modules[1]), Some((900, 1200)));
+    gs.fleet.stored_modules.pop();
+    gs.history.docks.push(nexus_model::history::DockRecord {
+        ts: Timestamp(11), station: "Port".into(), station_type: "Port".into(),
+        market_id: 55, system: "Fixture".into(),
+    });
+    gs.last_event = Timestamp(11);
+    assert_eq!(supplies(&gs, "int_refinery_size2_class1"), None);
+    gs.history.docks.clear();
     gs.location.station.as_mut().unwrap().market_id = 99;
     assert_eq!(supplies(&gs, "int_refinery_size2_class1"), None);
     gs.location.station.as_mut().unwrap().market_id = 66;

@@ -67,7 +67,10 @@ impl Order {
                 .filter(|(i, m)| {
                     !allocated.contains(i) && m.name == p.item && !m.hot && m.engineering.is_none()
                 })
-                .min_by_key(|(_, m)| (m.in_transit, m.transfer_cost));
+                .min_by_key(|(_, m)| {
+                    let quote = stored_quote(gs, m);
+                    (m.in_transit, quote.is_none(), quote)
+                });
             if let Some((idx, m)) = storage.filter(|_| {
                 gs.fleet.stored_modules_updated >= gs.cmdr.last_login
                     && gs.fleet.stored_modules_updated > gs.fitting_changed
@@ -77,18 +80,12 @@ impl Order {
                     out.push(format!("Wait for {name} and refresh Stored Modules."));
                     continue;
                 }
-                if gs.location.docked
-                    && gs
-                        .location
-                        .station
-                        .as_ref()
-                        .is_some_and(|s| Some(s.market_id) == m.market_id)
-                    && gs.fleet.stored_modules_updated >= gs.location.last_arrival
-                {
+                let quote = stored_quote(gs, m);
+                if quote.is_some() && m.market_id == current_market(gs) {
                     out.push(format!("Available here · install {name} in {}.", p.slot));
                     continue;
                 }
-                if let Some((fee, seconds)) = supplies(gs, &p.item) {
+                if let Some((fee, seconds)) = quote {
                     amount = amount.saturating_add(fee);
                     wait = wait.max(seconds.min(i64::MAX as u64) as i64);
                     out.push(format!(

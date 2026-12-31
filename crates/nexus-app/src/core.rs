@@ -670,14 +670,16 @@ impl SnapshotScope {
             if ts != announced {
                 return SnapshotStatus::Unknown;
             }
-            if let Companion::Market(market, _) = companion {
-                let Some(gs) = model.active() else { return SnapshotStatus::Unknown };
-                let loc = &gs.location;
-                if !loc.docked || !market.star_system.eq_ignore_ascii_case(&loc.system)
-                    || loc.station.as_ref().is_none_or(|station| station.market_id != market.market_id)
-                {
-                    return SnapshotStatus::Unknown;
-                }
+            let visit = match companion {
+                Companion::Market(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                Companion::Outfitting(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                Companion::Shipyard(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                _ => None,
+            };
+            if let Some((market, system, name)) = visit
+                && model.active().is_none_or(|g| !crate::station::matches_visit(g, market, system, name, ts))
+            {
+                return SnapshotStatus::Unknown;
             }
             // A newer typed event may already have mutated the same projection.
             if matches!(kind, CompanionKind::Cargo | CompanionKind::ShipLocker | CompanionKind::Backpack | CompanionKind::NavRoute)
@@ -805,6 +807,24 @@ mod tests {
         apply(&mut model, &mut snapshots, no_fid);
         assert!(model.verified_fid().is_none());
         assert_eq!(model.active().unwrap().cmdr.credits, 0);
+    }
+
+    #[test]
+    fn station_files_require_the_matching_journal_visit() {
+        let mut model = Model::default();
+        let mut snapshots = SnapshotScope::default();
+        model.begin_journal_session(start());
+        apply(&mut model, &mut snapshots, OWNER_A);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Docked","StarSystem":"Sol","SystemAddress":17,"StationName":"Port","MarketID":42}"#);
+        for (kind, name) in [(CompanionKind::Market, "Market"), (CompanionKind::Shipyard, "Shipyard"), (CompanionKind::Outfitting, "Outfitting")] {
+            let stamp = "2026-09-05T00:13:31Z";
+            snapshots.announce(&model, name, Timestamp::parse(stamp).unwrap());
+            let file = |station: &str| Companion::parse(kind, &serde_json::json!({
+                "event":name, "timestamp":stamp, "StationName":station, "StarSystem":"Sol", "MarketID":42
+            }).to_string()).unwrap();
+            assert!(!snapshots.admit(&model, &file("Previous")).accepted());
+            assert!(snapshots.admit(&model, &file("Port")).accepted());
+        }
     }
 
     #[test]
