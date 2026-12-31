@@ -168,7 +168,7 @@ pub struct GameState {
     refined_cargo: BTreeMap<String, i64>,
     // Rebuild from journal replay and scope to this commander, system and body.
     scan_alert_reasons: HashSet<(u64, u32, Interest)>,
-    depot_docking_in_scope: bool,
+    journal_docking_in_scope: bool,
     prev_flags: u32,
     pending_star_class: Option<(String, String)>,
     pending_star_address: Option<u64>,
@@ -180,6 +180,11 @@ pub struct GameState {
 }
 
 impl GameState {
+    /// Status can report docking before the journal identifies the new station.
+    pub fn journal_docked(&self) -> bool {
+        self.location.docked && self.journal_docking_in_scope
+    }
+
     /// Sample list whose ownership does not rely on a provisional commander name.
     pub fn objective_sample_records(&self) -> Option<&[crate::exobio::BioRecord]> {
         (!self.objective_facts.inherited_samples).then_some(self.exobio.unsold.as_slice())
@@ -442,7 +447,7 @@ impl GameState {
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
                 self.mining.end_session();
-                self.depot_docking_in_scope = false;
+                self.journal_docking_in_scope = false;
                 self.cmdr.on_load_game(l, ts);
                 self.journal_login_in_session = true;
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
@@ -579,7 +584,7 @@ impl GameState {
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
                 self.pending_star_class = None;
-                self.depot_docking_in_scope = a.docked == Some(true);
+                self.journal_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
                 self.reference_location(ts);
@@ -593,6 +598,7 @@ impl GameState {
             Event::FSDJump(a) => {
                 self.survey_reference = None;
                 self.journal_arrival_in_session = !a.star_system.is_empty();
+                self.journal_docking_in_scope = false;
                 self.location.on_arrival(a, ts, ArrivalKind::Jump);
                 self.ship_follows(a, false);
                 let dist = a.jump_dist.unwrap_or(0.0);
@@ -654,6 +660,7 @@ impl GameState {
                     self.location.clear_body();
                     self.survey_reference = None;
                     self.last_carrier_ride = ts;
+                    self.journal_docking_in_scope = a.docked == Some(true);
                     self.location.on_arrival(a, ts, ArrivalKind::CarrierJump);
                     self.ship_follows(a, true);
                     self.history.jump(JumpRecord {
@@ -704,6 +711,7 @@ impl GameState {
             Event::SupercruiseEntry(s) => {
                 self.survey_reference = None;
                 self.observe_local_cruise(s);
+                self.journal_docking_in_scope = false;
                 self.location.on_supercruise_entry();
                 self.mining.leave_body();
             }
@@ -715,7 +723,7 @@ impl GameState {
             }
             Event::Docked(d) => {
                 self.survey_reference = None;
-                self.depot_docking_in_scope = true;
+                self.journal_docking_in_scope = true;
                 self.location.clear_body();
                 self.location.on_docked(d);
                 if self.location.last_arrival.is_zero() {
@@ -734,6 +742,7 @@ impl GameState {
                 self.feed(ts, "Docked", format!("Docked at {station} ({})", d.star_system));
             }
             Event::Undocked(u) => {
+                self.journal_docking_in_scope = false;
                 self.location.on_undocked();
                 self.departure = Some(station_display_name(&u.station_name, u.station_name_localised.as_deref()).to_string()).filter(|s| !s.trim().is_empty());
                 self.feed(ts, "Undocked", format!("Undocked from {}", station_display_name(&u.station_name, u.station_name_localised.as_deref())));
@@ -1619,7 +1628,7 @@ impl GameState {
             Event::ColonisationConstructionDepot(d) => {
                 // Only the station you're docked at says where a depot is: a snapshot is never pinned on wherever
                 // you happen to be.
-                let docked_at = self.location.station.as_ref().filter(|_| self.location.docked && self.depot_docking_in_scope);
+                let docked_at = self.location.station.as_ref().filter(|_| self.journal_docked());
                 self.colonisation.on_depot(d, ts, docked_at, &self.location);
             }
             Event::ColonisationContribution(c) => {
@@ -2458,7 +2467,11 @@ impl Model {
                 gs.fleet.select_ship(None, ctx.ts);
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
-                gs.depot_docking_in_scope = false;
+                gs.journal_docking_in_scope = false;
+                gs.location.station = None;
+                gs.location.docking = None;
+                gs.location.docked = false;
+                gs.departure = None;
                 gs.mining.end_session();
                 gs.journal_login_in_session = false;
                 gs.location.clear_body();
@@ -2729,6 +2742,27 @@ mod dashboard_fuel_tests {
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn docking_requires_new_station_evidence_after_login_and_departure() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#;
+        let dock = r#"{"StarSystem":"Other","SystemAddress":18,"StationName":"Port","MarketID":4}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "Docked", dock);
+        assert!(model.active().unwrap().journal_docked());
+        journal(&mut model, 12, "LoadGame", login);
+        let g = model.active_mut().unwrap();
+        g.location.docked = true;
+        assert!(!g.journal_docked() && g.location.station.is_none());
+        assert_eq!(g.history.docks.len(), 1);
+        journal(&mut model, 13, "Docked", dock);
+        assert!(model.active().unwrap().journal_docked());
+        journal(&mut model, 14, "Undocked", dock);
+        let g = model.active_mut().unwrap();
+        g.location.docked = true;
+        assert!(!g.journal_docked());
     }
 
     #[test]

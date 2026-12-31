@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 pub(crate) fn station_time(g: &GameState, s: &StationInfo) -> Option<Timestamp> {
     let l = &g.location;
     if !l.docked
+        || (g.journal_login_in_session && !g.journal_docked())
         || l.hyperspace
         || l.system_address == 0
         || s.display_name().trim().is_empty()
@@ -655,6 +656,20 @@ mod tests {
             stop.assess(&g, None, true, now).access,
             "Check approved ship"
         );
+    }
+
+    #[test]
+    fn status_alone_cannot_reactivate_a_station_after_login() {
+        let (mut g, _) = fixture();
+        let mut station = StationInfo::default();
+        station.name = "Port B".into();
+        station.system = "Buyer".into();
+        station.system_address = 2;
+        g.location.docked = true;
+        g.location.station = Some(station.clone());
+        assert_eq!(station_time(&g, &station), Some(Timestamp(90)));
+        g.journal_login_in_session = true;
+        assert_eq!(station_time(&g, &station), None);
     }
 
     #[test]
