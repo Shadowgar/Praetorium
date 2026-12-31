@@ -690,23 +690,38 @@ fn name_control(response: &egui::Response, name: &'static str) {
 }
 
 pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>,
-    planned: Option<&'a super::navigation::PlannedRoute>) -> [(&'static str, &'a str); 4] {
+    planned: Option<&'a super::navigation::PlannedRoute>) -> [(&'static str, &'a str, Timestamp); 4] {
     let destination = if gs.location.hyperspace {
-        gs.jumping_to().map(|(system, _)| system)
+        gs.jumping_to().map(|(system, _)| (system, Timestamp::default()))
     } else if let Some(plan) = planned.filter(|p| !p.complete()) {
-        plan.remaining().last().map(|w| w.system.as_str())
+        plan.remaining().last().map(|w| (w.system.as_str(), Timestamp::default()))
     } else {
-        gs.route_remaining().last().map(|r| r.star_system.as_str())
+        let at = gs.route_record.as_ref().map(|record| record.timestamp).unwrap_or_default();
+        gs.route_remaining().last().map(|r| (r.star_system.as_str(), at))
     };
+    let loc = &gs.location;
+    let arrival = loc.station.as_ref().and_then(|s| crate::station::station_time(gs, s))
+        .or_else(|| gs.journal_arrival_in_session.then_some(loc.last_arrival))
+        .filter(|at| *at >= gs.session.start);
+    let system = if loc.hyperspace || loc.system.trim().is_empty() || arrival.is_none() {
+        "Unavailable"
+    } else {
+        &loc.system
+    };
+    let ship = gs.aboard().and_then(|_| gs.fleet.current());
+    let (target, plotted) = destination.unwrap_or((
+        if loc.hyperspace { "Unavailable" } else { "No plotted route" }, Timestamp::default()
+    ));
     [
-        ("Current system", if gs.location.hyperspace || gs.location.system.is_empty() { "Unavailable" } else { &gs.location.system }),
-        ("Active objective", objective.unwrap_or("None active")),
-        ("Navigation", destination.unwrap_or(if gs.location.hyperspace { "Unavailable" } else { "No plotted route" })),
-        ("Active ship", gs.fleet.current().map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name })),
+        ("Current system", system, arrival.unwrap_or_default()),
+        ("Active objective", objective.unwrap_or("None active"), Timestamp::default()),
+        ("Navigation", target, plotted),
+        ("Active ship", ship.map_or("Unavailable", |s| if s.name.is_empty() { &s.type_name } else { &s.name }),
+            gs.fleet.measurements.since),
     ]
 }
 
-pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, name: &'static str, value: &str, gs: &GameState, active: Option<crate::objectives::Id>) {
+pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, name: &'static str, value: &str, observed: Timestamp, active: Option<crate::objectives::Id>) {
     ui.push_id(name, |ui| {
         if let Some(i) = svc.selections.iter().position(|r| r.name == name) {
             let selected = &svc.selections[i];
@@ -717,9 +732,9 @@ pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, 
             if ui.add(egui::Button::new(format!("Remove · {}", selected.value)).small().wrap()).clicked() {
                 svc.selections.remove(i);
             }
-        } else if !matches!(value, "Unavailable" | "None active" | "No plotted route") && ui.small_button(format!("Attach {name}")).clicked() {
+        } else if !value.trim().is_empty() && !matches!(value, "Unavailable" | "None active" | "No plotted route") && ui.small_button(format!("Attach {name}")).clicked() {
             svc.selections.push(crate::assistant::Snapshot {
-                name, value: value.into(), observed: gs.last_event.0,
+                name, value: value.into(), observed: observed.0,
                 objective: active.filter(|_| name == "Active objective"),
             });
         }
@@ -734,7 +749,7 @@ pub(super) fn context_spacing(ui:&mut Ui) {
 
 pub(super) fn context_heading(ui: &mut Ui) {
     ui.label(RichText::new("Context for your next message").font(crate::theme::bold(19.)));
-    ui.label("Attach records to your next draft. Selected copies stay local and keep their journal time.");
+    ui.label("Attach records to your next draft. Selected copies stay local and show the observation time when available.");
 }
 
 pub(super) fn composer(
@@ -1089,6 +1104,29 @@ fn session_balance(ui: &mut Ui, gs: &GameState) {
 mod tests {
     use super::*;
     use crate::interaction::Screen;
+
+    #[test]
+    fn attached_context_uses_its_own_observation_and_requires_current_gameplay() {
+        let mut g = GameState::default();
+        g.last_event = Timestamp(100);
+        g.location.system = "Prior system".into();
+        g.location.last_arrival = Timestamp(11);
+        g.journal_login_in_session = true;
+        g.fleet.current_ship_id = Some(7);
+        g.fleet.ships.insert(7, nexus_model::fleet::Ship::new(7, "cutter"));
+        g.fleet.measurements.since = Timestamp(21);
+        assert_eq!(context_records(&g, None, None)[0].1, "Unavailable");
+        g.journal_arrival_in_session = true;
+        g.session.start = Timestamp(12);
+        assert_eq!(context_records(&g, None, None)[0].1, "Unavailable");
+        g.session.start = Timestamp(10);
+        let [system, goal, _, ship] = context_records(&g, Some("Survey"), None);
+        assert_eq!(system, ("Current system", "Prior system", Timestamp(11)));
+        assert!(goal.2.is_zero());
+        assert_eq!(ship.2, Timestamp(21));
+        g.location.on_foot = true;
+        assert_eq!(context_records(&g, None, None)[3].1, "Unavailable");
+    }
 
     #[test]
     fn holdings_carriers_timer_depot_and_empty_assets() {

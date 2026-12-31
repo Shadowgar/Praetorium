@@ -461,7 +461,7 @@ impl AssistantService {
             || matches!(target, mission::Target::Objectives(other) if other != Some(id))) {
             self.record_native(&question, "The selected objective changed. Select the active record again.".into(), vec![], Instant::now());
         } else if let Some(record) = direct {
-            self.record_native(&question, record.line(), vec![], Instant::now());
+            self.record_native(&question, format!("Selected copy · {}", record.line()), vec![], Instant::now());
         } else {
             let target = selected.map_or(target, |id| mission::Target::Objectives(Some(id)));
             self.dispatch_turn(question, target, context, fallback);
@@ -1165,7 +1165,7 @@ mod tests {
         svc.sending_draft = true;
         svc.submit_conversation("Where am I?".into(), mission::Target::Ask, context, |_,_,_| panic!());
         assert!(svc.selections.is_empty());
-        assert!(svc.exchanges[0].answer.as_ref().unwrap().as_ref().unwrap().contains("Earlier location"));
+        assert!(svc.exchanges[0].answer.as_ref().unwrap().as_ref().unwrap().starts_with("Selected copy · Current system · Earlier location"));
         svc.selections.push(Snapshot { name: "Active objective", value: "Old goal".into(), observed: 43, objective: Some(999) });
         svc.sending_draft = true;
         svc.submit_conversation("What should I do next?".into(), mission::Target::Ask, context, |_,_,_| panic!());

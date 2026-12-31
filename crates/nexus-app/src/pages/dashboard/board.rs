@@ -1581,18 +1581,18 @@ pub(crate) fn render(
                             });
                             let [system, goal, route, ship] = context_records(gs, objective.map(|o| o.draft.title.as_str()), planned);
                             let records = [
-                                (system.0, system.1, Section::Location),
-                                (goal.0, goal.1, Section::Objective),
-                                (route.0, route.1, Section::Route),
-                                (ship.0, ship.1, Section::Ship),
-                                ("Activity intelligence", mode.label(), Section::ActivityView),
-                                ("Operational Watch", label.as_str(), Section::Watch),
+                                (system.0, system.1, system.2, Section::Location),
+                                (goal.0, goal.1, goal.2, Section::Objective),
+                                (route.0, route.1, route.2, Section::Route),
+                                (ship.0, ship.1, ship.2, Section::Ship),
+                                ("Activity intelligence", mode.label(), gs.last_event, Section::ActivityView),
+                                ("Operational Watch", label.as_str(), gs.last_event, Section::Watch),
                             ];
                             context_spacing(ui);
                             let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                             for row in records.chunks(columns) {
                                 ui.columns(columns, |cols| {
-                                    for (col, &(name, value, target)) in cols.iter_mut().zip(row) {
+                                    for (col, &(name, value, observed, target)) in cols.iter_mut().zip(row) {
                                         let mut card = egui::text::LayoutJob::default();
                                         card.append(name, 0., egui::TextFormat { font_id: bold(13.), color: colors.text, ..Default::default() });
                                         card.append("   Inspect ↗", 0., egui::TextFormat { font_id: bold(11.), color: colors.accent, ..Default::default() });
@@ -1602,7 +1602,7 @@ pub(crate) fn render(
                                         if col.add(button.min_size(egui::vec2(col.available_width(), 78.))).on_hover_text(value).clicked() {
                                             next = target;
                                         }
-                                        attach(col, svc, name, value, gs, objective.map(|o| o.id));
+                                        attach(col, svc, name, value, observed, objective.map(|o| o.id));
                                     }
                                 });
                             }

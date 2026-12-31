@@ -125,13 +125,13 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     });
                     for row in super::dashboard::context_records(gs, objective.map(|o| o.1), planned).chunks(columns) {
                         ui.columns(columns, |cols| {
-                            for (col, &(name, value)) in cols.iter_mut().zip(row) {
+                            for (col, &(name, value, observed)) in cols.iter_mut().zip(row) {
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
                                     .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(RichText::new(name).font(crate::theme::bold(13.)));
                                         ui.label(RichText::new(value).size(12.).color(colors.muted));
-                                        super::dashboard::attach(ui, svc, name, value, gs, objective.map(|o| o.0));
+                                        super::dashboard::attach(ui, svc, name, value, observed, objective.map(|o| o.0));
                                     });
                             }
                         });
@@ -1180,7 +1180,7 @@ fn six_dashboard_copies_survive_short_ask_and_keep_the_draft() {
         "Activity intelligence", "Operational Watch"];
     let mut select = |ui: &mut Ui| {
         for name in names {
-            super::dashboard::attach(ui, &mut svc, name, &format!("{name} {}", "Long recorded value ".repeat(4)), &gs, Some(7));
+            super::dashboard::attach(ui, &mut svc, name, &format!("{name} {}", "Long recorded value ".repeat(4)), gs.last_event, Some(7));
         }
     };
     // Select in reverse so each remaining button stays in view as copies wrap.
