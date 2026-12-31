@@ -318,6 +318,20 @@ fn shared_conditions(preferences: Option<&crate::objectives::Memory>) -> Vec<Str
 }
 
 impl Conversation {
+    pub(super) fn clear_preview(&mut self) {
+        self.preview = None;
+    }
+
+    fn modify_request(&self, preview: &Preview, fresh: bool) -> String {
+        if fresh {
+            let mut matching = self.order.iter().enumerate().filter(|(_, row)| *row == &preview.row);
+            if let Some((index, _)) = matching.next() && matching.next().is_none() {
+                return format!("Preview option {}", index + 1);
+            }
+        }
+        "Refresh income".into()
+    }
+
     pub(super) fn retire_results(&mut self) {
         self.summary = None;
         self.key = None;
@@ -838,19 +852,20 @@ impl AssistantService {
     ) -> Option<crate::objectives::Command> {
         let turn = self.income.as_mut()?;
         let p = turn.preview.as_ref()?.clone();
-        let ready = self.objective_offer.as_ref().is_some_and(|plan|plan.current(model))
+        let saved = snapshot.is_some_and(|(m, _)| m.pending_plan == self.objective_offer && m.pending_plan.is_some());
+        let fresh = self.objective_offer.as_ref().is_some_and(|plan|plan.current(model))
             && Instant::now() < p.expires
-            && snapshot.is_some_and(|(m, r)| {
-                (Some(r) == p.revision || (p.revision.and_then(|v|v.checked_add(1)) == Some(r)
-                        && m.pending_plan == self.objective_offer))
-                    && m.mission_available()
-                    && !m.active.is_some_and(|id| m.has_current_mission(id))
-            })
             && !turn.expired(
                 model,
                 live,
                 snapshot.filter(|_| !turn.shared.is_empty()).map(|s| s.0),
             );
+        let ready = saved && fresh && snapshot.is_some_and(|(m, r)| {
+                (Some(r) == p.revision || (p.revision.and_then(|v|v.checked_add(1)) == Some(r)
+                        && m.pending_plan == self.objective_offer))
+                    && m.mission_available()
+                    && !m.active.is_some_and(|id| m.has_current_mission(id))
+            });
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
         let action=ui.group(|ui|{
@@ -866,8 +881,10 @@ impl AssistantService {
             });
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(ready,egui::Button::new("Accept mission")).clicked(){return 1;}
-                if ui.button("Modify").clicked(){return 2;}
-                if ui.button("Cancel").clicked(){return 3;}
+                if ui.add_enabled(input.is_empty(), egui::Button::new("Modify"))
+                    .on_disabled_hover_text("Finish or clear your Ask draft first.").clicked(){return 2;}
+                if ui.add_enabled(saved, egui::Button::new("Cancel"))
+                    .on_disabled_hover_text("Waiting for the saved proposal.").clicked(){return 3;}
                 0
             }).inner
         }).inner;
@@ -887,21 +904,16 @@ impl AssistantService {
                         choice: p.choice,
                     });
                 }
-                *input = "Refresh income".into();
+                if input.is_empty() {
+                    *input = "Refresh income".into();
+                }
             }
             2 => {
+                *input = turn.modify_request(&p, fresh);
                 turn.preview = None;
-                *input = format!(
-                    "Preview option {}",
-                    turn.order
-                        .iter()
-                        .position(|r| r == &p.row)
-                        .unwrap_or_default()
-                        + 1
-                );
             }
             3 => {
-                turn.preview = None;
+                // A failed storage decision must leave the same review available.
                 return Some(crate::objectives::Command::ResolvePlan {
                     expected:self.objective_offer.clone()?, accept:false,
                 });
@@ -1792,6 +1804,27 @@ mod tests {
             let mut staged = memory.clone();
             staged.pending_plan = saved.pending_plan;
             s.sync_plan(&staged);
+            if label == "Modify" {
+                let turn = s.income.as_mut().unwrap();
+                let preview = turn.preview.clone().unwrap();
+                assert_eq!(turn.modify_request(&preview, false), "Refresh income");
+                let order = std::mem::take(&mut turn.order);
+                assert_eq!(turn.modify_request(&preview, true), "Refresh income");
+                turn.order = order;
+                turn.order.push(preview.row.clone());
+                assert_eq!(turn.modify_request(&preview, true), "Refresh income");
+                turn.order.pop();
+                let mut draft = "Unsent question".to_string();
+                let mut review = crate::interaction::Screen::new(950., 720.);
+                let mut draw = |ui: &mut egui::Ui| {
+                    assert!(s.trip_controls(ui, &m, true, None, &mut draft).is_none());
+                };
+                review.settle(&mut draw);
+                review.click("Modify", &mut draw);
+                review.click("Cancel", &mut draw);
+                assert_eq!(draft, "Unsent question");
+                assert!(s.pending_trip());
+            }
             let mut screen = crate::interaction::Screen::new(950., 720.);
             let mut input = String::new();
             let mut command = None;
@@ -1805,7 +1838,7 @@ mod tests {
             };
             screen.settle(&mut draw);
             screen.click(label, &mut draw);
-            assert!(!s.pending_trip());
+            assert_eq!(s.pending_trip(), label == "Cancel");
             assert_eq!(input.starts_with("Preview option"), label == "Modify");
             if label == "Accept mission" {
                 let Some(crate::objectives::Command::ApproveIncomeTrip { draft, choice }) = command
@@ -1822,8 +1855,11 @@ mod tests {
                 );
             } else if label == "Cancel" {
                 assert!(matches!(command,Some(crate::objectives::Command::ResolvePlan{accept:false,..})));
+                s.sync_plan(&staged);
+                assert!(s.pending_trip());
                 s.sync_plan(&memory);
                 assert!(s.objective_offer.is_none());
+                assert!(s.income.as_ref().unwrap().preview.is_none());
             } else {
                 assert!(command.is_none());
                 assert!(s.objective_offer.as_ref().unwrap().trip.is_some());

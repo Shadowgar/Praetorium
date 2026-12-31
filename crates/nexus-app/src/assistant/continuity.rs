@@ -69,6 +69,9 @@ impl AssistantService {
         self.fresh_plan = false;
         if self.objective_offer != memory.pending_plan {
             self.objective_offer.clone_from(&memory.pending_plan);
+            if self.objective_offer.is_none() && let Some(turn) = &mut self.income {
+                turn.clear_preview();
+            }
             if self.alternative == self.objective_offer || self.objective_offer.is_none() {
                 self.alternative = None;
             }
