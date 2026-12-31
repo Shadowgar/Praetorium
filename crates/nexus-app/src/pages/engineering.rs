@@ -591,7 +591,7 @@ fn recipes(ui: &mut Ui, bp: &Blueprint) {
 /// The engineer to go to for the target grade (unlocked first, then the nearest), the others one click
 /// deeper.
 fn where_to_engineer(ui: &mut Ui, gs: &GameState, bp: &Blueprint, grade: u8, show_all: &mut bool) {
-    let here = gs.location.star_pos;
+    let here = crate::station::departure_pos(gs);
     let dist = |e: &eng::Engineer| here.map(|p| nexus_model::location::distance(p, e.pos)).unwrap_or(0.0);
     let mut list: Vec<(&eng::Engineer, u8)> =
         bp.engineers_for_grade(grade).filter_map(|g| eng::engineer_by_name(&g.engineer).map(|e| (e, g.max_grade))).collect();
@@ -635,7 +635,7 @@ fn ship_rank(gs: &GameState, e: &Engineer) -> Option<u8> {
 /// An engineer as a row: where, how far, the top grade they offer, and your standing with them (on hover, what's next
 /// for one not unlocked yet).
 fn engineer_row(g: &mut crate::widgets::Group<'_>, gs: &GameState, e: &eng::Engineer, max: u8) {
-    let detail = match gs.location.star_pos {
+    let detail = match crate::station::departure_pos(gs) {
         Some(p) => format!("{} · {:.0} ly · up to G{max}", e.system, nexus_model::location::distance(p, e.pos)),
         None => format!("{} · up to G{max}", e.system),
     };
@@ -915,7 +915,7 @@ fn works_on(e: &Engineer) -> Vec<String> {
 /// Engineers: where each is, the commander's standing and their next step, from the journal. A click opens one in
 /// full, beside the list in a wide window and above it in a narrow one.
 fn engineers(ui: &mut Ui, gs: &GameState, st: &mut EngineeringUi) {
-    let dist = |e: &Engineer| gs.location.star_pos.map_or(0.0, |p| e.distance_to(p));
+    let dist = |e: &Engineer| crate::station::departure_pos(gs).map_or(0.0, |p| e.distance_to(p));
     let mut list: Vec<&'static Engineer> = eng::engineers().iter().collect();
     list.sort_by(|a, b| standing_order(progress(gs, a)).cmp(&standing_order(progress(gs, b))).then_with(|| dist(a).total_cmp(&dist(b))));
     let summary = if gs.cmdr.engineers.is_empty() {
@@ -1016,7 +1016,7 @@ fn engineers_table(ui: &mut Ui, gs: &GameState, list: &[&'static Engineer], st: 
                         if ui.link(&e.system).on_hover_text("Click to copy").clicked() {
                             ui.ctx().copy_text(e.system.clone());
                         }
-                        let place = match gs.location.star_pos {
+                        let place = match crate::station::departure_pos(gs) {
                             Some(here) => format!("{:.0} ly · {}", e.distance_to(here), e.base),
                             None => e.base.clone(),
                         };
@@ -1068,7 +1068,7 @@ fn engineer_detail(ui: &mut Ui, gs: &GameState, e: &Engineer, st: &mut Engineeri
                 ui.ctx().copy_text(e.system.clone());
             }
             let body = if e.body.trim().is_empty() { String::new() } else { format!(", {}", e.body.trim()) };
-            let far = gs.location.star_pos.map(|p| format!(" · {:.0} ly", e.distance_to(p))).unwrap_or_default();
+            let far = crate::station::departure_pos(gs).map(|p| format!(" · {:.0} ly", e.distance_to(p))).unwrap_or_default();
             ui.label(RichText::new(format!("{}{body}{far}", e.base)).color(pal::dim()));
         });
         ui.add_space(4.0);
@@ -1355,6 +1355,8 @@ mod tests {
 #[test]
 fn design_02b_03_blueprint_and_material_source() {
     let mut gs = GameState::default();
+    gs.location.system = "Sol".into();
+    gs.journal_arrival_in_session = true;
     gs.location.star_pos = Some([0.0; 3]);
     let mut st = EngineeringUi::default();
     let mut prefs = EngineeringPrefs::default();

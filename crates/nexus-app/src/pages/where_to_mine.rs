@@ -144,7 +144,8 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     let loc = &gs.location;
     let origin = egui::Id::new((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, loc.system_address,
         &loc.system, loc.star_pos.map(|p| p.map(f64::to_bits)), loc.last_arrival.0));
-    if st.origin.replace(origin).is_some_and(|prior| prior != origin) || loc.hyperspace {
+    let waiting = crate::station::departure(gs).is_none();
+    if st.origin.replace(origin).is_some_and(|prior| prior != origin) || waiting {
         st.near = Slot::default();
         st.route = Slot::default();
         st.near_query = None;
@@ -152,8 +153,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
         st.shown = ROWS;
     }
     let own = sf::own_grounds(gs);
-    if loc.hyperspace {
-        footnote(ui, "In transit · wait for arrival before searching for mining locations.");
+    if waiting {
+        footnote(ui, if loc.hyperspace {
+            "In transit · wait for arrival before searching for mining locations."
+        } else {
+            "Waiting for journal confirmation of your system before searching for mining locations."
+        });
         your_grounds(ui, &own);
         return None;
     }
@@ -374,7 +379,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     if st.near.tick_result() {
         st.shown = ROWS;
     }
-    let origin = gs.location.star_pos.filter(|p| p.iter().all(|x| x.is_finite()));
+    let origin = crate::station::departure_pos(gs);
     controls_row(ui, |ui| {
         class_control(ui, st, own);
         volcanism_control(ui, st, own);
@@ -453,7 +458,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
             .on_hover_text("A route through the first systems in this list, each leg to the nearest one left, on the Navigation page")
             .clicked()
         {
-            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, gs.location.star_pos, tours::jump_range(gs))));
+            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, crate::station::departure_pos(gs), tours::jump_range(gs))));
         }
     });
     ui.add_space(6.0);
@@ -739,7 +744,7 @@ fn along_route(
         .clicked()
     {
         let to_pos = found.ends.map(|(_, b)| b);
-        *action = Some(Action::Follow(sf::route_plan(&stops, gs.location.star_pos, to, to_pos, tours::jump_range(gs))));
+        *action = Some(Action::Follow(sf::route_plan(&stops, crate::station::departure_pos(gs), to, to_pos, tours::jump_range(gs))));
     }
     ui.add_space(6.0);
     stops_table(ui, gs, &stops, q.material, action);

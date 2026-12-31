@@ -330,14 +330,15 @@ struct WatchScope {
 
 impl WatchScope {
     fn capture(model: &Model) -> Option<Self> {
-        let location = &model.active()?.location;
+        let game = model.active()?;
+        let location = &game.location;
         Some(Self {
             commander: (model.source_generation(), model.active_generation()),
             system: location.system.clone(),
             system_address: location.system_address,
             arrived: location.last_arrival,
             hyperspace: location.hyperspace,
-            origin: location.star_pos.filter(|_| !location.hyperspace),
+            origin: crate::station::departure_pos(game),
         })
     }
 }

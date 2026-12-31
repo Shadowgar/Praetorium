@@ -5,6 +5,22 @@ use nexus_journal::Timestamp;
 use nexus_model::{GameState, location::StationInfo};
 use std::time::{Duration, Instant};
 
+/// Current journal origin for travel and nearby searches. Docking alone cannot confirm coordinates.
+pub(crate) fn departure(gs: &GameState) -> Option<&str> {
+    let loc = &gs.location;
+    if loc.hyperspace || loc.system.trim().is_empty() { return None; }
+    let arrival = gs.journal_arrival_in_session && loc.last_arrival >= gs.session.start;
+    let dock = loc.station.as_ref().and_then(|s| crate::station::station_time(gs, s))
+        .is_some_and(|at| at >= gs.session.start && gs.journal_docked());
+    (arrival || dock).then_some(loc.system.as_str())
+}
+
+pub(crate) fn departure_pos(gs: &GameState) -> Option<[f64; 3]> {
+    departure(gs)?;
+    gs.location.star_pos.filter(|p| gs.journal_arrival_in_session
+        && gs.location.last_arrival >= gs.session.start && p.iter().all(|v| v.is_finite()))
+}
+
 pub(crate) fn station_time(g: &GameState, s: &StationInfo) -> Option<Timestamp> {
     let l = &g.location;
     if !l.docked

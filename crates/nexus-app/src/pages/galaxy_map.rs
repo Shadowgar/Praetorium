@@ -336,7 +336,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Galaxy map. Use arrow keys to pan. Use Search your galaxy to select a place."));
-    let here_xyz = gs.location.star_pos.filter(|_| !gs.location.hyperspace);
+    let here_xyz = crate::station::departure_pos(gs);
     let here = here_xyz.map(|p| [p[0], p[2]]);
     ensure_galaxy(ui.ctx(), st);
 
@@ -722,7 +722,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
             }
             if let Some(next) = route.first() {
                 let distance = here_xyz.zip(next.pos).map(|(a,b)| nexus_model::location::distance(a,b));
-                fieldwork::leg(ui, &gs.location.system, &next.system, distance);
+                fieldwork::leg(ui, crate::station::departure(gs).unwrap_or("Unknown"), &next.system, distance);
                 ui.separator();
                 fieldwork::heading(ui, "Itinerary", crate::presentation::Evidence {
                     source: format!("{} waypoints · {} jumps", route.len(), route.iter().map(|w| u64::from(w.jumps.max(1))).sum::<u64>()),
@@ -743,7 +743,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                     }
                 });
             } else {
-                fieldwork::facts(ui, &[("Current system", if gs.location.system.is_empty() { "Unknown".into() } else { gs.location.system.clone() }, pal::text()),
+                fieldwork::facts(ui, &[("Current system", crate::station::departure(gs).unwrap_or("Unknown").to_owned(), pal::text()),
                     ("Itinerary", "No active route".into(), pal::dim())]);
             }
             if st.show_landmarks {

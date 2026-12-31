@@ -509,7 +509,7 @@ fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
     };
     let destination = last.filter(|(s, _)| !s.is_empty()).map(|(s, pos)| Destination {
         system: s.to_string(),
-        tenths_ly: pos.zip(loc.star_pos).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        tenths_ly: pos.zip(crate::station::departure_pos(gs)).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
     });
     Some(Jump {
         on_clipboard: src.auto_copy && next.is_some_and(|(s, _)| s.eq_ignore_ascii_case(&system)),
@@ -1890,9 +1890,13 @@ mod tests {
         gs.location.system = "Leesti".into();
         gs.location.system_address = 1;
         gs.location.star_pos = Some([0.0, 0.0, 0.0]);
+        gs.journal_arrival_in_session = true;
         gs.nav_route = vec![hop("Leesti", 1, 0.0), hop("Uszaa", 2, 14.2), hop("Orrere", 3, 23.44)];
         let mining = MiningPrefs::default();
         let src = Sources { objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
+        gs.location.hyperspace = true;
+        assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
+        gs.location.hyperspace = false;
         let j = read_jump(&gs, &src).expect("a route");
         assert_eq!((j.system.as_str(), j.jumps_left), ("Uszaa", Some(2)));
         assert_eq!(j.destination, Some(Destination { system: "Orrere".into(), tenths_ly: Some(234) }), "straight-line distance from here");

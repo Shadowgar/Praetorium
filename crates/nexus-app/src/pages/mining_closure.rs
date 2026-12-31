@@ -21,6 +21,7 @@ fn populated_search_and_route_actions() {
     let mut gs = GameState::default();
     gs.location.star_pos = Some([0.0; 3]);
     gs.location.system = "Sol".into();
+    gs.journal_arrival_in_session = true;
     let mut st = WhereUi { material: Some("Monazite"), to: "Finish".into(), ..Default::default() };
     let query = Query { around: Around::Here([0.0; 3]), radius_ly: 100.0, class: None, volcanism: None, min_locations: 1, max_ls: 0, material: st.material };
     st.near_query = Some(query.clone());

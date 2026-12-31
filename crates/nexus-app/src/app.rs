@@ -2237,7 +2237,7 @@ impl eframe::App for NexusApp {
                 .and_then(|_| crate::pages::exobio::evidence::Scope::capture(&model, evidence))
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
-            self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
+            self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(crate::station::departure_pos), self.market.db.as_ref());
             if live && !crate::launch::local_only()
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))

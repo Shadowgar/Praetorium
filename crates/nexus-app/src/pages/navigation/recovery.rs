@@ -304,6 +304,8 @@ mod tests {
         let mut g = GameState::default();
         g.cmdr.fid = "F1".into();
         g.location.system = "A".into();
+        g.journal_arrival_in_session = true;
+        g.location.last_arrival = Timestamp(10);
         g.last_event = Timestamp(10);
         g
     }
@@ -340,6 +342,26 @@ mod tests {
             fuel_used: 0.,
             carrier: false,
         });
+    }
+
+    #[test]
+    fn retained_location_cannot_visit_a_stop_but_recorded_jumps_still_count() {
+        let mut g = game();
+        let mut plan = route("Exobiology");
+        plan.advance_for(&g);
+        g.session.start = Timestamp(11);
+        g.journal_arrival_in_session = false;
+        g.location.system = "B".into();
+        plan.advance_for(&g);
+        assert!(plan.visited(0) && !plan.visited(1));
+        jump(&mut g, 12, "C");
+        plan.advance_for(&g);
+        assert!(plan.visited(2) && !plan.visited(1));
+        g.location.system = "B".into();
+        g.location.last_arrival = Timestamp(13);
+        g.journal_arrival_in_session = true;
+        plan.advance_for(&g);
+        assert!(plan.visited(1) && !plan.visited(3));
     }
 
     #[test]

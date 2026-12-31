@@ -1173,7 +1173,7 @@ fn vs_average(ui: &mut Ui, price: i64, average: Option<i64>, buying: bool) {
 }
 
 fn market_origin(gs: &GameState) -> Option<[f64; 3]> {
-    gs.location.star_pos.filter(|pos| !gs.location.hyperspace && pos.iter().all(|v| v.is_finite()))
+    crate::station::departure_pos(gs)
 }
 
 fn current_station(gs: &GameState) -> Option<&nexus_model::location::StationInfo> {
@@ -2770,7 +2770,7 @@ fn pins_panel(ui: &mut Ui, gs: &GameState, st: &mut MarketUi) -> Option<Nav> {
             ui.ctx().request_repaint();
         }
     }
-    let listed = if gs.location.hyperspace || gs.location.system_address == 0 { Vec::new() } else { carriers_here(gs) };
+    let listed = if crate::station::departure(gs).is_none() || gs.location.system_address == 0 { Vec::new() } else { carriers_here(gs) };
     let live = match &st.pins_live.last {
         Some(Ok(m)) => Some(m),
         _ => None,
@@ -4101,7 +4101,7 @@ fn station_search(ui: &mut Ui, db: &GalaxyDb, st: &mut MarketUi) -> Option<u64> 
 /// database still places here. Only markets the database has are listed until asked for the rest. "Open all" (and a
 /// screenshot run's first frame) asks for this system's markets side by side, through `open_here`.
 fn here_list(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, docked: Option<u64>, open: &mut Vec<u64>, open_here: &mut Option<Vec<u64>>) {
-    if gs.location.hyperspace || gs.location.system_address == 0 {
+    if crate::station::departure(gs).is_none() || gs.location.system_address == 0 {
         st.here = Slot::default();
         st.here_key = None;
         crate::widgets::footnote(ui, "Waiting for the journal to identify the current system.");
@@ -5522,6 +5522,7 @@ mod tests {
         gs.cmdr.fid = "F123".into();
         gs.location.system = "Sol".into();
         gs.location.system_address = 1;
+        gs.journal_arrival_in_session = true;
         gs.location.star_pos = Some([0.0; 3]);
         let mut ship = nexus_model::fleet::Ship::new(1, "adder");
         ship.cargo_capacity = 100;
@@ -5529,6 +5530,9 @@ mod tests {
         gs.fleet.current_ship_id = Some(1);
         let mut prefs = MarketPrefs::default();
         let original = DealsRequest::new(&gs, &prefs);
+        gs.journal_arrival_in_session = false;
+        assert!(DealsRequest::new(&gs, &prefs).query.origin.is_none());
+        gs.journal_arrival_in_session = true;
 
         gs.location.star_pos = Some([0.0, 0.5, 0.0]);
         assert!(DealsRequest::new(&gs, &prefs) != original);

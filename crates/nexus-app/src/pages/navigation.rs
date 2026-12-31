@@ -5,6 +5,7 @@
 //! and finds the nearest Fleet Carrier Administration.
 
 use super::fieldwork;
+use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
 pub(crate) mod refill;
 use crate::jobs::Slot;
@@ -139,16 +140,18 @@ impl PlannedRoute {
                 for jump in jumps.get(start..).unwrap_or_default() {
                     self.advance(&jump.system);
                 }
-            } else if self.at.is_empty() && !self.remaining().first()
-                .is_some_and(|w| w.system.eq_ignore_ascii_case(&gs.location.system))
+            }
+            // A retained location after login cannot count as a visit. Process
+            // recorded jumps above even while waiting for a fresh location.
+            let Some(here) = departure(gs) else { return };
+            if self.at.is_empty() && !self.remaining().first()
+                .is_some_and(|w| w.system.eq_ignore_ascii_case(here))
             {
                 // A tour may end at its departure system without listing it first.
-                self.at.clone_from(&gs.location.system);
+                self.at = here.to_owned();
                 return;
             }
-            if !gs.location.hyperspace {
-                self.advance(&gs.location.system);
-            }
+            self.advance(here);
             return;
         };
         let carrier = gs.carrier_of(kind);
@@ -831,9 +834,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
     let now = Timestamp::now();
     st.sync_carrier_selection(gs, *carrier, now);
     // Ship routes start where you are, carrier routes where the carrier is, until something else is typed.
-    follow(&mut st.from, &mut st.auto_from, &gs.location.system);
+    follow(&mut st.from, &mut st.auto_from, departure(gs).unwrap_or_default());
     let picked = crate::pages::carrier::pick(gs, *carrier, now);
-    let carrier_at = picked.map_or(gs.location.system.as_str(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
+    let carrier_at = picked.map_or(departure(gs).unwrap_or_default(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
     follow(&mut st.carrier_from, &mut st.auto_carrier_from, carrier_at);
     if std::mem::take(&mut st.route_to_carrier)
         && let Some(sys) = picked.and_then(|k| super::carrier::route_system(gs.carrier_of(k), now))
@@ -881,8 +884,8 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     if st.planner != Planner::InGame || ui.available_width() < 830.0 {
         let active = active_route(gs, st.planned.as_ref());
         if let Some(next) = active.first() {
-            let leg = gs.location.star_pos.zip(next.pos).map(|(a,b)| distance(a,b));
-            fieldwork::leg(ui, &gs.location.system, &next.system, leg);
+            let leg = departure_pos(gs).zip(next.pos).map(|(a,b)| distance(a,b));
+            fieldwork::leg(ui, departure(gs).unwrap_or("Unknown"), &next.system, leg);
             ui.add_space(6.0);
         }
     }
@@ -1198,7 +1201,7 @@ fn carrier_panel(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: &mut Carr
     }
     st.sync_carrier_selection(gs, *carrier, now);
     let kind = crate::pages::carrier::pick(gs, *carrier, now);
-    let carrier_at = kind.map_or(gs.location.system.as_str(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
+    let carrier_at = kind.map_or(departure(gs).unwrap_or_default(), |k| super::carrier::route_system(gs.carrier_of(k), now).unwrap_or_default());
     follow(&mut st.carrier_from, &mut st.auto_carrier_from, carrier_at);
     cards(ui, 2, 340.0, |col| {
         col.add(|ui| carrier_card(ui, gs, st, kind));
@@ -1241,13 +1244,16 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
                 ui.ctx().copy_text(sys.clone());
             }
         });
-        let here = c.system_address.map_or(sys.eq_ignore_ascii_case(&gs.location.system), |a| a == gs.location.system_address);
-        let away = c.system_address.and_then(|a| system_pos(gs, a)).zip(gs.location.star_pos).map(|(a, b)| distance(a, b));
+        let origin = departure(gs);
+        let here = origin.is_some_and(|name| sys.eq_ignore_ascii_case(name)
+            && c.system_address.is_none_or(|a| a == gs.location.system_address));
+        let away = c.system_address.and_then(|a| system_pos(gs, a)).zip(departure_pos(gs)).map(|(a, b)| distance(a, b));
         let known = if c.located.is_zero() { String::new() } else { format!(" Last confirmed position, {}.", widgets::ago(c.located)) };
         let squadron = if kind == CarrierKind::Squadron { " Other members may have moved it since: its place updates when the game next reports it." } else { "" };
         let confirmed = super::carrier::route_system(c, now).is_some();
         let whereabouts = match (here, away) {
             _ if !confirmed => format!("Last confirmed system · {sys}. Waiting for a journal update.{squadron}"),
+            _ if origin.is_none() => format!("Your current system is unverified.{known}{squadron}"),
             (true, _) => format!("You're in {sys} too.{known}{squadron}"),
             (false, Some(d)) => format!("{d:.1} ly from you (you're in {}).{known}{squadron}", gs.location.system),
             (false, None) => format!("You're in {}.{known}{squadron}", gs.location.system),
@@ -1261,14 +1267,14 @@ fn carrier_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<Carrie
         let leaving = c.pending_jump.as_ref().map(|p| p.system.clone()).filter(|s| !s.eq_ignore_ascii_case(&sys));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            if confirmed && !here
+            if confirmed && origin.is_some() && !here
                 && widgets::primary_button(ui, &format!("{} Route my ship here", icon::NAVIGATION_ARROW))
                     .on_hover_text(format!("Plots a route from {} to {sys} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", gs.location.system))
                     .clicked()
             {
                 st.route_ship_to_carrier(&sys);
             }
-            if let Some(next) = &leaving
+            if origin.is_some() && let Some(next) = &leaving
                 && widgets::button(ui, &format!("{} Route to {next}", icon::ARROW_FAT_RIGHT)).on_hover_text("Scheduled destination. Carrier arrival is unconfirmed.").clicked()
             {
                 st.route_ship_to_carrier(next);
@@ -1306,7 +1312,9 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
         }
         let (near, reference, place) = match (st.admin.near, carrier) {
             (Near::Carrier, Some(c)) => (Near::Carrier, c.system.clone().unwrap_or_default(), Place { pos: c.system_address.and_then(|a| system_pos(gs, a)), address: c.system_address }),
-            _ => (Near::Me, gs.location.system.clone(), Place { pos: gs.location.star_pos, address: Some(gs.location.system_address) }),
+            _ => (Near::Me, departure(gs).unwrap_or_default().to_owned(), Place {
+                pos: departure_pos(gs), address: departure(gs).and_then(|_| (gs.location.system_address != 0).then_some(gs.location.system_address)),
+            }),
         };
         let key = (near, reference.clone(), place);
         if st.admin.key.as_ref() != Some(&key) {
@@ -1316,6 +1324,10 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
             if !reference.is_empty() {
                 st.admin.job.run_async(ui.ctx(), rt, find_admin(spansh.clone(), reference.clone(), db.cloned(), place));
             }
+        }
+        if reference.is_empty() {
+            note(ui, "Waiting for a journal location before searching nearby stations.");
+            return;
         }
         st.admin.job.tick_result();
         if st.admin.job.busy() {
@@ -1351,9 +1363,10 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
             return;
         }
         // The nearest is picked until another is clicked.
-        let picked = st.admin.picked.clone().and_then(|(n, s)| list.stations.iter().position(|a| a.name == n && a.system == s)).unwrap_or(0);
+        let mut picked = st.admin.picked.clone().and_then(|(n, s)| list.stations.iter().position(|a| a.name == n && a.system == s)).unwrap_or(0);
         for (i, a) in list.stations.iter().enumerate() {
             if admin_row(ui, a, i == picked).clicked() {
+                picked = i;
                 st.admin.picked = Some((a.name.clone(), a.system.clone()));
             }
         }
@@ -1362,7 +1375,7 @@ fn admin_card(ui: &mut Ui, gs: &GameState, st: &mut NavUi, kind: Option<CarrierK
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             let here = a.system.eq_ignore_ascii_case(&gs.location.system);
-            if !here
+            if departure(gs).is_some() && !here
                 && widgets::primary_button(ui, &format!("{} Route my ship there", icon::NAVIGATION_ARROW))
                     .on_hover_text(format!("Plots a route to {} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", a.system))
                     .clicked()
@@ -1533,12 +1546,15 @@ fn note(ui: &mut Ui, text: &str) {
 
 type PlanFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<PlannedRoute, String>> + Send>>;
 
+// Revalidate auto-filled fields even before the planner renders again.
 fn route_endpoints(gs: &GameState, st: &NavUi, carrier: Option<CarrierKind>) -> (String, String) {
     let (from, to, start) = match st.planner {
-        Planner::Carrier => (&st.carrier_from, &st.carrier_to, carrier.map_or(gs.location.system.clone(), |k| super::carrier::route_system(gs.carrier_of(k), Timestamp::now()).unwrap_or_default().to_owned())),
-        _ => (&st.from, &st.to, gs.location.system.clone()),
+        Planner::Carrier => (&st.carrier_from, &st.carrier_to, carrier.map_or_else(|| departure(gs).unwrap_or_default().to_owned(), |k| super::carrier::route_system(gs.carrier_of(k), Timestamp::now()).unwrap_or_default().to_owned())),
+        _ => (&st.from, &st.to, departure(gs).unwrap_or_default().to_owned()),
     };
+    let auto = if st.planner == Planner::Carrier { &st.auto_carrier_from } else { &st.auto_from };
     let from = match from.trim() {
+        _ if from == auto => start,
         "" => start,
         f => f.to_string(),
     };
@@ -1688,14 +1704,13 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
             fieldwork::heading(ui, title, crate::presentation::Evidence {
                 source: "In-game route".into(), observed_at: gs.route_pending_at.or(gs.route_clear_at),
             });
-            let located = gs.journal_arrival_in_session || gs.journal_docked();
-            let current = if !located || gs.location.hyperspace || gs.location.system.is_empty() { "Unknown" } else { &gs.location.system };
+            let current = departure(gs).unwrap_or("Unknown");
             fieldwork::facts(ui, &[("Current system", current.to_owned(), pal::text()), ("Destination", destination.into(), pal::dim())]);
             widgets::footnote(ui, hint);
         });
         return;
     }
-    let mut prev = gs.location.star_pos;
+    let mut prev = departure_pos(gs);
     let mut total = 0.0;
     let mut legs = Vec::with_capacity(route.len());
     for w in &route {
@@ -1717,7 +1732,7 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
     let next = &route[0];
     let destination = &route[route.len() - 1].system;
     let progress = st.planned.as_ref().filter(|p| !p.complete());
-    let origin = gs.location.system.as_str();
+    let origin = departure(gs).unwrap_or("Unknown");
     let brief = |ui: &mut Ui| {
         fieldwork::panel(ui, |ui| {
             fieldwork::heading(ui, "Next leg", crate::presentation::Evidence {
@@ -1937,6 +1952,31 @@ mod tests {
         field.clear();
         follow(&mut field, &mut last, "Orrere");
         assert_eq!(field, "", "emptied while typing: not filled in again under the cursor");
+    }
+
+    #[test]
+    fn retained_departure_cannot_drive_automatic_plots_or_distances() {
+        let mut gs = GameState::default();
+        gs.location.system = "Old".into();
+        gs.location.star_pos = Some([0.; 3]);
+        gs.location.last_arrival = Timestamp(10);
+        gs.session.start = Timestamp(20);
+        gs.journal_login_in_session = true;
+        let mut st = NavUi::default();
+        follow(&mut st.from, &mut st.auto_from, "Old");
+        st.route_ship_to("New");
+        assert_eq!(route_endpoints(&gs, &st, None), (String::new(), "New".into()));
+        assert!(departure_pos(&gs).is_none());
+        gs.journal_arrival_in_session = true;
+        assert!(departure(&gs).is_none());
+        gs.location.last_arrival = Timestamp(21);
+        assert_eq!(departure_pos(&gs), Some([0.; 3]));
+        assert_eq!(route_endpoints(&gs, &st, None).0, "Old");
+        gs.location.hyperspace = true;
+        assert!(route_endpoints(&gs, &st, None).0.is_empty());
+        st.from = "Manual".into();
+        assert_eq!(route_endpoints(&gs, &st, None).0, "Manual");
+        assert!(departure_pos(&gs).is_none());
     }
 
     #[test]

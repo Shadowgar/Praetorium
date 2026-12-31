@@ -159,9 +159,13 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
         prefs.store(ui);
     }
 
-    if gs.location.hyperspace {
+    if crate::station::departure(gs).is_none() {
         st.retire_commander_results();
-        footnote(ui, "In transit · nearby conflict search resumes after arrival.");
+        footnote(ui, if gs.location.hyperspace {
+            "In transit · nearby conflict search resumes after arrival."
+        } else {
+            "Nearby conflict search resumes when the journal confirms your system."
+        });
         return None;
     }
     let Some(db) = db else {
@@ -169,7 +173,7 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
         empty(ui, icon::DATABASE, "The galaxy database isn't open", "Wars are looked up in Praetorium's galaxy database, which couldn't be opened. Market › Database says why.");
         return action;
     };
-    let asked = Asked { system: gs.location.system.clone(), address: gs.location.system_address, pos: gs.location.star_pos, prefs };
+    let asked = Asked { system: gs.location.system.clone(), address: gs.location.system_address, pos: crate::station::departure_pos(gs), prefs };
     if st.asked.as_ref().is_some_and(|(a, _)| *a != asked) {
         st.retire_commander_results();
     }
@@ -985,7 +989,9 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn design_02b_04_filters_and_guide() {
-    let gs = GameState::default();
+    let mut gs = GameState::default();
+    gs.location.system = "Sol".into();
+    gs.journal_arrival_in_session = true;
     let mut st = CombatUi::new(None);
     let mut prefs = CombatPrefs::default();
     let mut screen = crate::interaction::Screen::new(490.0, 370.0);

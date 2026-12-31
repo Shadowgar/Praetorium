@@ -1108,8 +1108,7 @@ pub(crate) struct BuyerBook {
 impl BuyerBook {
     pub fn update(&mut self, ctx: &egui::Context, scope: (u64, u64), gs: Option<&nexus_model::GameState>,
         db: Option<&GalaxyDb>, radius: f64, hours: f64) {
-        let Some((gs, db, origin)) = gs.filter(|g| !g.location.hyperspace)
-            .and_then(|g| Some((g, db?, g.location.star_pos?))) else { *self = Self::default(); return };
+        let Some((gs, db, origin)) = gs.and_then(|g| Some((g, db?, crate::station::departure_pos(g)?))) else { *self = Self::default(); return };
         let hold = sellable_hold(gs);
         if hold.is_empty() { *self = Self::default(); return; }
         let pad = ship_pad(gs);
@@ -1129,7 +1128,7 @@ impl BuyerBook {
         let Some(key) = &self.key else { return Vec::new() };
         let Some(gs) = model.active() else { return Vec::new() };
         if (model.source_generation(), model.active_generation()) != key.0
-            || gs.location.hyperspace || gs.location.star_pos != Some(key.3)
+            || crate::station::departure_pos(gs) != Some(key.3)
             || gs.inventory.cargo.updated.0 != key.1 || ship_pad(gs) != key.4
             || sellable_hold(gs) != key.2 { return Vec::new(); }
         match (&self.key, &self.slot.last) {
