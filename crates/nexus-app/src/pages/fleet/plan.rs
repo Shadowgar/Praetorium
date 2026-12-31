@@ -17,6 +17,7 @@ use saved::{Builds, SavedBuild};
 mod compare;
 mod hulls;
 mod expedition;
+mod combat;
 mod panels;
 mod saved;
 
@@ -24,6 +25,8 @@ mod saved;
 #[derive(Default)]
 pub struct PlanUi {
     expedition: expedition::Aim,
+    combat: combat::Role,
+    review_combat: bool,
     plan: Option<Plan>,
     /// What the plan started from: Undo changes goes back to it, and a module picked back comes back as it was there.
     start: Option<Plan>,
@@ -109,6 +112,13 @@ impl PlanUi {
                 text.clear();
             }
         }
+    }
+
+    pub(super) fn review_combat(&mut self, gs: &GameState) {
+        if self.plan.is_none() && let Some(ship) = gs.fleet.current() {
+            self.start_from_ship(ship);
+        }
+        self.review_combat = true;
     }
 
     fn check_reference(&mut self, gs: &GameState) {
@@ -348,6 +358,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
         out = header(ui, gs, st, hull, &plan, &figures);
         if st.plan.is_none() { return; }
         expedition::show(ui, &plan, &figures, &mut st.expedition);
+        let requested = std::mem::take(&mut st.review_combat);
+        egui::CollapsingHeader::new("Combat loadout review").open(requested.then_some(true)).show(ui, |ui| {
+            let comparison = st.compare_with(hull);
+            let other = fitting::figures_with(&comparison.plan, &st.setup);
+            combat::show(ui, &mut st.combat, &figures, &comparison.label, other.as_ref());
+            if requested { ui.scroll_to_cursor(Some(egui::Align::Max)); }
+        });
         // A build saved over: what Compare and the weapons' target show of it is read again.
         if let Some(name) = st.just_saved.take() {
             let again = |c: &Option<CompareWith>| c.as_ref().and_then(|c| c.pick.clone()).filter(|p| matches!(p, Pick::Saved(n) if n.eq_ignore_ascii_case(&name)));

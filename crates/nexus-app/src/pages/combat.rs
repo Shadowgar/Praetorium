@@ -128,6 +128,7 @@ impl CombatUi {
 
 /// What the page asks the app to do.
 pub enum CombatAction {
+    ReviewLoadout,
     /// Plot a route to this system (Navigation).
     PlotTo(String),
 }
@@ -139,6 +140,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::mar
     st.scan.tick_result();
     if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Encounters, "Session claims"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
+    }
+    if st.tab == Tab::Encounters && ui.link("Review combat loadout in Fleet").on_hover_text("Keeps an open plan. Otherwise starts with the current ship, if recorded.").clicked() {
+        return Some(CombatAction::ReviewLoadout);
     }
     ui.add_space(10.0);
     match st.tab {
@@ -1227,6 +1231,22 @@ fn design_02b_04_filters_and_guide() {
     screen.rect("The galaxy database isn't open");
     assert_eq!(prefs, CombatPrefs { range: Range::Anywhere, fresh: Fresh::Week, elections: true });
     assert_eq!(st.tab, Tab::Fights);
+}
+
+#[test]
+fn session_claims_offers_fleet_without_a_database() {
+    let gs = GameState::default();
+    let mut st = CombatUi::new(None);
+    st.tab = Tab::Encounters;
+    let mut screen = crate::interaction::Screen::new(490., 370.);
+    let mut opened = false;
+    let mut draw = |ui: &mut Ui| {
+        opened |= matches!(show(ui, &gs, None, crate::market::EddnReception::DatabaseUnavailable, &mut st),
+            Some(CombatAction::ReviewLoadout));
+    };
+    screen.settle(&mut draw);
+    screen.click("Review combat loadout in Fleet", &mut draw);
+    assert!(opened);
 }
 
 #[cfg(test)]

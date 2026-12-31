@@ -1558,8 +1558,13 @@ impl NexusApp {
             }
             Page::Combat => {
                 let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::local_only());
-                if let Some(pages::combat::CombatAction::PlotTo(s)) = pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
-                    map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
+                match pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
+                    Some(pages::combat::CombatAction::PlotTo(s)) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
+                    Some(pages::combat::CombatAction::ReviewLoadout) => {
+                        self.fleet.review_combat(gs);
+                        self.page = Page::Fleet;
+                    }
+                    None => {}
                 }
             }
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),

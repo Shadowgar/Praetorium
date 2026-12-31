@@ -36,6 +36,11 @@ pub struct FleetUi {
 }
 
 impl FleetUi {
+    pub(crate) fn review_combat(&mut self, gs: &GameState) {
+        self.tab = Tab::Plan;
+        self.plan.review_combat(gs);
+    }
+
     pub(crate) fn review_order(&mut self,order:&crate::refit::Order,gs:&GameState) {
         self.tab=Tab::Buy;
         self.buy=BuyUi {reset_scroll:true,mode:Mode::Build,max_age:Some(7),..Default::default()};
