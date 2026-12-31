@@ -2395,51 +2395,23 @@ impl Model {
             && self.active.as_deref() == Some(&provisional)
             && self.commanders.get(&provisional).is_some_and(|gs| gs.cmdr.name.eq_ignore_ascii_case(name))
             && !self.commanders.contains_key(fid)
-            && let Some(mut gs) = self.commanders.remove(&provisional)
+            && let Some(previous) = self.commanders.remove(&provisional)
         {
-            // A matching name can carry forward gameplay context but cannot attest private history.
-            gs.cmdr.credits = 0;
-            gs.cmdr.last_login = Timestamp::default();
-            gs.cmdr.game_mode.clear();
-            gs.cmdr.ranks = Default::default();
-            gs.cmdr.progress = Default::default();
-            gs.cmdr.promoted.clear();
-            gs.cmdr.reputation = Default::default();
-            gs.cmdr.rank_fields = 0;
-            gs.cmdr.progress_fields = 0;
-            gs.cmdr.reputation_fields = 0;
-            gs.cmdr.engineers.clear();
-            gs.cmdr.statistics = None;
-            gs.cmdr.statistics_at = Timestamp::default();
-            gs.cmdr.legacy_smuggling = Default::default();
-            gs.cmdr.powerplay = None;
-            gs.cmdr.powerplay_observed = false;
-            gs.cmdr.squadron = None;
-            gs.cmdr.squadron_observed = false;
-            gs.exploration.codex.clear();
-            gs.missions=Default::default();
-            gs.fitting_expenses.clear();
-            gs.material_sources.clear();
-            gs.purchased_hulls.clear();
-            gs.fitting_purchase=None;
-            gs.fitting_changed=Timestamp::default();
-            gs.awaiting_loadout=false;
-            gs.history.ledger.clear();
-            gs.financial = Default::default();
-            gs.session = Default::default();
-            gs.history.credit_samples.clear();
-            gs.history.credit_observed_at = Timestamp::default();
-            gs.history.credit_adjusted_at = None;
-            gs.history.deeds.clear();
-            gs.objective_facts = ObjectiveFacts { inherited_samples: !gs.exobio.unsold.is_empty(), ..Default::default() };
-            gs.fleet = Default::default();
-            gs.inventory.cargo = Default::default();
-            gs.inventory.ship_locker = Default::default();
-            gs.inventory.backpack = Default::default();
-            gs.inventory.suit_loadouts.clear();
-            gs.inventory.current_suit_loadout = None;
-            gs.inventory.suit_loadouts_at = Timestamp::default();
-            gs.inventory.selected_suit_at = Timestamp::default();
+            // A name match only carries journal metadata and unverified sample context.
+            // Start fresh so future private fields cannot silently acquire a new owner.
+            let mut gs = GameState::default();
+            gs.cmdr.game_version = previous.cmdr.game_version;
+            gs.cmdr.game_build = previous.cmdr.game_build;
+            gs.cmdr.language = previous.cmdr.language;
+            gs.cmdr.horizons = previous.cmdr.horizons;
+            gs.cmdr.odyssey = previous.cmdr.odyssey;
+            gs.exploration.set_odyssey(gs.cmdr.odyssey);
+            gs.mining.drops = self.mining_drops.clone();
+            gs.exobio.unsold = previous.exobio.unsold;
+            gs.objective_facts.inherited_samples = !gs.exobio.unsold.is_empty();
+            if let Some(&cutoff) = self.exobio_cleared.get(fid) {
+                gs.exobio.clear(cutoff);
+            }
             self.commanders.insert(key.clone(), gs);
         }
         self.tentative_owner = fid.is_empty().then(|| key.clone());
@@ -2960,6 +2932,26 @@ mod ed_4500_tests {
         assert!(m.active().unwrap().liabilities[0].bounty);
         apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:08Z","event":"PayBounties","Faction":"A","Amount":200}"#);
         assert!(m.active().unwrap().liabilities.is_empty());
+    }
+
+    #[test]
+    fn name_match_cannot_transfer_receipts_claims_or_activity_to_a_new_fid() {
+        let mut m = Model::default();
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:00Z","event":"Commander","Name":"Alpha"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:01Z","event":"SellOrganicData","MarketID":5,"BioData":[{"Genus":"A","Species":"B","Value":100,"Bonus":0}]}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:02Z","event":"ColonisationSystemClaim","StarSystem":"Gamma","SystemAddress":300}"#);
+        let old = m.active().unwrap();
+        assert_eq!(old.exobio.receipts.len(), 1);
+        assert_eq!(old.exobio.sold_total, 100);
+        assert_eq!(old.colonisation.claims.len(), 1);
+        assert!(old.feed.iter().any(|e| e.event == "SellOrganicData"));
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:03Z","event":"Commander","Name":"Alpha","FID":"F1"}"#);
+        let new = m.active().unwrap();
+        assert_eq!(new.cmdr.fid, "F1");
+        assert!(new.exobio.receipts.is_empty() && new.exobio.sales.is_empty());
+        assert_eq!(new.exobio.sold_total, 0);
+        assert!(new.colonisation.claims.is_empty());
+        assert!(!new.feed.iter().any(|e| e.event == "SellOrganicData"));
     }
 
     #[test]
