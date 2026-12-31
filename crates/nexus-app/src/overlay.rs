@@ -32,6 +32,7 @@ use std::collections::VecDeque;
 /// The moment the island is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
+    TargetScan,
     NextJump,
     Objective,
     Arrival,
@@ -50,6 +51,7 @@ impl Moment {
     /// The page a click on the (unlocked) island opens in the main window.
     pub fn page(self) -> Page {
         match self {
+            Moment::TargetScan => Page::Combat,
             Moment::NextJump => Page::Navigation,
             Moment::Objective => Page::Objectives,
             Moment::Arrival => Page::Exploration,
@@ -259,6 +261,7 @@ pub struct IslandView {
 /// What the island needs from the model: small, owned and comparable, so it's rebuilt only when it changes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Inputs {
+    pub(crate) target_scan: Option<crate::pages::combat::TargetScan>,
     pub objective: Option<(String, String)>,
     pub context: Context,
     /// Unix seconds, for countdowns.
@@ -449,6 +452,7 @@ impl Inputs {
         let context = Context::of(gs);
         let here = position(gs);
         Inputs {
+            target_scan: crate::pages::combat::target_scan(gs, Timestamp(src.now)),
             objective: src.objective.cloned(),
             jump: read_jump(gs, src),
             arrival: read_arrival(gs, src.high_value),
@@ -1012,6 +1016,7 @@ impl Rhythm {
 /// Moments that stay open while they last.
 fn lasting(c: &Context, moment: Moment) -> bool {
     match moment {
+        Moment::TargetScan => c.focus == GuiFocus::None,
         Moment::NextJump => matches!(c.activity, Activity::ChargingJump | Activity::Hyperspace) || c.focus == GuiFocus::GalaxyMap,
         Moment::Arrival => matches!(c.focus, GuiFocus::Fss | GuiFocus::SystemMap | GuiFocus::Orrery),
         Moment::Approach => matches!(c.activity, Activity::NearBody | Activity::Glide) && c.focus != GuiFocus::Saa,
@@ -1060,6 +1065,7 @@ fn main_card(i: &Inputs) -> Option<Card> {
         (Activity::NearBody | Activity::Glide, _) => docking().or_else(approach),
         (Activity::Landed | Activity::Srv(_) | Activity::OnFootPlanet, _) => surface(),
         (Activity::Supercruise, _) => trade().or_else(worth).or_else(jump),
+        (Activity::Space, GuiFocus::None) => docking().or_else(|| i.target_scan.as_ref().map(target_card)).or_else(trade).or_else(worth),
         (Activity::Space, _) => docking().or_else(trade).or_else(worth),
         (Activity::NotInGame, _) => None,
     };
@@ -1119,6 +1125,28 @@ fn star_word(class: &str) -> (&'static str, Tint) {
     } else {
         ("Not scoopable", Tint::Yellow)
     }
+}
+
+fn target_card(target: &crate::pages::combat::TargetScan) -> Card {
+    let own = match target.shields { Some(true) => "Own shields up", Some(false) => "Own shields down", None => "Own shields unknown" };
+    let compact = Compact {
+        lead: vec![Piece::Glyph(icon(glyph::TARGET, Tint::White, 20)), text(target.title.clone(), Style::Label, Tint::White)],
+        trail: vec![text(target.legal.clone(), Style::Caption, Tint::Dim)],
+    };
+    let mut rows = vec![Row::Header {
+        lead: Some(icon(glyph::TARGET, Tint::White, 30)),
+        top: span(format!("{} · {}", target.stage, target.at.to_local_string("%H:%M:%S")), Style::Caption, Tint::Dim),
+        bottom: span(target.title.clone(), Style::Title, Tint::White),
+        right: vec![vec![text(target.legal.clone(), Style::Label, Tint::White)]],
+    }];
+    rows.push(Row::Spread(vec![
+        vec![text(target.faction.clone().unwrap_or_else(|| "Faction unknown".into()), Style::Caption, Tint::Dim)],
+        vec![text(own, Style::Caption, Tint::White)],
+    ]));
+    if let Some(goal) = &target.mission {
+        rows.push(Row::Spread(vec![vec![text(goal.clone(), Style::Caption, Tint::Dim)]]));
+    }
+    Card { moment: Moment::TargetScan, compact, expanded: Some(Expanded { rows }) }
 }
 
 fn jump_card(j: &Jump, c: &Context) -> Card {
@@ -1733,6 +1761,31 @@ mod tests {
         }
         let v = r.view(&i, false, 3.0);
         assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Mapping".into(), "1 genus".into())), "mapping the body: compact, its genera");
+    }
+
+    #[test]
+    fn target_card_expires_and_respects_mission_and_danger_boundaries() {
+        let mut gs = GameState::default();
+        gs.journal_arrival_in_session = true;
+        gs.location.system = "Alpha".into();
+        gs.fleet.current_ship_id = Some(1);
+        gs.ship_target = Some((Timestamp(40), Box::new(nexus_journal::events::ShipTargeted {
+            target_locked: true, faction: Some("Blue".into()), ship: Some("Test".into()), ..Default::default()
+        })));
+        gs.missions.active.insert(7, nexus_model::missions::Mission { id: 7, name: "Massacre".into(), faction: "Red".into(),
+            target_faction: Some("Blue".into()), destination_system: Some("Alpha".into()), kill_count: Some(4), kills: 2,
+            expiry: Some(Timestamp(50)), ..Default::default() });
+        let read = |gs: &GameState, t| crate::pages::combat::target_scan(gs, Timestamp(t));
+        assert!(read(&gs, 39).is_none() && read(&gs, 71).is_none());
+        assert!(read(&gs, 50).unwrap().mission.is_none());
+        let sample = read(&gs, 45).unwrap();
+        assert!(sample.mission.as_ref().unwrap().contains("2 kills"));
+        assert_eq!(sample.shields, None);
+        let mut inputs = Inputs { context: ctx(Activity::Space), target_scan: Some(sample), ..Default::default() };
+        let mut r = Rhythm::default();
+        assert_eq!(r.view(&inputs, false, 1.0).moment, Some(Moment::TargetScan));
+        inputs.context.danger = true;
+        assert_eq!(r.view(&inputs, false, 2.0).size, Size::Gone);
     }
 
     #[test]

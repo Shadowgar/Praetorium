@@ -841,6 +841,13 @@ impl Instrument {
                             .evidence(at(0)),
                     );
                 }
+                if let Some(target) = crate::pages::combat::target_scan(gs, nexus_journal::Timestamp::now()) {
+                    self.items.push(Item::new("Target scan", &target.title, &target.legal, &target.stage)
+                        .origin((target.at, &target.faction))
+                        .workspace(Page::Combat)
+                        .evidence(format!("{} · {} · {}", target.at.to_local_string("%H:%M:%S"), target.faction.as_deref().unwrap_or("Faction unknown"),
+                            target.mission.as_deref().unwrap_or("Mission attribution unknown"))));
+                }
                 if !gs.session.start.is_zero() {
                     for (bond, label, claim) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
                         let mut row = Item::new(label, "Awards since settlement",

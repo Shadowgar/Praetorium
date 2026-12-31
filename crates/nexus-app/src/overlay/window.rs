@@ -522,7 +522,7 @@ impl Overlay {
     fn island(&mut self, gs: Option<&GameState>, src: &Sources<'_>, keep_minimal: bool, biology: bool, live: bool, t: f64) -> IslandView {
         let fresh = match gs.filter(|_| live) {
             Some(gs) => {
-                let key = Key::of(gs, src, self.inputs.carrier.is_some());
+                let key = Key::of(gs, src, self.inputs.carrier.is_some() || self.inputs.target_scan.is_some());
                 if self.key.as_ref() != Some(&key) {
                     self.key = Some(key);
                     let inputs = Inputs::read(gs, src);

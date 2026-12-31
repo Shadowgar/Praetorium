@@ -312,6 +312,50 @@ fn pacing(ui: &mut Ui, gs: &GameState, rows: &[Encounter]) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TargetScan {
+    pub at: Timestamp,
+    pub title: String,
+    pub legal: String,
+    pub stage: String,
+    pub faction: Option<String>,
+    pub mission: Option<String>,
+    pub shields: Option<bool>,
+}
+
+pub(crate) fn target_scan(gs: &GameState, now: Timestamp) -> Option<TargetScan> {
+    use nexus_journal::companion::{flags, ReportedVehicle};
+    let (at, scan) = gs.ship_target.as_ref()?;
+    let system = crate::station::departure(gs)?;
+    if !scan.target_locked || !gs.in_own_main_ship() || !gs.journal_arrival_in_session
+        || *at < gs.location.last_arrival.max(gs.session.start) || at.is_zero()
+        || !(0..=crate::core::cockpit::RECENT_SECONDS).contains(&now.secs_since(*at))
+    { return None; }
+    let faction = scan.faction.clone().filter(|s| !s.trim().is_empty());
+    let mission = faction.as_ref().and_then(|target| {
+        let mut related = gs.missions.active.values().filter(|m| m.is_massacre() && !m.details_unknown
+            && !m.redirected && m.accepted <= *at && m.expiry.is_some_and(|t| t > now)
+            && !m.faction.trim().is_empty() && m.target_faction.as_ref() == Some(target)
+            && m.destination_system.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(system))
+            && m.target.as_ref().is_none_or(|pilot| Some(pilot) == scan.pilot_name.as_ref()));
+        let m = related.next()?;
+        if related.next().is_some() { return Some("Several possible missions · verify in Missions".into()); }
+        Some(if m.target_reached() { "Estimated count reached · verify hand-in".into() }
+            else { format!("Possible mission · {} kills left by estimate", m.kills_remaining()) })
+    });
+    let shields = gs.status.as_ref().filter(|s| s.reported_vehicle() == ReportedVehicle::MainShip
+        && s.timestamp >= gs.location.last_arrival.max(gs.session.start) && s.timestamp > gs.fleet.measurements.since
+        && (0..=crate::core::cockpit::RECENT_SECONDS).contains(&now.secs_since(s.timestamp)))
+        .map(|s| s.has(flags::SHIELDS_UP));
+    let title = scan.ship_localised.as_ref().or(scan.ship.as_ref()).filter(|s| !s.trim().is_empty())
+        .cloned().unwrap_or_else(|| "Ship unknown".into());
+    Some(TargetScan {
+        at: *at, title, faction, mission, shields,
+        legal: scan.legal_status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Legal status unknown".into()),
+        stage: scan.scan_stage.map_or_else(|| "Stage unknown".into(), |s| format!("Scan stage {s}")),
+    })
+}
+
 fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>) {
     egui::ScrollArea::vertical().id_salt(("combat-claims", gs.session.start, *filter)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -320,6 +364,14 @@ fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>) {
             }
         });
         if gs.session.start.is_zero() { ui.label("Waiting for a journal session."); return; }
+        if let Some(target) = target_scan(gs, Timestamp::now()) {
+            card(ui, "Latest target scan", |ui| {
+                ui.label(format!("{} · {} · {} · {}", target.at.to_local_string("%H:%M:%S"), target.title, target.stage, target.legal));
+                if let Some(faction) = target.faction { ui.label(faction); }
+                if let Some(progress) = target.mission { ui.label(progress); }
+                footnote(ui, "Verify the current target and legal status in game. A scan does not confirm mission credit.");
+            });
+        } else { footnote(ui, "No recent confirmed target lock."); }
         for (bond, label, data) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
             if filter.is_none_or(|v| v == bond) {
                 card(ui, label, |ui| { ui.label(claim(data)); });
