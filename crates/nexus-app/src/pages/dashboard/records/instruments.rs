@@ -849,7 +849,7 @@ impl Instrument {
                             target.mission.as_deref().unwrap_or("Mission attribution unknown"))));
                 }
                 if !gs.session.start.is_zero() {
-                    for (bond, label, claim) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
+                    for (bond, label, claim) in [(false, "Bounties", &gs.financial.session_bounties), (true, "Combat bonds", &gs.financial.session_bonds)] {
                         let mut row = Item::new(label, "Awards since settlement",
                             if claim.awarded > 0 { credits(claim.awarded) } else { "None recorded".into() }, "Journal")
                             .workspace(Page::Combat).evidence(crate::pages::combat::claim(claim))
@@ -1989,11 +1989,11 @@ mod targeted_review {
     fn combat_claim_links_follow_session_and_settlement() {
         let mut gs = GameState::default();
         gs.session.start = nexus_journal::Timestamp(1);
-        gs.financial.bonds.awarded = 500;
+        gs.financial.session_bonds.awarded = 500;
         let before = view(&gs, Combat);
         let i = before.items.iter().position(|r| r.bond == Some(true)).unwrap();
         assert!(matches!(before.handoff(i, &before), Some(Action::CombatClaims(Some(true)))));
-        gs.financial.bonds.redeemed = 500;
+        gs.financial.session_bonds.redeemed = 500;
         assert!(before.handoff(i, &view(&gs, Combat)).is_none());
     }
 

@@ -139,8 +139,10 @@ fn system_report(ui: &mut Ui, gs: &GameState, now: Timestamp) {
     card(ui, "", |ui| {
         ui.add(egui::Label::new(RichText::new(format!("{} · Faction report", location.system))
             .font(display(crate::theme::size::HEADLINE))).wrap());
-        if location.system_address == 0 {
-            crate::widgets::footnote(ui, "System identity unconfirmed. Faction report unavailable.");
+        if location.system_address == 0 || crate::station::departure(gs).is_none()
+            || info.updated < gs.session.start || info.updated < location.last_arrival
+        {
+            crate::widgets::footnote(ui, "Awaiting a faction report for the current system.");
             return;
         }
         crate::widgets::footnote(ui, &report_age(info.updated, now));
@@ -195,9 +197,49 @@ fn system_report(ui: &mut Ui, gs: &GameState, now: Timestamp) {
         for conflict in &info.conflicts {
             ui.separator();
             ui.label(format!("{} · {}", reported(&conflict.war_type), reported(&conflict.status)));
-            for side in [&conflict.faction1, &conflict.faction2] {
+            let first = &conflict.faction1.name;
+            let second = &conflict.faction2.name;
+            let pair = if first < second { (first, second) } else { (second, first) };
+            let scope = ui.id().with(("campaign", &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0,
+                location.system_address, &conflict.war_type, pair));
+            let mut choice = ui.data(|d| d.get_temp::<String>(scope));
+            for (side, opponent) in [(&conflict.faction1, second), (&conflict.faction2, first)] {
                 let wins = if side.won_days > 0 { side.won_days.to_string() } else { "Unverified".into() };
                 ui.label(format!("{} · Stake {} · Days won {wins}", reported(&side.name), reported(&side.stake)));
+                if side.name.trim().is_empty() || opponent.trim().is_empty() || side.name.eq_ignore_ascii_case(opponent) {
+                    continue;
+                }
+                let tracked = choice.as_ref() == Some(&side.name);
+                let action = if tracked { "Stop tracking" } else { "Track" };
+                if ui.selectable_label(tracked, format!("{action} {}", side.name)).clicked() {
+                    choice = (!tracked).then(|| side.name.clone());
+                }
+            }
+            if let Some(issuer) = choice {
+                let opponent = if &issuer == first { second } else { first };
+                ui.data_mut(|d| d.insert_temp(scope, issuer.clone()));
+                let mut total = 0i64;
+                let mut count = 0;
+                for award in &gs.financial.conflict_awards {
+                    if award.address == location.system_address && award.system.eq_ignore_ascii_case(&location.system)
+                        && award.issuer.eq_ignore_ascii_case(&issuer) && award.victim.eq_ignore_ascii_case(opponent)
+                        && award.at <= now
+                    {
+                        total = total.saturating_add(award.reward);
+                        count += 1;
+                    }
+                }
+                ui.label(format!("{issuer} · Matching awards this session · {count} · {}", credits(total)));
+                for m in gs.missions.active.values().filter(|m| m.is_massacre() && !m.redirected && !m.details_unknown
+                    && m.accepted <= now && m.expiry.is_some_and(|t| t > now) && m.faction.eq_ignore_ascii_case(&issuer)
+                    && m.destination_system.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&location.system))
+                    && m.target_faction.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(opponent)))
+                {
+                    ui.label(format!("Possible contract · {} · {} remaining by estimate", m.title, m.kills_remaining()));
+                }
+                crate::widgets::footnote(ui, "Tracking is local. Matching awards do not establish zone participation, mission credit or influence on the reported result.");
+            } else {
+                ui.data_mut(|d| d.remove::<String>(scope));
             }
         }
     });
@@ -349,9 +391,38 @@ mod tests {
 
 #[cfg(test)]
 #[test]
+fn conflict_tracking_requires_both_factions_and_current_system() {
+    use nexus_journal::events::{Conflict, ConflictSide};
+    use nexus_model::finance::ConflictAward;
+    let mut gs = GameState::default();
+    gs.journal_arrival_in_session = true;
+    gs.location.system_address = 42;
+    gs.location.system = "Sol".into();
+    gs.location.info.updated = Timestamp(60);
+    gs.location.info.conflicts.push(Conflict {
+        faction1: ConflictSide { name: "Red".into(), ..Default::default() },
+        faction2: ConflictSide { name: "Blue".into(), ..Default::default() },
+        ..Default::default()
+    });
+    for (address, victim) in [(42, "Blue"), (42, "Green"), (99, "Blue")] {
+        gs.financial.conflict_awards.push(ConflictAward { at: Timestamp(65), address,
+            system: "Sol".into(), issuer: "Red".into(), victim: victim.into(), reward: 100 });
+    }
+    let mut screen = crate::interaction::Screen::new(490., 720.);
+    let mut draw = |ui: &mut Ui| system_report(ui, &gs, Timestamp(180));
+    screen.settle(&mut draw);
+    screen.click("Track Red", &mut draw);
+    screen.rect("Matching awards this session · 1");
+    gs.location.hyperspace = true;
+    screen.settle(|ui| system_report(ui, &gs, Timestamp(180)));
+    assert!(screen.find("matching bond awards").is_none());
+}
+
+#[test]
 fn local_report_retains_unique_faction_until_the_system_changes() {
     use nexus_model::location::FactionSummary;
     let mut gs = GameState::default();
+    gs.journal_arrival_in_session = true;
     gs.location.system_address = 1;
     gs.location.system = "Fixture".into();
     gs.location.info.updated = Timestamp(60);

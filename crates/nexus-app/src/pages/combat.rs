@@ -372,12 +372,21 @@ fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>) {
                 footnote(ui, "Verify the current target and legal status in game. A scan does not confirm mission credit.");
             });
         } else { footnote(ui, "No recent confirmed target lock."); }
-        for (bond, label, data) in [(false, "Bounties", &gs.financial.bounties), (true, "Combat bonds", &gs.financial.bonds)] {
+        for (bond, label, data) in [(false, "Bounties", &gs.financial.session_bounties), (true, "Combat bonds", &gs.financial.session_bonds)] {
             if filter.is_none_or(|v| v == bond) {
                 card(ui, label, |ui| { ui.label(claim(data)); });
             }
         }
         footnote(ui, "Awards record encounters. Only redeemed vouchers count as cash. A redemption may cover several factions or earlier sessions. Verify claims and contract progress in game.");
+        if *filter != Some(false) && !gs.financial.conflict_awards.is_empty() {
+            ui.collapsing("Bond factions this session", |ui| {
+                for award in gs.financial.conflict_awards.iter().rev() {
+                    ui.label(format!("{} · {} · {} against {} · {}", award.at.to_local_string("%H:%M:%S"),
+                        award.system, award.issuer, award.victim, credits(award.reward)));
+                }
+                footnote(ui, "Only awards with confirmed system and both factions appear here. See the local faction report for conflicts.");
+            });
+        }
         costs_and_contracts(ui, gs, gs.session.end.unwrap_or_else(Timestamp::now));
         let rows = records(gs, *filter);
         pacing(ui, gs, &rows);

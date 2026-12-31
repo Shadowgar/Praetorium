@@ -970,7 +970,9 @@ impl GameState {
                 let lost = self.exploration.unsold_value() + self.exobio.unsold_value();
                 self.history.deaths.push(DeathRecord { ts, ship: self.aboard(), system: self.location.system.clone(), killers: killers.clone() });
                 self.financial.bounties.settle(ts, 0);
+                self.financial.session_bounties.settle(ts, 0);
                 self.financial.bonds.settle(ts, 0);
+                self.financial.session_bonds.settle(ts, 0);
                 self.exploration.on_death();
                 self.exobio.on_death();
                 self.passenger_death = self.location.in_passenger_ship();
@@ -1534,6 +1536,7 @@ impl GameState {
             }
             Event::Bounty(b) => {
                 self.financial.bounties.earn(ts, b.total_reward.or(b.reward).unwrap_or(0));
+                self.financial.session_bounties.earn(ts, b.total_reward.or(b.reward).unwrap_or(0));
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: b.total_reward.or(b.reward).unwrap_or(0), bond: false });
                 let done = self.missions.on_bounty(b,if self.journal_arrival_in_session && !self.location.hyperspace {&self.location.system}else{""},ts);
@@ -1550,6 +1553,17 @@ impl GameState {
             }
             Event::FactionKillBond(k) | Event::CapShipBond(k) => {
                 self.financial.bonds.earn(ts, k.reward);
+                self.financial.session_bonds.earn(ts, k.reward);
+                let loc = &self.location;
+                if self.journal_arrival_in_session && !loc.hyperspace && loc.system_address != 0
+                    && !loc.system.trim().is_empty() && ts >= loc.last_arrival && loc.last_arrival >= self.session.start
+                    && k.reward > 0 && !k.awarding_faction.trim().is_empty() && !k.victim_faction.trim().is_empty()
+                {
+                    self.financial.conflict_awards.push(crate::finance::ConflictAward {
+                        at: ts, address: loc.system_address, system: loc.system.clone(),
+                        issuer: k.awarding_faction.clone(), victim: k.victim_faction.clone(), reward: k.reward,
+                    });
+                }
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: k.reward, bond: true });
             }
@@ -1565,8 +1579,14 @@ impl GameState {
                     _ => LedgerCategory::Other,
                 };
                 match cat {
-                    LedgerCategory::Bounties => self.financial.bounties.settle(ts, r.amount),
-                    LedgerCategory::CombatBonds => self.financial.bonds.settle(ts, r.amount),
+                    LedgerCategory::Bounties => {
+                        self.financial.bounties.settle(ts, r.amount);
+                        self.financial.session_bounties.settle(ts, r.amount);
+                    }
+                    LedgerCategory::CombatBonds => {
+                        self.financial.bonds.settle(ts, r.amount);
+                        self.financial.session_bonds.settle(ts, r.amount);
+                    }
                     _ => {}
                 }
                 self.money(ts, cat, r.amount, format!("{} voucher", r.kind));
@@ -2745,6 +2765,27 @@ mod dashboard_fuel_tests {
         assert_eq!(alerts.items.len(), 2);
         assert_eq!(alerts.items[1].title, "Under attack");
         assert!(alerts.items.iter().all(|a| a.priority == Priority::Critical && a.speech.is_some()));
+    }
+
+    #[test]
+    fn session_claims_and_conflict_evidence_reset_without_losing_holdings() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Credits":500}"#;
+        let bond = r#"{"Reward":75,"AwardingFaction":"Red","VictimFaction":"Blue"}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "FactionKillBond", bond);
+        journal(&mut model, 12, "Location", r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        for _ in 0..2 { journal(&mut model, 13, "FactionKillBond", bond); }
+        journal(&mut model, 14, "RedeemVoucher", r#"{"Type":"bounty","Amount":200}"#);
+        let f = &model.active().unwrap().financial;
+        assert_eq!(f.conflict_awards.len(), 1);
+        assert_eq!(f.conflict_awards[0].address, 42);
+        assert_eq!((f.session_bonds.awarded, f.session_bounties.redeemed), (150, 200));
+        journal(&mut model, 20, "LoadGame", login);
+        let f = &model.active().unwrap().financial;
+        assert!(f.conflict_awards.is_empty());
+        assert_eq!((f.session_bonds.awarded, f.session_bounties.redeemed), (0, 0));
+        assert_eq!((f.bonds.awarded, f.bounties.redeemed), (150, 200));
     }
 
     #[test]

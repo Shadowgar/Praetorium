@@ -2478,6 +2478,10 @@ impl NexusApp {
             self.settings_dirty = Some(Instant::now());
         }
         if let Some(page) = requests.open {
+            if page == Page::Combat {
+                self.combat.tab = pages::combat::Tab::Encounters;
+                self.combat.claim_kind = None;
+            }
             self.page = page;
         }
     }

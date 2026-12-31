@@ -39,7 +39,20 @@ impl Claims {
     }
 }
 #[derive(Debug, Default, Clone)]
+pub struct ConflictAward {
+    pub at: Timestamp,
+    pub address: u64,
+    pub system: String,
+    pub issuer: String,
+    pub victim: String,
+    pub reward: i64,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct FinancialScope {
+    pub session_bounties: Claims,
+    pub session_bonds: Claims,
+    pub conflict_awards: Vec<ConflictAward>,
     pub opening: Option<i64>,
     pub bounties: Claims,
     pub bonds: Claims,
@@ -50,6 +63,9 @@ pub struct FinancialScope {
 impl FinancialScope {
     pub(crate) fn start(&mut self, opening: Option<i64>, ledger: usize, deeds: usize) {
         self.opening = opening.filter(|v| *v >= 0);
+        self.session_bounties = Claims::default();
+        self.session_bonds = Claims::default();
+        self.conflict_awards.clear();
         self.ledger_start = ledger;
         self.deed_start = deeds;
     }
