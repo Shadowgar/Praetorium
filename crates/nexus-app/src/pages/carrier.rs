@@ -8,6 +8,8 @@ use nexus_model::GameState;
 use std::time::Duration;
 
 mod bulk;
+mod jobs;
+mod ledger;
 
 /// Where the timings come from, for the timer's tooltip.
 const TIMING_SOURCES: &str = "The departure time comes from the game's journal (CarrierJumpRequest) and already includes any wait for busy servers.\n\nThe 5-minute cooldown after a jump is from Frontier's patch notes when carriers launched (update 1.43, June 2020). The journal doesn't record it, and no later change was found.\n\nThe pre-flight lockdown (3 min 20 s before departure) and the cancel cutoff (10 minutes before) come from the community wiki, not Frontier, so take them as a guide.";
@@ -184,6 +186,7 @@ fn scrapped(ui: &mut Ui, c: &Carrier, alone: bool) {
 /// What the Fleet carrier page asks of the Navigation page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CarrierAction {
+    Review(String),
     /// A route for the ship to this system.
     RouteShipTo(String),
     /// Navigation's fleet carrier planner: the carrier's jumps and the nearest Fleet Carrier Administration.
@@ -207,7 +210,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, choice: &mut CarrierKind) -> (bool, Opt
                 "Carrier data appears when the game writes CarrierStats: open the carrier management screen. That goes for your squadron's carrier too.",
             );
         }
-        return (false, None);
+        return (false, jobs::panel(ui, gs, now));
     };
     let changed = carrier_switch(ui, gs, choice, now);
     if live.len() > 1 {
@@ -215,7 +218,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, choice: &mut CarrierKind) -> (bool, Opt
     }
     let action = carrier_view(ui, gs, kind, gs.carrier_of(kind));
     bulk::panel(ui, gs, kind, gs.carrier_of(kind));
-    (changed, action)
+    ledger::panel(ui, gs, kind, gs.carrier_of(kind), now);
+    let job = jobs::panel(ui, gs, now);
+    (changed, action.or(job))
 }
 
 /// A scheduled destination stays separate from the last journal position.

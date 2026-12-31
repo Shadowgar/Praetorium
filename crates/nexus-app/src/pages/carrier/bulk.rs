@@ -82,7 +82,7 @@ fn available(c: &Carrier) -> Option<i64> {
     .then_some(f.available_balance)
 }
 
-fn number(ui: &mut Ui, label: &str, value: &mut i64, max: i64) {
+pub(super) fn number(ui: &mut Ui, label: &str, value: &mut i64, max: i64) {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
         ui.add(egui::DragValue::new(value).range(0..=max).speed(1));

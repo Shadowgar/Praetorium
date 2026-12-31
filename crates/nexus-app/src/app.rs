@@ -1669,6 +1669,10 @@ impl NexusApp {
             self.page = Page::Navigation;
         }
         match carrier_action {
+            Some(pages::carrier::CarrierAction::Review(system)) => {
+                self.nav.prepare_destination(&system);
+                self.page = Page::Navigation;
+            }
             Some(pages::carrier::CarrierAction::RouteShipTo(system)) => {
                 self.nav.route_ship_to(&system);
                 self.page = Page::Navigation;
