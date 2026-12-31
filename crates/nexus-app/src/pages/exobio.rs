@@ -46,11 +46,12 @@ struct Filters {
     max_ls: u32,
     /// Strongest gravity, g (0 = any).
     max_g: f32,
+    quiet_detour_ly: u32,
 }
 
 impl Default for Filters {
     fn default() -> Self {
-        Filters { no_record: true, mapped: false, min_chance: 0.0, max_ls: 0, max_g: 0.0 }
+        Filters { no_record: true, mapped: false, min_chance: 0.0, max_ls: 0, max_g: 0.0, quiet_detour_ly: 0 }
     }
 }
 
@@ -61,9 +62,9 @@ impl Filters {
             Evidence::GenusConfirmed => self.mapped,
         };
         evidence
-            && c.chance >= self.min_chance
-            && (self.max_ls == 0 || c.distance_ls.is_none_or(|d| d <= f64::from(self.max_ls)))
-            && (self.max_g <= 0.0 || c.gravity_g.is_none_or(|g| g <= f64::from(self.max_g)))
+            && (self.min_chance..=1.0).contains(&c.chance)
+            && (self.max_ls == 0 || c.distance_ls.is_some_and(|d| (0.0..=f64::from(self.max_ls)).contains(&d)))
+            && (self.max_g <= 0.0 || c.gravity_g.is_some_and(|g| (0.0..=f64::from(self.max_g)).contains(&g)))
     }
 }
 
@@ -365,9 +366,16 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                     if ui.checkbox(&mut st.boxel_sweep, "Timed tour in one boxel, skip visited systems").changed() {
                         st.timed = None;
                     }
-                    ui.checkbox(&mut st.off_plane, "Higher above or below the plane first")
+                    ui.checkbox(&mut st.off_plane, "List and best tour · farther from the plane first")
                         .on_hover_text("Geometry only. Traffic and first-logged eligibility are unknown.");
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Timed tour · quieter regions");
+                    widgets::segmented(ui, &mut st.filters.quiet_detour_ly, &[(0, "Off"), (10, "+10 ly"), (25, "+25 ly"), (50, "+50 ly")]);
+                });
+                if st.filters.quiet_detour_ly > 0 {
+                    footnote(ui, "Extra distance allowed per stop over the nearest feasible choice. Prefer fewer personal scans in the same boxel, then greater separation from the plane and travel corridors. Actual traffic is unknown.");
+                }
                 if st.off_plane {
                     shown.sort_by_key(|c| std::cmp::Reverse(c.system_pos.map(|p| p[1].abs().to_bits())));
                 }
@@ -550,6 +558,10 @@ fn candidates_table(ui: &mut Ui, list: &[&Candidate], action: &mut Option<ExoAct
 
 /// A tour through the best candidates, nearest first.
 fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRoute {
+    candidate_route(gs, species, list, false)
+}
+
+fn candidate_route(gs: &GameState, species: &str, list: &[&Candidate], preserve_order: bool) -> PlannedRoute {
     let total: i64 = list.iter().map(|c| c.value_first_logged).sum();
     let base: i64 = list.iter().map(|c| c.value_base).sum();
     let stops = list
@@ -567,7 +579,7 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
         })
         .collect();
     let summary = format!("{} planets · {species} · {} base if collected, {} if first logged", list.len(), short_credits(base), short_credits(total));
-    tours::tour_through("Bonus hunt", summary, crate::station::departure_pos(gs), tours::jump_range(gs), stops)
+    tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::jump_range(gs), stops, preserve_order)
 }
 
 /// "Sure value": Spansh's exobiology planner, planets with species already on record.

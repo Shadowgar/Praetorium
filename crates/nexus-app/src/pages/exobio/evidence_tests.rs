@@ -524,6 +524,17 @@ fn timed_biology_filters_before_approval_and_builds_navigation() {
         system: "Further".into(), body: "Further 1".into(), system_pos: Some([20.,0.,0.]),
         distance_ly: 20., ..bonus_candidate()
     }];
+    let strict = Filters { max_g: 1.0, max_ls: 5000, ..Default::default() };
+    assert!(!strict.keep(&Candidate { gravity_g: None, ..bonus_candidate() }));
+    assert!(!strict.keep(&Candidate { distance_ls: None, ..bonus_candidate() }));
+    let off_plane = [bonus_candidate(), Candidate {
+        system: "Off plane".into(), body: "Off plane 1".into(), system_pos: Some([0., 15., 0.]),
+        distance_ly: 15., ..bonus_candidate()
+    }];
+    let select = |extra| budget_tour(game, request, "Stratum Tectonicas", 50,
+        Filters { quiet_detour_ly: extra, ..Default::default() }, &off_plane, 120, false).unwrap().0;
+    assert_eq!(select(4).waypoints[0].system, "Fixture Bonus System");
+    assert_eq!(select(5).waypoints[0].system, "Off plane");
     let trip = |limit| budget_tour(game, request, "Stratum Tectonicas", 50, Filters::default(), &candidates, limit, false);
     assert!(trip(55).is_none());
     assert_eq!(trip(60).unwrap().0.waypoints.len(), 1);

@@ -135,6 +135,10 @@ pub struct Stop {
 /// A tour through `stops`: planets in one system share a stop, and each leg goes to the nearest
 /// system not yet visited (stops without coordinates come last).
 pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]>, range_ly: f64, stops: Vec<Stop>) -> PlannedRoute {
+    build_tour(kind, summary, origin, range_ly, stops, false)
+}
+
+pub(crate) fn build_tour(kind: &'static str, summary: String, origin: Option<[f64; 3]>, range_ly: f64, stops: Vec<Stop>, preserve_order: bool) -> PlannedRoute {
     let mut systems: Vec<Stop> = Vec::new();
     for s in stops {
         match systems.iter_mut().find(|x| x.system.eq_ignore_ascii_case(&s.system)) {
@@ -148,7 +152,7 @@ pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]
     let mut here = origin;
     let mut ordered = Vec::with_capacity(systems.len());
     while !systems.is_empty() {
-        let next = match here {
+        let next = match here.filter(|_| !preserve_order) {
             Some(h) => systems
                 .iter()
                 .enumerate()

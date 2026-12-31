@@ -716,7 +716,7 @@ pub(super) fn budget_tour(
     use crate::objectives::{evidence::PersonalSurvey, valuation::{Circuit, Fuel, cost_line, field_minutes}};
     let ship = game.fleet.current()?;
     if game.location.hyperspace || ship.loadout_ts < game.cmdr.last_login { return None; }
-    let mut trip = Circuit::new(game.location.star_pos?);
+    let mut trip = Circuit::new(crate::station::departure_pos(game)?);
     let personal = PersonalSurvey::new(game);
     let search = predicted(request, species, radius, filters, candidates);
     let mut pending = search.leads.into_iter().filter_map(|mut lead| {
@@ -754,21 +754,65 @@ pub(super) fn budget_tour(
         pending.retain(|(c, pos)| c.address.and_then(|id| systems.get(&id))
             .is_some_and(|(v,s,p)| !v && !s && p == pos));
     }
+    let allowance = f64::from(filters.quiet_detour_ly);
+    let mut scans = std::collections::HashMap::<u64, usize>::new();
+    if allowance > 0.0 {
+        for system in game.exploration.systems.values().filter(|s| s.address != 0 && s.bodies.values().any(|b| b.has_scan)) {
+            *scans.entry(boxel(system.address)).or_default() += 1;
+        }
+    }
+    let mut first_choice = String::new();
     let mut chosen = Vec::new();
     while chosen.len() < super::TOUR_PLANETS {
-        let Some((index, next, _)) = pending.iter().enumerate().filter_map(|(index, (c, pos))| {
+        let choices: Vec<_> = pending.iter().enumerate().filter_map(|(index, (c, pos))| {
             let next = trip.extend(*pos, ship.max_jump_range, work, c.value_base.try_into().ok()?, Some(minutes))?;
             Some((index, next, nexus_model::location::distance(trip.here, *pos)))
-        }).min_by(|a,b| a.2.total_cmp(&b.2)) else { break };
+        }).collect();
+        let Some(nearest) = choices.iter().map(|x| x.2).reduce(f64::min) else { break };
+        let rank = |i: usize| {
+            let (c, pos) = pending[i];
+            let local = c.address.filter(|a| *a != 0 && nexus_uplink::geo::star_pos_matches_address(*a, pos))
+                .map(|a| scans.get(&boxel(a)).copied().unwrap_or(0));
+            (local, separation(pos))
+        };
+        let Some((index, next, distance)) = choices.into_iter()
+            .filter(|x| x.2 <= nearest + allowance && (nearest > 0.0 || x.2 == 0.0))
+            .min_by(|a,b| {
+                if allowance == 0.0 { return a.2.total_cmp(&b.2); }
+                let (sa, da) = rank(a.0);
+                let (sb, db) = rank(b.0);
+                sa.unwrap_or(usize::MAX).cmp(&sb.unwrap_or(usize::MAX))
+                    .then_with(|| db.total_cmp(&da)).then_with(|| a.2.total_cmp(&b.2))
+            }) else { break };
+        if chosen.is_empty() && allowance > 0.0 {
+            let (local, gap) = rank(index);
+            let scans = local.map_or_else(|| "Boxel history unknown".into(), |n| format!("{n} personally scanned systems in boxel"));
+            first_choice = format!("First stop · {scans}, geometry separation {gap:.0} ly, +{:.1} ly over nearest. ", distance-nearest);
+        }
         chosen.push(pending.remove(index).0);
         trip = next;
     }
     if chosen.is_empty() { return None; }
     let [fast, slow] = trip.scenario.total;
     let costs = cost_line(trip.scenario.budget(Some(trip.base), Fuel::capture(game), None));
-    let description = format!("{coverage}Nearest first, {} predicted bodies. {fast}-{slow} min with return to origin and sale. {} Cr base if found, {} gross Cr/h at slow pace. {costs} Check fuel, landing and Vista access. Return leg estimated only.",
+    let order = if allowance > 0.0 { "Quiet-region preference" } else { "Nearest first" };
+    let description = format!("{coverage}{first_choice}{order}, {} predicted bodies. {fast}-{slow} min with return to origin and sale. {} Cr base if found, {} gross Cr/h at slow pace. {costs} Check fuel, landing and Vista access. Return leg estimated only.",
         chosen.len(), trip.base, trip.rate(None));
-    Some((super::bonus_tour(game, species, &chosen), description))
+    Some((super::candidate_route(game, species, &chosen, true), description))
+}
+
+/// Finite Sol-to-landmark segments include each endpoint. The harmonic mean
+/// rewards both vertical offset and corridor separation without estimating traffic.
+fn separation(p: [f64; 3]) -> f64 {
+    let mut gap = f64::INFINITY;
+    for &(name, end) in crate::pages::galaxy_map::LANDMARKS {
+        if !matches!(name, "Colonia" | "Sagittarius A*") { continue; }
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+        let t = (dot(p, end) / dot(end, end)).clamp(0.0, 1.0);
+        gap = gap.min(nexus_model::location::distance(p, end.map(|x| x * t)));
+    }
+    let height = p[1].abs();
+    if gap == 0.0 || height == 0.0 { 0.0 } else { 2.0 / (gap.recip() + height.recip()) }
 }
 
 fn boxel(address: u64) -> u64 {
