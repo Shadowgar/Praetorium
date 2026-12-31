@@ -628,6 +628,31 @@ pub(crate) fn is_high_value(body: &Body, threshold: i64) -> bool {
 }
 
 pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
+    interesting_with(body, system, &ScienceLimits::default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScienceLimits {
+    pub high_value: i64,
+    pub orbit_hours: f64,
+    pub rotation_hours: f64,
+    pub eccentricity: f64,
+    pub tiny_km: f64,
+    pub hot_kelvin: f64,
+}
+
+impl Default for ScienceLimits {
+    fn default() -> Self {
+        Self { high_value: HIGH_VALUE_THRESHOLD, orbit_hours: 8.0, rotation_hours: 2.0, eccentricity: 0.9, tiny_km: 300.0, hot_kelvin: 1800.0 }
+    }
+}
+
+fn valid_ring(r: &RingInfo) -> bool {
+    r.inner_rad.is_finite() && r.inner_rad > 0.0 && r.outer_rad.is_finite() && r.outer_rad > r.inner_rad
+}
+
+/// Derived on demand so a later parent scan updates the child without emitting alerts.
+pub fn interesting_with(body: &Body, system: &SystemScan, limits: &ScienceLimits) -> Vec<Interest> {
     let mut out = Vec::new();
     if !body.has_scan {
         if body.bio_signals > 0 {
@@ -636,7 +661,7 @@ pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
         return out;
     }
     out.extend(notable_kinds(body));
-    if is_high_value(body, HIGH_VALUE_THRESHOLD) {
+    if is_high_value(body, limits.high_value) {
         out.push(Interest::HighValue);
     }
     if body.first_discovery() && body.kind != BodyKind::Ring && body.kind != BodyKind::BeltCluster {
@@ -663,45 +688,48 @@ pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
         out.push(Interest::GuardianOrThargoid);
     }
     // Ring checks only make sense for planets (stars' asteroid belts are always "wide").
-    if let (BodyKind::Planet, Some(r), Some(first)) = (body.kind, body.radius_m, body.rings.first()) {
-        if first.inner_rad > 0.0 && first.inner_rad < r * 1.1 {
+    if let (BodyKind::Planet, Some(r)) = (body.kind, body.radius_m.filter(|r| r.is_finite() && *r > 0.0)) {
+        let rings = || body.rings.iter().filter(|ring| valid_ring(ring) && ring.inner_rad >= r);
+        if rings().any(|ring| ring.inner_rad < r * 1.1) {
             out.push(Interest::CloseRings);
         }
-        if body.rings.iter().any(|ring| ring.outer_rad - ring.inner_rad > r * 5.0) {
+        if rings().any(|ring| ring.outer_rad - ring.inner_rad > r * 5.0) {
             out.push(Interest::WideRings);
         }
     }
-    if body.kind == BodyKind::Planet && body.rotation_period_s.is_some_and(|p| p.abs() < 3_600.0 * 2.0) && !body.tidal_lock {
+    if body.kind == BodyKind::Planet && body.rotation_period_s.is_some_and(|p| p.abs() > 0.0 && p.abs() < 3_600.0 * limits.rotation_hours) && !body.tidal_lock {
         out.push(Interest::FastRotation);
     }
-    if body.orbital_period_s.is_some_and(|p| p.abs() < 3_600.0 * 8.0) && body.orbital_period_s.is_some_and(|p| p > 0.0) {
+    if body.orbital_period_s.is_some_and(|p| p > 0.0 && p < 3_600.0 * limits.orbit_hours) {
         out.push(Interest::FastOrbit);
     }
-    if body.eccentricity.is_some_and(|e| e > 0.9) {
+    if body.eccentricity.is_some_and(|e| e > limits.eccentricity && e < 1.0) {
         out.push(Interest::HighEccentricity);
     }
-    if body.kind == BodyKind::Planet && body.radius_m.is_some_and(|r| r < 300_000.0) {
+    if body.kind == BodyKind::Planet && body.radius_m.is_some_and(|r| r > 0.0 && r < limits.tiny_km * 1000.0) {
         out.push(Interest::TinyBody);
     }
-    if body.landable && body.radius_m.is_some_and(|r| r > 15_000_000.0) {
+    if body.landable && body.radius_m.is_some_and(|r| r.is_finite() && r > 15_000_000.0) {
         out.push(Interest::LargeLandable);
     }
-    if body.landable && body.temperature_k.is_some_and(|t| t > 1_800.0) {
+    if body.landable && body.temperature_k.is_some_and(|t| t.is_finite() && t > limits.hot_kelvin) {
         out.push(Interest::HotLandable);
     }
     // Moon-of-a-moon: the nearest parent is a planet that itself has a planet parent.
     if let Some((kind, pid)) = body.parents.first()
-        && kind == "Planet"
-            && let Some(parent) = system.bodies.get(pid) {
-                if parent.parents.first().is_some_and(|(k, _)| k == "Planet") {
-                    out.push(Interest::NestedMoon);
-                }
-                // Shepherd moon: orbit inside the parent's ring system.
-                if let (Some(a), Some(outer)) = (body.semi_major_axis_m, parent.rings.iter().map(|r| r.outer_rad).reduce(f64::max))
-                    && a < outer {
-                        out.push(Interest::ShepherdMoon);
-                    }
-            }
+        && kind == "Planet" && *pid != body.id && body.kind == BodyKind::Planet
+        && let Some(parent) = system.bodies.get(pid)
+        && parent.has_scan && parent.kind == BodyKind::Planet
+    {
+        if parent.parents.first().is_some_and(|(k, id)| k == "Planet" && *id != body.id && id != pid) {
+            out.push(Interest::NestedMoon);
+        }
+        if let Some(a) = body.semi_major_axis_m
+            && parent.rings.iter().any(|r| valid_ring(r) && a >= r.inner_rad && a <= r.outer_rad)
+        {
+            out.push(Interest::ShepherdMoon);
+        }
+    }
     if body.landable {
         const JUMPONIUM: [&str; 6] = ["arsenic", "germanium", "niobium", "polonium", "vanadium", "yttrium"];
         let have = JUMPONIUM.iter().filter(|j| body.materials.iter().any(|(m, _)| m == *j)).count();
@@ -1141,6 +1169,34 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn science_limits_recheck_late_parents_and_reject_invalid_geometry() {
+        let mut ex = Exploration::default();
+        let sys = ex.system_mut(100, "Alpha", Timestamp(1));
+        let moon = sys.body_mut(2, "Alpha 1 a");
+        moon.has_scan = true;
+        moon.kind = BodyKind::Planet;
+        moon.parents.push(("Planet".into(), 1));
+        moon.radius_m = Some(0.0);
+        moon.rotation_period_s = Some(0.0);
+        moon.semi_major_axis_m = Some(90.0);
+        moon.orbital_period_s = Some(9.0 * 3600.0);
+        let tags = interesting(&sys.bodies[&2], sys);
+        for tag in [Interest::TinyBody, Interest::FastRotation, Interest::FastOrbit, Interest::ShepherdMoon] {
+            assert!(!tags.contains(&tag));
+        }
+        let p = sys.body_mut(1, "Alpha 1");
+        p.has_scan = true;
+        p.kind = BodyKind::Planet;
+        p.rings.push(RingInfo { inner_rad: 100.0, outer_rad: 200.0, ..Default::default() });
+        assert!(!interesting(&sys.bodies[&2], sys).contains(&Interest::ShepherdMoon));
+        sys.body_mut(2, "Alpha 1 a").semi_major_axis_m = Some(120.0);
+        let limits = ScienceLimits { orbit_hours: 10.0, ..Default::default() };
+        let tags = interesting_with(&sys.bodies[&2], sys, &limits);
+        assert!(tags.contains(&Interest::FastOrbit) && tags.contains(&Interest::ShepherdMoon));
+        assert_eq!(tags, interesting_with(&sys.bodies[&2], sys, &limits));
+    }
 
     #[test]
     fn ring_probes_and_replayed_mappings_do_not_reopen_sold_data() {
