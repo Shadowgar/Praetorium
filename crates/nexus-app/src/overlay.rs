@@ -768,6 +768,7 @@ fn read_mining(gs: &GameState, prefs: &MiningPrefs) -> Option<Mining> {
 }
 
 fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
+    if gs.inventory.cargo.transfer_pending() { return None; }
     if src.pins.is_empty() {
         return None;
     }

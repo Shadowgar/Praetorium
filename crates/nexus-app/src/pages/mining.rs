@@ -221,6 +221,7 @@ impl MiningUi {
 
     fn resource_summary(&self, gs: &GameState) -> Option<String> {
         let symbol = self.resource.as_deref()?;
+        if gs.inventory.cargo.transfer_pending() { return None; }
         let mut goods = gs.inventory.cargo.items.iter()
             .filter(|g| nexus_journal::companion::commodity_symbol(&g.symbol) == symbol);
         let first = goods.next()?;

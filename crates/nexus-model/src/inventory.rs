@@ -141,6 +141,7 @@ pub struct CargoEntry {
 #[derive(Debug, Clone, Default)]
 pub struct CargoHold {
     pub items: Vec<CargoEntry>,
+    transfer_pending: bool,
     changed: Timestamp,
     pub updated: Timestamp,
 }
@@ -165,14 +166,18 @@ impl CargoHold {
     pub(crate) fn await_manifest(&mut self, ts: Timestamp) {
         if self.accepts(ts) {
             self.changed = ts;
+            self.transfer_pending = true;
             self.updated = Timestamp::default();
         }
     }
+
+    pub fn transfer_pending(&self) -> bool { self.transfer_pending }
 
     pub fn accepts(&self,ts:Timestamp)->bool {ts>=self.updated.max(self.changed)}
 
     pub fn snapshot(&mut self, items: &[ev::CargoItem], ts: Timestamp) {
         if !self.accepts(ts){return;}
+        self.transfer_pending = false;
         self.items = items
             .iter()
             .map(|c| CargoEntry {

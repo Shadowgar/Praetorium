@@ -643,6 +643,7 @@ pub fn ship_pad_note(gs: &nexus_model::GameState) -> Option<&'static str> {
 
 /// Sellable cargo (not mission cargo, not stolen, no limpets).
 pub fn sellable_hold(gs: &nexus_model::GameState) -> Vec<Line> {
+    if gs.inventory.cargo.transfer_pending() { return Vec::new(); }
     let mut lines: Vec<Line> = Vec::new();
     for c in gs.inventory.cargo.items.iter().filter(|c| c.mission_id.is_none() && c.symbol != "drones") {
         let n = c.count - c.stolen;

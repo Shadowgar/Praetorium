@@ -194,7 +194,7 @@ impl Records<'_> {
             l.group(ui,"Claims & inventory",|ui|{
                 l.facts(ui,&[
                     ("Bounties",claim(&g.financial.bounties)),("Combat bonds",claim(&g.financial.bonds)),
-                    ("Conditional missions",offer.clone()),("Ship cargo",if cargo.updated.is_zero()&&cargo.items.is_empty(){UNKNOWN.into()}else{format!("{} t",cargo.total())})
+                    ("Conditional missions",offer.clone()),("Ship cargo",if cargo.transfer_pending() || (cargo.updated.is_zero()&&cargo.items.is_empty()){UNKNOWN.into()}else{format!("{} t",cargo.total())})
                 ]);
                 ui.label("Awards are journal evidence. Offers past their deadline are excluded. Verify unknown deadlines, outstanding vouchers and final payments in the game.");
             });
@@ -213,7 +213,9 @@ impl Records<'_> {
                 }
             }
         });
-        if !cargo.items.is_empty() {
+        if cargo.transfer_pending() {
+            ui.label("Cargo transfer recorded · awaiting updated manifest");
+        } else if !cargo.items.is_empty() {
             l.group(ui, "Unsold cargo · local quotes", |ui| {
                 let market = crate::station::local_market(g).filter(|m| {
                     (0..48 * 3600).contains(&Timestamp::now().0.saturating_sub(m.timestamp.0))

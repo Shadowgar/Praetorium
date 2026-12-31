@@ -118,7 +118,7 @@ pub(super) fn activity(gs: &GameState, live: bool, warnings: &[&str]) -> Activit
                 _ => Redemption,
             };
         }
-        if local_market(gs).is_some() && !gs.inventory.cargo.items.is_empty() {
+        if local_market(gs).is_some() && !gs.inventory.cargo.transfer_pending() && !gs.inventory.cargo.items.is_empty() {
             return Trade;
         }
         return Docked;
@@ -198,6 +198,9 @@ pub(super) fn intelligence(
     source: &Source,
     links: &Connections,
 ) -> Vec<String> {
+    if matches!(mode, Trade | Mining) && gs.inventory.cargo.transfer_pending() {
+        return vec!["Cargo transfer recorded · awaiting updated manifest".into()];
+    }
     let mut rows = Vec::new();
     match mode {
         Docked => {

@@ -2932,6 +2932,12 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         empty(ui, icon::MAP_PIN, "Position unknown", "Jump or relog once so Praetorium knows where you are.");
         return None;
     };
+    if gs.inventory.cargo.transfer_pending() {
+        st.plan = Slot::default();
+        st.plan_key = None;
+        ui.label("Cargo transfer recorded · waiting for an updated manifest before planning a run.");
+        return None;
+    }
     let pad = finder::ship_pad(gs);
     let capacity = gs.fleet.current().map(|s| i64::from(s.cargo_capacity)).unwrap_or(0);
     let cargo_used: i64 = gs.inventory.cargo.items.iter().map(|c| c.count).sum();
@@ -3135,6 +3141,12 @@ fn trip_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi, marke
     }
     if st.commodities.is_empty() {
         st.commodities = db.commodities();
+    }
+    if gs.inventory.cargo.transfer_pending() {
+        st.trip = Slot::default();
+        st.trip_key = None;
+        ui.label("Cargo transfer recorded · waiting for an updated manifest before planning purchases.");
+        return None;
     }
     let aboard = |symbol: &str| trip_aboard(gs, symbol);
     // The goods, each with its tonnes, then the field that adds one.

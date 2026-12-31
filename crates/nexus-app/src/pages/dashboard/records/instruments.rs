@@ -473,6 +473,13 @@ impl Instrument {
         let rows = &self.records;
         let at = |i: usize| rows.get(i).cloned().unwrap_or_default();
         let cargo = &gs.inventory.cargo;
+        if matches!(self.mode, Mining | Trade) && cargo.transfer_pending() {
+            self.summary = "Cargo transfer recorded".into();
+            self.source = "Journal".into();
+            self.note = "Waiting for an updated manifest before estimating space or proceeds.".into();
+            self.aside = "Hold unconfirmed".into();
+            return;
+        }
         match self.mode {
             Docked => {
                 self.summary = "Candidate comparison".into();
@@ -2039,6 +2046,25 @@ mod targeted_review {
         assert!(snapshot.handoff(8, &view(&gs, Redemption)).is_none());
         gs.exobio.sales.clear();
         assert_eq!(snapshot.destination(8, &view(&gs, Redemption)), None);
+    }
+
+    #[test]
+    fn transferred_cargo_retires_buyers_and_resource_links_until_snapshot() {
+        use nexus_journal::{Event, EventCtx, Timestamp};
+        let mut gs = GameState::default();
+        gs.inventory.cargo.adjust("gold", None, 3, None);
+        let before = view(&gs, Mining);
+        assert_eq!(crate::finder::sellable_hold(&gs).len(), 1);
+        let feed = |gs: &mut GameState, name: &str, line: &str, ts| {
+            gs.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false },
+                &Event::parse(name, line).unwrap(), &mut nexus_model::Alerts::default());
+        };
+        feed(&mut gs, "CargoTransfer", r#"{"Transfers":[{"Type":"Gold","Count":1,"Direction":"ToCarrier"}]}"#, 10);
+        assert!(crate::finder::sellable_hold(&gs).is_empty());
+        assert!(before.handoff(0, &view(&gs, Mining)).is_none());
+        assert_eq!(view(&gs, Trade).aside, "Hold unconfirmed");
+        feed(&mut gs, "Cargo", r#"{"Vessel":"Ship","Inventory":[{"Name":"Gold","Count":2}]}"#, 11);
+        assert_eq!(crate::finder::sellable_hold(&gs)[0].2, 2);
     }
 
     #[test]
