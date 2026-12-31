@@ -92,6 +92,23 @@ impl PlanUi {
         self.error = None;
     }
 
+    fn reload_builds(&mut self) {
+        self.builds.reload();
+        self.saved_as = None;
+        self.renaming = None;
+        self.deleting = None;
+        self.rename_problem = None;
+        for (selection, text) in [
+            (&mut self.compare, &mut self.compare_text),
+            (&mut self.target_with, &mut self.target),
+        ] {
+            if matches!(selection.as_ref().and_then(|c| c.pick.as_ref()), Some(Pick::Saved(_))) {
+                *selection = None;
+                text.clear();
+            }
+        }
+    }
+
     fn check_reference(&mut self, gs: &GameState) {
         for (selection, text) in [
             (&mut self.compare, &mut self.compare_text),
@@ -456,6 +473,10 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
     card(ui, "Your saved builds", |ui| {
         if let Some(p) = &st.builds.problem {
             ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            if widgets::button(ui, "Reload saved builds").clicked() {
+                st.reload_builds();
+                return;
+            }
             ui.add_space(4.0);
         }
         if let Some(n) = &st.builds.notice {
@@ -859,6 +880,9 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
     }
     if let Some(p) = failed.or_else(|| st.builds.problem.clone().filter(|_| st.save_name.is_some())) {
         ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+        if st.builds.problem.is_some() && widgets::button(ui, "Reload saved builds").clicked() {
+            st.reload_builds();
+        }
     }
 }
 
