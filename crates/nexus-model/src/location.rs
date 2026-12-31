@@ -191,8 +191,10 @@ impl Location {
     pub fn on_arrival(&mut self, a: &ev::SystemArrival, ts: Timestamp, kind: ArrivalKind) {
         let new_system = a.system_address != self.system_address
             || (a.system_address == 0 && a.star_system != self.system);
+        let same_system = kind == ArrivalKind::Location && !self.hyperspace
+            && a.system_address != 0 && self.system_address == a.system_address
+            && self.system.eq_ignore_ascii_case(&a.star_system);
         self.system = a.star_system.clone();
-        let same_system = a.system_address != 0 && self.system_address == a.system_address;
         self.system_address = a.system_address;
         let position = a.star_pos.filter(|p| p.iter().all(|n| n.is_finite()));
         if position.is_some() || !same_system {
@@ -516,5 +518,7 @@ mod provenance_tests {
         assert_eq!(location.star_pos, None);
         location.on_arrival(&arrival(13, Some([1.0, 2.0, 3.0])), Timestamp(1), ArrivalKind::Location);
         assert_eq!(location.star_pos, Some([1.0, 2.0, 3.0]));
+        location.on_arrival(&arrival(13, None), Timestamp(2), ArrivalKind::Jump);
+        assert_eq!(location.star_pos, None);
     }
 }

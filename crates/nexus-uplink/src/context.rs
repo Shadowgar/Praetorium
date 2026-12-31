@@ -78,6 +78,14 @@ impl ContextTracker {
                 }
             }
             "Commander" | "NewCommander" => {
+                if get_nonempty(ev, "FID") != Some(c.fid.as_str())
+                    || get_nonempty(ev, "Name") != Some(c.cmdr.as_str())
+                {
+                    clear_location(c);
+                    c.ship_id = None;
+                    c.horizons = None;
+                    c.odyssey = None;
+                }
                 if let Some(n) = get_nonempty(ev, "Name") {
                     c.cmdr = n.to_string();
                 }
@@ -102,7 +110,15 @@ impl ContextTracker {
                 c.ship_id = get_u64(ev, "ShipID");
                 clear_location(c);
             }
+            "StartJump" if get_str(ev, "JumpType") == Some("Hyperspace") => clear_location(c),
+            "Died" | "Shutdown" => clear_location(c),
             "Location" | "FSDJump" | "CarrierJump" | "Docked" => {
+                if name != "Docked"
+                    || get_u64(ev, "SystemAddress").is_some_and(|addr| addr != c.system_address)
+                    || get_nonempty(ev, "StarSystem").is_some_and(|n| !n.eq_ignore_ascii_case(&c.system_name))
+                {
+                    clear_location(c);
+                }
                 if let Some(sys) = get_nonempty(ev, "StarSystem") {
                     if sys != c.system_name {
                         c.star_pos = None;
@@ -178,5 +194,10 @@ mod tests {
         apply(&mut t, r#"{ "timestamp":"2026-09-05T00:15:00Z", "event":"Undocked", "StationName":"Jameson Memorial", "MarketID":128666762 }"#);
         assert_eq!(t.context().market_id, None);
         assert_eq!(t.context().system_name, "Shinrarta Dezhra");
+        apply(&mut t, r#"{"timestamp":"2026-09-05T00:16:00Z","event":"Docked","StarSystem":"Other","MarketID":22}"#);
+        assert_eq!(t.context().system_address, 0);
+        assert!(t.context().star_pos.is_none());
+        apply(&mut t, r#"{"timestamp":"2026-09-05T00:16:00Z","event":"Commander","FID":"F2","Name":"Other"}"#);
+        assert!(t.context().system_name.is_empty() && t.context().market_id.is_none());
     }
 }

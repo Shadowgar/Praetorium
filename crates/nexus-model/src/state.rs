@@ -2497,6 +2497,9 @@ impl Model {
                 {
                     gs.retire_route();
                 }
+                // A partial Location with the same address must not recover a
+                // previous login's coordinates through on_arrival.
+                gs.location.star_pos = None;
                 gs.location.station = None;
                 gs.location.docking = None;
                 gs.location.docked = false;

@@ -97,6 +97,8 @@ pub struct EventContext {
     pub system_name: String,
     pub system_address: u64,
     pub star_pos: Option<[f64; 3]>,
+    pub system_since: Option<Timestamp>,
+    pub station_since: Option<Timestamp>,
     pub market_id: Option<u64>,
     pub station_name: Option<String>,
     pub ship_id: Option<u64>,
@@ -107,7 +109,13 @@ impl EventContext {
     pub fn capture(m: &Model) -> EventContext {
         let Some(gs) = m.active() else { return EventContext::default() };
         let c = &gs.cmdr;
-        let st = gs.location.station.as_ref().filter(|_| gs.location.docked);
+        let system = crate::station::departure(gs).filter(|_| !gs.game_stopped());
+        let visit = gs.location.station.as_ref().and_then(|s| {
+            let at = crate::station::station_time(gs, s)?;
+            (system.is_some() && gs.journal_docked() && at >= gs.session.start && s.market_id != 0)
+                .then_some((s, at))
+        });
+        let st = visit.map(|(s, _)| s);
         EventContext {
             source_generation: m.source_generation(),
             commander_generation: m.active_generation(),
@@ -118,9 +126,15 @@ impl EventContext {
             // EDDN: these flags may only come from LoadGame (absent key = omitted).
             horizons: c.load_game_flags.0,
             odyssey: c.load_game_flags.1,
-            system_name: gs.location.system.clone(),
-            system_address: gs.location.system_address,
-            star_pos: gs.location.star_pos,
+            system_name: system.unwrap_or_default().to_owned(),
+            system_address: system.map_or(0, |_| gs.location.system_address),
+            star_pos: system.and_then(|_| crate::station::departure_pos(gs)),
+            system_since: system.map(|_| if gs.journal_arrival_in_session && gs.location.last_arrival >= gs.session.start {
+                gs.location.last_arrival
+            } else {
+                visit.map_or(gs.session.start, |(_, at)| at)
+            }),
+            station_since: visit.map(|(_, at)| at),
             market_id: st.map(|s| s.market_id),
             // The journal's own spelling: uploads send what the game wrote.
             station_name: st.map(|s| s.journal_name.clone()),
@@ -807,6 +821,41 @@ mod tests {
         apply(&mut model, &mut snapshots, no_fid);
         assert!(model.verified_fid().is_none());
         assert_eq!(model.active().unwrap().cmdr.credits, 0);
+    }
+
+    #[test]
+    fn capture_retires_location_on_login_jump_and_commander_return() {
+        let mut m = Model::default();
+        let mut scope = SnapshotScope::default();
+        m.begin_journal_session(start());
+        apply(&mut m, &mut scope, OWNER_A);
+        let arrival = r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Location","StarSystem":"Sol","SystemAddress":17,"StarPos":[1,2,3],"Docked":true,"StationName":"Port","MarketID":42}"#;
+        let absent = |m: &Model| {
+            let c = EventContext::capture(m);
+            assert!(c.system_name.is_empty() && c.system_address == 0 && c.star_pos.is_none());
+            assert!(c.station_name.is_none() && c.market_id.is_none());
+        };
+        apply(&mut m, &mut scope, arrival);
+        let ctx = EventContext::capture(&m);
+        assert_eq!(ctx.star_pos, Some([1., 2., 3.]));
+        assert_eq!(ctx.market_id, Some(42));
+        apply(&mut m, &mut scope, OWNER_B);
+        apply(&mut m, &mut scope, OWNER_A);
+        absent(&m);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Location","StarSystem":"Sol","SystemAddress":17}"#);
+        let partial = EventContext::capture(&m);
+        assert_eq!(partial.system_name, "Sol");
+        assert_eq!(partial.star_pos, None);
+        apply(&mut m, &mut scope, arrival);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:31Z","event":"LoadGame","FID":"F1","Commander":"One","Ship":"Sidewinder","ShipID":1,"Credits":7}"#);
+        absent(&m);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:32Z","event":"Docked","StarSystem":"Sol","SystemAddress":17,"StationName":"Port","MarketID":42}"#);
+        let dock = EventContext::capture(&m);
+        assert_eq!(dock.market_id, Some(42));
+        assert_eq!(dock.star_pos, None);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:33Z","event":"Undocked","StationName":"Port","MarketID":42}"#);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:34Z","event":"StartJump","JumpType":"Hyperspace","StarSystem":"Next"}"#);
+        absent(&m);
     }
 
     #[test]

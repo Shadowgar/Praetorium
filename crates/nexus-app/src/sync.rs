@@ -303,7 +303,7 @@ fn forward(rx: Receiver<LiveMsg>, uplink: Arc<Uplink>, attachment: Arc<parking_l
                     if let Some(at) = c.observed_at { uplink.on_event_at(&e, &upload_context(&c), at); }
                 }
                 LiveMsg::Companion(cmp, c) => {
-                    if let Some(at) = c.observed_at { uplink.on_companion_at(&cmp, &upload_context(&c), at); }
+                    if let Some(at) = c.observed_at { uplink.on_companion_at(&cmp, &companion_context(&c, &cmp), at); }
                 }
             }
         }
@@ -311,6 +311,33 @@ fn forward(rx: Receiver<LiveMsg>, uplink: Arc<Uplink>, attachment: Arc<parking_l
     if let Err(e) = spawned {
         tracing::error!("sync: cannot start the forwarding thread: {e}");
     }
+}
+
+// Companion files can arrive later than their journal announcement. Never lend
+// an older observation the system or station we have since travelled to.
+fn companion_context(c: &EventContext, file: &nexus_journal::Companion) -> UploadContext {
+    use nexus_journal::Companion;
+    let mut ctx = upload_context(c);
+    let market = match file {
+        Companion::Market(m, _) => Some(m.market_id),
+        Companion::Outfitting(m, _) => Some(m.market_id),
+        Companion::Shipyard(m, _) => Some(m.market_id),
+        Companion::FCMaterials(m, _) => Some(m.market_id),
+        _ => None,
+    };
+    let at = file.timestamp();
+    let same_system = c.system_since.is_some_and(|start| at >= start)
+        && market.is_none_or(|id| Some(id) == c.market_id);
+    if !same_system {
+        ctx.system_name.clear();
+        ctx.system_address = 0;
+        ctx.star_pos = None;
+    }
+    if !same_system || c.station_since.is_none_or(|start| at < start) {
+        ctx.market_id = None;
+        ctx.station_name = None;
+    }
+    ctx
 }
 
 fn upload_context(c: &EventContext) -> UploadContext {
@@ -347,6 +374,27 @@ fn config(acc: &Accounts) -> UplinkConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companion_location_respects_arrival_and_docking_times() {
+        use nexus_journal::{Companion, CompanionKind, Timestamp};
+        let file = Companion::parse(CompanionKind::Cargo,
+            r#"{"event":"Cargo","timestamp":"2026-09-05T00:13:30Z","Vessel":"Ship","Inventory":[]}"#).unwrap();
+        let t = file.timestamp();
+        let mut c = EventContext {
+            system_name: "Sol".into(), system_address: 17, star_pos: Some([1., 2., 3.]),
+            station_name: Some("Port".into()), market_id: Some(42),
+            system_since: Some(t), station_since: Some(t), ..Default::default()
+        };
+        assert_eq!(companion_context(&c, &file).market_id, Some(42));
+        c.station_since = Some(Timestamp(t.0 + 2));
+        let before_dock = companion_context(&c, &file);
+        assert!(before_dock.market_id.is_none() && before_dock.station_name.is_none());
+        assert_eq!(before_dock.system_name, "Sol");
+        c.system_since = Some(Timestamp(t.0 + 1));
+        let earlier = companion_context(&c, &file);
+        assert!(earlier.system_name.is_empty() && earlier.system_address == 0 && earlier.star_pos.is_none());
+    }
 
     #[test]
     fn restored_services_require_fresh_independent_consent() {
