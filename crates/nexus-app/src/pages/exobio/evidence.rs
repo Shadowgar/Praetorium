@@ -132,7 +132,7 @@ impl Search {
 
     pub(crate) fn provenance(&self) -> String {
         let source = match self.kind {
-            Kind::Recorded => "Sure Value (Spansh)",
+            Kind::Recorded => "Recorded species (Spansh)",
             Kind::Predicted => "Bonus Hunt (Spansh and local footfall records)",
             Kind::Cartography => "Road to Riches (Spansh)",
         };

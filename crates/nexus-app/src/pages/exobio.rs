@@ -23,6 +23,7 @@ pub enum Tab {
     #[default]
     ThisSystem,
     Find,
+    Collection,
 }
 
 /// Two ways to pick planets, with opposite trade-offs.
@@ -68,7 +69,7 @@ impl Filters {
     }
 }
 
-/// "Sure value": Spansh's exobiology planner.
+/// Recorded species from Spansh's exobiology planner.
 struct KnownSpecies {
     radius: u32,
     systems: u32,
@@ -81,6 +82,7 @@ struct KnownSpecies {
 
 /// State of the Exobiology page.
 pub struct ExobioUi {
+    collection: collection::Study,
     receipt: Option<(Timestamp, i64)>,
     pub tab: Tab,
     strategy: Strategy,
@@ -135,6 +137,7 @@ impl Default for ExobioUi {
     fn default() -> Self {
         let target = untouched::targets().iter().position(|s| s.name == "Stratum Tectonicas").unwrap_or(0);
         ExobioUi {
+            collection: Default::default(),
             receipt: None,
             tab: Tab::ThisSystem,
             strategy: Strategy::Bonus,
@@ -192,6 +195,8 @@ impl ExobioUi {
 
     pub fn retire_commander_results(&mut self) {
         self.receipt = None;
+        self.collection = Default::default();
+        self.timed = None;
         self.automatic_known = false;
         self.bonus_request = None;
         self.known.request = None;
@@ -234,7 +239,7 @@ pub enum ExoAction {
 }
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, db: Option<&nexus_galaxy::GalaxyDb>) -> Option<ExoAction> {
-    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::ThisSystem, "This system"), (Tab::Find, "Find planets")]) {
+    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::ThisSystem, "This system"), (Tab::Find, "Find planets"), (Tab::Collection, "Collection")]) {
         st.tab = t;
     }
     ui.add_space(GAP);
@@ -262,8 +267,17 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
             bio_bodies(ui, gs, &mut st.queue);
             clear.map(ExoAction::ClearUnsold)
         }
+        Tab::Collection => {
+            if let Some(target) = collection::show(ui, gs, &mut st.collection) {
+                st.target = target;
+                st.strategy = Strategy::Bonus;
+                st.autorun = false;
+                st.tab = Tab::Find;
+            }
+            None
+        }
         Tab::Find => {
-            widgets::segmented(ui, &mut st.strategy, &[(Strategy::Bonus, "Bonus Hunt"), (Strategy::Known, "Sure Value")]);
+            widgets::segmented(ui, &mut st.strategy, &[(Strategy::Bonus, "Bonus Hunt"), (Strategy::Known, "Recorded species")]);
             ui.add_space(4.0);
             footnote(
                 ui,
@@ -582,7 +596,7 @@ fn candidate_route(gs: &GameState, species: &str, list: &[&Candidate], preserve_
     tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::jump_range(gs), stops, preserve_order)
 }
 
-/// "Sure value": Spansh's exobiology planner, planets with species already on record.
+/// Recorded species from Spansh's exobiology planner, planets with species already on record.
 fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<ExoAction> {
     let k = &mut st.known;
     let mut action = None;
@@ -765,10 +779,15 @@ pub(super) fn receipt_summary(receipt: &nexus_model::exobio::VistaReceipt) -> St
     format!("{market} · {} entries · {} base · {} bonus", receipt.samples.len(), credits(base), credits(bonus))
 }
 
+mod collection;
+
 fn vista_details(ui: &mut Ui, receipt: &nexus_model::exobio::VistaReceipt) {
     let when = if receipt.at.is_zero() { "Time unknown".into() } else { receipt.at.to_local_string("%d %b %Y %H:%M:%S") };
     ui.strong(format!("{when} · {}", credits(receipt.total)));
     ui.label(receipt_summary(receipt));
+    if receipt.ambiguous_rows > 0 || receipt.unmatched_rows > 0 {
+        footnote(ui, &format!("{} rows have multiple possible sources and {} have no matching analysis. The receipt confirms payment. Body attribution remains uncertain.", receipt.ambiguous_rows, receipt.unmatched_rows));
+    }
     for sample in receipt.samples.iter() {
         let name = sample.species_localised.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&sample.species);
         let name = if name.trim().is_empty() { "Species unknown" } else { name };
@@ -824,6 +843,9 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
             facts.push(("Recorded sale proceeds", short_credits(bio.sold_total), pal::text()));
             fieldwork::facts(ui, &facts);
             vista_receipts(ui, bio);
+            if bio.receipts.iter().any(|r| r.ambiguous_rows > 0 && bio.unsold.iter().any(|s| s.ts <= r.at)) {
+                footnote(ui, "A sale matched multiple possible samples. The remaining body list is an estimate. Check Vista Genomics before relying on it.");
+            }
             if bio.unsold.iter().any(|r| r.value == 0) {
                 footnote(ui, "Some base values are unknown. The estimate includes only known amounts.");
             }

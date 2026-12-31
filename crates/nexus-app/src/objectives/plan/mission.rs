@@ -878,7 +878,7 @@ impl Mission {
                     Some("No scoped regional survey evidence is available yet.")
                 } else if searches.peek().is_none() {
                     Some(
-                        "Run Sure Value or Bonus Hunt in Exobiology ? Find planets to get survey destinations for this session and origin.",
+                        "Run Recorded species or Bonus Hunt in Exobiology → Find planets to get survey destinations for this session and origin.",
                     )
                 } else {
                     let personal = crate::objectives::evidence::PersonalSurvey::new(game);

@@ -95,6 +95,9 @@ impl BioRecord {
 /// Validated itemized journal proceeds. The sale does not identify the source body.
 #[derive(Debug, Clone)]
 pub struct VistaReceipt {
+    /// Sale amounts are authoritative even when no unique source body is known.
+    pub ambiguous_rows: usize,
+    pub unmatched_rows: usize,
     pub at: Timestamp,
     pub market_id: u64,
     pub total: i64,
@@ -107,6 +110,9 @@ pub struct ExoBio {
     pub unsold: Vec<BioRecord>,
     pub sold_total: i64,
     pub analysed_total: u64,
+    /// Listed at death. An incomplete prior sale may already have removed some in game.
+    pub listed_at_death: usize,
+    pub uncertain_at_death: usize,
     pub sales: Vec<(Timestamp, i64)>,
     pub receipts: Vec<VistaReceipt>,
     /// Sales the game logged without their samples (`SellOrganicData` with an empty `BioData`), since the list was last
@@ -248,7 +254,12 @@ impl ExoBio {
         };
         let mut rows = s.bio_data.iter().collect::<Vec<_>>();
         rows.sort_by_key(|row| row.variant.as_deref().is_none_or(str::is_empty));
+        let (mut ambiguous_rows, mut unmatched_rows) = (0, 0);
         for sold in rows {
+            let possibilities = self.unsold.iter().chain(&self.cleared_unsold)
+                .filter(|r| match_rank(r, sold, ts).is_some()).take(2).count();
+            ambiguous_rows += usize::from(possibilities > 1);
+            unmatched_rows += usize::from(possibilities == 0);
             match (matching(&self.unsold, sold, ts), matching(&self.cleared_unsold, sold, ts)) {
                 (Some((i, visible)), Some((_, hidden))) if visible < hidden => { self.unsold.remove(i); }
                 (_, Some((i, _))) => { self.cleared_unsold.remove(i); }
@@ -259,6 +270,7 @@ impl ExoBio {
         self.sold_total = cumulative;
         self.sales.push((ts, total));
         self.receipts.push(VistaReceipt {
+            ambiguous_rows, unmatched_rows,
             at: ts, market_id: s.market_id, total, samples: s.bio_data.as_slice().into(),
         });
         total
@@ -273,6 +285,10 @@ impl ExoBio {
 
     /// Unsold exobiology data is lost on death, and with it any doubt about what an unlisted sale took.
     pub fn on_death(&mut self) {
+        self.listed_at_death += self.unsold.len();
+        if let Some(last) = self.unlisted_sales.iter().max() {
+            self.uncertain_at_death += self.unsold.iter().filter(|r| r.ts <= *last).count();
+        }
         self.unsold.clear();
         self.cleared_unsold.clear();
         self.unlisted_sales.clear();
@@ -312,23 +328,25 @@ impl ExoBio {
 type SaleMatch = (bool, bool, Timestamp);
 
 fn matching(unsold: &[BioRecord], sold: &ev::BioDataSale, at: Timestamp) -> Option<(usize, SaleMatch)> {
-    unsold.iter().enumerate().filter_map(|(i, record)| {
-        let species_matches = if sold.species.is_empty() {
-            sold.species_localised.as_deref().is_some_and(|name| record.species.eq_ignore_ascii_case(name))
-        } else {
-            record.species_symbol.eq_ignore_ascii_case(&sold.species)
-        };
-        if !species_matches || record.ts > at {
-            return None;
-        }
-        let variant = sold.variant.as_deref().filter(|v| !v.is_empty());
-        let exact_variant = match (variant, record.variant_symbol.as_deref()) {
-            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => true,
-            (Some(_), Some(_)) => return None,
-            _ => false,
-        };
-        Some((i, (!exact_variant, record.bonus_expected != (sold.bonus > 0), record.ts)))
-    }).min_by_key(|(_, rank)| *rank)
+    unsold.iter().enumerate().filter_map(|(i, record)| Some((i, match_rank(record, sold, at)?))).min_by_key(|(_, rank)| *rank)
+}
+
+fn match_rank(record: &BioRecord, sold: &ev::BioDataSale, at: Timestamp) -> Option<SaleMatch> {
+    let species_matches = if sold.species.is_empty() {
+        sold.species_localised.as_deref().is_some_and(|name| record.species.eq_ignore_ascii_case(name))
+    } else {
+        record.species_symbol.eq_ignore_ascii_case(&sold.species)
+    };
+    if !species_matches || record.ts > at {
+        return None;
+    }
+    let variant = sold.variant.as_deref().filter(|v| !v.is_empty());
+    let exact_variant = match (variant, record.variant_symbol.as_deref()) {
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => true,
+        (Some(_), Some(_)) => return None,
+        _ => false,
+    };
+    Some((!exact_variant, record.bonus_expected != (sold.bonus > 0), record.ts))
 }
 
 #[cfg(test)]
@@ -373,6 +391,20 @@ mod tests {
 
     /// A sale of some of a species' samples takes off the one its bonus agrees with. The first on the list expected no
     /// bonus; taking it for a sale that paid one left the other listed at five times what it will fetch.
+    #[test]
+    fn ambiguous_receipts_and_listed_losses_are_separate_from_proceeds() {
+        let mut bio = ExoBio { unsold: vec![tectonicas(2, 10, false), tectonicas(3, 20, true)], ..Default::default() };
+        let paid = bio.on_sell(&sale(true, true), Timestamp(30));
+        assert_eq!(bio.receipts[0].ambiguous_rows, 1);
+        assert_eq!(bio.receipts[0].unmatched_rows, 0);
+        bio.unlisted_sales.push(Timestamp(40));
+        bio.on_death();
+        assert_eq!((bio.listed_at_death, bio.uncertain_at_death), (1, 1));
+        assert_eq!(bio.sold_total, paid);
+        bio.on_sell(&sale(false, true), Timestamp(50));
+        assert_eq!(bio.receipts[1].unmatched_rows, 1);
+    }
+
     #[test]
     fn a_sale_takes_off_the_sample_its_bonus_agrees_with() {
         let list = |second_bonus: bool| ExoBio { unsold: vec![tectonicas(2, 10, false), tectonicas(3, 20, second_bonus)], ..Default::default() };
