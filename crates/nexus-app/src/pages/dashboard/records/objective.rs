@@ -1762,6 +1762,13 @@ mod tests {
             reward: Some(9000),
             ..Default::default()
         });
+        game.missions.active.insert(43, nexus_model::missions::Mission {
+            id: 43,
+            title: "Later but expired".into(),
+            accepted: nexus_journal::Timestamp(1),
+            expiry: Some(nexus_journal::Timestamp(2)),
+            ..Default::default()
+        });
         let m = memory.current_mission(1).unwrap();
         let g = guidance(memory.objective(1).unwrap(), Some(&m), None);
         let v = View::new(game, Some(&memory), Some(&m), Some(&g), None, true, Access::Editable);
@@ -1786,6 +1793,8 @@ mod tests {
             assert!(target.replace(Section::Objective) == section);
         }
         screen.rect("3 / 9 delivered");
+        screen.rect("Journal mission · deadline unknown");
+        assert!(screen.find("Later but expired").is_none());
         let link = screen.text.iter().rev().find(|(s,_,_,_)| s.starts_with("Mission")).unwrap().1;
         screen.click_at(link.center(), &mut draw);
         assert!(page.get() == Some(Page::Missions));

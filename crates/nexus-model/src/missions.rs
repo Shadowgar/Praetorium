@@ -108,11 +108,14 @@ pub struct StackFaction {
     pub reward: i64,
 }
 
-/// All massacre missions against one target faction.
+/// Massacre missions sharing the same faction, destination and named target.
 #[derive(Debug, Clone, Default)]
 pub struct MassacreStack {
     pub target_faction: String,
     pub target_system: Option<String>,
+    pub target_pilot: Option<String>,
+    pub missing_rewards: usize,
+    pub missing_deadlines: usize,
     pub givers: Vec<StackFaction>,
     pub total_reward: i64,
     pub missions: usize,
@@ -272,15 +275,23 @@ impl Missions {
     }
 
     pub fn massacre_stacks(&self) -> Vec<MassacreStack> {
-        let mut by_target: BTreeMap<(String,Option<String>), MassacreStack> = BTreeMap::new();
-        for m in self.active.values().filter(|m| m.is_massacre() && !m.redirected) {
+        self.massacre_stacks_at(Timestamp::default())
+    }
+
+    pub fn massacre_stacks_at(&self, now: Timestamp) -> Vec<MassacreStack> {
+        let mut by_target = BTreeMap::new();
+        for m in self.active.values().filter(|m| m.is_massacre() && !m.redirected
+            && m.expiry.is_none_or(|expiry| expiry > now)) {
             let target = m.target_faction.clone().unwrap_or_else(|| "Unknown".into());
-            let stack = by_target.entry((target.clone(),m.destination_system.clone())).or_insert_with(|| MassacreStack {
+            let stack = by_target.entry((target.clone(), m.destination_system.clone(), m.target.clone())).or_insert_with(|| MassacreStack {
                 target_faction: target,
                 target_system: m.destination_system.clone(),
+                target_pilot: m.target.clone(),
                 ..Default::default()
             });
             stack.missions += 1;
+            stack.missing_rewards += usize::from(m.reward.is_none());
+            stack.missing_deadlines += usize::from(m.expiry.is_none());
             stack.total_reward += m.reward.unwrap_or(0);
             let giver = match stack.givers.iter_mut().position(|g| g.faction == m.faction) {
                 Some(i) => &mut stack.givers[i],
@@ -325,6 +336,25 @@ mod tests {
             ..Default::default()
         };
         ms.on_accepted(&a, Timestamp(ts), "Sys", None);
+    }
+
+    #[test]
+    fn current_stacks_separate_pilots_deadlines_and_unknown_rewards() {
+        let mut ms = Missions::default();
+        for id in 1..=4 { accept(&mut ms, id, "Union", 3, 1); }
+        ms.active.get_mut(&1).unwrap().expiry = Some(Timestamp(10));
+        ms.active.get_mut(&2).unwrap().redirected = true;
+        let third = ms.active.get_mut(&3).unwrap();
+        third.target = Some("Pilot".into());
+        third.reward = None;
+        third.expiry = None;
+        let current = ms.massacre_stacks_at(Timestamp(10));
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[0].missing_rewards, 0);
+        assert_eq!(current[0].kills_remaining, 3);
+        assert_eq!(current[1].target_pilot.as_deref(), Some("Pilot"));
+        assert_eq!((current[1].missing_rewards, current[1].missing_deadlines), (1, 1));
+        assert_eq!(ms.active.len(), 4);
     }
 
     #[test]

@@ -86,7 +86,7 @@ fn shown(history: &[MissionRecord], cleared: Option<Timestamp>) -> impl Iterator
 /// Returns true when `prefs` changed (to be saved), and what a "where to get it" panel asks the Market page to open.
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut MissionsPrefs, src: &Sources) -> (bool, Option<Goto>) {
     let now = Timestamp::now();
-    let stacks = gs.missions.massacre_stacks();
+    let stacks = gs.missions.massacre_stacks_at(now);
     if !stacks.is_empty() {
         for s in &stacks {
             card(ui, "", |ui| {
@@ -100,6 +100,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                 ];
                 if let Some(sys) = &s.target_system {
                     totals.push(("Target system", sys.clone(), pal::cyan()));
+                }
+                if let Some(pilot) = &s.target_pilot {
+                    totals.push(("Target pilot", pilot.clone(), pal::cyan()));
                 }
                 facts(ui, &totals);
                 let done = (s.kills_total - s.kills_remaining) as f32 / s.kills_total.max(1) as f32;
@@ -120,10 +123,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                         };
                     });
                 }
-                if gs.missions.active.values().any(|m| m.is_massacre() && m.target_faction.as_deref().unwrap_or("Unknown") == s.target_faction && m.reward.is_none()) {
+                if s.missing_rewards > 0 {
                     footnote(ui, "Some offers are unknown and excluded from the totals.");
                 }
-                ui.label(RichText::new("Each kill counts once for every issuing faction (its oldest open mission). The stack is done after the largest per-faction requirement.").small().color(pal::dim()));
+                if s.missing_deadlines > 0 || s.target_system.is_none() {
+                    footnote(ui, "Some deadlines or destinations are unknown. Verify eligibility in the game.");
+                }
+                ui.label(RichText::new("Estimated progress counts a matching kill for the oldest eligible mission per issuer. Verify completion in the game.").small().color(pal::dim()));
             });
             ui.add_space(8.0);
         }
@@ -753,6 +759,10 @@ fn design_02b_04_issuers_and_sourcing() {
     for label in ["6 / 14", "8/14 kills", "8/11 kills", "Target count reached · verify", "wing", "Some offers are unknown"] {
         screen.rect(label);
     }
+    gs.missions.active.get_mut(&2).unwrap().expiry = Some(Timestamp(1));
+    screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
+    assert!(screen.find("8/14 kills").is_none());
+    screen.rect("expired");
     gs.missions.active.clear();
     gs.missions.active.insert(4, Mission {
         id: 4, name: "Mission_Collect".into(), title: "Supply gold".into(),

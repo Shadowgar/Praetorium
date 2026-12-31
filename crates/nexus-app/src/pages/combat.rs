@@ -783,7 +783,7 @@ const WHERE: &[Topic] = &[
         title: "Combat missions",
         lead: "Massacre and assassination missions name your targets. Read the details before you accept.",
         points: &[
-            "Pirate massacre targets are Wanted, so killing them is legal. Massacre missions from several factions against the same target faction all count each kill: the Missions page counts the stack.",
+            "Verify Wanted status and mission eligibility in the game. Missions estimates progress by issuer, target faction, system and named pilot.",
             "Read the mission terms and the in-game target status. Law & Disorder suppresses crimes for lawful massacre and assassination missions.",
             "Massacre missions for a side in a war are done in that war's conflict zones.",
         ],

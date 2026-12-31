@@ -181,8 +181,10 @@ impl Records<'_> {
             .and_then(|(b, total)| total.checked_sub(b))
             .filter(|n| *n > 0);
         let missions = &g.missions.active;
+        let now = nexus_journal::Timestamp::now();
         let offered: Vec<_> = missions
             .values()
+            .filter(|m| m.expiry.is_none_or(|at| at > now))
             .filter_map(|m| m.reward.filter(|r| *r >= 0))
             .collect();
         let offer = if offered.is_empty() {
@@ -214,7 +216,7 @@ impl Records<'_> {
                     ("Bounties",claim(&g.financial.bounties)),("Combat bonds",claim(&g.financial.bonds)),
                     ("Conditional missions",offer.clone()),("Ship cargo",if cargo.updated.is_zero()&&cargo.items.is_empty(){UNKNOWN.into()}else{format!("{} t",cargo.total())})
                 ]);
-                ui.label("Awards are journal evidence. Outstanding voucher balances and final mission payments require confirmation.");
+                ui.label("Awards are journal evidence. Offers past their deadline are excluded. Verify unknown deadlines, outstanding vouchers and final payments in the game.");
             });
         });
         ui.add_space(8.);

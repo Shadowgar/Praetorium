@@ -505,7 +505,9 @@ fn meta(ui: &mut Ui, text: impl Into<String>) {
 
 fn contract(ui: &mut Ui, gs: &GameState, action: &mut Option<Action>) {
     use super::Page;
-    if let Some(tracked) = gs.missions.active.values().max_by_key(|mission| mission.accepted) {
+    let now = Timestamp::now();
+    let expired = |mission: &nexus_model::missions::Mission| mission.expiry.is_some_and(|at| at <= now);
+    if let Some(tracked) = gs.missions.active.values().max_by_key(|mission| (!expired(mission), mission.accepted)) {
         panel(ui, |ui| {
             let count = if let Some(total) = tracked.kill_count {
                 format!("{} / {total} targets", tracked.kills)
@@ -515,12 +517,14 @@ fn contract(ui: &mut Ui, gs: &GameState, action: &mut Option<Action>) {
             let reserve = widgets::line_width(ui, &count, egui::FontId::proportional(12.0)).max(90.0);
             widgets::split_min(ui, 1.0, 165.0, reserve, |ui| {
                     ui.strong(format!("{}  {}", icon::PACKAGE, tracked.title));
-                    let status = if tracked.redirected {
+                    let status = if expired(tracked) {
+                        "Journal mission · deadline passed"
+                    } else if tracked.redirected {
                         "Journal mission · redirected"
                     } else if tracked.details_unknown {
                         "Journal mission · details unavailable"
                     } else {
-                        "Journal mission · active"
+                        if tracked.expiry.is_none() { "Journal mission · deadline unknown" } else { "Journal mission · active" }
                     };
                     meta(ui, status);
             }, |ui| {
