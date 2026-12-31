@@ -172,6 +172,8 @@ pub struct GameState {
     scan_alert_reasons: HashSet<(u64, u32, Interest)>,
     journal_docking_in_scope: bool,
     prev_flags: u32,
+    defensive_status: Option<(Timestamp, u32)>,
+    attack_warning: Option<Timestamp>,
     pending_star_class: Option<(String, String)>,
     pending_star_address: Option<u64>,
     /// StartJump class paired with a matching FSDJump. Never a primary-body scan.
@@ -427,6 +429,17 @@ impl GameState {
         };
         if let Some((id,cost))=expense {
             self.fitting_expenses.push((ts,id,cost.and_then(|n| u64::try_from(n).ok())));
+        }
+        if ctx.name == "UnderAttack" && ctx.live && alerts.enabled
+            && self.in_own_main_ship() && !self.location.hyperspace
+            && ts >= self.last_event.max(self.session.start) && ts > self.fleet.measurements.since
+            && (0..=30).contains(&Timestamp::now().secs_since(ts))
+            && self.attack_warning.is_none_or(|at| ts.secs_since(at) >= 20)
+            && serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+                .is_some_and(|row| row["Target"].as_str() == Some("You"))
+        {
+            self.attack_warning = Some(ts);
+            alerts.push(Alert::new(ts, AlertKind::Combat, Priority::Critical, "Under attack").speak("Under attack."));
         }
         self.last_event = self.last_event.max(ts);
         self.events_applied += 1;
@@ -1698,6 +1711,9 @@ impl GameState {
                 | Event::Loadout(_) | Event::Docked(_) | Event::Shutdown(_) | Event::Disembark(_) | Event::Died(_))
         {
             self.jet_cone_observation = None;
+            self.defensive_status = None;
+            self.prev_flags = 0;
+            self.attack_warning = None;
         }
         if self.fleet.current_ship_id != old_ship {
             self.refined_cargo.clear();
@@ -2146,6 +2162,24 @@ impl GameState {
         }
     }
 
+    fn defensive_edges(&mut self, st: &Status, live: bool, now: Timestamp, alerts: &mut Alerts) {
+        let ts = st.timestamp;
+        if !live || !self.in_own_main_ship() || self.location.hyperspace
+            || ts.is_zero() || ts < self.last_event.max(self.session.start)
+            || ts <= self.fleet.measurements.since || !(0..=30).contains(&now.secs_since(ts))
+            || st.reported_vehicle() != nexus_journal::companion::ReportedVehicle::MainShip
+            || st.has(flags::DOCKED | flags::LANDED | flags::IN_SRV | flags::IN_FIGHTER)
+        {
+            self.defensive_status = None;
+            return;
+        }
+        let Some((prior, mask)) = self.defensive_status.replace((ts, st.flags)) else { return };
+        if !(0..=30).contains(&ts.secs_since(prior)) { return; }
+        if mask & flags::SHIELDS_UP != 0 && !st.has(flags::SHIELDS_UP) {
+            alerts.push(Alert::new(ts, AlertKind::Combat, Priority::Critical, "Shields down").speak("Shields down."));
+        }
+    }
+
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
         let passenger = self.location.passenger_context(
             st.has2(flags2::IN_TAXI),
@@ -2171,7 +2205,9 @@ impl GameState {
                 self.fleet.observe_dashboard_fuel(st.fuel.and_then(|fuel| fuel.main), st.timestamp);
             }
         }
+        self.defensive_edges(st, live, Timestamp::now(), alerts);
         if !st.is_in_game() {
+            self.prev_flags = 0;
             return;
         }
         self.location.on_status(st);
@@ -2207,11 +2243,11 @@ impl GameState {
         if live && prev != 0 {
             let ts = st.timestamp;
             if rising(flags::LOW_FUEL) && !passenger {
-                alerts.push(
-                    Alert::new(ts, AlertKind::Navigation, Priority::High, "Fuel low")
-                        .detail(format!("{:.1} t remaining", self.fleet.fuel_main))
-                        .speak("Warning. Fuel low."),
-                );
+                let mut warning = Alert::new(ts, AlertKind::Navigation, Priority::High, "Fuel low").speak("Warning. Fuel low.");
+                if let Some(amount) = st.fuel.and_then(|fuel| fuel.main).filter(|v| v.is_finite() && *v >= 0.0) {
+                    warning = warning.detail(format!("{amount:.1} t remaining"));
+                }
+                alerts.push(warning);
             }
             if rising(flags::BEING_INTERDICTED) {
                 alerts.push(Alert::new(ts, AlertKind::Combat, Priority::High, "Being interdicted").speak("Interdiction attempt."));
@@ -2636,6 +2672,39 @@ mod dashboard_fuel_tests {
         assert_eq!(gs.exobio.receipts[0].samples.len(), 2);
         assert_eq!(gs.cash_flow().receipts, 250);
         assert_eq!(gs.objective_facts.organic_proceeds().0, 250);
+    }
+
+    #[test]
+    fn defensive_alerts_require_recent_live_own_ship_evidence() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        let mut alerts = Alerts::live();
+        let mut sample = |when, now, up, reported, live| {
+            let status = Status { timestamp: Timestamp(when), flags2_reported: reported,
+                flags: flags::IN_MAIN_SHIP | if up { flags::SHIELDS_UP } else { 0 }, ..Default::default() };
+            gs.defensive_edges(&status, live, Timestamp(now), &mut alerts);
+        };
+        sample(1, 1, false, true, true);
+        sample(2, 2, true, true, false);
+        sample(3, 3, false, true, true);
+        sample(4, 4, true, true, true);
+        sample(5, 5, false, false, true);
+        sample(6, 6, false, true, true);
+        sample(7, 50, true, true, true);
+        sample(50, 50, false, true, true);
+        sample(51, 51, true, true, true);
+        sample(52, 52, false, true, true);
+        sample(53, 53, false, true, true);
+        assert_eq!(alerts.items.len(), 1);
+        assert_eq!(alerts.items[0].title, "Shields down");
+        let ts = Timestamp::now();
+        for (live, target) in [(false, "You"), (true, "Fighter"), (true, "You"), (true, "You")] {
+            let line = format!(r#"{{"Target":"{target}"}}"#);
+            gs.apply(&EventCtx { ts, name: "UnderAttack", line: &line, live }, &Event::Other, &mut alerts);
+        }
+        assert_eq!(alerts.items.len(), 2);
+        assert_eq!(alerts.items[1].title, "Under attack");
+        assert!(alerts.items.iter().all(|a| a.priority == Priority::Critical && a.speech.is_some()));
     }
 
     #[test]
