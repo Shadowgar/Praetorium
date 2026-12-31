@@ -709,6 +709,7 @@ impl GameState {
                 self.location.clear_body();
                 self.survey_reference = None;
                 self.location.hyperspace = true;
+                self.exploration.current = None;
                 self.jump_started = ts;
                 self.pending_star_address = s.system_address;
                 self.pending_star_class = (!system.is_empty()).then(|| (system.to_owned(), class.to_owned()));
@@ -2055,7 +2056,16 @@ impl GameState {
             || !event.star_system.is_empty() && !loc.system.eq_ignore_ascii_case(&event.star_system)
         {
             self.journal_arrival_in_session = false;
+            self.journal_docking_in_scope = false;
+            self.exploration.current = None;
+            loc.star_pos = None;
+            loc.station = None;
+            loc.docked = false;
         } else if event.system_address != 0 && self.journal_arrival_in_session {
+            // A cancelled jump may return to local cruise without an arrival.
+            if loc.hyperspace && self.exploration.systems.contains_key(&event.system_address) {
+                self.exploration.current = Some(event.system_address);
+            }
             loc.hyperspace = false;
             self.pending_star_class = None;
         }
@@ -2500,6 +2510,11 @@ impl Model {
                 // A partial Location with the same address must not recover a
                 // previous login's coordinates through on_arrival.
                 gs.location.star_pos = None;
+                gs.exploration.current = None;
+                gs.location.hyperspace = false;
+                gs.jump_started = Timestamp::ZERO;
+                gs.pending_star_address = None;
+                gs.pending_star_class = None;
                 gs.location.station = None;
                 gs.location.docking = None;
                 gs.location.docked = false;
@@ -2795,6 +2810,27 @@ mod dashboard_fuel_tests {
         let g = model.active_mut().unwrap();
         g.location.docked = true;
         assert!(!g.journal_docked());
+    }
+
+    #[test]
+    fn current_survey_requires_a_matching_visit_after_travel_or_login() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#;
+        let here = r#"{"StarSystem":"First","SystemAddress":17,"StarPos":[1,2,3]}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "Location", here);
+        journal(&mut model, 12, "StartJump", r#"{"JumpType":"Hyperspace","StarSystem":"Next","SystemAddress":18}"#);
+        assert_eq!(model.active().unwrap().exploration.current, None);
+        journal(&mut model, 13, "SupercruiseEntry", here);
+        assert_eq!(model.active().unwrap().exploration.current, Some(17));
+        journal(&mut model, 14, "SupercruiseExit", r#"{"StarSystem":"Next","SystemAddress":18}"#);
+        let gs = model.active().unwrap();
+        assert!(gs.exploration.current.is_none() && gs.location.star_pos.is_none());
+        journal(&mut model, 15, "Location", here);
+        journal(&mut model, 16, "LoadGame", login);
+        let gs = model.active().unwrap();
+        assert_eq!(gs.exploration.current, None);
+        assert!(gs.exploration.systems.contains_key(&17));
     }
 
     #[test]
