@@ -321,9 +321,10 @@ pub fn route_stops(found: &Found, stops: usize, material: Option<&str>) -> Vec<R
     let Some((a, b)) = found.ends else { return Vec::new() };
     let n = stops.max(1);
     let length = distance(a, b);
+    if !length.is_finite() || length <= 0.0 { return Vec::new(); }
     let mut systems: BTreeMap<&str, RouteStop> = BTreeMap::new();
     for c in &found.list {
-        let Some(p) = c.system_pos else { continue };
+        let Some(p) = c.system_pos.filter(|p| p.iter().all(|v| v.is_finite())) else { continue };
         let s = systems.entry(c.system.as_str()).or_insert_with(|| RouteStop {
             system: c.system.clone(),
             pos: p,
@@ -435,8 +436,8 @@ pub struct LocalBody {
 pub fn this_system(gs: &GameState) -> Vec<LocalBody> {
     let loc = &gs.location;
     let Some(sys) = gs.exploration.systems.get(&loc.system_address) else { return Vec::new() };
-    if loc.hyperspace || loc.system_address == 0 || sys.address != loc.system_address
-        || (!loc.system.is_empty() && !sys.name.is_empty() && !sys.name.eq_ignore_ascii_case(&loc.system))
+    if loc.system_address == 0 || sys.address != loc.system_address
+        || !crate::station::departure(gs).is_some_and(|name| sys.name.eq_ignore_ascii_case(name))
     {
         return Vec::new();
     }
@@ -763,6 +764,9 @@ mod tests {
             let b = sys.body_mut(id, name);
             (b.planet_class, b.landable, b.mining_locations, b.distance_ls) = (Some(class.into()), landable, locations, ls);
         }
+        gs.location.system = "Alpha".into();
+        assert!(this_system(&gs).is_empty());
+        gs.journal_arrival_in_session = true;
         let list = this_system(&gs);
         assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["2", "1", "4"], "most locations first, the gas giant left out");
         assert_eq!(list[0].ground.map(|g| g.class), Some(Class::Icy));

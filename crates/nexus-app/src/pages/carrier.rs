@@ -278,8 +278,11 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    if let Some(sys) = route_system(c, Timestamp::now()) {
-                        let here = c.system_address.map_or(sys.eq_ignore_ascii_case(&gs.location.system), |a| a == gs.location.system_address);
+                    if let Some(sys) = route_system(c, Timestamp::now())
+                        && let Some(origin) = crate::station::departure(gs)
+                    {
+                        let here = sys.eq_ignore_ascii_case(origin)
+                            && c.system_address.is_none_or(|a| a == gs.location.system_address);
                         if !here
                             && crate::widgets::primary_button(ui, &format!("{} Route my ship here", icon::NAVIGATION_ARROW))
                                 .on_hover_text(format!("Navigation plots a route from {} to {sys} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", gs.location.system))
@@ -470,6 +473,8 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
 fn design_02b_03_carrier_switch_and_route() {
     let mut gs = GameState::default();
     gs.carrier.id = Some(1);
+    gs.location.system = "Origin".into();
+    gs.journal_arrival_in_session = true;
     gs.carrier.name = "Atlas".into();
     gs.carrier.system = Some("Gamma".into());
     gs.carrier.stats_updated = Timestamp(1);

@@ -186,8 +186,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
 /// The current system has nothing scanned: say why the numbers are empty and where to go instead. With signals to
 /// list under it, as a card; alone, as the page's message.
 fn nothing_scanned(ui: &mut Ui, gs: &GameState, sys: Option<&SystemScan>, st: &mut ExplorationUi) {
-    let name = sys.map_or(gs.location.system.as_str(), |s| s.name.as_str());
-    let here = sys.is_none_or(|s| s.address == gs.location.system_address);
+    let origin = crate::station::departure(gs);
+    let name = sys.map(|s| s.name.as_str()).or(origin).unwrap_or("an unconfirmed system");
+    let here = origin.is_some() && sys.is_none_or(|s| s.address == gs.location.system_address);
     let populated = here && gs.location.info.population > 0;
     let (title, hint) = if populated {
         (
@@ -357,6 +358,13 @@ fn keep(f: HistoryFilter, s: DataStatus) -> bool {
 }
 
 /// Road to Riches: a tour of systems with valuable bodies to scan.
+fn tour_origin<'a>(gs: &'a GameState, typed: &'a str) -> Option<&'a str> {
+    match typed.trim() {
+        "" => crate::station::departure(gs),
+        explicit => Some(explicit),
+    }
+}
+
 fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<PlannedRoute> {
     tours::follow_range(&mut f.range, &mut f.auto_range, gs);
     let mut follow = None;
@@ -372,13 +380,14 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
         // The simple surface: from where, what, go. Every setting is in the bar under it.
         let busy = f.job.busy();
         let mut search = std::mem::take(&mut f.autorun);
+        let departure = crate::station::departure(gs);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-            ui.add(egui::TextEdit::singleline(&mut f.from).hint_text(format!("From {}", gs.location.system)).desired_width(200.0).margin(egui::Margin::symmetric(10, 6)))
+            ui.add(egui::TextEdit::singleline(&mut f.from).hint_text(departure.map_or_else(|| "Enter starting system".to_owned(), |s| format!("From {s}"))).desired_width(200.0).margin(egui::Margin::symmetric(10, 6)))
                 .on_hover_text("Where the tour starts: empty for where you are now.");
             widgets::segmented(ui, &mut f.kind, &[(BodyFilter::All, "All valuable"), (BodyFilter::EarthLike, "Earth-likes"), (BodyFilter::Ammonia, "Ammonia worlds"), (BodyFilter::RockyHmc, "Rocky & metal-rich")]);
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
-            search |= ui.add_enabled_ui(!busy, |ui| widgets::primary_button(ui, &label)).inner.clicked();
+            search |= ui.add_enabled_ui(!busy && (departure.is_some() || !f.from.trim().is_empty()), |ui| widgets::primary_button(ui, &label)).inner.clicked();
             if busy {
                 ui.spinner();
             }
@@ -410,10 +419,13 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
                 widgets::segmented(ui, &mut f.mapping, &[(true, "If I map them"), (false, "Scan only")]);
             });
         });
-        let from = match f.from.trim() {
-            "" => gs.location.system.clone(),
-            s => s.to_string(),
+        let Some(from) = tour_origin(gs, &f.from) else {
+            f.searched = None;
+            f.job = Slot::default();
+            ui.label("Enter a starting system or wait for a journal location.");
+            return;
         };
+        let from = from.to_owned();
         let range = f.range.clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end());
         let base = match f.kind {
             BodyFilter::All => RichesRouteRequest::road_to_riches(from, range).min_value(f.min_value),
@@ -472,7 +484,7 @@ fn tour_results(ui: &mut Ui, t: &Tour, mapping: bool) -> Option<PlannedRoute> {
             .font(display(size::HEADLINE))
             .color(pal::gold()),
         );
-        if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Shows it on the Navigation page and copies the next system after every jump").clicked() {
+        if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Opens the route in Navigation. Copying the next system follows your clipboard preference.").clicked() {
             follow = Some(t.planned("Road to riches"));
         }
         ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &t.web_url);
@@ -1243,6 +1255,18 @@ fn codex(ui: &mut Ui, gs: &GameState) {
 mod tests {
     use super::*;
     use nexus_journal::Timestamp;
+
+    #[test]
+    fn tour_origin_needs_confirmation_only_for_implicit_searches() {
+        let mut gs = GameState::default();
+        gs.location.system = "Previous".into();
+        assert_eq!(tour_origin(&gs, " "), None);
+        gs.journal_arrival_in_session = true;
+        assert_eq!(tour_origin(&gs, ""), Some("Previous"));
+        gs.location.hyperspace = true;
+        assert_eq!(tour_origin(&gs, ""), None);
+        assert_eq!(tour_origin(&gs, " Elsewhere "), Some("Elsewhere"));
+    }
 
     #[test]
     fn survey_reflows_real_rows_and_keeps_selection_across_filter_changes() {

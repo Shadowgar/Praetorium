@@ -644,7 +644,7 @@ fn along_route(
     action: &mut Option<Action>,
 ) {
     st.route.tick_result();
-    let from = gs.location.system.trim().to_string();
+    let from = crate::station::departure(gs).unwrap_or_default().trim().to_string();
     controls_row(ui, |ui| {
         let hint = route_end.map_or_else(|| "Destination system".to_string(), |e| format!("{e} (your route's end)"));
         label(ui, "To");
@@ -697,7 +697,9 @@ fn along_route(
             st.route.run_async(ui.ctx(), rt, async move { sf::along(&sp, &q, stops).await });
         }
     });
-    if to.is_none() {
+    if from.is_empty() {
+        footnote(ui, "Waiting for the journal to confirm your departure system.");
+    } else if to.is_none() {
         footnote(ui, "Type a destination, or plot a route in the game's galaxy map or on the Navigation page: its end is used.");
     }
     ui.add_space(6.0);
@@ -740,7 +742,7 @@ fn along_route(
     ui.add(egui::Label::new(RichText::new(line).color(pal::text())).wrap());
     ui.add_space(6.0);
     if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW))
-        .on_hover_text("The stops in order, then your destination, on the Navigation page; the next system goes to the clipboard after every jump")
+        .on_hover_text("The stops in order, then your destination, on the Navigation page; automatic copying follows your clipboard preference")
         .clicked()
     {
         let to_pos = found.ends.map(|(_, b)| b);

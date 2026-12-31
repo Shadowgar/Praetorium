@@ -278,15 +278,21 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
             }
             ui.label(RichText::new("within").color(pal::dim()));
             widgets::segmented(ui, &mut st.radius, &[(250, "250 ly"), (500, "500 ly"), (1000, "1,000 ly"), (2000, "2,000 ly")]);
-            let origin = gs.location.star_pos;
+            let origin = crate::station::departure_pos(gs);
+            if origin.is_none() { ui.label("Waiting for confirmed system coordinates."); }
             let cur = targets.get(st.target).or(targets.first()).copied();
             let key = origin.zip(cur).map(|(origin, species)| (species.name, st.radius, origin));
-            if st.searched.as_ref().map(|(species, radius, _)| (species, radius))
-                != key.as_ref().map(|(species, radius, _)| (species, radius))
-            {
+            if st.searched != key && st.searched.is_some() {
+                // A dated lead may still belong to a mission after travel. Only the
+                // displayed trip depends on still being at the search origin.
+                if let (Some((old, range, _)), Some((new, limit, _))) = (st.searched, key)
+                    && (old, range) != (new, limit)
+                {
+                    st.search_evidence.set(evidence::Kind::Predicted, None);
+                }
                 st.searched = None;
                 st.bonus_request = None;
-                st.search_evidence.set(evidence::Kind::Predicted, None);
+                st.timed = None;
                 st.job = Slot::default();
             }
             let busy = st.job.busy();
@@ -538,14 +544,16 @@ fn bonus_tour(gs: &GameState, species: &str, list: &[&Candidate]) -> PlannedRout
         })
         .collect();
     let summary = format!("{} planets · {species} · {} base if collected, {} if first logged", list.len(), short_credits(base), short_credits(total));
-    tours::tour_through("Bonus hunt", summary, gs.location.star_pos, tours::jump_range(gs), stops)
+    tours::tour_through("Bonus hunt", summary, crate::station::departure_pos(gs), tours::jump_range(gs), stops)
 }
 
 /// "Sure value": Spansh's exobiology planner, planets with species already on record.
 fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle) -> Option<ExoAction> {
     let k = &mut st.known;
     let mut action = None;
-    card_tinted(ui, icon::PLANT, "Sure value", pal::good(), |ui| {
+    let origin = crate::station::departure(gs);
+    card_tinted(ui, icon::PLANT, "Recorded species", pal::good(), |ui| {
+        if origin.is_none() { ui.label("Waiting for a confirmed starting system."); }
         let mut clicked = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
@@ -557,7 +565,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
             widgets::segmented(ui, &mut k.min_value, &[(1_000_000, "1 M+"), (5_000_000, "5 M+"), (10_000_000, "10 M+"), (20_000_000, "20 M+")]);
             let busy = k.job.busy();
             let label = if busy { format!("{} Searching…", icon::HOURGLASS) } else { format!("{} Search", icon::MAGNIFYING_GLASS) };
-            clicked = ui.add_enabled_ui(!busy && !gs.location.system.is_empty(), |ui| widgets::primary_button(ui, &label)).inner.clicked();
+            clicked = ui.add_enabled_ui(!busy && origin.is_some(), |ui| widgets::primary_button(ui, &label)).inner.clicked();
             if busy {
                 ui.spinner();
             }
@@ -577,8 +585,13 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                 }
             });
         }
-        let key = (gs.location.system.clone(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
+        let key = (origin.unwrap_or_default().to_owned(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
         let (radius, stops) = if st.automatic_known { (key.2.min(50), key.3.min(25)) } else { (key.2, key.3) };
+        if k.searched.as_ref().is_some_and(|old| old.0 != key.0) {
+            k.searched = None;
+            k.request = None;
+            k.job = Slot::default();
+        }
         if k.searched.as_ref().is_some_and(|old| old.1 != key.1 || old.2 != radius || old.3 != stops || old.4 != key.4) {
             k.searched = None;
             k.request = None;
@@ -612,7 +625,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                             .font(display(size::HEADLINE))
                             .color(pal::gold()),
                     );
-                    if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Shows it on the Navigation page and copies the next system after every jump").clicked() {
+                    if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Opens the route in Navigation. Copying the next system follows your clipboard preference.").clicked() {
                         action = Some(ExoAction::Follow(t.planned("Exobiology")));
                     }
                     ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &t.web_url);
