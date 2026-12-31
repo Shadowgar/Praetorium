@@ -511,7 +511,7 @@ impl NexusApp {
             match target {
                 Page::Exploration => {
                     self.explo.tab = pages::exploration::Tab::Current;
-                    self.explo.system = None;
+                    self.explo.follow_current();
                 }
                 Page::Exobiology => self.exo.tab = pages::exobio::Tab::ThisSystem,
                 _ => {}
@@ -1152,6 +1152,22 @@ impl NexusApp {
                         pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
+                        }
+                        pages::dashboard::Action::SurveyBody(address, id) => {
+                            self.explo.inspect_body(address, id);
+                            self.page = Page::Exploration;
+                        }
+                        pages::dashboard::Action::SampleBody(address, id) => {
+                            self.exo.inspect_body(gs, address, id);
+                            self.page = Page::Exobiology;
+                        }
+                        pages::dashboard::Action::Resource(symbol) => {
+                            self.mining_ui.inspect_resource(symbol);
+                            self.page = Page::Mining;
+                        }
+                        pages::dashboard::Action::MarketGood(market, good) => {
+                            self.market_ui.inspect_good(market, good);
+                            self.page = Page::Market;
                         }
                         pages::dashboard::Action::InspectStop => {
                             if let Some(stop) = station_brief {
@@ -1893,7 +1909,7 @@ impl NexusApp {
         self.map = Default::default();
         self.exo.retire_commander_results();
         self.explo.retire_commander_results();
-        self.mining_ui.find = Default::default();
+        self.mining_ui = Default::default();
         self.fleet.retire_commander_results();
         self.combat.retire_commander_results();
         self.eng.get_blueprint.retire_results();

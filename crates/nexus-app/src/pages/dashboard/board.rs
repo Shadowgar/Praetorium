@@ -1665,7 +1665,7 @@ pub(crate) fn render(
                     ui.horizontal_wrapped(|ui| {
                         if let Some(page) = view.destination(b.activity_row, live_view) {
                             if link(ui, &format!("Open {} workspace ↗", page.label())).clicked() {
-                                destination = Some(Action::Open(page));
+                                destination = view.handoff(b.activity_row, live_view);
                             }
                             if page != view.mode.page() && link(ui, &format!("Open {} workspace ↗", view.mode.page().label())).clicked() {
                                 destination = Some(Action::Open(view.mode.page()));

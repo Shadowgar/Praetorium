@@ -686,6 +686,13 @@ impl MarketUi {
         }
     }
 
+    pub(crate) fn inspect_good(&mut self, market: u64, good: String) {
+        if market == 0 { return; }
+        self.inspect_stop(market);
+        self.tile_filter = good;
+        self.prefs.tiles_show = TileShow::All;
+    }
+
     pub(crate) fn inspect_stop(&mut self, market: u64) {
         if market != 0 {
             self.open_tile(market, false);
@@ -5930,6 +5937,17 @@ mod tests {
         let mut wider = p.clone();
         r.apply(&mut wider);
         assert_eq!((wider.max_dist, wider.min_qty, wider.carriers, wider.min_pad), (820.0, 45, true, Some('L')));
+    }
+
+    #[test]
+    fn dashboard_buyer_opens_the_selected_market_and_good() {
+        let mut state = MarketUi::new(Default::default());
+        state.inspect_good(123, "Gold".into());
+        assert_eq!(state.tab, Tab::Docked);
+        assert_eq!(state.tile_filter, "Gold");
+        assert_eq!(state.tile_flash.unwrap().0, 123);
+        state.inspect_good(0, "Other".into());
+        assert_eq!(state.tile_filter, "Gold");
     }
 
     #[test]

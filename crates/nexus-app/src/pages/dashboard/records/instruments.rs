@@ -243,6 +243,9 @@ struct Item {
     workspace: Option<Page>,
     origin: Option<Id>,
     buyer: Option<Id>,
+    body: Option<(u64, u32)>,
+    market: Option<(u64, String)>,
+    resource: Option<String>,
     ambiguous: bool,
     caution: bool,
 }
@@ -263,6 +266,14 @@ impl Item {
     }
     fn origin(mut self, source: impl egui::AsId) -> Self {
         self.origin = Some(Id::new(source));
+        self
+    }
+    fn resource(mut self, symbol: &str) -> Self {
+        self.resource = (!symbol.trim().is_empty()).then(|| symbol.to_owned());
+        self
+    }
+    fn body(mut self, system: u64, body: u32) -> Self {
+        self.body = (system != 0).then_some((system, body));
         self
     }
     fn workspace(mut self, page: Page) -> Self {
@@ -381,6 +392,7 @@ impl Instrument {
                 // The age label changes each minute. Identify the underlying offer and stock instead.
                 item.buyer = Some(Id::new((&b.symbol, q.system_id64, &q.system, q.market_id, q.updated_unix,
                     q.price, q.quantity, b.held, q.is_planetary, &q.carrier_access)));
+                item.market = (q.market_id != 0).then(|| (q.market_id, b.good.clone()));
                 item.caution = q.quantity < b.held;
                 item.graphic = Graphic::Bar(q.quantity as f32 / max, Some(b.held as f32 / max));
                 item
@@ -602,6 +614,7 @@ impl Instrument {
                         };
                         self.items.push(
                             Item::new(b.short_name(&sys.name), traits.join(" · "), signals, "Map")
+                                .body(sys.address, b.id)
                                 .graphic(Graphic::Planet)
                                 .evidence(format!(
                                     "{} ({}) · Body {} · est. +{} from mapping",
@@ -628,6 +641,7 @@ impl Instrument {
                         Item::new(&s.species, &s.genus, format!("{} / 3", s.stage),
                             if active.is_some() { "Sampling" } else { "Recorded" })
                             .origin((s.system_address, s.body_id, &s.species_symbol, &s.variant, s.started.0, s.observed_at.0))
+                            .body(s.system_address, s.body_id)
                             .graphic(Graphic::Samples(s.stage as usize))
                             .evidence(format!(
                                 "{} · system {} / body {} · {}\n{}",
@@ -649,6 +663,7 @@ impl Instrument {
                     self.items.push(
                         Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
                             .origin((b.system_address, b.body_id, &b.species_symbol, &b.variant_symbol, b.ts.0))
+                            .body(b.system_address, b.body_id)
                             .graphic(Graphic::Samples(3))
                             .evidence(format!("{} · system {} / body {} · {} · Base {}",
                                 b.body_name, b.system_address, b.body_id, stamp(b.ts), credits(b.value))),
@@ -737,6 +752,7 @@ impl Instrument {
                     )
                     .origin((&i.symbol, market.map(|m| (m.market_id, m.timestamp.0)), cargo.updated.0))
                     .evidence(format!("{}\n{}", at(0), at(1)));
+                    item.market = market.filter(|m| m.market_id != 0).map(|m| (m.market_id, i.name.clone()));
                     if let Some(n) = q.and_then(|q| q.demand).filter(|n| *n >= 0)
                         && max > 0.
                     {
@@ -795,7 +811,8 @@ impl Instrument {
                         .unwrap_or_else(|| "No matching refinement in the displayed session.".into());
                     self.items.push(
                         Item::new(&i.name, "Recorded cargo", format!("{} t", i.count), "Held")
-                            .origin((&symbol, cargo.updated.0))
+                            .resource(&symbol)
+                            .origin((&symbol, cargo.updated.0, i.mission_id, i.stolen))
                             .graphic(Graphic::Swatch(j))
                             .evidence(format!("Cargo · {}\n{extraction}", stamp(cargo.updated))),
                     );
@@ -1467,6 +1484,7 @@ impl Instrument {
         live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
                 && r.workspace == item.workspace && r.name == item.name
+                && r.body == item.body && r.market == item.market && r.resource == item.resource
                 && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
                 && r.value == item.value && r.state == item.state && r.evidence == item.evidence
         })
@@ -1486,6 +1504,20 @@ impl Instrument {
     pub(in crate::pages::dashboard) fn destination(&self, index: usize, live: &Self) -> Option<Page> {
         let item = self.items.get(index)?;
         Some(self.current(item, live)?.workspace.unwrap_or_else(|| self.mode.page()))
+    }
+
+    /// Carry structured identifiers from the reviewed row. The displayed label can
+    /// be shortened or shared by several bodies, stations or commodities.
+    pub(in crate::pages::dashboard) fn handoff(&self, index: usize, live: &Self) -> Option<Action> {
+        let current = self.current(self.items.get(index)?, live)?;
+        let page = current.workspace.unwrap_or_else(|| self.mode.page());
+        Some(match (page, current.body, &current.market) {
+            (Page::Exploration, Some((address, id)), _) => Action::SurveyBody(address, id),
+            (Page::Exobiology, Some((address, id)), _) => Action::SampleBody(address, id),
+            (Page::Market, _, Some((id, good))) => Action::MarketGood(*id, good.clone()),
+            (Page::Mining, _, _) => current.resource.clone().map_or(Action::Open(page), Action::Resource),
+            _ => Action::Open(page),
+        })
     }
 
     pub(in crate::pages::dashboard) fn inspect(
@@ -1712,6 +1744,8 @@ mod targeted_review {
         assert!(survey.items[1].sub.contains("Class 1"));
         gs.exploration.systems.get_mut(&42).unwrap().body_mut(2, "Sol A").mapped = true;
         let refreshed = view(&gs, Survey);
+        assert!(matches!(survey.handoff(1, &refreshed), Some(Action::SurveyBody(42, 1))));
+        assert!(survey.handoff(0, &refreshed).is_none());
         assert_eq!(survey.destination(0, &refreshed), None);
         assert_eq!(survey.destination(1, &refreshed), Some(Page::Exploration));
         gs.location.system = "Another system".into();
@@ -1820,6 +1854,7 @@ mod targeted_review {
         assert_eq!(v.items.len(), 2);
         assert_eq!(v.items[0].value, "2 / 3");
         assert_eq!(v.items[1].name, "Second");
+        assert!(matches!(v.handoff(1, &v), Some(Action::SampleBody(11, 2))));
         assert_eq!(v.aside, "1 complete here · 3 held overall");
         for key in ["11 / body 1", "22 / body 2", "11 / body 2"] {
             assert!(v.records.iter().any(|r| r.contains(key)));
@@ -1894,10 +1929,12 @@ mod targeted_review {
         refreshed.age += 60;
         let live = v.clone().comparison(None, &[refreshed.clone()]);
         assert_eq!(combined.destination(0, &live), Some(Page::Market));
+        assert!(matches!(combined.handoff(0, &live), Some(Action::MarketGood(456, good)) if good == "gold"));
         assert!(combined.current(&combined.items[0], &live).unwrap().sub.contains("2 min ago"));
         assert_eq!(combined.destination(0, &v), None);
         let duplicate = v.clone().comparison(None, &[buyer.clone(), refreshed.clone()]);
         assert_eq!(combined.destination(0, &duplicate), None);
+        assert!(combined.handoff(0, &duplicate).is_none());
         refreshed.symbol = "different".into();
         assert_eq!(combined.destination(0, &v.clone().comparison(None, &[refreshed])), None);
         let mut repriced = buyer;
@@ -1948,6 +1985,7 @@ mod targeted_review {
         assert!(!historical.items[0].evidence.contains("7 t refined"));
         assert!(historical.items[1].evidence.contains("Last recorded session"));
         assert!(historical.items[1].evidence.contains("7 t refined"));
+        assert!(matches!(historical.handoff(1, &historical), Some(Action::Resource(s)) if s == "silver"));
         assert_eq!(historical.items[2].value, "Unknown");
         gs.mining.session = Some(Default::default());
         let current = view(&gs, Mining);

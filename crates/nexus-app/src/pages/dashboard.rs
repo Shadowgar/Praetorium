@@ -437,6 +437,10 @@ pub(crate) fn preview(mut context: Context, tab: Option<&str>, draft: &mut Strin
 }
 
 pub enum Action {
+    SurveyBody(u64, u32),
+    SampleBody(u64, u32),
+    MarketGood(u64, String),
+    Resource(String),
     InspectStop,
     Create,
     Open(super::Page),

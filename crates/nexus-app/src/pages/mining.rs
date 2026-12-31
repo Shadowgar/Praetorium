@@ -199,6 +199,7 @@ pub enum Tab {
 pub struct MiningUi {
     pub tab: Tab,
     pub find: WhereUi,
+    resource: Option<String>,
 }
 
 impl MiningUi {
@@ -207,7 +208,27 @@ impl MiningUi {
     pub fn new(tab: Option<&str>, autorun: bool) -> Self {
         let find = WhereUi::new(tab, autorun);
         let tab = if tab.is_some_and(|t| matches!(t, "where" | "where-route") || t.starts_with("where:")) { Tab::Where } else { Tab::Sites };
-        MiningUi { tab, find }
+        MiningUi { tab, find, resource: None }
+    }
+
+    pub(crate) fn inspect_resource(&mut self, symbol: String) {
+        self.tab = Tab::Sites;
+        self.resource = Some(symbol);
+    }
+
+    fn resource_summary(&self, gs: &GameState) -> Option<String> {
+        let symbol = self.resource.as_deref()?;
+        let mut goods = gs.inventory.cargo.items.iter()
+            .filter(|g| nexus_journal::companion::commodity_symbol(&g.symbol) == symbol);
+        let first = goods.next()?;
+        let count = goods.fold(first.count, |sum, g| sum.saturating_add(g.count));
+        if count <= 0 { return None; }
+        let session = gs.mining.session.as_ref().map(|s| ("Active session", s))
+            .or_else(|| gs.mining.history.last().map(|s| ("Last recorded session", s)));
+        let refined = session.and_then(|(label, s)| {
+            s.by_symbol.get(symbol).map(|n| format!("{label} · {n} t refined"))
+        }).unwrap_or_else(|| "No matching refinement recorded".into());
+        Some(format!("{} ({symbol}) · {count} t in recorded cargo · {refined}", first.name))
     }
 }
 
@@ -228,6 +249,15 @@ pub fn show(
     ui.add_space(GAP);
     match st.tab {
         Tab::Sites => {
+            if let Some(summary) = st.resource_summary(gs) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(summary);
+                    if ui.button("Clear selection").clicked() { st.resource = None; }
+                });
+                ui.small("Refining totals do not establish the origin of held cargo.");
+            } else {
+                st.resource = None;
+            }
             let (changed, action) = sessions_and_sites(ui, gs, prefs);
             (changed, action, None)
         }
@@ -1012,6 +1042,21 @@ mod tests {
         let site = gs.mining.sites.entry(key).or_insert_with(|| SurfaceSite::new(key, "Alpha", "Alpha 1"));
         site.radius_m = Some(1_000_000.0);
         site.spots.push(Spot { lat, lon: 20.0, refined: [(commodity.to_string(), 1)].into(), found: Timestamp(1), points: vec![(lat, 20.0)] });
+    }
+
+    #[test]
+    fn resource_handoff_separates_equal_labels_and_cleared_cargo() {
+        let mut gs = GameState::default();
+        let mut ui = MiningUi::default();
+        for (symbol, count) in [("gold", 2), ("silver", 3), ("silver", 1)] {
+            gs.inventory.cargo.items.push(nexus_model::inventory::CargoEntry {
+                symbol: symbol.into(), name: "Same".into(), count, ..Default::default()
+            });
+        }
+        ui.inspect_resource("silver".into());
+        assert!(ui.resource_summary(&gs).unwrap().contains("4 t in recorded cargo"));
+        gs.inventory.cargo.items.truncate(1);
+        assert!(ui.resource_summary(&gs).is_none());
     }
 
     #[test]

@@ -167,6 +167,19 @@ const ROWS: usize = 25;
 const TOUR_PLANETS: usize = 15;
 
 impl ExobioUi {
+    pub(crate) fn inspect_body(&mut self, gs: &GameState, address: u64, id: u32) {
+        self.tab = Tab::ThisSystem;
+        let body = gs.exploration.current_system()
+            .filter(|s| s.address == address && gs.location.system_address == address && !gs.location.hyperspace)
+            .and_then(|s| s.bodies.get(&id))
+            .filter(|b| b.bio_signals > 0 || !b.organics.is_empty());
+        self.queue = BodyQueue {
+            system: body.map(|_| address),
+            selected: body.map(|_| id),
+            ..Default::default()
+        };
+    }
+
     pub fn retire_commander_results(&mut self) {
         self.automatic_known = false;
         self.bonus_request = None;
@@ -1049,6 +1062,19 @@ mod tests {
             value: 19_010_800,
             bonus_expected: false,
         }
+    }
+
+    #[test]
+    fn dashboard_sample_opens_only_a_matching_biological_body() {
+        let mut gs = GameState::default();
+        let mut state = ExobioUi::default();
+        gs.location.system_address = 11;
+        gs.exploration.enter_system(11, "One", None, Timestamp(1));
+        gs.exploration.systems.get_mut(&11).unwrap().body_mut(2, "One A").bio_signals = 1;
+        state.inspect_body(&gs, 11, 2);
+        assert_eq!(state.queue.selected, Some(2));
+        state.inspect_body(&gs, 99, 2);
+        assert!(state.queue.selected.is_none());
     }
 
     #[test]

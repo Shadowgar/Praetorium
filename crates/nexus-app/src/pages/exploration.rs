@@ -100,6 +100,23 @@ pub struct ExplorationUi {
 }
 
 impl ExplorationUi {
+    pub(crate) fn inspect_body(&mut self, address: u64, body: u32) {
+        self.tab = Tab::Current;
+        self.system = Some(address);
+        self.filter_system = Some(address);
+        self.query.clear();
+        self.bio_only = false;
+        self.terraformable = false;
+        self.selected_body = Some(body);
+        self.reveal = true;
+    }
+
+    pub(crate) fn follow_current(&mut self) {
+        self.system = None;
+        self.selected_body = None;
+        self.reveal = false;
+    }
+
     pub fn retire_commander_results(&mut self) {
         self.selected_body = None;
         self.system = None;
@@ -130,7 +147,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
         if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Current, "Current system"), (Tab::Find, "Find valuable bodies"), (Tab::Unsold, "Unsold data"), (Tab::History, "History"), (Tab::Codex, "Codex")]) {
             st.tab = t;
             if t == Tab::Current {
-                st.system = None;
+                st.follow_current();
             }
         }
         ui.scope(|ui| {
@@ -553,7 +570,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
     if sys.bodies.values().all(|b| b.kind == BodyKind::BeltCluster) {
         // Nothing scanned: four cards of zeros would only look broken.
         if st.system.is_some() && Some(sys.address) != gs.exploration.current && widgets::button(ui, &format!("{} Back to the current system", icon::ARROW_U_UP_LEFT)).clicked() {
-            st.system = None;
+            st.follow_current();
         }
         nothing_scanned(ui, gs, Some(sys), st);
         signals_panel(ui, sys, sys.address == gs.location.system_address);
@@ -570,7 +587,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
             source: "System survey · last visit".into(), observed_at: Some(sys.last_visit),
         });
         if st.system.is_some() && Some(sys.address) != gs.exploration.current && widgets::button(ui, "Back to the current system").clicked() {
-            st.system = None;
+            st.follow_current();
         }
         field::facts(ui, &[
             ("FSS progress", progress, pal::text()),
@@ -593,6 +610,8 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
     });
     ui.add_space(6.0);
     if st.filter_system != Some(sys.address) {
+        st.selected_body = None;
+        st.reveal = false;
         st.filter_system = Some(sys.address);
         st.query.clear();
         st.bio_only = false;
@@ -1255,7 +1274,9 @@ mod tests {
             assert!(has("Survey <A> & *B*"), "literal evidence");
             assert!(has("Unknown"), "missing readings");
         }
-        st.selected_body = Some(2);
+        st.inspect_body(12, 2);
+        assert_eq!(st.system, Some(12));
+        assert_eq!(st.selected_body, Some(2));
         st.query = "no such body".into();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             system_view(ui, &gs, sys, &mut st, 100_000);
