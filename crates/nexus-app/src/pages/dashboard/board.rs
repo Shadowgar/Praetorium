@@ -60,6 +60,7 @@ pub(crate) struct Board {
 }
 #[derive(Default)]
 pub(crate) struct Connections {
+    pub catalog: Option<nexus_galaxy::GalaxyDb>,
     pub station: Option<crate::station::Brief>,
     pub buyers: Vec<crate::finder::Buyer>,
     pub colors: Option<crate::app::shell::foundation::Colors>,
@@ -1068,7 +1069,7 @@ pub(crate) fn render(
         rows
     };
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
-        matches!(mode, Survey | Sampling), connections.route).with_mission(current);
+        matches!(mode, Survey | Sampling), connections.route).with_mission(current).with_catalog(connections.catalog.as_ref());
     b.route.bind(&route);
     let evaluations = if mode == Docked && offers.is_empty() {
         proposal.and_then(|p| p.mission.as_ref()).map(|m| m.candidate_records()).unwrap_or_default()

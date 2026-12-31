@@ -5,6 +5,7 @@ use crate::pages::navigation::{self as nav, PlannedRoute, Waypoint};
 use egui::StrokeKind;
 use nexus_journal::companion::RouteHop;
 use system::line_at;
+mod scouting;
 
 const UNK: &str = "Unknown";
 pub(super) const TABS: [&str; 3] = ["Itinerary", "Fuel & refueling", "Evidence & limits"];
@@ -57,6 +58,7 @@ pub(in crate::pages::dashboard) struct Selection {
     reveal: bool,
     pub(super) tab: usize,
     explain: bool,
+    scout: scouting::Report,
 }
 impl Selection {
     pub(super) fn scroll_id(&self) -> impl std::hash::Hash + std::fmt::Debug + use<> {
@@ -131,6 +133,7 @@ impl Node {
 }
 pub(in crate::pages::dashboard) struct View<'a> {
     g: &'a GameState,
+    catalog: Option<&'a nexus_galaxy::GalaxyDb>,
     plan: Option<&'a PlannedRoute>,
     active: bool,
     scope: Scope,
@@ -228,13 +231,8 @@ impl<'a> View<'a> {
                 leg: None,
                 origin: true,
             });
-        } else if active
-            && !carrier
-            && loc.system_address != 0
-            && !loc.system.is_empty()
-            && !loc.hyperspace
-        {
-            prev = finite(loc.star_pos)
+        } else if active && !carrier && loc.system_address != 0 {
+            prev = crate::station::departure_pos(g);
         }
         let mut total = Some(0f64);
         for (i, w) in points.into_iter().enumerate() {
@@ -274,6 +272,7 @@ impl<'a> View<'a> {
         let paused = ahead > 0 && (survey || loc.on_foot || loc.landed || loc.in_srv);
         Self {
             g,
+            catalog: None,
             plan,
             scope,
             nodes,
@@ -292,6 +291,10 @@ impl<'a> View<'a> {
             arrived,
             snapshot,
         }
+    }
+    pub(in crate::pages::dashboard) fn with_catalog(mut self, db: Option<&'a nexus_galaxy::GalaxyDb>) -> Self {
+        self.catalog = db;
+        self
     }
     fn next(&self) -> Option<&Node> {
         self.nodes.iter().find(|n| !n.origin)
@@ -1426,7 +1429,7 @@ impl View<'_> {
             ui.add_space(6.);
         }
     }
-    fn selected(&self, ui: &mut Ui, l: LayoutSpec, state: &Selection) {
+    fn selected(&self, ui: &mut Ui, l: LayoutSpec, state: &mut Selection) {
         let c = l.0;
         let Some(n) = self.nodes.iter().find(|n| Some(n.id) == state.stop) else {
             system::note(ui, c, "No verified upcoming waypoint to inspect.");
@@ -1476,15 +1479,7 @@ impl View<'_> {
                     n.quality(false).into()
                 },
             ),
-            (
-                "Visit status",
-                if n.origin {
-                    "Location match"
-                } else {
-                    "Unverified"
-                }
-                .into(),
-            ),
+            ("Journal visits", scouting::visits(self.g, n)),
             ("Station access", "Unverified".into()),
             (
                 "Boost suitability",
@@ -1558,6 +1553,9 @@ impl View<'_> {
             ui.label(RichText::new("System").size(11.).color(c.muted));
             nav::copy_route_system(ui, &w.system, c.accent);
         });
+        if !n.origin {
+            state.scout.show(ui, self.g, n, self.catalog);
+        }
     }
     fn progress(
         &self,

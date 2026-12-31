@@ -33,6 +33,7 @@ impl NexusApp {
         };
         pages::dashboard::Connections {
             station: None,
+            catalog: self.market.db.clone(),
             buyers: self.buyers.quotes(model),
             colors: Some(c),
             balance: BalanceEvidence::capture(AssessmentEvidence::capture(model, live)),
