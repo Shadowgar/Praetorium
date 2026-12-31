@@ -77,6 +77,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
     let cfg = ai.provider();
     let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), ai.is_ready(), media);
     if st.context_open {
+        let mut inspecting = false;
         let colors = crate::theme::workspace_colors();
         let dialog = egui::Modal::new(egui::Id::new("ask-general-context"))
             .frame(egui::Frame::new().fill(colors.dialog).stroke(egui::Stroke::new(1., colors.border)).corner_radius(8).inner_margin(15))
@@ -106,7 +107,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     super::dashboard::context_heading(ui);
                     ui.strong("General Ask · Select records");
                     if !gs.last_event.is_zero() { ui.small(format!("Journal · {}", gs.last_event.to_local_string("%d %b %Y, %H:%M:%S"))); }
-                    ui.label("Attach the active objective to ask about that goal. Inspect Activity and Watch on the Dashboard.");
+                    ui.label("Inspect opens the live Dashboard record. Selecting a copy keeps its original reading with this draft.");
                     if ai.is_ready() && !cfg.tools_enabled() {
                         ui.label("Text-only model requests exclude gameplay context and tools.");
                     }
@@ -121,6 +122,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                                         ui.set_min_height(54.);
                                         ui.label(RichText::new(name).font(crate::theme::bold(13.)));
                                         ui.add(egui::Label::new(RichText::new(value).size(12.).color(colors.muted)).wrap());
+                                        inspecting |= super::dashboard::inspect_record(ui, name);
                                         super::dashboard::attach(ui, svc, name, value, observed, objective.map(|o| o.0));
                                     });
                             }
@@ -133,12 +135,17 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     for row in copies.chunks(columns) {
                         ui.columns(columns, |cols| {
                             for (col, &name) in cols.iter_mut().zip(row) {
-                                let Some(copy) = svc.selections.iter().find(|s| s.name == name) else { continue };
+                                let copy = svc.selections.iter().find(|s| s.name == name);
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
                                     .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.set_min_height(54.);
                                         ui.label(RichText::new(name).font(crate::theme::bold(13.)));
+                                        inspecting |= super::dashboard::inspect_record(ui, name);
+                                        let Some(copy) = copy else {
+                                            ui.small("Select a copy in Dashboard context.");
+                                            return;
+                                        };
                                         ui.add(egui::Label::new(RichText::new(&copy.value).size(12.).color(colors.muted)).wrap());
                                         super::dashboard::selected_time(ui, copy.observed);
                                         if ui.add(egui::Button::new(format!("Remove {name}")).small().wrap()).clicked() {
@@ -151,6 +158,10 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     if let Some(name) = remove { svc.selections.retain(|s| s.name != name); }
                 });
             });
+        if inspecting {
+            st.context_open = false;
+            return AskAction::Dashboard;
+        }
         if dialog.should_close() {
             st.context_open = false;
             st.focus_composer = true;

@@ -2318,6 +2318,43 @@ mod tests {
     }
 
     #[test]
+    fn full_ask_opens_each_dashboard_record_without_a_selected_copy() {
+        use crate::pages::ask::{self, AskAction, AskUi};
+        for (label, target) in [
+            ("Inspect current activity", Section::Current), ("Inspect Watch", Section::Watch),
+            ("Inspect system", Section::Location), ("Inspect route", Section::Route),
+            ("Inspect ship", Section::Ship), ("Inspect objective", Section::Objective),
+        ] {
+            let mut screen = Screen::new(1220., 705.);
+            let media = Catalogue::load(&screen.ctx);
+            let gs = GameState::default();
+            let mut service = crate::assistant::AssistantService::default();
+            let mut st = AskUi::default();
+            st.input = "Unsent".into();
+            let mut ai = Default::default();
+            let mut opened = false;
+            let mut draw = |ui: &mut Ui| {
+                match ask::show(ui, &mut service, &mut st, &mut ai, &media, &gs, None, None) {
+                    AskAction::Dashboard => opened = true,
+                    AskAction::None => {}
+                    _ => panic!("unexpected context action"),
+                }
+            };
+            screen.settle(&mut draw);
+            screen.click(icon::PLUS, &mut draw);
+            for _ in 0..6 {
+                if screen.find(label).is_some() { break; }
+                screen.scroll(600., 565., -100., &mut draw);
+            }
+            screen.click(label, &mut draw);
+            assert!(opened);
+            assert!(screen.ctx.data_mut(|d| d.get_temp::<Section>(egui::Id::new("dashboard-details"))) == Some(target), "{label}");
+            assert_eq!(st.input, "Unsent");
+            assert!(service.selections.is_empty() && service.exchanges.is_empty());
+        }
+    }
+
+    #[test]
     fn six_records_and_one_draft_are_reachable_across_both_context_dialogs() {
         use crate::pages::ask::{self, AskAction, AskUi};
         use crate::assistant::{AssistantService, Snapshot};

@@ -699,6 +699,24 @@ fn name_control(response: &egui::Response, name: &'static str) {
     }
 }
 
+/// Full Ask opens the same inspectors as the Dashboard without changing the draft.
+pub(super) fn inspect_record(ui: &mut Ui, name: &str) -> bool {
+    let (section, label) = match name {
+        "Current system" => (Section::Location, "Inspect system"),
+        "Active objective" => (Section::Objective, "Inspect objective"),
+        "Navigation" => (Section::Route, "Inspect route"),
+        "Active ship" => (Section::Ship, "Inspect ship"),
+        "Activity intelligence" => (Section::Current, "Inspect current activity"),
+        "Operational Watch" => (Section::Watch, "Inspect Watch"),
+        _ => return false,
+    };
+    if ui.link(label).on_hover_text("Open the current Dashboard record. Your draft and selected copies stay unchanged.").clicked() {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), section));
+        return true;
+    }
+    false
+}
+
 pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>,
     planned: Option<&'a super::navigation::PlannedRoute>) -> [(&'static str, &'a str, Timestamp); 4] {
     let destination = if gs.location.hyperspace {
