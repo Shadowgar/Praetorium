@@ -24,7 +24,12 @@ pub fn tint(p: Priority) -> Color32 {
     }
 }
 
+pub(crate) fn ship_specific(a: &Alert) -> bool {
+    matches!(a.kind, nexus_model::AlertKind::Navigation | nexus_model::AlertKind::Combat)
+}
+
 pub struct AlertHistory {
+    since_ship_change: usize,
     /// Newest last, each with the moment it came in.
     items: VecDeque<(Alert, Instant)>,
     /// Alerts that came in while the list was closed: the bell's badge.
@@ -44,13 +49,21 @@ impl Default for AlertHistory {
 impl AlertHistory {
     /// An empty history that counts from `since` (the default: now).
     pub fn since(since: Timestamp) -> Self {
-        AlertHistory { items: VecDeque::new(), unseen: 0, open: false, since }
+        AlertHistory { since_ship_change: 0, items: VecDeque::new(), unseen: 0, open: false, since }
+    }
+
+    pub fn ship_changed(&mut self) {
+        self.since_ship_change = 0;
     }
 
     /// Keeps an alert. False for a repeat, the same title and detail as one of the last few within 20 seconds: it
     /// isn't kept, nor shown as a banner again.
     pub fn push(&mut self, a: &Alert) -> bool {
-        let repeat = self.items.iter().rev().take(4).any(|(b, at)| b.kind == a.kind && b.priority == a.priority && b.title == a.title && b.detail == a.detail && at.elapsed() < Duration::from_secs(20));
+        let recent = if ship_specific(a) { self.since_ship_change.min(4) } else { 4 };
+        let repeat = self.items.iter().rev().take(recent).any(|(b, at)| {
+            b.kind == a.kind && b.priority == a.priority && b.title == a.title
+                && b.detail == a.detail && at.elapsed() < Duration::from_secs(20)
+        });
         if repeat {
             return false;
         }
@@ -58,6 +71,7 @@ impl AlertHistory {
             self.items.pop_front();
         }
         self.items.push_back((a.clone(), Instant::now()));
+        self.since_ship_change = (self.since_ship_change + 1).min(KEEP);
         if !self.open {
             self.unseen += 1;
         }
@@ -183,6 +197,19 @@ mod tests {
         warning.kind = AlertKind::Carrier;
         assert!(h.push(&warning));
         assert_eq!(h.unseen(), 3);
+    }
+
+    #[test]
+    fn switching_ships_preserves_history_and_rearms_ship_warnings() {
+        let mut history = AlertHistory::default();
+        let warning = alert("Fuel low");
+        let mut other = alert("Carrier arrived");
+        other.kind = AlertKind::Carrier;
+        assert!(history.push(&warning) && history.push(&other));
+        history.ship_changed();
+        assert!(history.push(&warning));
+        assert!(!history.push(&other));
+        assert_eq!(history.items.len(), 3);
     }
 
     #[test]

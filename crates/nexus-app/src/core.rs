@@ -155,7 +155,7 @@ pub struct Core {
     /// All discovered journal events. Raw reads check the indexed file and line identity.
     pub index: Arc<RwLock<JournalIndex>>,
     pub status: Arc<RwLock<CoreStatus>>,
-    pub alerts: Receiver<((u64, u64), Alert)>,
+    pub alerts: Receiver<((u64, u64), Option<u64>, Alert)>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
     stop: Arc<AtomicBool>,
@@ -236,7 +236,7 @@ fn run(
     status: Arc<RwLock<CoreStatus>>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
-    alert_tx: Sender<((u64, u64), Alert)>,
+    alert_tx: Sender<((u64, u64), Option<u64>, Alert)>,
     stop: Arc<AtomicBool>,
     repaint: impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -289,7 +289,7 @@ fn replay_and_follow(
     status: &RwLock<CoreStatus>,
     subscribers: &RwLock<Vec<Sender<LiveMsg>>>,
     scope_listener: &ScopeListener,
-    alert_tx: &Sender<((u64, u64), Alert)>,
+    alert_tx: &Sender<((u64, u64), Option<u64>, Alert)>,
     stop: &AtomicBool,
     repaint: &impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -422,7 +422,7 @@ fn replay_and_follow(
                 break;
             }
         }
-        let alert_scope;
+        let (alert_scope, alert_ship);
         let mut alerts = Alerts::live();
         alerts.high_value_threshold = scan_alert_threshold.load(Ordering::Relaxed);
         quiet.high_value_threshold = alerts.high_value_threshold;
@@ -439,8 +439,8 @@ fn replay_and_follow(
                         }
                         let ctx = EventCtx { ts: le.raw.ts, name: &le.raw.name, line: &le.raw.line, live };
                         let commander_generation = m.active_generation();
-                        let previous_ship = crate::launch::tracing_cockpit()
-                            .then(|| m.active().and_then(|gs| gs.fleet.current_ship_id));
+                        let previous_ship = m.active().and_then(|gs| gs.fleet.current_ship_id);
+                        let queued = alerts.items.len();
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply(&ctx, &le.event, target)) {
                             status.write().cockpit = Default::default();
@@ -454,12 +454,16 @@ fn replay_and_follow(
                         }
                         snapshots.announce(&m, ctx.name, ctx.ts);
                         let boundary = status.write().cockpit.journal(&m, ctx.name, ctx.ts);
-                        if let Some(previous) = previous_ship {
+                        let ship_changed = previous_ship != m.active().and_then(|gs| gs.fleet.current_ship_id);
+                        if ship_changed && m.active_generation() == commander_generation {
+                            retire_previous_ship(&mut alerts.items, queued);
+                        }
+                        if crate::launch::tracing_cockpit() {
                             crate::cockpit_trace::journal(
                                 ctx.ts,
                                 live,
                                 m.active_generation() != commander_generation,
-                                previous != m.active().and_then(|gs| gs.fleet.current_ship_id),
+                                ship_changed,
                                 boundary,
                             );
                         }
@@ -555,6 +559,7 @@ fn replay_and_follow(
             }
             // A watch batch may span a commander change. Never relabel earlier alerts.
             alert_scope = (m.source_generation(), m.active_generation());
+            alert_ship = m.active().and_then(|gs| gs.fleet.current_ship_id);
             if m.verified_fid().is_none() {
                 alerts.items.clear();
             }
@@ -573,7 +578,7 @@ fn replay_and_follow(
             return false;
         }
         for a in alerts.items {
-            let _ = alert_tx.send((alert_scope, a));
+            let _ = alert_tx.send((alert_scope, alert_ship, a));
         }
         if !forward.is_empty() {
             let mut subs = subscribers.write();
@@ -815,4 +820,28 @@ mod tests {
         apply(&mut model, &mut snapshots, OWNER_B);
         assert!(!snapshots.admit(&model, &cargo).accepted());
     }
+}
+
+/// Keep alerts raised by the switching event itself and non-ship messages in the batch.
+fn retire_previous_ship(items: &mut Vec<Alert>, queued: usize) {
+    let mut index = 0;
+    items.retain(|a| {
+        let keep = index >= queued || !crate::alert_history::ship_specific(a);
+        index += 1;
+        keep
+    });
+}
+
+#[test]
+fn ship_change_in_a_batch_keeps_new_warnings_and_non_ship_alerts() {
+    use nexus_model::{AlertKind, Priority};
+    let alert = |kind, title: &str| Alert::new(Timestamp::now(), kind, Priority::High, title);
+    let mut items = vec![
+        alert(AlertKind::Navigation, "Old fuel"),
+        alert(AlertKind::Missions, "Deadline"),
+        alert(AlertKind::Combat, "Old hull"),
+        alert(AlertKind::Navigation, "New fuel"),
+    ];
+    retire_previous_ship(&mut items, 3);
+    assert_eq!(items.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Deadline", "New fuel"]);
 }

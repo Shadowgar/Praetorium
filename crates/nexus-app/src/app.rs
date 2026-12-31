@@ -99,6 +99,7 @@ pub struct NexusApp {
     toasts: Vec<Toast>,
     /// Every alert of this run, behind the bell in the toolbar.
     alert_scope: Option<(u64, u64)>,
+    alert_ship: Option<u64>,
     alert_history: crate::alert_history::AlertHistory,
     speaker: Speaker,
     applied_scale: f32,
@@ -326,6 +327,7 @@ impl NexusApp {
                 Vec::new()
             },
             alert_scope: None,
+            alert_ship: None,
             alert_history,
             speaker,
             applied_scale: 0.0,
@@ -545,13 +547,27 @@ impl NexusApp {
         {
             let model = self.core.model.read();
             let scope = (model.source_generation(), model.active_generation());
-            if self.alert_scope.replace(scope).is_some_and(|old| old != scope) {
+            let changed = self.alert_scope.replace(scope).is_some_and(|old| old != scope);
+            let ship = model.active().and_then(|gs| gs.fleet.current_ship_id);
+            if changed || model.verified_fid().is_none() {
+                self.speaker.retire_below(u8::MAX);
+            }
+            if ship != self.alert_ship {
+                self.speaker.retire_ship();
+                self.alert_history.ship_changed();
+                self.overlay.retire_ship();
+                self.toasts.retain(|t| !crate::alert_history::ship_specific(&t.alert));
+                self.alert_ship = ship;
+            }
+            if changed {
                 self.alert_history = Default::default();
                 self.toasts.clear();
                 self.overlay.retire_scope();
             }
-            for (origin, alert) in self.core.alerts.try_iter() {
-                if origin == scope && model.verified_fid().is_some() {
+            for (origin, origin_ship, alert) in self.core.alerts.try_iter() {
+                if origin == scope && model.verified_fid().is_some()
+                    && (origin_ship == ship || !crate::alert_history::ship_specific(&alert))
+                {
                     incoming.push(alert);
                 }
             }
@@ -569,7 +585,7 @@ impl NexusApp {
             };
             if self.settings.tts_enabled && !self.overrides.mute && prio >= self.settings.tts_min_priority
                 && let Some(s) = &a.speech {
-                    self.speaker.say(s.clone());
+                    self.speaker.alert(prio, crate::alert_history::ship_specific(&a), s.clone());
                 }
             self.overlay.alert(&a);
             if !crate::launch::local_only()
@@ -1817,6 +1833,10 @@ impl NexusApp {
         if changed {
             self.settings_dirty = Some(Instant::now());
             self.core.set_scan_alert_threshold(self.settings.high_value_threshold);
+            let threshold = if self.settings.tts_enabled && !self.overrides.mute {
+                self.settings.tts_min_priority
+            } else { u8::MAX };
+            self.speaker.retire_below(threshold);
             self.speaker.set_rate(self.settings.tts_rate);
             self.speaker.set_volume(self.settings.tts_volume);
             self.speaker.set_voice(&self.settings.tts_voice);
@@ -1835,6 +1855,7 @@ impl NexusApp {
             self.speaker.say("Praetorium voice check. All systems nominal, commander.");
         }
         if restart {
+            self.speaker.retire_below(u8::MAX);
             self.settings.accounts.upload_consent.fill(false);
             self.settings.accounts.inara_profile_consent = false;
             self.sync.apply(&self.settings.accounts);

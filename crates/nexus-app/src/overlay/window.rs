@@ -306,6 +306,15 @@ impl Overlay {
         self.alerted = true;
     }
 
+    pub fn retire_ship(&mut self) {
+        self.rhythm.queue.retain(|a| !crate::alert_history::ship_specific(a));
+        if self.rhythm.showing.as_ref().is_some_and(|(a, _)| crate::alert_history::ship_specific(a)) {
+            self.rhythm.showing = None;
+            self.rhythm.last_open = None;
+        }
+        self.alerted = true;
+    }
+
     /// An alert the app raised: the island may open for it.
     pub fn alert(&mut self, a: &Alert) {
         self.rhythm.alert(a);
