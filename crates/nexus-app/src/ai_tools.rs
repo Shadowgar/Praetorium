@@ -368,9 +368,10 @@ impl NexusTools {
         let model = self.model_in_scope()?;
         let gs = model.active().ok_or("No commander loaded yet.")?;
         let ship = gs.fleet.current();
-        let pos = gs.location.star_pos;
-        let system_address = gs.location.system_address;
-        let system = gs.location.system.clone();
+        let pos = crate::station::departure_pos(gs);
+        let here = crate::station::departure(gs);
+        let system_address = here.map_or(0, |_| gs.location.system_address);
+        let system = here.unwrap_or_default().to_owned();
         let mut me = Me {
             pos,
             system: system.clone(),
@@ -468,15 +469,15 @@ impl NexusTools {
             "credits": balance,
             "credits_text": balance.map(compact_credits),
             "last_recorded_balance_change_at": gs.history.credit_samples.last().map(|(ts, _)| ts.to_iso()),
-            "location": {
+            "location": crate::station::departure(gs).map(|system| json!({
                 "identity": crate::inbound::journal(gs,loc.system_address), "system_address": (loc.system_address>0).then_some(loc.system_address), "body_id":loc.body_id,
-                "system": (!loc.system.is_empty()).then_some(&loc.system), "coords": loc.star_pos, "body": loc.body,
+                "system": system, "coords": crate::station::departure_pos(gs), "body": loc.body,
                 "system_observed_at": (!loc.last_arrival.is_zero()).then(|| loc.last_arrival.to_iso()),
-                "station": loc.station.as_ref().filter(|_| loc.docked).map(|s| &s.name),
+                "station": loc.station.as_ref().filter(|s| crate::station::station_time(gs, s).is_some()).map(|s| &s.name),
                 "situation": loc.situation(),
                 "population": loc.info.population, "economy": loc.info.economy, "security": loc.info.security,
                 "controlling_faction": loc.info.controlling_faction,
-            },
+            })),
             "ship": ship.map(|s| json!({
                 "type": s.type_name, "name": s.name, "landing_pad": nexus_data::ships::known_pad_size(&s.ship_type).map(String::from),
                 "station_search_pad": finder::ship_pad(gs).map(String::from), "station_search_pad_note": finder::ship_pad_note(gs),
@@ -1055,7 +1056,10 @@ impl NexusTools {
     fn exobiology_here(&self) -> Result<Value, String> {
         let model = self.model_in_scope()?;
         let gs = model.active().ok_or("No commander loaded yet.")?;
-        let Some(sys) = gs.exploration.systems.get(&gs.location.system_address) else {
+        let here = crate::station::departure(gs).ok_or("Waiting for journal confirmation of your system.")?;
+        let Some(sys) = gs.exploration.systems.get(&gs.location.system_address)
+            .filter(|s| s.address != 0 && s.address == gs.location.system_address
+                && (s.name.is_empty() || s.name.eq_ignore_ascii_case(here))) else {
             return Ok(json!({ "message": "No scans of the current system yet: FSS-scan it first." }));
         };
         // The most valuable bodies first, each with its likely species, worked out once.
@@ -1258,7 +1262,7 @@ impl NexusTools {
         let mut filter = arg_str(a, "body");
         let (my_pos, codex_region) = {
             let model = self.model_in_scope()?;
-            model.active().map_or((None,None), |gs| (gs.location.star_pos,gs.exploration.region_of(&query)))
+            model.active().map_or((None,None), |gs| (crate::station::departure_pos(gs),gs.exploration.region_of(&query)))
         };
         let mut place = self.locate_system(&query, &mut filter)?;
         let mut notes = vec![FOOTFALL_NOTE.to_string()];
@@ -2964,7 +2968,8 @@ pub static TOOLS: &[Tool] = &[
 /// One line about the commander for each question (location, ship, credits, date).
 pub fn context_line(gs: &GameState) -> String {
     let loc = &gs.location;
-    let place = match loc.station.as_ref().filter(|_| loc.docked) {
+    let place = match loc.station.as_ref().filter(|s| crate::station::station_time(gs, s).is_some()) {
+        _ if crate::station::departure(gs).is_none() => "current system unconfirmed".into(),
         Some(s) => format!("docked at {} in {}", s.name, loc.system),
         None => format!("in {} ({})", loc.system, loc.situation()),
     };
@@ -3041,6 +3046,21 @@ mod tests {
             m.apply(&EventCtx { ts, name, line, live: false }, &ev, &mut quiet);
         }
         m
+    }
+
+    #[test]
+    fn retained_system_is_not_an_implicit_search_or_answer_origin() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tools = model_tools(commander(), &rt);
+        assert_eq!(tools.me().unwrap().pos, Some([0.; 3]));
+        assert_eq!(tools.commander().unwrap()["location"]["system"], "Alpha");
+        tools.model.write().active_mut().unwrap().journal_arrival_in_session = false;
+        let me = tools.me().unwrap();
+        assert!(me.system.is_empty() && me.pos.is_none());
+        assert!(tools.origin(&json!({}), &me).is_err());
+        assert!(tools.commander().unwrap()["location"].is_null());
+        assert!(tools.exobiology_here().is_err());
+        assert!(!context_line(tools.model.read().active().unwrap()).contains("Alpha"));
     }
 
     #[test]
