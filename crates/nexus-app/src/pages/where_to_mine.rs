@@ -475,7 +475,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
             .on_hover_text("A route through the first systems in this list, each leg to the nearest one left, on the Navigation page")
             .clicked()
         {
-            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, crate::station::departure_pos(gs), tours::jump_range(gs))));
+            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, crate::station::departure_pos(gs), tours::local_range(gs))));
         }
     });
     ui.add_space(6.0);
@@ -763,7 +763,7 @@ fn along_route(
         .clicked()
     {
         let to_pos = found.ends.map(|(_, b)| b);
-        *action = Some(Action::Follow(sf::route_plan(&stops, crate::station::departure_pos(gs), to, to_pos, tours::jump_range(gs))));
+        *action = Some(Action::Follow(sf::route_plan(&stops, crate::station::departure_pos(gs), to, to_pos, tours::local_range(gs))));
     }
     ui.add_space(6.0);
     stops_table(ui, gs, &stops, q.material, action);

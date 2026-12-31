@@ -424,6 +424,7 @@ fn find_bodies(ui: &mut Ui, gs: &GameState, f: &mut FindBodies, spansh: &nexus_s
             }
         });
         ui.add_space(10.0);
+        if let Some(note) = tours::range_note(gs, f.range) { ui.small(note); }
         let ship = gs.fleet.current().map(|s| s.type_name.clone()).filter(|n| !n.is_empty()).map_or_else(|| "your ship".to_string(), |n| format!("your {n}"));
         widgets::settings_bar(ui, |bar| {
             bar.field("Within", "How far from the start Spansh looks, up to 1,000 ly. When it finds nothing (it skips populated systems), the search widens by itself.", |ui| {

@@ -593,7 +593,7 @@ fn candidate_route(gs: &GameState, species: &str, list: &[&Candidate], preserve_
         })
         .collect();
     let summary = format!("{} planets · {species} · {} base if collected, {} if first logged", list.len(), short_credits(base), short_credits(total));
-    tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::jump_range(gs), stops, preserve_order)
+    tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::local_range(gs), stops, preserve_order)
 }
 
 /// Recorded species from Spansh's exobiology planner, planets with species already on record.
@@ -635,6 +635,7 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
             });
         }
         let key = (origin.unwrap_or_default().to_owned(), tours::jump_range(gs), k.radius, k.systems, k.min_value);
+        if let Some(note) = tours::range_note(gs, key.1) { ui.small(note); }
         let (radius, stops) = if st.automatic_known { (key.2.min(50), key.3.min(25)) } else { (key.2, key.3) };
         if k.searched.as_ref().is_some_and(|old| old.0 != key.0) {
             k.searched = None;

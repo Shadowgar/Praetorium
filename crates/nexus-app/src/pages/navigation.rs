@@ -1109,6 +1109,7 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
         match st.planner {
             Planner::Neutron => {
                 ui.add_space(10.0);
+                if let Some(note) = crate::tours::range_note(gs, st.range) { ui.small(note); }
                 widgets::settings_bar(ui, |bar| {
                     bar.field("Jump range", "Starts at your ship's range. Spansh plans with 10 to 100 ly.", |ui| {
                         widgets::number(ui, &mut st.range, limits::RANGE_LY, Steps::By(1.0), 1, " ly");

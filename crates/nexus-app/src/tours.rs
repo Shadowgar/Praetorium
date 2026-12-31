@@ -35,10 +35,46 @@ pub(crate) fn jump_label(route: &[Waypoint]) -> String {
     }
 }
 
-/// The current ship's jump range, within what Spansh plans with.
+/// Local leg estimates use the reported maximum without applying provider input limits.
+/// Zero propagates through leg_jumps as an unknown count.
+pub(crate) fn local_range(gs: &GameState) -> f64 {
+    gs.fleet.current().filter(|ship| !gs.awaiting_loadout && !ship.loadout_ts.is_zero()
+        && ship.loadout_ts >= gs.session.start && ship.loadout_ts >= gs.fleet.measurements.since)
+        .map(|ship| ship.max_jump_range).filter(|r| r.is_finite() && *r > 0.).unwrap_or(0.)
+}
+
+/// Editable planner input only. A provider default is not evidence of ship capability.
 pub fn jump_range(gs: &GameState) -> f64 {
-    let r = gs.fleet.current().map(|s| (s.max_jump_range * 10.0).round() / 10.0).filter(|r| *r > 0.0).unwrap_or(20.0);
-    r.clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end())
+    let range = local_range(gs);
+    if range == 0. { return 20.; }
+    ((range * 10.).round() / 10.).clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end())
+}
+
+pub(crate) fn range_note(gs: &GameState, input: f64) -> Option<String> {
+    let reported = local_range(gs);
+    if reported == 0. {
+        Some(format!("Planning with {input:.1} ly · current ship range unconfirmed."))
+    } else if (reported - input).abs() > 0.05 {
+        Some(format!("Planner {input:.1} ly · recorded ship maximum {reported:.1} ly. Check loaded range."))
+    } else { None }
+}
+
+#[test]
+fn provider_default_does_not_supply_local_leg_evidence() {
+    use nexus_journal::Timestamp;
+    let mut gs = GameState::default();
+    assert_eq!(jump_range(&gs), 20.);
+    let leg = |gs: &GameState| leg_jumps(Some([0.; 3]), Some([18.,0.,0.]), local_range(gs));
+    assert_eq!(leg(&gs), 0);
+    gs.fleet.current_ship_id = Some(1);
+    let mut ship = nexus_model::fleet::Ship::new(1, "adder");
+    ship.loadout_ts = Timestamp(8);
+    ship.max_jump_range = 6.;
+    gs.fleet.ships.insert(1, ship);
+    assert_eq!(leg(&gs), 3);
+    assert!(range_note(&gs, jump_range(&gs)).is_some());
+    gs.session.start = Timestamp(10);
+    assert_eq!(leg(&gs), 0);
 }
 
 /// Keeps a planner's jump range on the ship you fly: while `range` holds the ship's range it was last given (`auto`),
