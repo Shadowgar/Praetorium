@@ -246,6 +246,7 @@ struct Item {
     body: Option<(u64, u32)>,
     market: Option<(u64, String)>,
     resource: Option<String>,
+    sale: Option<(nexus_journal::Timestamp, i64)>,
     ambiguous: bool,
     caution: bool,
 }
@@ -907,11 +908,17 @@ impl Instrument {
                     )
                     .caution(),
                 );
-                for (page, row, details) in facts::receipts(gs) {
+                for (page, row, details, at, amount) in facts::receipts(gs) {
                     let details = details.map(|s| format!("\n{s}")).unwrap_or_default();
-                    self.items.push(Item::new("Sale receipt", &row, "Confirmed", "Journal")
+                    let mut item = Item::new("Sale receipt", &row, "Confirmed", "Journal")
                         .workspace(page)
-                        .evidence(format!("{row}{details}\nSale recorded · Mission attribution unverified")));
+                        .evidence(format!("{row}{details}\nSale recorded · Mission attribution unverified"));
+                    item.sale = Some((at, amount));
+                    item.ambiguous = at.is_zero() || match page {
+                        Page::Exploration => gs.exploration.sales.iter().filter(|s| (s.ts, s.earnings) == (at, amount)).take(2).count() != 1,
+                        _ => gs.exobio.sales.iter().filter(|s| **s == (at, amount)).take(2).count() != 1,
+                    };
+                    self.items.push(item);
                 }
             }
             Degraded => {
@@ -1484,7 +1491,7 @@ impl Instrument {
         live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
                 && r.workspace == item.workspace && r.name == item.name
-                && r.body == item.body && r.market == item.market && r.resource == item.resource
+                && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
                 && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
                 && r.value == item.value && r.state == item.state && r.evidence == item.evidence
         })
@@ -1511,6 +1518,12 @@ impl Instrument {
     pub(in crate::pages::dashboard) fn handoff(&self, index: usize, live: &Self) -> Option<Action> {
         let current = self.current(self.items.get(index)?, live)?;
         let page = current.workspace.unwrap_or_else(|| self.mode.page());
+        if let Some((at, amount)) = current.sale {
+            return Some(Action::Receipt(page, at, amount));
+        }
+        if self.mode == Redemption && current.workspace.is_some() {
+            return Some(Action::Holdings(page));
+        }
         Some(match (page, current.body, &current.market) {
             (Page::Exploration, Some((address, id)), _) => Action::SurveyBody(address, id),
             (Page::Exobiology, Some((address, id)), _) => Action::SampleBody(address, id),
@@ -1966,6 +1979,12 @@ mod targeted_review {
         assert_eq!(snapshot.items.len(), 9);
         assert_eq!(snapshot.destination(7, &snapshot), Some(Page::Exploration));
         assert_eq!(snapshot.destination(8, &snapshot), Some(Page::Exobiology));
+        assert!(matches!(snapshot.handoff(0, &snapshot), Some(Action::Holdings(Page::Exobiology))));
+        assert!(matches!(snapshot.handoff(1, &snapshot), Some(Action::Holdings(Page::Exploration))));
+        assert!(matches!(snapshot.handoff(7, &snapshot), Some(Action::Receipt(Page::Exploration, nexus_journal::Timestamp(2), 250))));
+        assert!(matches!(snapshot.handoff(8, &snapshot), Some(Action::Receipt(Page::Exobiology, nexus_journal::Timestamp(6), 250))));
+        gs.exobio.sales.push((nexus_journal::Timestamp(6), 250));
+        assert!(snapshot.handoff(8, &view(&gs, Redemption)).is_none());
         gs.exobio.sales.clear();
         assert_eq!(snapshot.destination(8, &view(&gs, Redemption)), None);
     }

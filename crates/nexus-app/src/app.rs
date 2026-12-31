@@ -1153,6 +1153,22 @@ impl NexusApp {
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
                         }
+                        pages::dashboard::Action::Receipt(page, at, amount) => {
+                            match page {
+                                Page::Exploration => self.explo.inspect_sales(Some((at, amount))),
+                                Page::Exobiology => self.exo.inspect_sales(Some((at, amount))),
+                                _ => {}
+                            }
+                            self.page = page;
+                        }
+                        pages::dashboard::Action::Holdings(page) => {
+                            match page {
+                                Page::Exploration => self.explo.inspect_sales(None),
+                                Page::Exobiology => self.exo.inspect_sales(None),
+                                _ => {}
+                            }
+                            self.page = page;
+                        }
                         pages::dashboard::Action::SurveyBody(address, id) => {
                             self.explo.inspect_body(address, id);
                             self.page = Page::Exploration;

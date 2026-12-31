@@ -101,6 +101,7 @@ pub struct ExplorationUi {
     priorities: priorities::Options,
     science: ScienceLimits,
     research: research::Research,
+    receipt: Option<(nexus_journal::Timestamp, i64)>,
 }
 
 impl ExplorationUi {
@@ -121,7 +122,14 @@ impl ExplorationUi {
         self.reveal = false;
     }
 
+    pub(crate) fn inspect_sales(&mut self, sale: Option<(nexus_journal::Timestamp, i64)>) {
+        self.tab = if sale.is_some() { Tab::History } else { Tab::Unsold };
+        self.receipt = sale;
+    }
+
     pub fn retire_commander_results(&mut self) {
+        self.receipt = None;
+        self.research = Default::default();
         self.selected_body = None;
         self.system = None;
         self.reveal = false;
@@ -247,6 +255,27 @@ fn status_badge(ui: &mut Ui, s: &SystemScan) -> egui::Response {
 /// Every system with scans, and what became of the data.
 fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
     let ex = &gs.exploration;
+    if let Some(key) = st.receipt {
+        ui.horizontal_wrapped(|ui| {
+            let mut rows = ex.sales.iter().filter(|s| (s.ts, s.earnings) == key);
+            if let (Some(s), None) = (rows.next(), rows.next()) {
+                ui.strong(format!("Cartography sale · {} · {}", s.ts.to_local_string("%d %b %Y %H:%M:%S"), widgets::credits(s.earnings)));
+                ui.label(format!("Systems reported · {}", s.systems));
+            } else { ui.label("The selected sale cannot be identified uniquely."); }
+            if ui.button("Dismiss").clicked() { st.receipt = None; }
+        });
+    }
+    if !ex.sales.is_empty() {
+        ui.collapsing("Cartography receipts", |ui| {
+            egui::ScrollArea::vertical().id_salt("map-sales").max_height(180.0).show_rows(ui, 22.0, ex.sales.len(), |ui, rows| {
+                for i in rows {
+                    let sale = &ex.sales[ex.sales.len() - 1 - i];
+                    let when = if sale.ts.is_zero() { "Unknown time".into() } else { sale.ts.to_local_string("%d %b %Y %H:%M:%S") };
+                    ui.add(egui::Label::new(format!("{when} · {} · {} systems", widgets::credits(sale.earnings), sale.systems)).truncate());
+                }
+            });
+        });
+    }
     let all: Vec<&SystemScan> = ex.history().collect();
     if all.is_empty() {
         empty(ui, icon::CLOCK_COUNTER_CLOCKWISE, "No scans yet", "Every system you scan is listed here, sold or not.");

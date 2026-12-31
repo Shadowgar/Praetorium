@@ -80,6 +80,7 @@ struct KnownSpecies {
 
 /// State of the Exobiology page.
 pub struct ExobioUi {
+    receipt: Option<(Timestamp, i64)>,
     pub tab: Tab,
     strategy: Strategy,
     target: usize,
@@ -133,6 +134,7 @@ impl Default for ExobioUi {
     fn default() -> Self {
         let target = untouched::targets().iter().position(|s| s.name == "Stratum Tectonicas").unwrap_or(0);
         ExobioUi {
+            receipt: None,
             tab: Tab::ThisSystem,
             strategy: Strategy::Bonus,
             target,
@@ -169,6 +171,7 @@ const TOUR_PLANETS: usize = 15;
 impl ExobioUi {
     pub(crate) fn inspect_body(&mut self, gs: &GameState, address: u64, id: u32) {
         self.tab = Tab::ThisSystem;
+        self.receipt = None;
         let body = gs.exploration.current_system()
             .filter(|s| s.address == address && gs.location.system_address == address && !gs.location.hyperspace)
             .and_then(|s| s.bodies.get(&id))
@@ -180,7 +183,14 @@ impl ExobioUi {
         };
     }
 
+    pub(crate) fn inspect_sales(&mut self, sale: Option<(Timestamp, i64)>) {
+        self.tab = Tab::ThisSystem;
+        self.confirm_clear = false;
+        self.receipt = sale;
+    }
+
     pub fn retire_commander_results(&mut self) {
+        self.receipt = None;
         self.automatic_known = false;
         self.bonus_request = None;
         self.known.request = None;
@@ -231,6 +241,19 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
         Tab::ThisSystem => {
             if st.clear_changed {
                 footnote(ui, "The journal changed before clearing. Review the current samples and sales.");
+            }
+            if let Some(key) = st.receipt {
+                if ui.button("Dismiss selected Vista sale").clicked() { st.receipt = None; }
+                egui::ScrollArea::vertical().id_salt(("selected-vista", key)).max_height(160.0).show(ui, |ui| {
+                    let mut sales = gs.exobio.sales.iter().enumerate().filter(|(_, s)| **s == key);
+                    if let (Some((index, _)), None) = (sales.next(), sales.next()) {
+                        if let Some(receipt) = gs.exobio.receipts.get(index).filter(|r| (r.at, r.total) == key) {
+                            vista_details(ui, receipt);
+                        } else {
+                            ui.label(format!("{} · {} · Itemization unavailable", key.0.to_local_string("%d %b %Y %H:%M:%S"), credits(key.1)));
+                        }
+                    } else { ui.label("The selected sale cannot be identified uniquely."); }
+                });
             }
             let clear = show_page(ui, gs, &mut st.confirm_clear);
             if st.confirm_clear { st.clear_changed = false; }
@@ -730,23 +753,27 @@ pub(super) fn receipt_summary(receipt: &nexus_model::exobio::VistaReceipt) -> St
     format!("{market} · {} entries · {} base · {} bonus", receipt.samples.len(), credits(base), credits(bonus))
 }
 
+fn vista_details(ui: &mut Ui, receipt: &nexus_model::exobio::VistaReceipt) {
+    let when = if receipt.at.is_zero() { "Time unknown".into() } else { receipt.at.to_local_string("%d %b %Y %H:%M:%S") };
+    ui.strong(format!("{when} · {}", credits(receipt.total)));
+    ui.label(receipt_summary(receipt));
+    for sample in receipt.samples.iter() {
+        let name = sample.species_localised.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&sample.species);
+        let name = if name.trim().is_empty() { "Species unknown" } else { name };
+        let variant = sample.variant_localised.as_deref().filter(|s| !s.trim().is_empty())
+            .or(sample.variant.as_deref()).filter(|s| !s.trim().is_empty())
+            .map(|s| format!(" · {s}")).unwrap_or_default();
+        ui.add(egui::Label::new(format!("{name}{variant} · {} base · {} bonus", credits(sample.value), credits(sample.bonus))).wrap());
+    }
+}
+
 fn vista_receipts(ui: &mut Ui, bio: &ExoBio) {
     if bio.receipts.is_empty() { return; }
     ui.collapsing(format!("Itemized Vista receipts ({})", bio.receipts.len()), |ui| {
         footnote(ui, "Journal proceeds. These entries identify species and reported bonuses. They do not identify a source body or mission.");
         egui::ScrollArea::vertical().id_salt("vista-receipts").max_height(260.).show(ui, |ui| {
             for receipt in bio.receipts.iter().rev() {
-                let when = if receipt.at.is_zero() { "Time unknown".into() } else { receipt.at.to_local_string("%d %b %Y %H:%M:%S") };
-                ui.strong(format!("{when} · {}", credits(receipt.total)));
-                ui.label(receipt_summary(receipt));
-                for sample in receipt.samples.iter() {
-                    let name = sample.species_localised.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&sample.species);
-                    let name = if name.trim().is_empty() { "Species unknown" } else { name };
-                    let variant = sample.variant_localised.as_deref().filter(|s| !s.trim().is_empty())
-                        .or(sample.variant.as_deref()).filter(|s| !s.trim().is_empty())
-                        .map(|s| format!(" · {s}")).unwrap_or_default();
-                    ui.add(egui::Label::new(format!("{name}{variant} · {} base · {} bonus", credits(sample.value), credits(sample.bonus))).wrap());
-                }
+                vista_details(ui, receipt);
                 ui.separator();
             }
         });
