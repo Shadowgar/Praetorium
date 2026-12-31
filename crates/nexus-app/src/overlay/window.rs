@@ -89,6 +89,7 @@ pub struct OverlayPrefs {
     pub scale: f32,
     /// Keep the small empty island when there's nothing to say, instead of fading away (see-through or not).
     pub keep_minimal: bool,
+    pub keep_biology_open: bool,
     /// Stay visible whichever window is in front, not only the game or Praetorium.
     pub always_visible: bool,
     /// A see-through window around the island (applies after a restart). Off: the island is an opaque window of its
@@ -110,6 +111,7 @@ impl Default for OverlayPrefs {
             position_is_canvas: false,
             scale: 1.0,
             keep_minimal: false,
+            keep_biology_open: false,
             always_visible: false,
             see_through: false,
             vr: false,
@@ -374,7 +376,7 @@ impl Overlay {
                 ctx.request_repaint_after(Duration::from_secs_f64(4.0 - t.rem_euclid(4.0)));
                 if (t / 4.0) as i64 % 2 == 0 { compact.clone() } else { expanded.clone() }
             }
-            None => self.island(gs, src, prefs.keep_minimal, live, t),
+            None => self.island(gs, src, prefs.keep_minimal, prefs.keep_biology_open, live, t),
         };
         // Keep the locked cockpit island off the desktop controls, including
         // the first docked frame. Preserve explicit visibility and editing.
@@ -493,7 +495,7 @@ impl Overlay {
     }
 
     /// The island's view, rebuilt only when what it reads has changed, or when it changes by itself.
-    fn island(&mut self, gs: Option<&GameState>, src: &Sources<'_>, keep_minimal: bool, live: bool, t: f64) -> IslandView {
+    fn island(&mut self, gs: Option<&GameState>, src: &Sources<'_>, keep_minimal: bool, biology: bool, live: bool, t: f64) -> IslandView {
         let fresh = match gs.filter(|_| live) {
             Some(gs) => {
                 let key = Key::of(gs, src, self.inputs.carrier.is_some());
@@ -515,7 +517,8 @@ impl Overlay {
             }
         };
         let due = self.view.next_change.is_some_and(|n| t >= n);
-        if fresh || due || self.alerted || keep_minimal != self.keep_minimal {
+        if fresh || due || self.alerted || keep_minimal != self.keep_minimal || biology != self.rhythm.keep_biology_open {
+            self.rhythm.keep_biology_open = biology;
             self.alerted = false;
             self.keep_minimal = keep_minimal;
             self.view = self.rhythm.view(&self.inputs, keep_minimal, t);

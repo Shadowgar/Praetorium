@@ -705,6 +705,7 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     });
     settings_section(ui, "Visibility and rendering");
     group(ui, |g| {
+        changed |= g.switch(&mut o.keep_biology_open, "Keep biology details open", "Expand biological approaches and sampling on the surface. Cockpit panels, danger and alerts still take priority.");
         changed |= g.switch(&mut o.keep_minimal, "Keep it when idle", "A small empty island stays at the top instead of fading away when there's nothing to say.");
         changed |= g.switch(&mut o.always_visible, "Visible over every window", "Off, it shows only while Elite Dangerous or Praetorium is the window in front. Wayland and macOS don't say which window that is, so there it always shows.");
         let opaque = if cfg!(windows) {

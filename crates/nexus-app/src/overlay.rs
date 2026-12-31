@@ -340,6 +340,7 @@ pub struct Approach {
     pub bio_signals: u32,
     /// The genera found there (the surface scanner names them), and whether each is analysed.
     pub genera: Vec<Chip>,
+    pub biology: Option<String>,
     /// Estimated base value and whether journal observations indicate a possible first-logged bonus.
     pub value: i64,
     pub bonus: bool,
@@ -588,11 +589,26 @@ fn read_arrival(gs: &GameState, high_value: i64) -> Option<Arrival> {
 fn read_approach(gs: &GameState, c: &Context, prefs: &MiningPrefs, here: Option<Here>) -> Option<Approach> {
     let body_ref = c.body.as_ref()?;
     let loc = &gs.location;
-    let sys = gs.exploration.systems.get(&loc.system_address);
-    let body = sys.and_then(|s| body_ref.id.and_then(|id| s.bodies.get(&id)).or_else(|| s.bodies.values().find(|b| b.name == body_ref.name)));
+    let origin = crate::station::departure(gs)?;
+    if body_ref.system_address == 0 || body_ref.system_address != loc.system_address || body_ref.name.is_empty() { return None; }
+    let sys = gs.exploration.systems.get(&loc.system_address)
+        .filter(|s| s.address == loc.system_address && s.name.eq_ignore_ascii_case(origin));
+    let body = sys.and_then(|s| match body_ref.id {
+        Some(id) => s.bodies.get(&id).filter(|b| b.name.eq_ignore_ascii_case(&body_ref.name)),
+        None => {
+            let mut rows = s.bodies.values().filter(|b| b.name.eq_ignore_ascii_case(&body_ref.name));
+            let b = rows.next()?;
+            rows.next().is_none().then_some(b)
+        }
+    });
+    let status = gs.status.as_ref().filter(|st| !st.timestamp.is_zero() && st.timestamp >= loc.last_arrival
+        && st.body_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&body_ref.name)));
+    let here = here.filter(|h| status.and_then(|s| s.heading).is_some_and(f64::is_finite)
+        && h.pos.0.abs() <= 90.0 && h.pos.1.abs() <= 180.0 && h.radius_m.is_finite()
+        && body_ref.id.is_some() && body_ref.id == loc.body_id);
     let short = body_ref.name.strip_prefix(loc.system.as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&body_ref.name).to_string();
     let mut conditions = Vec::new();
-    let gravity = body.and_then(|b| b.gravity_g()).or_else(|| gs.status.as_ref().and_then(|s| s.gravity));
+    let gravity = body.and_then(|b| b.gravity_g()).or_else(|| status.and_then(|s| s.gravity));
     if let Some(g) = gravity {
         conditions.push(format!("{g:.2} g"));
     }
@@ -608,6 +624,19 @@ fn read_approach(gs: &GameState, c: &Context, prefs: &MiningPrefs, here: Option<
         .unwrap_or_default();
     Some(Approach {
         body: short,
+        biology: body.filter(|b| b.bio_signals > 0).map(|b| {
+            let footfall = if b.footfall { "Footfall recorded" } else {
+                match b.was_footfalled {
+                    Some(true) => "Prior footfall",
+                    Some(false) => "No prior footfall at scan",
+                    None => "Footfall unknown",
+                }
+            };
+            let next = b.likely_species().into_iter()
+                .filter(|p| p.likelihood > 0.0 && !b.organics.iter().any(|o| o.analysed && o.genus.eq_ignore_ascii_case(&p.genus)))
+                .max_by_key(|p| nexus_data::bio_predict::expected_value(p, false));
+            next.map_or_else(|| footfall.into(), |p| format!("{footfall} · Predicted {}", p.species))
+        }),
         conditions,
         bio_signals: body.map_or(0, |b| b.bio_signals),
         genera,
@@ -648,6 +677,12 @@ fn landing_target(gs: &GameState, prefs: &MiningPrefs, body_id: Option<u32>, h: 
 
 fn read_sampling(gs: &GameState, here: Option<Here>) -> Option<Sampling> {
     let cur = gs.exobio.current.as_ref()?;
+    if gs.location.hyperspace || !gs.journal_arrival_in_session || gs.location.last_arrival < gs.session.start
+        || gs.location.system_address != cur.system_address || cur.system_address == 0
+        || gs.location.body_id != Some(cur.body_id)
+        || gs.status.as_ref().and_then(|s| s.body_name.as_deref()).is_some_and(|name|
+            !cur.body_name.is_empty() && !name.eq_ignore_ascii_case(&cur.body_name))
+    { return None; }
     let range = cur.colony_range_m.filter(|r| *r > 0);
     let fix = cur.status(gs);
     let near = here.filter(|_| fix.is_some()).and_then(|h| {
@@ -801,6 +836,7 @@ const AT_DEPOSIT_M: u32 = 150;
 /// and settles back after a few seconds, except for moments that last (the galaxy map, the FSS, an approach).
 #[derive(Debug, Default)]
 pub struct Rhythm {
+    keep_biology_open: bool,
     seen: Seen,
     /// The island opens for this moment from the first time to the second.
     open: Option<(Moment, f64, f64)>,
@@ -901,7 +937,9 @@ impl Rhythm {
             label: "Carrier".into(),
             value: countdown(cj.departs - i.now),
         });
-        if card.expanded.is_some() && (lasting(c, card.moment) || opened) {
+        let biology = self.keep_biology_open && c.on_surface() && (card.moment == Moment::Sampling
+            || (card.moment == Moment::Approach && i.approach.as_ref().is_some_and(|a| a.bio_signals > 0)));
+        if card.expanded.is_some() && (lasting(c, card.moment) || opened || biology) {
             return expanded(card, next);
         }
         IslandView { moment: Some(card.moment), size: Size::Compact, compact: Some(card.compact), expanded: None, side, next_change: next }
@@ -1221,6 +1259,9 @@ fn approach_card(a: &Approach) -> Card {
         Vec::new()
     };
     let mut rows = vec![Row::Header { lead: Some(icon(glyph::PLANET, tint, 30)), top: span(a.body.clone(), Style::Title, Tint::White), bottom: span(bottom, Style::Caption, Tint::Dim), right }];
+    if let Some(evidence) = &a.biology {
+        rows.push(Row::Spread(vec![vec![text(evidence.clone(), Style::Caption, Tint::Dim)]]));
+    }
     if !a.genera.is_empty() {
         rows.push(Row::Chips(a.genera.clone()));
     }
@@ -1490,6 +1531,7 @@ pub fn demo(name: &str) -> Option<(IslandView, IslandView)> {
         }),
         "approach" => approach_card(&Approach {
             body: "2 a".into(),
+            biology: None,
             conditions: vec!["0.31 g".into(), "thin ammonia".into(), "162 K".into()],
             bio_signals: 4,
             genera: ["Bacterium", "Stratum", "Osseus", "Fonticulua"].iter().enumerate().map(|(i, g)| Chip { text: (*g).into(), done: i == 0 }).collect(),
@@ -1661,6 +1703,7 @@ mod tests {
         let mut r = Rhythm::default();
         let approach = Approach {
             body: "2 a".into(),
+            biology: None,
             conditions: vec!["0.31 g".into(), "thin ammonia".into()],
             bio_signals: 4,
             genera: vec![Chip { text: "Bacterium".into(), done: true }],
@@ -1688,6 +1731,30 @@ mod tests {
     }
 
     #[test]
+    fn biology_persistence_respects_danger_and_matching_scans() {
+        use nexus_model::context::BodyRef;
+        let mut gs = GameState::default();
+        gs.journal_arrival_in_session = true;
+        gs.location.system = "Alpha".into();
+        gs.location.system_address = 1;
+        let body = gs.exploration.system_mut(1, "Alpha", Timestamp(1)).body_mut(7, "Alpha 7");
+        body.bio_signals = 2;
+        body.footfall = true;
+        let mut c = ctx(Activity::Landed);
+        c.body = Some(BodyRef { system_address: 1, id: Some(7), name: "Alpha 7".into() });
+        let a = read_approach(&gs, &c, &MiningPrefs::default(), None).unwrap();
+        assert_eq!(a.biology.as_deref(), Some("Footfall recorded"));
+        c.body.as_mut().unwrap().name = "Alpha 8".into();
+        assert!(read_approach(&gs, &c, &MiningPrefs::default(), None).unwrap().biology.is_none());
+        let mut inputs = Inputs { context: ctx(Activity::Landed), approach: Some(a), ..Inputs::default() };
+        let mut r = Rhythm::default();
+        r.keep_biology_open = true;
+        assert_eq!(r.view(&inputs, false, 60.0).size, Size::Expanded);
+        inputs.context.danger = true;
+        assert_eq!(r.view(&inputs, false, 61.0).size, Size::Gone);
+    }
+
+    #[test]
     fn live_sampler_withholds_unconfirmed_spacing_and_direction() {
         let mut gs = GameState::default();
         let event = nexus_journal::events::ScanOrganic { system_address: 42, body: 7, species: "Test".into(), scan_type: "Log".into(), ..Default::default() };
@@ -1709,8 +1776,7 @@ mod tests {
         let s = read(&gs);
         assert!(s.dial.unwrap().marks[0].x < 0);
         gs.location.body_id = Some(8);
-        let s = read(&gs);
-        assert!(s.dial.is_none() && s.nearest_m.is_none() && s.far_enough.is_none());
+        assert!(read_sampling(&gs, position(&gs)).is_none());
     }
 
     #[test]
