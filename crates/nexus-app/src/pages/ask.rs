@@ -112,30 +112,43 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     }
                     super::dashboard::context_spacing(ui);
                     let columns = if ui.available_width() >= 540. { 2 } else { 1 };
-                    // Dashboard-only attachments must remain visible and removable here,
-                    // even after the corresponding warning has cleared.
-                    svc.selections.retain(|record| {
-                        if !matches!(record.name, "Activity intelligence" | "Operational Watch") {
-                            return true;
-                        }
-                        ui.push_id(record.name, |ui| {
-                            ui.add(egui::Label::new(record.line()).wrap());
-                            !ui.small_button(format!("Remove {}", record.name)).clicked()
-                        }).inner
-                    });
                     for row in super::dashboard::context_records(gs, objective.map(|o| o.1), planned).chunks(columns) {
                         ui.columns(columns, |cols| {
                             for (col, &(name, value, observed)) in cols.iter_mut().zip(row) {
                                 egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
                                     .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
                                         ui.set_width(ui.available_width());
+                                        ui.set_min_height(54.);
                                         ui.label(RichText::new(name).font(crate::theme::bold(13.)));
-                                        ui.label(RichText::new(value).size(12.).color(colors.muted));
+                                        ui.add(egui::Label::new(RichText::new(value).size(12.).color(colors.muted)).wrap());
                                         super::dashboard::attach(ui, svc, name, value, observed, objective.map(|o| o.0));
                                     });
                             }
                         });
                     }
+                    // Preserve Dashboard ordering regardless of attachment order. These
+                    // two readings are saved copies, never current Watch or activity data.
+                    let copies = ["Activity intelligence", "Operational Watch"];
+                    let mut remove = None;
+                    for row in copies.chunks(columns) {
+                        ui.columns(columns, |cols| {
+                            for (col, &name) in cols.iter_mut().zip(row) {
+                                let Some(copy) = svc.selections.iter().find(|s| s.name == name) else { continue };
+                                egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
+                                    .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.set_min_height(54.);
+                                        ui.label(RichText::new(name).font(crate::theme::bold(13.)));
+                                        ui.add(egui::Label::new(RichText::new(&copy.value).size(12.).color(colors.muted)).wrap());
+                                        super::dashboard::selected_time(ui, copy.observed);
+                                        if ui.add(egui::Button::new(format!("Remove {name}")).small().wrap()).clicked() {
+                                            remove = Some(name);
+                                        }
+                                    });
+                            }
+                        });
+                    }
+                    if let Some(name) = remove { svc.selections.retain(|s| s.name != name); }
                 });
             });
         if dialog.should_close() {

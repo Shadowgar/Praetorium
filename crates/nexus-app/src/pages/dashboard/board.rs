@@ -1055,13 +1055,18 @@ pub(crate) fn render(
         |action| if m.trade && m.leg.is_some() {
             action.lines().next().unwrap_or(action).to_owned()
         } else { format!("{} / {action}", m.status) })).or_else(|| pending.map(str::to_owned));
-    let docked = commitment.as_ref().filter(|_| shown == Docked && offers.is_empty()).map(std::slice::from_ref);
-    let mut activity = facts::intelligence(gs, shown, docked.unwrap_or(options), source, &connections);
-    if shown == Degraded {
-        activity.push(format!("Frontier · {}", connections.frontier));
-        activity.push(format!("NavRoute · {}", connections.route.map_or_else(|| "Not checked".into(), |r| format!("{r:?}"))));
-        activity.push(format!("Feed · {}", connections.feed.as_deref().unwrap_or("No feed report")));
-    }
+    // Both the tile and Current must project the same active evidence. A pin
+    // changes the tile only, including when coverage drops or a leg is pending.
+    let activity_rows = |kind| {
+        let docked = commitment.as_ref().filter(|_| kind == Docked && offers.is_empty()).map(std::slice::from_ref);
+        let mut rows = facts::intelligence(gs, kind, docked.unwrap_or(options), source, &connections);
+        if kind == Degraded {
+            rows.push(format!("Frontier · {}", connections.frontier));
+            rows.push(format!("NavRoute · {}", connections.route.map_or_else(|| "Not checked".into(), |r| format!("{r:?}"))));
+            rows.push(format!("Feed · {}", connections.feed.as_deref().unwrap_or("No feed report")));
+        }
+        rows
+    };
     let route = route::View::new(gs, planned, source, live, crate::launch::isolated(),
         matches!(mode, Survey | Sampling), connections.route).with_mission(current);
     b.route.bind(&route);
@@ -1074,7 +1079,7 @@ pub(crate) fn render(
     // Pin the presentation only. Watch, ship, route and active mode still follow the live frame.
     if p.pin.is_none() { b.retained = None; }
     let instrument = if shown == mode {
-        let view = instruments::Instrument::new(shown, panel.identity, scope, &activity,
+        let view = instruments::Instrument::new(shown, panel.identity, scope, &activity_rows(shown),
             Some(gs), &offers, &evaluations, &warnings)
             .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
             .priority(commitment.as_deref());
@@ -1085,6 +1090,7 @@ pub(crate) fn render(
     } else if let Some(view) = b.retained.as_ref().filter(|view| view.mode == shown) {
         view.clone()
     } else {
+        let mut activity = activity_rows(shown);
         activity.insert(0, format!("Pinned · records only · {}", facts::stamp(gs.last_event)));
         instruments::Instrument::new(shown, panel.identity, scope, &activity, None, &[], &[], &[])
     };
@@ -1340,7 +1346,7 @@ pub(crate) fn render(
         let inspecting_activity = matches!(section, Section::Current | Section::ActivityView);
         // Validate both inspectors against the active frame, including when the tile is pinned.
         let build_active = || {
-            let rows = facts::intelligence(gs, mode, options, source, &connections);
+            let rows = activity_rows(mode);
             instruments::Instrument::new(mode, panel.identity, panel.activity_scope(), &rows, Some(gs), &offers, &evaluations, &warnings)
                 .comparison(proposal.map(|p| p.as_ref()), &connections.buyers)
                 .priority(commitment.as_deref())
@@ -1585,7 +1591,7 @@ pub(crate) fn render(
                                 (goal.0, goal.1, goal.2, Section::Objective),
                                 (route.0, route.1, route.2, Section::Route),
                                 (ship.0, ship.1, ship.2, Section::Ship),
-                                ("Activity intelligence", mode.label(), gs.last_event, Section::ActivityView),
+                                ("Activity intelligence", mode.label(), gs.last_event, Section::Current),
                                 ("Operational Watch", label.as_str(), gs.last_event, Section::Watch),
                             ];
                             context_spacing(ui);
@@ -1600,6 +1606,10 @@ pub(crate) fn render(
                                         let button = egui::Button::new(card).fill(colors.secondary)
                                             .stroke(Stroke::new(1., colors.control)).wrap();
                                         if col.add(button.min_size(egui::vec2(col.available_width(), 78.))).on_hover_text(value).clicked() {
+                                            if target == Section::Current {
+                                                b.activity_row = 0;
+                                                b.inspection = Some(if shown == mode { instrument.clone() } else { build_active() });
+                                            }
                                             next = target;
                                         }
                                         attach(col, svc, name, value, observed, objective.map(|o| o.id));
@@ -2206,6 +2216,15 @@ mod tests {
         screen.settle(&mut draw);
         screen.rect("Retained");
         screen.whole("Sol B");
+        screen.click("Full view", &mut draw);
+        screen.rect("Pinned view");
+        screen.rect("OPPORTUNITY COMPARISON");
+        assert!(screen.find("Open Exploration workspace").is_none());
+        screen.key(Key::Escape, &mut draw);
+        screen.click_at(hit(&screen, "Current", 550.), &mut draw);
+        screen.rect("RESEARCH COVERAGE");
+        assert!(screen.find("Pinned view").is_none());
+        screen.key(Key::Escape, &mut draw);
         live.set(true);
         screen.settle(&mut draw);
         screen.click_at(hit(&screen,"Unpin",550.),&mut draw);

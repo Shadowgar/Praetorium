@@ -729,10 +729,12 @@ pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, 
     ui.push_id(name, |ui| {
         if let Some(i) = svc.selections.iter().position(|r| r.name == name) {
             let selected = &svc.selections[i];
-            if selected.value != value || selected.objective.is_some_and(|id| Some(id) != active) {
+            if selected.value != value || selected.objective.is_some_and(|id| Some(id) != active)
+                || (selected.observed != observed.0 && matches!(name, "Current system" | "Navigation" | "Active ship"))
+            {
                 ui.label(RichText::new("Selected copy differs from the current record").color(pal::warn()));
             }
-            ui.small(format!("Selected · {}", facts::stamp(nexus_journal::Timestamp(selected.observed))));
+            selected_time(ui, selected.observed);
             if ui.add(egui::Button::new(format!("Remove · {}", selected.value)).small().wrap()).clicked() {
                 svc.selections.remove(i);
             }
@@ -743,6 +745,10 @@ pub(super) fn attach(ui: &mut Ui, svc: &mut crate::assistant::AssistantService, 
             });
         }
     });
+}
+
+pub(super) fn selected_time(ui: &mut Ui, observed: i64) {
+    ui.small(format!("Selected · {}", facts::stamp(nexus_journal::Timestamp(observed))));
 }
 
 pub(super) fn context_spacing(ui:&mut Ui) {
