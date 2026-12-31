@@ -862,6 +862,11 @@ fn proposal_continuity_type11_alternatives() {
         r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#,
     );
     assert!(!original.current(&model));
+    assert!(!reopened.alternative.as_ref().unwrap().current(&model));
+    reopened.recall_plan("Recall the proposal", &model);
+    let recalled = reopened.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(recalled.starts_with("Commander evidence changed"));
+    assert!(recalled.contains(&original.explanation));
     reopened.replace_source();
     assert!(reopened.objective_offer.is_none() && reopened.alternative.is_none());
 }

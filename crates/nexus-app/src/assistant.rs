@@ -491,7 +491,7 @@ impl AssistantService {
             self.hosted_mission = None;
             self.mission_anchor = None;
             if continuity::recall(trimmed) {
-                self.recall_plan(trimmed);
+                self.recall_plan(trimmed, context.model);
             } else {
                 fallback(self, question, None);
             }
@@ -689,7 +689,7 @@ impl AssistantService {
             || (!self.sending.is_empty() && !loopback), selection, memory);
         let pending_prompt = if discussion {
             let Some(prompt) = self.plan_prompt(&question, memory.as_ref().is_some_and(|m|m.proposal_context)) else {
-                self.recall_plan(&question);
+                self.recall_plan(&question, model);
                 if let Some(Ok(answer)) = self.exchanges.last_mut().and_then(|e| e.answer.as_mut()) {
                     answer.push_str("\nLocal recall only. Model comparison requires authorized Ask memory, tools and space for proposal context.");
                 }

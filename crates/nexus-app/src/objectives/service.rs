@@ -60,7 +60,19 @@ impl Observation {
     }
 }
 
+// Only decisions that rely on current evidence need the extra commit guard.
+// First-time staging preserves historical proposals. Cancellation must stay available.
+fn reviewed_plan<'a>(command: &'a Command, pending: Option<&'a super::PendingPlan>) -> Option<&'a super::PendingPlan> {
+    match command {
+        Command::StagePlan(next) if pending.is_some() => Some(next),
+        Command::ResolvePlan { expected, accept: true } => Some(expected),
+        Command::ApproveIncomeTrip { .. } => pending,
+        _ => None,
+    }
+}
+
 struct Work {
+    reviewed: Option<Box<super::PendingPlan>>,
     binding: Binding,
     retired: Arc<AtomicBool>,
     model: Arc<RwLock<Model>>,
@@ -471,7 +483,10 @@ impl ObjectiveService {
             return false;
         };
         self.next_id = self.next_id.wrapping_add(1);
+        let pending = self.snapshot.as_ref().and_then(|s| s.memory.pending_plan.as_deref());
+        let reviewed = edit.as_ref().and_then(|(_, cmd)| reviewed_plan(cmd, pending));
         let work = Work {
+            reviewed: reviewed.cloned().map(Box::new),
             binding: binding.clone(),
             retired: self.retired.clone(),
             model: live.clone(),
@@ -521,6 +536,7 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
     let _ = result.try_send(Reply::Opened(status));
     wake();
     while let Ok(Work {
+        reviewed,
         binding,
         retired,
         model,
@@ -557,6 +573,9 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
                 let current = model.read();
                 if retired.load(Ordering::Acquire) || !binding.matches(&current) {
                     return Err(Error::Rejected("Commander or journal source changed.".into()));
+                }
+                if reviewed.as_ref().is_some_and(|plan| !plan.current(&current)) {
+                    return Err(Error::Rejected("Commander evidence changed. Review the proposal again.".into()));
                 }
                 if recovery_observation.is_some_and(|expected| {
                     expected != (current.events_applied, AssessmentEvidence::capture(&current, true).aboard_mapping_ship())
@@ -596,6 +615,31 @@ fn run(path: PathBuf, work: Receiver<Work>, result: Sender<Reply>, wake: impl Fn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_commit_checks_the_reviewed_version_and_allows_stale_cancellation() {
+        use crate::objectives::{Criterion, ObjectiveOffer, PendingPlan, PlanEvidence, tests::draft};
+        let mut model = crate::assistant::type11_model();
+        let plan = Box::new(PendingPlan {
+            offer: ObjectiveOffer { draft: draft("Original", Criterion::Manual(1)) },
+            native: true,
+            explanation: String::new(),
+            trip: None,
+            evidence: PlanEvidence::capture(&model),
+        });
+        let accept = Command::ResolvePlan { expected: plan.clone(), accept: true };
+        let cancel = Command::ResolvePlan { expected: plan.clone(), accept: false };
+        let saved = Some(plan.as_ref());
+        assert!(reviewed_plan(&accept, saved).unwrap().current(&model));
+        model.active_mut().unwrap().location.hyperspace = true;
+        assert!(!reviewed_plan(&accept, saved).unwrap().current(&model));
+        assert!(reviewed_plan(&cancel, saved).is_none());
+        let mut next = plan.clone();
+        next.evidence = PlanEvidence::capture(&model);
+        let replace = Command::StagePlan(next);
+        assert!(reviewed_plan(&replace, saved).unwrap().current(&model));
+        assert!(reviewed_plan(&replace, None).is_none());
+    }
 
     #[test]
     fn journal_backlog_finishes_without_a_running_objective() {

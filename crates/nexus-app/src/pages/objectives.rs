@@ -1726,7 +1726,11 @@ pub(crate) fn pending_review(
                         ui.strong(format!("Alternative / {}", next.offer.draft.title));
                         ui.label(&next.explanation);
                         draft_details(ui, &next.offer.draft);
-                        if ui.add_enabled(ready,egui::Button::new("Replace pending proposal")).clicked() {action = Some(PlanAction::Replace);}
+                        let applicable = next.current(model);
+                        if !applicable {
+                            ui.label("The alternative uses older commander evidence. Compare again before replacing the proposal.");
+                        }
+                        if ui.add_enabled(ready && applicable,egui::Button::new("Replace pending proposal")).clicked() {action = Some(PlanAction::Replace);}
                         if ui.button("Keep original").clicked() {action = Some(PlanAction::Keep);}
                     }
                     if plan.trip.is_some() {

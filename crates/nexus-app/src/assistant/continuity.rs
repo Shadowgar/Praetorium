@@ -161,11 +161,16 @@ impl AssistantService {
                 .any(|s| q.contains(s)))
     }
 
-    pub(super) fn recall_plan(&mut self, question: &str) {
+    pub(super) fn recall_plan(&mut self, question: &str, model: &Model) {
         if let Some(plan) = &self.objective_offer {
             let d = &plan.offer.draft;
+            let warning = if plan.current(model) {
+                ""
+            } else {
+                "Commander evidence changed. Request a fresh comparison before acting.\n"
+            };
             let answer = format!(
-                "Pending proposal (unchanged, not accepted): {}\n{}\n{}\n{}\n{}",
+                "{warning}Pending proposal (unchanged, not accepted): {}\n{}\n{}\n{}\n{}",
                 d.title,
                 d.description,
                 d.constraints,
