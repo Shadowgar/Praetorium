@@ -7,6 +7,7 @@
 use super::fieldwork;
 use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
+mod exchange;
 pub(crate) mod refill;
 use crate::jobs::Slot;
 use crate::theme::{display, pal, size};
@@ -45,6 +46,8 @@ pub struct PlannedRoute {
     /// The route on Spansh's website; empty for tours planned here.
     pub web_url: String,
     pub waypoints: Vec<Waypoint>,
+    /// Optional canonical addresses in original stop order for reviewed CSV tours.
+    addresses: Vec<Option<u64>>,
     /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
     visited: Vec<usize>,
@@ -60,16 +63,25 @@ pub struct PlannedRoute {
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, addresses: Vec::new(), done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
     }
 
     /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
     pub fn advance(&mut self, here: &str) {
+        self.arrive(here, 0);
+    }
+
+    fn arrive(&mut self, here: &str, address: u64) {
         if here.is_empty() || self.at.eq_ignore_ascii_case(here) {
             return;
         }
+        let matched = self.remaining().iter().position(|w| w.system.eq_ignore_ascii_case(here));
+        if let Some(i) = matched
+            && let Some(Some(expected)) = self.addresses.get(self.original_index(i))
+            && *expected != address
+        { return; }
         self.at = here.to_string();
-        if let Some(i) = self.remaining().iter().position(|w| w.system.eq_ignore_ascii_case(here)) {
+        if let Some(i) = matched {
             let index = self.original_index(i);
             let slot = self.visited.partition_point(|&j| j < index);
             self.visited.insert(slot, index);
@@ -138,7 +150,7 @@ impl PlannedRoute {
             if let Some(start) = self.history_cursor.replace(jumps.len()) {
                 // Multiple journal arrivals can be delivered between UI frames.
                 for jump in jumps.get(start..).unwrap_or_default() {
-                    self.advance(&jump.system);
+                    self.arrive(&jump.system, jump.address);
                 }
             }
             // A retained location after login cannot count as a visit. Process
@@ -151,7 +163,7 @@ impl PlannedRoute {
                 self.at = here.to_owned();
                 return;
             }
-            self.advance(here);
+            self.arrive(here, gs.location.system_address);
             return;
         };
         let carrier = gs.carrier_of(kind);
@@ -270,6 +282,7 @@ impl FlightProfile {
 }
 
 pub struct NavUi {
+    exchange: exchange::Exchange,
     pub(crate) refill: refill::Comparison,
     recovery_write_failed: bool,
     retry_recovery_write: bool,
@@ -590,6 +603,7 @@ impl NavUi {
 impl Default for NavUi {
     fn default() -> Self {
         NavUi {
+            exchange: Default::default(),
             observed_ship: None,
             refill: Default::default(),
             recovery_write_failed: false,
@@ -701,7 +715,15 @@ pub fn active_route(gs: &GameState, planned: Option<&PlannedRoute>) -> Vec<Waypo
     {
         return p.remaining().to_vec();
     }
-    journal_waypoints(gs.route_remaining())
+    let hops = gs.route_remaining();
+    let mut route = journal_waypoints(hops);
+    let base = gs.route_record.as_ref().map_or(gs.nav_route.len(), |r| r.route.len()).saturating_sub(hops.len());
+    for (i, w) in route.iter_mut().enumerate() {
+        if gs.route_missing_positions.contains(&(base + i)) || w.pos.is_some_and(|p| !p.iter().all(|v| v.is_finite())) {
+            w.pos = None;
+        }
+    }
+    route
 }
 
 pub(super) fn journal_waypoints(hops: &[nexus_journal::companion::RouteHop]) -> Vec<Waypoint> {
@@ -906,6 +928,9 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
         st.pick(p);
     }
     ui.add_space(6.0);
+    if st.planner == Planner::InGame {
+        exchange::show(ui, gs, st);
+    }
     // Scan tours live with the activity they serve; their routes come back here.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;

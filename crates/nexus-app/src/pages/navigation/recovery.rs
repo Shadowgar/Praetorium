@@ -26,6 +26,8 @@ struct Saved {
     kind: String,
     summary: String,
     stops: Vec<Waypoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<Option<u64>>,
     visited: Vec<usize>,
     at: String,
     carrier: Option<(u64, Timestamp)>,
@@ -198,6 +200,7 @@ impl Saved {
             kind: p.kind.into(),
             summary: p.summary.clone(),
             stops: p.waypoints.clone(),
+            addresses: p.addresses.clone(),
             visited: p.visited.clone(),
             at: p.at.clone(),
             carrier: p.carrier_progress,
@@ -245,6 +248,7 @@ impl Saved {
         let kind = KINDS.iter().copied().find(|k| *k == self.kind).ok_or(INVALID)?;
         if self.stops.is_empty()
             || self.stops.iter().any(|s| s.system.trim().is_empty())
+            || (!self.addresses.is_empty() && (kind != "Tour" || self.addresses.len() != self.stops.len() || self.addresses.contains(&Some(0))))
             || self.visited.windows(2).any(|w| w[0] >= w[1])
             || self.visited.last().is_some_and(|i| *i >= self.stops.len())
             || matches!(kind, "Exact" | "Neutron") != self.flight.is_some()
@@ -252,6 +256,7 @@ impl Saved {
             return Err(INVALID);
         }
         let mut p = PlannedRoute::new(kind, self.summary, String::new(), self.stops);
+        p.addresses = self.addresses;
         p.at = self.at;
         p.done = self.visited.last().map_or(0, |i| i + 1);
         p.visited = self.visited;
@@ -362,6 +367,25 @@ mod tests {
         g.journal_arrival_in_session = true;
         plan.advance_for(&g);
         assert!(plan.visited(1) && !plan.visited(3));
+    }
+
+    #[test]
+    fn reviewed_tour_restart_preserves_canonical_stop_addresses() {
+        let mut gs = game();
+        let mut nav = NavUi::default();
+        let mut p = route("Tour");
+        p.addresses = vec![Some(7), Some(8), Some(9), Some(7)];
+        gs.location.system_address = 7;
+        p.advance_for(&gs);
+        let saved = Saved::capture("scope", &p, &nav, &gs).unwrap();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        serde_json::from_slice::<Saved>(&bytes).unwrap().restore(&gs, &mut nav).unwrap();
+        let restored = nav.planned.as_mut().unwrap();
+        assert_eq!(restored.addresses, p.addresses);
+        restored.arrive("B", 42);
+        assert!(!restored.visited(1));
+        restored.arrive("B", 8);
+        assert!(restored.visited(1));
     }
 
     #[test]
