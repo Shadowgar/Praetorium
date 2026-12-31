@@ -107,6 +107,7 @@ pub struct ColonisationPrefs {
 pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut ColonisationUi, prefs: &mut ColonisationPrefs) -> bool {
     let col = &gs.colonisation;
     if col.depots.is_empty() && col.claims.is_empty() {
+        if st.request.is_some() { st.cancel_search(); }
         empty(ui, icon::BUILDINGS, "No colonisation activity", "Dock at a construction site and its shopping list appears here automatically.");
         return false;
     }
@@ -127,7 +128,12 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
 
     section(ui, "Your constructions");
     if yours.is_empty() {
-        footnote(ui, "None in your journals. A construction counts as yours once you've claimed its system or delivered to it.");
+        let hidden_count = hidden.iter().filter(|(_, inv)| inv.is_yours()).count();
+        if hidden_count > 0 {
+            footnote(ui, &format!("All {hidden_count} recorded projects with a claim or delivery are hidden. Use Hidden below to restore them."));
+        } else {
+            footnote(ui, "No depot with an active system claim or a recorded delivery from you.");
+        }
     }
     for (d, inv) in &yours {
         if depot_card(ui, gs, d, *inv, now, market, st) {
@@ -138,11 +144,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
 
     if !visited.is_empty() {
         ui.add_space(4.0);
-        disclosure(ui, &mut prefs.show_visited, &format!("Depots you only docked at ({})", visited.len()));
+        disclosure(ui, &mut prefs.show_visited, &format!("Other recorded depots ({})", visited.len()));
         footnote(
             ui,
-            "You docked at these, but your journals show no claim of their system and no delivery from you, so they're most likely other \
-             commanders' projects. Deliver to one and it moves up to your constructions.",
+            "These depots have no matching active system claim or recorded delivery from you. Ownership is unverified.",
         );
         if prefs.show_visited {
             ui.add_space(6.0);
@@ -207,7 +212,8 @@ fn depot_title(d: &Depot) -> String {
 /// One depot's card; returns true when its Hide button was clicked.
 fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Timestamp, market: &MarketService, st: &mut ColonisationUi) -> bool {
     let cargo = &gs.inventory.cargo;
-    let stale = d.is_stale(now);
+    let dated = !d.updated.is_zero() && d.updated <= now;
+    let stale = dated && d.is_stale(now);
     let mut hide = false;
     card(ui, "", |ui| {
         ui.horizontal(|ui| {
@@ -222,9 +228,10 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         let whose = match inv {
             Involvement::Claimed => "in a system you claimed".to_string(),
             Involvement::Contributed => format!("you delivered {} t", nexus_data::names::group_digits(d.delivered_tons())),
-            Involvement::Visited => "you only docked here".to_string(),
+            Involvement::Visited => "no active claim or delivery recorded".to_string(),
         };
-        ui.label(RichText::new(format!("{kind} · {whose} · updated {}", crate::widgets::ago(d.updated))).size(size::FOOTNOTE).color(pal::dim()));
+        let when = if dated { format!("updated {}", crate::widgets::ago(d.updated)) } else { "update time unverified".into() };
+        ui.label(RichText::new(format!("{kind} · {whose} · {when}")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(4.0);
         facts(ui, &[
             ("Progress", format!("{:.1}%", d.progress * 100.0), pal::good()),
@@ -242,7 +249,7 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         if stale {
             let days = now.secs_since(d.updated) / 86_400;
             let why = if d.colonisation_ship {
-                "A colonisation ship has four weeks to be finished, so this one has been finished or has expired by now."
+                "The four-week construction window has passed. Completion or expiry is unconfirmed."
             } else {
                 "The game updates a depot only while you're docked there, so it may have moved on or been finished since."
             };
@@ -304,10 +311,12 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
             ui.spacing_mut().item_spacing.y = spacing;
         }
         // An expired colonisation ship needs nothing more; other out-of-date sites may still want the goods.
-        if (hide || d.finished() || stale && d.colonisation_ship) && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
+        if (hide || d.finished() || !dated || stale && d.colonisation_ship) && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
             st.cancel_search();
         }
-        if !(hide || d.finished() || stale && d.colonisation_ship) {
+        if !dated && !d.finished() {
+            footnote(ui, "Refresh the depot record before searching for suppliers.");
+        } else if !(hide || d.finished() || stale && d.colonisation_ship) {
             ui.add_space(6.0);
             suppliers_section(ui, gs, d, market, st);
         }
@@ -655,6 +664,11 @@ fn design_02b_03_depots_and_suppliers() {
     screen.rect("Depot 2");
     assert!(prefs.hidden.is_empty() && st.request.is_none());
     assert_eq!(screen.copied, ["Remote"]);
+    prefs.hidden = vec![1, 2];
+    screen.settle(|ui| { show(ui, &gs, &market, &mut st, &mut prefs); });
+    screen.rect("All 2 recorded projects");
+    assert!(screen.find("No depot with an active").is_none());
+    prefs.hidden.clear();
 
     for depot in gs.colonisation.depots.values_mut() {
         depot.complete = depot.market_id == 1;
