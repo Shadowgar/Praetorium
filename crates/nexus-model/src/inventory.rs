@@ -160,6 +160,15 @@ impl CargoHold {
         self.adjust(name,localised,delta,mission_id);
     }
 
+    /// Transfer records do not identify every source stack. Retain the last manifest for
+    /// inspection but stop offering it as current until the next authoritative snapshot.
+    pub(crate) fn await_manifest(&mut self, ts: Timestamp) {
+        if self.accepts(ts) {
+            self.changed = ts;
+            self.updated = Timestamp::default();
+        }
+    }
+
     pub fn accepts(&self,ts:Timestamp)->bool {ts>=self.updated.max(self.changed)}
 
     pub fn snapshot(&mut self, items: &[ev::CargoItem], ts: Timestamp) {

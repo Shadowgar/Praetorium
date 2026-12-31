@@ -1282,6 +1282,34 @@ impl GameState {
                 self.money(ts, cat, s.total_sale, format!("Sold {} {}", s.count, name));
                 self.feed(ts, "MarketSell", format!("Sold {} {} for {} Cr", s.count, name, group_digits(s.total_sale)));
             }
+            Event::CargoTransfer(event) if ts >= self.session.start => {
+                let loc = &self.location;
+                let carrier = loc.station.as_ref().filter(|s| {
+                    self.journal_docked() && !loc.hyperspace && loc.system_address != 0
+                        && s.market_id != 0 && s.system_address == loc.system_address
+                        && s.system.eq_ignore_ascii_case(&loc.system) && ts >= loc.last_arrival
+                        && self.history.docks.last().is_none_or(|d| d.ts <= loc.last_arrival
+                            || (d.ts <= ts && d.market_id == s.market_id))
+                        && (self.carrier.id == Some(s.market_id) || self.squadron_carrier.id == Some(s.market_id))
+                }).map(|s| s.market_id);
+                for item in &event.transfers {
+                    let symbol = nexus_journal::companion::commodity_symbol(&item.kind);
+                    if symbol.is_empty() || item.count <= 0 { continue; }
+                    // Transfers may move mixed stock. A later equal manifest cannot prove its origin.
+                    self.refined_cargo.remove(&symbol);
+                    self.inventory.cargo.await_manifest(ts);
+                    if loc.in_srv || item.direction.eq_ignore_ascii_case("ToSRV") {
+                        self.inventory.srv_cargo.await_manifest(ts);
+                    }
+                    let Some(market_id) = carrier else { continue };
+                    let tonnes = if item.direction.eq_ignore_ascii_case("ToCarrier") { item.count }
+                        else if item.direction.eq_ignore_ascii_case("ToShip") && !loc.in_srv { -item.count }
+                        else { continue };
+                    self.financial.carrier_movements.push(crate::finance::CarrierMovement {
+                        at: ts, market_id, symbol, tonnes,
+                    });
+                }
+            }
             Event::Cargo(c) => {
                 if let Some(inv) = &c.inventory {
                     if c.vessel == "SRV" {
@@ -2776,6 +2804,32 @@ mod dashboard_fuel_tests {
         assert_eq!(alerts.items.len(), 2);
         assert_eq!(alerts.items[1].title, "Under attack");
         assert!(alerts.items.iter().all(|a| a.priority == Priority::Critical && a.speech.is_some()));
+    }
+
+    #[test]
+    fn carrier_movements_need_a_confirmed_dock_and_do_not_retain_refinement() {
+        let mut m = Model::default();
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","ShipID":1,"Ship":"adder"}"#);
+        journal(&mut m, 11, "Location", r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m, 11, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        journal(&mut m, 12, "MiningRefined", r#"{"Type":"gold"}"#);
+        assert_eq!(m.active().unwrap().refined_holding("gold"), Some(1));
+        let transfer = r#"{"Transfers":[{"Type":"Gold","Direction":"ToCarrier","Count":1}]}"#;
+        journal(&mut m, 13, "CargoTransfer", transfer);
+        assert_eq!(m.active().unwrap().refined_holding("gold"), None);
+        assert!(m.active().unwrap().inventory.cargo.updated.is_zero());
+        journal(&mut m, 12, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        assert!(m.active().unwrap().inventory.cargo.updated.is_zero());
+        journal(&mut m, 14, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        assert_eq!(m.active().unwrap().inventory.cargo.updated, Timestamp(14));
+        journal(&mut m, 14, "CarrierStats", r#"{"CarrierID":55,"CarrierType":"FleetCarrier","Callsign":"AAA-123"}"#);
+        journal(&mut m, 15, "Docked", r#"{"StationName":"AAA-123","StationType":"FleetCarrier","MarketID":55,"StarSystem":"Sol","SystemAddress":42}"#);
+        for _ in 0..2 { journal(&mut m, 16, "CargoTransfer", transfer); }
+        journal(&mut m, 17, "CargoTransfer", r#"{"Transfers":[{"Type":"Gold","Direction":"toship","Count":3}]}"#);
+        journal(&mut m, 18, "Undocked", r#"{"StationName":"AAA-123","MarketID":55}"#);
+        journal(&mut m, 19, "CargoTransfer", transfer);
+        let rows = &m.active().unwrap().financial.carrier_movements;
+        assert_eq!(rows.iter().map(|r| (r.market_id, r.tonnes)).collect::<Vec<_>>(), [(55, 1), (55, -3)]);
     }
 
     #[test]

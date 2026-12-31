@@ -49,7 +49,17 @@ pub struct ConflictAward {
 }
 
 #[derive(Debug, Default, Clone)]
+pub struct CarrierMovement {
+    pub at: Timestamp,
+    pub market_id: u64,
+    pub symbol: String,
+    /// Positive into carrier storage, negative back into the ship.
+    pub tonnes: i64,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct FinancialScope {
+    pub carrier_movements: Vec<CarrierMovement>,
     pub session_bounties: Claims,
     pub session_bonds: Claims,
     pub conflict_awards: Vec<ConflictAward>,
@@ -66,6 +76,7 @@ impl FinancialScope {
         self.session_bounties = Claims::default();
         self.session_bonds = Claims::default();
         self.conflict_awards.clear();
+        self.carrier_movements.clear();
         self.ledger_start = ledger;
         self.deed_start = deeds;
     }
@@ -76,7 +87,8 @@ impl FinancialScope {
             || ctx.line.is_empty()
             || !matches!(
                 ctx.name,
-                "MarketBuy"
+                "CargoTransfer"
+                    | "MarketBuy"
                     | "MarketSell"
                     | "RefuelAll"
                     | "RefuelPartial"
