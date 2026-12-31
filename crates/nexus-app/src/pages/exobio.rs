@@ -106,6 +106,7 @@ pub struct ExobioUi {
     autorun: bool,
     /// Clear list was clicked on the unsold list: it asks before clearing.
     confirm_clear: bool,
+    pub(crate) clear_changed: bool,
     queue: BodyQueue,
 }
 
@@ -154,6 +155,7 @@ impl Default for ExobioUi {
             opportunity_checked: None,
             autorun: false,
             confirm_clear: false,
+            clear_changed: false,
             queue: BodyQueue::default(),
         }
     }
@@ -178,6 +180,7 @@ impl ExobioUi {
         self.shown = ROWS;
         self.autorun = false;
         self.confirm_clear = false;
+        self.clear_changed = false;
         self.queue = BodyQueue::default();
     }
 
@@ -213,7 +216,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
     ui.add_space(GAP);
     match st.tab {
         Tab::ThisSystem => {
+            if st.clear_changed {
+                footnote(ui, "The journal changed before clearing. Review the current samples and sales.");
+            }
             let clear = show_page(ui, gs, &mut st.confirm_clear);
+            if st.confirm_clear { st.clear_changed = false; }
             ui.add_space(GAP);
             bio_bodies(ui, gs, &mut st.queue);
             clear.map(ExoAction::ClearUnsold)
@@ -669,11 +676,11 @@ const CLEAR_TIP: &str = "This changes only this list in Praetorium, nothing in t
 /// after the oldest sample listed was analysed.
 fn unlisted_note(sales: &[Timestamp]) -> String {
     let date = |t: &Timestamp| t.to_local_string("%-d %b %Y");
-    let (first, last) = (sales.first().map(date).unwrap_or_default(), sales.last().map(date).unwrap_or_default());
+    let (first, last) = (sales.iter().min().map(date).unwrap_or_default(), sales.iter().max().map(date).unwrap_or_default());
     let when = if first == last { format!("on {first}") } else { format!("between {first} and {last}") };
     let logged = match sales.len() {
-        1 => format!("a sale {when} without listing its samples"),
-        n => format!("{n} sales {when} without listing their samples"),
+        1 => format!("a sale {when} without complete itemized amounts"),
+        n => format!("{n} sales {when} without complete itemized amounts"),
     };
     format!("The game logged {logged}, so Praetorium can't tell which of these were sold, or for how much. If Vista Genomics has nothing left to sell, use Clear list.")
 }
@@ -689,10 +696,53 @@ fn clear_question(n: usize) -> String {
     }
 }
 
+pub(super) fn receipt_summary(receipt: &nexus_model::exobio::VistaReceipt) -> String {
+    let market = if receipt.market_id == 0 { "Market unknown".into() } else { format!("Market {}", receipt.market_id) };
+    let base = receipt.samples.iter().map(|s| s.value).sum::<i64>();
+    let bonus = receipt.samples.iter().map(|s| s.bonus).sum::<i64>();
+    format!("{market} · {} entries · {} base · {} bonus", receipt.samples.len(), credits(base), credits(bonus))
+}
+
+fn vista_receipts(ui: &mut Ui, bio: &ExoBio) {
+    if bio.receipts.is_empty() { return; }
+    ui.collapsing(format!("Itemized Vista receipts ({})", bio.receipts.len()), |ui| {
+        footnote(ui, "Journal proceeds. These entries identify species and reported bonuses. They do not identify a source body or mission.");
+        egui::ScrollArea::vertical().id_salt("vista-receipts").max_height(260.).show(ui, |ui| {
+            for receipt in bio.receipts.iter().rev() {
+                let when = if receipt.at.is_zero() { "Time unknown".into() } else { receipt.at.to_local_string("%d %b %Y %H:%M:%S") };
+                ui.strong(format!("{when} · {}", credits(receipt.total)));
+                ui.label(receipt_summary(receipt));
+                for sample in receipt.samples.iter() {
+                    let name = sample.species_localised.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&sample.species);
+                    let name = if name.trim().is_empty() { "Species unknown" } else { name };
+                    let variant = sample.variant_localised.as_deref().filter(|s| !s.trim().is_empty())
+                        .or(sample.variant.as_deref()).filter(|s| !s.trim().is_empty())
+                        .map(|s| format!(" · {s}")).unwrap_or_default();
+                    ui.add(egui::Label::new(format!("{name}{variant} · {} base · {} bonus", credits(sample.value), credits(sample.bonus))).wrap());
+                }
+                ui.separator();
+            }
+        });
+    });
+}
+
+pub(crate) fn clear_identity(bio: &ExoBio) -> egui::Id {
+    let mut key = egui::Id::new((&bio.unlisted_sales, bio.cleared));
+    for r in &bio.unsold {
+        key = key.with((r.ts.0, r.system_address, r.body_id, &r.species_symbol, &r.species, &r.variant_symbol, r.value, r.bonus_expected));
+    }
+    key
+}
+
 /// The unsold Vista Genomics list, with Clear list for samples sold in a sale the game logged without them. Returns the
 /// time to clear the list up to, once the commander confirms.
 fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
         let mut clear = None;
+        let pending = ui.id().with("clear-vista-selection");
+        if *confirm && ui.data(|d| d.get_temp::<egui::Id>(pending)).is_some_and(|id| id != clear_identity(bio)) {
+            *confirm = false;
+            footnote(ui, "The recorded samples or sales changed. Review the list before clearing it.");
+        }
         fieldwork::panel(ui, |ui| {
             fieldwork::heading(ui, "Unsold Vista Genomics data", crate::presentation::Evidence {
                 source: "Journal · estimates until sold".into(), observed_at: None,
@@ -707,6 +757,7 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
             facts.push(("Listed analyses", bio.unsold.len().to_string(), pal::text()));
             facts.push(("Recorded sale proceeds", short_credits(bio.sold_total), pal::text()));
             fieldwork::facts(ui, &facts);
+            vista_receipts(ui, bio);
             if bio.unsold.iter().any(|r| r.value == 0) {
                 footnote(ui, "Some base values are unknown. The estimate includes only known amounts.");
             }
@@ -737,6 +788,7 @@ fn unsold(ui: &mut Ui, bio: &ExoBio, confirm: &mut bool) -> Option<Timestamp> {
                         }
                     });
                 } else if button(ui, "Clear list").on_hover_text(CLEAR_TIP).clicked() {
+                    ui.data_mut(|d| d.insert_temp(pending, clear_identity(bio)));
                     *confirm = true;
                 }
                 ui.add_space(8.0);
@@ -1006,9 +1058,9 @@ mod tests {
         let (a, b) = (Timestamp(1_794_484_800), Timestamp(1_794_657_600));
         assert_eq!(
             unlisted_note(&[a]),
-            format!("The game logged a sale on {} without listing its samples, so Praetorium can't tell which of these were sold, or for how much. If Vista Genomics has nothing left to sell, use Clear list.", day(a))
+            format!("The game logged a sale on {} without complete itemized amounts, so Praetorium can't tell which of these were sold, or for how much. If Vista Genomics has nothing left to sell, use Clear list.", day(a))
         );
-        assert!(unlisted_note(&[a, Timestamp(a.0 + 6), Timestamp(a.0 + 12)]).starts_with(&format!("The game logged 3 sales on {} without listing their samples,", day(a))));
+        assert!(unlisted_note(&[a, Timestamp(a.0 + 6), Timestamp(a.0 + 12)]).starts_with(&format!("The game logged 3 sales on {} without complete itemized amounts,", day(a))));
         assert!(unlisted_note(&[a, b]).starts_with(&format!("The game logged 2 sales between {} and {} without", day(a), day(b))));
         assert_eq!(clear_question(1), "Clear this sample from the list?");
         assert_eq!(clear_question(74), "Clear these 74 samples from the list?");
@@ -1073,6 +1125,34 @@ mod tests {
             self.draw(vec![button(false)]);
             self.draw(Vec::new());
         }
+    }
+
+    #[test]
+    fn changed_samples_retire_a_pending_clear_even_with_the_same_timestamp() {
+        let mut card = Card::new(ExoBio { unsold: vec![record("Stratum", 10)], ..Default::default() });
+        card.click("Clear list");
+        assert!(card.confirm);
+        card.bio.unsold[0].body_id += 1;
+        card.draw(Vec::new());
+        assert!(!card.confirm && card.cleared.is_none());
+        assert!(card.buttons().contains(&"Clear list"));
+    }
+
+    #[test]
+    fn itemized_vista_receipt_remains_readable_after_the_list_empties() {
+        use nexus_journal::events::{BioDataSale, SellOrganicData};
+        let mut bio = ExoBio::default();
+        bio.on_sell(&SellOrganicData { market_id: 45, bio_data: vec![BioDataSale {
+            species: "Stratum".into(), variant_localised: Some("Green".into()), value: 200, bonus: 800, ..Default::default()
+        }] }, Timestamp(25));
+        let mut screen = crate::interaction::Screen::new(480., 500.);
+        let mut draw = |ui: &mut Ui| { vista_receipts(ui, &bio); };
+        screen.settle(&mut draw);
+        screen.click("Itemized Vista receipts", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("Market 45");
+        screen.rect("Stratum · Green");
+        screen.rect("800 Cr bonus");
     }
 
     /// Clear list asks first; Cancel leaves the list alone; Clear gives the newest of the samples and the unlisted

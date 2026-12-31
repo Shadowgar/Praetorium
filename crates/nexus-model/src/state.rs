@@ -67,9 +67,16 @@ impl ObjectiveFacts {
     fn first_organic_sale(&mut self, sale: &ev::SellOrganicData, at: Timestamp) -> bool {
         let mut hash = DefaultHasher::new();
         sale.market_id.hash(&mut hash);
-        for sample in &sale.bio_data {
-            (&sample.genus, &sample.species, &sample.variant, sample.value, sample.bonus).hash(&mut hash);
-        }
+        // The same receipt can replay with a different row order or display language.
+        // Keep multiplicity and use localized names only when the journal omits a symbol.
+        let mut rows = sale.bio_data.iter().map(|sample| {
+            let species = if sample.species.is_empty() {
+                sample.species_localised.as_deref().unwrap_or_default()
+            } else { &sample.species };
+            (&sample.genus, species, sample.variant.as_deref().unwrap_or_default(), sample.value, sample.bonus)
+        }).collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows.hash(&mut hash);
         self.organic_sales.insert((at, hash.finish()))
     }
 }
@@ -1124,6 +1131,17 @@ impl GameState {
             }
             Event::ScanOrganic(o) => self.on_scan_organic(o, ts, alerts),
             Event::SellOrganicData(s) => {
+                // The typed journal decoder defaults missing numbers to zero. Never turn
+                // absent payout evidence into a zero-bonus receipt or remove the sample.
+                if !s.bio_data.is_empty() && !serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+                    .and_then(|raw| raw["BioData"].as_array().map(|rows| rows.len() == s.bio_data.len()
+                        && rows.iter().all(|r| r["Value"].is_i64() && r["Bonus"].is_i64())))
+                    .unwrap_or(false)
+                {
+                    self.exobio.on_sell(&ev::SellOrganicData::default(), ts);
+                    self.feed(ts, "SellOrganicData", "Incomplete biological sale amounts. Proceeds and remaining inventory unverified.".into());
+                    return;
+                }
                 if !self.objective_facts.first_organic_sale(s, ts) {
                     return;
                 }
@@ -2562,6 +2580,28 @@ mod dashboard_fuel_tests {
     fn journal(model: &mut Model, ts: i64, name: &str, line: &str) {
         let event = Event::parse(name, line).unwrap();
         model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn vista_receipts_require_amounts_and_ignore_reordered_replay() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        journal(&mut model, 11, "ScanOrganic", r#"{"ScanType":"Analyse","SystemAddress":100,"Body":2,"Species":"$Codex_Ent_Stratum_07_Name;"}"#);
+        journal(&mut model, 12, "SellOrganicData", r#"{"MarketID":52,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":100}]}"#);
+        let bio = &model.active().unwrap().exobio;
+        assert!(bio.receipts.is_empty());
+        assert_eq!(bio.unsold.len(), 1);
+        assert_eq!(bio.doubtful_sales().count(), 1);
+        let first = r#"{"Species":"$Codex_Ent_Stratum_07_Name;","Value":100,"Bonus":0}"#;
+        let second = r#"{"Species":"B","Value":30,"Bonus":120}"#;
+        for (a, b) in [(first, second), (second, first)] {
+            journal(&mut model, 13, "SellOrganicData", &format!(r#"{{"MarketID":52,"BioData":[{a},{b}]}}"#));
+        }
+        let gs = model.active().unwrap();
+        assert_eq!(gs.exobio.receipts.len(), 1);
+        assert_eq!(gs.exobio.receipts[0].samples.len(), 2);
+        assert_eq!(gs.cash_flow().receipts, 250);
+        assert_eq!(gs.objective_facts.organic_proceeds().0, 250);
     }
 
     #[test]

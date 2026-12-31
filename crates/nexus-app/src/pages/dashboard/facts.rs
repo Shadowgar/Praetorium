@@ -180,11 +180,14 @@ fn star(class: &str) -> String {
     }
     format!("{class} · {}", scoop(class_fuel_evidence(class)))
 }
-pub(in crate::pages::dashboard) fn receipts(gs: &GameState) -> impl Iterator<Item = (Page, String)> + '_ {
+pub(in crate::pages::dashboard) fn receipts(gs: &GameState) -> impl Iterator<Item = (Page, String, Option<String>)> + '_ {
     gs.exploration.sales.iter().rev().take(5).map(|sale| {
-        (Page::Exploration, format!("Cartography sold · {} · {}", credits(sale.earnings), stamp(sale.ts)))
-    }).chain(gs.exobio.sales.iter().rev().take(5).map(|&(ts, amount)| {
-        (Page::Exobiology, format!("Biology sold · {} · {}", credits(amount), stamp(ts)))
+        (Page::Exploration, format!("Cartography sold · {} · {}", credits(sale.earnings), stamp(sale.ts)),
+            Some(format!("Systems reported · {}", sale.systems)))
+    }).chain(gs.exobio.sales.iter().enumerate().rev().take(5).map(|(index, &(ts, amount))| {
+        let detail = gs.exobio.receipts.get(index).filter(|r| r.at == ts && r.total == amount)
+            .map(crate::pages::exobio::receipt_summary);
+        (Page::Exobiology, format!("Biology sold · {} · {}", credits(amount), stamp(ts)), detail)
     }))
 }
 
@@ -372,7 +375,7 @@ pub(super) fn intelligence(
                         format!("Biology held · est. {}", credits(n))
                     }),
             );
-            rows.extend(receipts(gs).map(|(_, row)| row));
+            rows.extend(receipts(gs).map(|(_, row, _)| row));
             rows.push("Sales do not establish mission attribution.".into());
         }
         Degraded => {

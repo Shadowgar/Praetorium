@@ -890,10 +890,11 @@ impl Instrument {
                     )
                     .caution(),
                 );
-                for (page, row) in facts::receipts(gs) {
+                for (page, row, details) in facts::receipts(gs) {
+                    let details = details.map(|s| format!("\n{s}")).unwrap_or_default();
                     self.items.push(Item::new("Sale receipt", &row, "Confirmed", "Journal")
                         .workspace(page)
-                        .evidence(format!("{row}\nSale recorded · Mission attribution unverified")));
+                        .evidence(format!("{row}{details}\nSale recorded · Mission attribution unverified")));
                 }
             }
             Degraded => {

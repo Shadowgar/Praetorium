@@ -1316,7 +1316,9 @@ impl NexusApp {
             Page::Exobiology => match pages::exobio::show(ui, gs, &mut self.exo, &self.spansh, self.rt.handle(), self.market.db.as_ref()) {
                 Some(pages::exobio::ExoAction::PlotTo(s)) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
                 Some(pages::exobio::ExoAction::Follow(r)) => follow = Some(r),
-                Some(pages::exobio::ExoAction::ClearUnsold(upto)) => clear_exobio = Some(upto),
+                Some(pages::exobio::ExoAction::ClearUnsold(upto)) => {
+                    clear_exobio = Some((upto, model.source_generation(), model.active_generation(), pages::exobio::clear_identity(&gs.exobio)));
+                }
                 None => {}
             },
             Page::GalaxyMap => map_action = pages::galaxy_map::show(ui, gs, &mut self.map, &route),
@@ -1632,10 +1634,18 @@ impl NexusApp {
             self.page = Page::Market;
         }
         // Clear list: the list empties at once, and settings.json keeps how far, for the next time the journals are read.
-        if let (Some(upto), Some(cmdr)) = (clear_exobio, cmdr_key) {
-            self.core.model.write().clear_exobio_unsold(&cmdr, upto);
-            self.settings.exobio.clear(&cmdr, upto);
-            settings_changed = true;
+        if let (Some((upto, source, generation, reviewed)), Some(cmdr)) = (clear_exobio, cmdr_key) {
+            let mut model = self.core.model.write();
+            if model.source_generation() == source && model.active_generation() == generation
+                && model.active.as_ref() == Some(&cmdr)
+                && model.active().is_some_and(|gs| pages::exobio::clear_identity(&gs.exobio) == reviewed)
+            {
+                model.clear_exobio_unsold(&cmdr, upto);
+                self.settings.exobio.clear(&cmdr, upto);
+                settings_changed = true;
+            } else {
+                self.exo.clear_changed = true;
+            }
         }
         match self.nav.goto.take() {
             Some(pages::navigation::Goto::Exploration) => {

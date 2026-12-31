@@ -69,6 +69,15 @@ impl BioRecord {
     }
 }
 
+/// Validated itemized journal proceeds. The sale does not identify the source body.
+#[derive(Debug, Clone)]
+pub struct VistaReceipt {
+    pub at: Timestamp,
+    pub market_id: u64,
+    pub total: i64,
+    pub samples: std::sync::Arc<[ev::BioDataSale]>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ExoBio {
     pub current: Option<SampleInProgress>,
@@ -76,6 +85,7 @@ pub struct ExoBio {
     pub sold_total: i64,
     pub analysed_total: u64,
     pub sales: Vec<(Timestamp, i64)>,
+    pub receipts: Vec<VistaReceipt>,
     /// Sales the game logged without their samples (`SellOrganicData` with an empty `BioData`), since the list was last
     /// cleared and the last death. No journal says which samples they sold, or for how much.
     pub unlisted_sales: Vec<Timestamp>,
@@ -221,6 +231,9 @@ impl ExoBio {
         }
         self.sold_total = cumulative;
         self.sales.push((ts, total));
+        self.receipts.push(VistaReceipt {
+            at: ts, market_id: s.market_id, total, samples: s.bio_data.as_slice().into(),
+        });
         total
     }
 
@@ -366,6 +379,11 @@ mod tests {
         assert!(bio.cleared_unsold.is_empty());
         assert_eq!(bio.on_sell(&ev::SellOrganicData::default(), Timestamp(31)), 0);
         assert_eq!(bio.sales, [(Timestamp(30), TECTONICAS * 5)]);
+        assert_eq!(bio.receipts.len(), 1);
+        let receipt = &bio.receipts[0];
+        assert_eq!((receipt.market_id, receipt.total, receipt.at), (1, TECTONICAS * 5, Timestamp(30)));
+        assert_eq!(receipt.samples[0].variant.as_deref(), Some("Green"));
+        assert_eq!(receipt.samples[0].bonus, TECTONICAS * 4);
         assert_eq!(bio.doubtful_sales().collect::<Vec<_>>(), [Timestamp(31)]);
     }
 
@@ -377,6 +395,7 @@ mod tests {
             sold.bio_data[0].value = amount;
             assert_eq!(bio.on_sell(&sold, Timestamp(30)), 0);
             assert_eq!(bodies(&bio), [2]);
+            assert!(bio.receipts.is_empty());
             assert_eq!(bio.doubtful_sales().count(), 1);
         }
     }
