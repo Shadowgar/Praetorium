@@ -298,6 +298,9 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
         ui.add_space(10.0);
         card_tinted(ui, icon::CROSSHAIR, "Placing rigs", pal::accent(), |ui| rig_guide(ui, false));
     }
+    if in_rhino(gs) {
+        rigs::panel(ui, gs, Timestamp::now());
+    }
     if !gs.mining.sites.is_empty() {
         widgets::section(ui, "Surface Mining Sites");
         changed |= sites(ui, gs, prefs, &mut action);
@@ -312,6 +315,7 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     (changed, action)
 }
 
+mod rigs;
 mod contracts;
 mod prospect;
 use prospect::prospect_panel;
@@ -410,6 +414,44 @@ fn site_title(site: &SurfaceSite) -> String {
 }
 
 /// The planetary mining locations the Rhino worked, newest first. True when `prefs` changed.
+fn site_distance(gs: &GameState, site: &SurfaceSite) -> Option<f64> {
+    let origin = crate::station::departure_pos(gs)?;
+    if site.key.system_address == 0 || site.system.trim().is_empty() { return None; }
+    if site.key.system_address == gs.location.system_address {
+        return site.system.eq_ignore_ascii_case(&gs.location.system).then_some(0.);
+    }
+    let system = gs.exploration.systems.get(&site.key.system_address)?;
+    if !system.name.eq_ignore_ascii_case(&site.system) || system.address != site.key.system_address { return None; }
+    let ly = nexus_model::location::distance(origin, system.star_pos?);
+    ly.is_finite().then_some(ly)
+}
+
+fn site_output(site: &SurfaceSite, filter: Option<&str>) -> u64 {
+    site.refined.iter().filter(|(name, _)| filter.is_none_or(|wanted| name.as_str() == wanted))
+        .map(|(_, n)| u64::from(*n)).sum()
+}
+
+#[test]
+fn site_comparison_requires_confirmed_origin_and_selected_commodity() {
+    let mut gs = GameState::default();
+    let mut site = SurfaceSite::default();
+    site.key.system_address = 42;
+    site.system = "B".into();
+    site.refined.insert("Gold".into(), 4);
+    site.refined.insert("Silver".into(), 9);
+    assert_eq!(site_output(&site, Some("Gold")), 4);
+    assert_eq!(site_output(&site, None), 13);
+    gs.location.system = "A".into();
+    gs.location.system_address = 1;
+    gs.location.star_pos = Some([0.;3]);
+    gs.exploration.enter_system(42, "B", Some([3.,4.,0.]), Timestamp(10));
+    assert_eq!(site_distance(&gs, &site), None);
+    gs.journal_arrival_in_session = true;
+    assert_eq!(site_distance(&gs, &site), Some(5.));
+    site.system = "C".into();
+    assert_eq!(site_distance(&gs, &site), None);
+}
+
 fn sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs, action: &mut Option<MapAction>) -> bool {
     let mut changed = false;
     let mut list: Vec<&SurfaceSite> = gs.mining.sites.values().collect();
@@ -435,12 +477,33 @@ fn sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs, action: &mut Opti
             });
             ui.add_space(8.0);
         }
+        let order_id = ui.id().with("surface-site-order");
+        let mut order = ui.data(|d| d.get_temp::<u8>(order_id)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Order by");
+            ui.selectable_value(&mut order, 0, "Last visit");
+            ui.selectable_value(&mut order, 1, "Tonnes refined");
+            ui.selectable_value(&mut order, 2, "Nearest system");
+        });
+        ui.data_mut(|d| d.insert_temp(order_id, order));
+        match order {
+            1 => list.sort_by_cached_key(|s| std::cmp::Reverse(site_output(s, filter.as_deref()))),
+            2 => list.sort_by_cached_key(|s| site_distance(gs, s).unwrap_or(f64::INFINITY).to_bits()),
+            _ => {}
+        }
+        ui.small("Recorded output includes by-products. Straight-line distances exclude route restrictions and travel within a system.");
         let shown = list.iter().filter(|s| filter.as_ref().is_none_or(|c| s.refined.contains_key(c)));
         for (i, site) in shown.enumerate() {
             if i > 0 {
                 ui.separator();
             }
-            changed |= site_row(ui, gs, site, prefs, action);
+            ui.push_id(site.key, |ui| {
+                let distance = site_distance(gs, site).map_or_else(|| "Distance unknown".into(), |ly| format!("{ly:.1} ly"));
+                let deposits = prefs.deposits.iter().filter(|d| d.key() == site.key).count();
+                ui.label(format!("{distance} · {} t {} · {deposits} saved deposits",
+                    site_output(site, filter.as_deref()), filter.as_deref().unwrap_or("total")));
+                changed |= site_row(ui, gs, site, prefs, action);
+            });
         }
         footnote(
             ui,
@@ -461,7 +524,7 @@ fn site_row(ui: &mut Ui, gs: &GameState, site: &SurfaceSite, prefs: &mut MiningP
             title.on_hover_text(NOT_NAMED);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
+            if !site.system.trim().is_empty() && widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
                 *action = Some(MapAction::PlotTo(site.system.clone()));
             }
             if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
