@@ -116,6 +116,17 @@ impl OverrideFile {
         self.path.with_file_name(BACKUP_NAME)
     }
 
+    /// Read only the original HUD colours. Never restore unrelated graphics settings.
+    pub fn backup_colours(&self) -> Result<HudMatrix, HudError> {
+        let path = self.backup_path();
+        let read_error = |source| HudError::Read { path: path.clone(), source };
+        let snapshot = Snapshot::read(&path).map_err(read_error)?;
+        let bytes = snapshot.bytes.ok_or_else(|| read_error(std::io::ErrorKind::NotFound.into()))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| read_error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+        Ok(read_matrix(text)?.unwrap_or(HudMatrix::IDENTITY))
+    }
+
     /// Writes `matrix` (`None` = back to the standard colours).
     pub fn save(&mut self, matrix: Option<&HudMatrix>) -> Result<(), HudError> {
         let new = with_matrix(self.text.as_deref(), matrix)?;
