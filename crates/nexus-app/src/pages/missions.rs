@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// made.
 #[derive(Default)]
 pub struct MissionsUi {
-    pub(crate) get: WhereToGet,
+    get: WhereToGet,
     undo: Option<Undo>,
 }
 
@@ -23,6 +23,7 @@ pub struct MissionsUi {
 struct Undo {
     cmdr: String,
     before: Option<Timestamp>,
+    through: Timestamp,
 }
 
 /// What the Missions page keeps in settings.json.
@@ -50,11 +51,12 @@ impl MissionsPrefs {
             return None;
         }
         self.cleared.insert(cmdr.to_string(), newest);
-        Some(Undo { cmdr: cmdr.to_string(), before })
+        Some(Undo { cmdr: cmdr.to_string(), before, through: newest })
     }
 
     /// Takes back a Clear: the history is hidden up to where it was before.
     fn undo(&mut self, u: &Undo) {
+        if self.cleared(&u.cmdr) != Some(u.through) { return; }
         match u.before {
             Some(t) => {
                 self.cleared.insert(u.cmdr.clone(), t);
@@ -83,6 +85,7 @@ fn shown(history: &[MissionRecord], cleared: Option<Timestamp>) -> impl Iterator
 
 /// Returns true when `prefs` changed (to be saved), and what a "where to get it" panel asks the Market page to open.
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut MissionsPrefs, src: &Sources) -> (bool, Option<Goto>) {
+    let now = Timestamp::now();
     let stacks = gs.missions.massacre_stacks();
     if !stacks.is_empty() {
         for s in &stacks {
@@ -133,7 +136,6 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         }
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 20.0;
-        let now = Timestamp::now();
         let mut list: Vec<_> = gs.missions.active.values().collect();
         list.sort_by_key(|m| m.expiry.map(|e| e.0).unwrap_or(i64::MAX));
         let reward = |m: &Mission| m.reward.map(credits).unwrap_or_else(|| "Unknown".into());
@@ -216,7 +218,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
             });
         }
     });
-    let goto = goods(ui, gs, st, src);
+    let goto = goods(ui, gs, st, src, now);
     ui.add_space(8.0);
     let changed = history(ui, gs, st, prefs);
     (changed, goto)
@@ -236,7 +238,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Mission
     let list: Vec<&MissionRecord> = shown(all, cleared).collect();
     let hidden = all.len() - list.len();
     // Undo is for a Clear just made: until a mission ends after it, and for the commander who made it.
-    if !list.is_empty() || st.undo.as_ref().is_some_and(|u| u.cmdr != cmdr) {
+    if !list.is_empty() || st.undo.as_ref().is_some_and(|u| u.cmdr != cmdr || Some(u.through) != cleared) {
         st.undo = None;
     }
     let (mut clear, mut undo, mut show_all) = (false, false, false);
@@ -360,7 +362,7 @@ struct Goods<'a> {
 
 /// What the active missions ask you to bring, one entry per commodity: not a delivery's or a smuggling run's cargo,
 /// which the mission hands you, nor a mission that's ready to hand in.
-fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
+fn wanted_goods(gs: &GameState, now: Timestamp) -> Vec<Goods<'_>> {
     fn text(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|s| !s.is_empty())
     }
@@ -368,16 +370,16 @@ fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
     for m in gs.missions.active.values() {
         let Some(symbol) = text(m.commodity_symbol.as_deref()).or(text(m.commodity.as_deref())) else { continue };
         let kind = m.name.to_ascii_lowercase();
-        if kind.contains("delivery") || kind.contains("smuggle") || m.redirected {
+        if kind.contains("delivery") || kind.contains("smuggle") || m.redirected || m.expiry.is_some_and(|at| at <= now) {
             continue;
         }
-        let tonnes = (m.count.unwrap_or(0) - m.cargo_delivered).max(0);
+        let tonnes = m.count.unwrap_or(m.cargo_total).saturating_sub(m.cargo_delivered.max(0)).max(0);
         if tonnes == 0 {
             continue;
         }
         match out.iter_mut().find(|g| g.symbol.eq_ignore_ascii_case(symbol)) {
             Some(g) => {
-                g.tonnes += tonnes;
+                g.tonnes = g.tonnes.saturating_add(tonnes);
                 g.missions.push(&m.title);
             }
             None => {
@@ -392,8 +394,11 @@ fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
 }
 
 /// The goods your missions ask for, each with where to get it. Returns what its panel asks the Market page to open.
-fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources) -> Option<Goto> {
-    let list = wanted_goods(gs);
+fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources, now: Timestamp) -> Option<Goto> {
+    let list = wanted_goods(gs, now);
+    if !list.iter().any(|w| st.get.is_open(w.symbol)) {
+        st.get = WhereToGet::default();
+    }
     if list.is_empty() {
         return None;
     }
@@ -447,7 +452,12 @@ mod tests {
         gs.missions.active.insert(1, mission(1, "Mission_Collect_Industry", "$HydrogenFuel_Name;", "Wasserstoff-Treibstoff", 12));
         gs.missions.active.insert(2, mission(2, "Mission_Mining_Boom", "$HydrogenFuel_Name;", "Wasserstoff-Treibstoff", 8));
         gs.missions.active.insert(3, mission(3, "Mission_Delivery", "$Gold_Name;", "Gold", 20));
-        let goods = wanted_goods(&gs);
+        gs.missions.active.get_mut(&1).unwrap().expiry = Some(Timestamp(100));
+        assert_eq!(wanted_goods(&gs, Timestamp(100))[0].tonnes, 8);
+        gs.missions.active.get_mut(&2).unwrap().redirected = true;
+        assert!(wanted_goods(&gs, Timestamp(100)).is_empty());
+        gs.missions.active.get_mut(&2).unwrap().redirected = false;
+        let goods = wanted_goods(&gs, Timestamp(99));
         assert_eq!(goods.len(), 1, "the delivery's gold comes with the mission");
         assert_eq!((goods[0].name.as_str(), goods[0].tonnes, goods[0].missions.len()), ("Wasserstoff-Treibstoff", 20, 2));
         assert_eq!(nexus_data::commodities::commodity(goods[0].symbol).map(|c| c.name.as_str()), Some("Hydrogen Fuel"));
@@ -470,7 +480,7 @@ mod tests {
         let mut prefs = MissionsPrefs::default();
         assert_eq!(listed(&history, prefs.cleared("F1")), [1, 2, 3]);
         let undo = prefs.clear("F1", &history).expect("missions to clear");
-        assert_eq!(undo, Undo { cmdr: "F1".into(), before: None });
+        assert_eq!(undo, Undo { cmdr: "F1".into(), before: None, through: Timestamp(200) });
         assert!(listed(&history, prefs.cleared("F1")).is_empty());
         assert_eq!(prefs.clear("F1", &history), None, "nothing new to clear");
         assert_eq!(MissionsPrefs::default().clear("F1", &[]), None, "nor in an empty history");
@@ -479,6 +489,15 @@ mod tests {
     }
 
     /// Undo takes back only the last Clear; Show them again brings back the whole history.
+    #[test]
+    fn stale_undo_preserves_a_later_history_cutoff() {
+        let mut prefs = MissionsPrefs::default();
+        let undo = prefs.clear("F1", &[ended(1, 100, MissionOutcome::Completed)]).unwrap();
+        prefs.clear("F1", &[ended(2, 200, MissionOutcome::Completed)]).unwrap();
+        prefs.undo(&undo);
+        assert_eq!(prefs.cleared("F1"), Some(Timestamp(200)));
+    }
+
     #[test]
     fn undo_and_show_them_again() {
         let mut history = vec![ended(1, 100, MissionOutcome::Completed)];

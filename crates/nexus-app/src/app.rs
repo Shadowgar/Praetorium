@@ -1898,7 +1898,7 @@ impl NexusApp {
         self.combat.retire_commander_results();
         self.eng.get_blueprint.retire_results();
         self.eng.get_list.retire_results();
-        self.missions.get.retire_results();
+        self.missions = Default::default();
         self.market_ui.retire_requests();
     }
 

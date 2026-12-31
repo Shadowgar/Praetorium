@@ -4,6 +4,12 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Dashboard now follows the selected activity through evidence, alternatives and workspace links. Ask shows the observation time for attached location, ship and route records when available.
+- A newly plotted route withdraws the previous destination while Praetorium waits for the matching route file. Ship changes retire queued warnings tied to the previous vessel.
+- Station prices, module transfers, Vista sales and proposed objectives use more specific commander and visit evidence. Older pending proposals may need a fresh comparison before approval.
+- Fleet retains working drafts when comparison ships change. Reload saved builds after a file conflict. HUD can preview the original backup colours before applying them.
+- Missions omits expired and redirected contracts from commodity sourcing and keeps history recovery tied to the most recent clear.
+
 ### 0.1.0-alpha.38 | Operational and financial continuity
 
 - Added session reconciliation and transaction inspection, with separate cargo basis, operating costs, asset movements, transfers and unexplained differences.

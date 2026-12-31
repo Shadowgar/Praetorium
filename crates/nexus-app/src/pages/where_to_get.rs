@@ -116,7 +116,9 @@ impl WhereToGet {
     }
 
     fn origin(&mut self, gs: &GameState) -> Option<[f64; 3]> {
-        let pos = gs.location.star_pos.filter(|p| !gs.location.hyperspace && p.iter().all(|v| v.is_finite()));
+        let current = !gs.journal_login_in_session || (gs.journal_arrival_in_session
+            && gs.location.last_arrival >= gs.session.start);
+        let pos = gs.location.star_pos.filter(|p| current && !gs.location.hyperspace && p.iter().all(|v| v.is_finite()));
         if pos.is_none() { self.retire_results(); }
         pos
     }
@@ -435,6 +437,10 @@ mod tests {
         panel.planets.last = Some(Ok(Planets { list: vec![], matched: 0 }));
         let mut gs = GameState::default();
         gs.location.star_pos = Some([0.; 3]);
+        assert_eq!(panel.origin(&gs), Some([0.; 3]));
+        gs.journal_login_in_session = true;
+        assert_eq!(panel.origin(&gs), None);
+        gs.journal_arrival_in_session = true;
         assert_eq!(panel.origin(&gs), Some([0.; 3]));
         gs.location.hyperspace = true;
         assert_eq!(panel.origin(&gs), None);
