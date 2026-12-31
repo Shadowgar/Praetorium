@@ -351,6 +351,11 @@ fn objective_mission_uses_sample_chain_then_verified_local_vista_inventory() {
     let blocked = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
     assert!(blocked.steps.is_empty());
     assert!(blocked.mission.unwrap().options()[0].contains("sample list is old, incomplete"));
+    model.active_mut().unwrap().exobio.unlisted_sales.clear();
+    event(&mut model, 14, "Undocked", r#"{"StationName":"Fixture Station","MarketID":42}"#);
+    model.active_mut().unwrap().location.docked = true;
+    let next = fixture_input(&memory, 1, &model, true).generate(1).unwrap();
+    assert!(!next.steps.iter().any(|step| matches!(step.completion, Some(Completion::ItemizedVistaSale { .. }))));
 }
 
 fn save(store: &mut Store, owner: &Scope, revision: i64, command: Command) -> Snapshot {

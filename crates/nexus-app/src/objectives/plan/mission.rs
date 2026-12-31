@@ -1409,7 +1409,7 @@ impl Mission {
     ) {
         let loc = &game.location;
         let Some(station) = loc.station.as_ref().filter(|station| {
-            loc.docked
+            crate::station::station_time(game, station).is_some()
                 && !loc.in_taxi
                 && !loc.multicrew
                 && !loc.supercruise
@@ -1424,6 +1424,7 @@ impl Mission {
         };
         let Some(dock) = game.history.docks.last().filter(|dock| {
             dock.market_id == station.market_id
+                && dock.station.eq_ignore_ascii_case(&station.name)
                 && dock.system.eq_ignore_ascii_case(&loc.system)
                 && dock.ts >= loc.last_arrival
                 && dock.ts <= game.last_event

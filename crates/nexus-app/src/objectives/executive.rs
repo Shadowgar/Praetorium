@@ -57,7 +57,7 @@ impl DecisionContext {
                 .location
                 .station
                 .as_ref()
-                .filter(|_| game.location.docked)
+                .filter(|s| crate::station::station_time(game, s).is_some())
                 .map(|s| s.market_id),
             arrival: game.location.last_arrival,
             sale,

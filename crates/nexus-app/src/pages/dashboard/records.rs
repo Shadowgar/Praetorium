@@ -813,6 +813,7 @@ impl Records<'_> {
                             "Station / body",
                             loc.station
                                 .as_ref()
+                                .filter(|s| crate::station::station_time(gs, s).is_some())
                                 .map(|s| s.display_name())
                                 .or(loc.body.as_deref())
                                 .unwrap_or(UNKNOWN)

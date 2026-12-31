@@ -9,7 +9,7 @@ pub(crate) struct PlanEvidence([u8; 32]);
 
 impl PlanEvidence {
     pub(crate) fn capture(model: &Model) -> Option<Self> {
-        model.verified_fid()?;
+        let owner = model.verified_fid()?;
         let game = model.active()?;
         let stock = &game.inventory.materials;
         let access = game
@@ -18,16 +18,24 @@ impl PlanEvidence {
             .iter()
             .map(|(id, e)| (id, &e.progress, e.rank, e.rank_progress))
             .collect::<Vec<_>>();
+        // Total tonnage alone cannot distinguish trade stock from mission or stolen cargo.
+        let mut cargo = game.inventory.cargo.items.iter()
+            .map(|item| (&item.symbol, item.count, item.stolen, item.mission_id))
+            .collect::<Vec<_>>();
+        cargo.sort_unstable();
+        let station = game.location.station.as_ref().and_then(|s| {
+            crate::station::station_time(game, s).map(|at| (s.market_id, &s.name, at.0))
+        });
         let facts = serde_json::to_vec(&(
             game.fleet.current_ship_id,
             game.fleet.current().map(|s| s.loadout_ts.0),
             game.awaiting_loadout,
             game.fitting_changed.0,
             game.trade_capital(),
-            &game.location.system,
+            (owner, game.location.system_address, &game.location.system, game.location.hyperspace),
             game.location.docked,
-            game.location.station.as_ref().map(|s| s.market_id),
-            game.inventory.cargo.total(),
+            station,
+            cargo,
             &stock.raw,
             &stock.manufactured,
             &stock.encoded,
@@ -72,5 +80,33 @@ impl PendingPlan {
                     .active()
                     .is_some_and(|game| order.still_applicable(game))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_model::inventory::CargoEntry;
+
+    #[test]
+    fn proposal_checks_owner_and_cargo_identity_without_relying_on_row_order() {
+        let mut model = crate::assistant::type11_model();
+        let entry = |symbol: &str| CargoEntry {
+            symbol: symbol.into(), name: symbol.into(), count: 2, stolen: 0, mission_id: None,
+        };
+        model.active_mut().unwrap().inventory.cargo.items = vec![entry("gold"), entry("silver")];
+        let original = PlanEvidence::capture(&model).unwrap();
+        model.active_mut().unwrap().inventory.cargo.items.reverse();
+        assert_eq!(PlanEvidence::capture(&model).unwrap(), original);
+        for (symbol, stolen, mission) in [("tea", 0, None), ("silver", 1, None), ("silver", 0, Some(7))] {
+            model.active_mut().unwrap().inventory.cargo.items[0] = CargoEntry {
+                stolen, mission_id: mission, ..entry(symbol)
+            };
+            assert_ne!(PlanEvidence::capture(&model).unwrap(), original);
+        }
+        let game = model.active_mut().unwrap();
+        game.inventory.cargo.items[0] = entry("silver");
+        game.cmdr.fid.push('2');
+        assert_ne!(PlanEvidence::capture(&model).unwrap(), original);
     }
 }

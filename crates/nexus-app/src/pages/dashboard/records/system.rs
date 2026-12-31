@@ -223,9 +223,12 @@ impl<'a> View<'a> {
             &self.gs.location.system
         }
     }
+    fn docked_station(&self) -> Option<&StationInfo> {
+        self.station.filter(|s| crate::station::station_time(self.gs, s).is_some())
+    }
     fn place(&self) -> String {
         let loc = &self.gs.location;
-        if let Some(st) = self.station.filter(|_| loc.docked) {
+        if let Some(st) = self.docked_station() {
             return st.display_name().into();
         }
         if self.survey && !loc.landed && !loc.on_foot {
@@ -242,7 +245,7 @@ impl<'a> View<'a> {
             return "In hyperspace · last observed system".into();
         }
         if l.docked {
-            return self.station.map_or_else(
+            return self.docked_station().map_or_else(
                 || "Docking location unverified".into(),
                 |st| format!("Docked · {}", known(&st.station_type)),
             );
@@ -1095,7 +1098,7 @@ impl View<'_> {
                     value(&s.station_type),
                     pads,
                     list(&s.services),
-                    if self.scope == Scope::Current && self.gs.location.docked {
+                    if self.scope == Scope::Current && self.docked_station().is_some() {
                         "Journal · docked"
                     } else {
                         "Last observed"
@@ -1856,6 +1859,21 @@ mod tests {
         }
         gs
     }
+    #[test]
+    fn retained_station_is_not_a_current_docking() {
+        let mut gs = fixture();
+        gs.location.docked = true;
+        gs.journal_login_in_session = true;
+        let station = gs.location.station.as_mut().unwrap();
+        station.system_address = 17;
+        station.system = "Fixture".into();
+        station.name = "Former port".into();
+        let v = View::new(&gs, true, false, true);
+        assert!(v.station.is_some());
+        assert_eq!(v.situation(), "Docking location unverified");
+        assert_ne!(v.place(), "Former port");
+    }
+
     #[test]
     fn system_scope_and_selection() {
         let mut gs = fixture();
