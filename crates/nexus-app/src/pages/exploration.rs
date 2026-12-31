@@ -1,4 +1,5 @@
 use super::fieldwork as field;
+mod priorities;
 use crate::jobs::Slot;
 use crate::pages::navigation::PlannedRoute;
 use crate::theme::{display, pal, size};
@@ -97,6 +98,7 @@ pub struct ExplorationUi {
     bio_only: bool,
     terraformable: bool,
     filter_system: Option<u64>,
+    priorities: priorities::Options,
 }
 
 impl ExplorationUi {
@@ -123,6 +125,7 @@ impl ExplorationUi {
         self.reveal = false;
         self.find = FindBodies::default();
         self.filter_system = None;
+        self.priorities = Default::default();
     }
 
     /// Opens on a tab by name (`find`, `history`, `unsold`); `autorun` starts the Find search on
@@ -573,6 +576,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
             st.follow_current();
         }
         nothing_scanned(ui, gs, Some(sys), st);
+        priorities::show(ui, sys, st, high_value);
         signals_panel(ui, sys, sys.address == gs.location.system_address);
         return;
     }
@@ -627,6 +631,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
             st.terraformable = false;
         }
     });
+    priorities::show(ui, sys, st, high_value);
     let query = st.query.trim().to_lowercase();
     let mut bodies: Vec<&Body> = sys.bodies.values().filter(|b| b.kind != BodyKind::BeltCluster).collect();
     let count = bodies.len();
