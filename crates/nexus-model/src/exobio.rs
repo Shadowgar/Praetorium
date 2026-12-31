@@ -40,14 +40,10 @@ impl SampleInProgress {
     /// Only use surface telemetry from the body and session containing this chain.
     pub fn status<'a>(&self, gs: &'a crate::GameState) -> Option<&'a nexus_journal::companion::Status> {
         let loc = &gs.location;
-        let st = gs.status.as_deref()?;
-        let body = st.body_name.as_deref()?;
-        if !gs.journal_arrival_in_session || loc.hyperspace || loc.last_arrival < gs.session.start
-            || self.system_address == 0 || loc.system_address != self.system_address || loc.body_id != Some(self.body_id)
-            || body.is_empty() || !loc.body.as_deref()?.eq_ignore_ascii_case(body)
-            || (!self.body_name.is_empty() && !self.body_name.eq_ignore_ascii_case(body))
-            || st.timestamp.is_zero() || st.timestamp < loc.last_arrival || st.timestamp < self.observed_at
-            || !valid_point(st.lat_lon()?) || !st.planet_radius.is_some_and(|r| r.is_finite() && r > 0.0)
+        let st = gs.surface_status()?;
+        if loc.system_address != self.system_address || loc.body_id != Some(self.body_id)
+            || (!self.body_name.is_empty() && !self.body_name.eq_ignore_ascii_case(st.body_name.as_deref()?))
+            || st.timestamp < self.observed_at
         { return None; }
         Some(st)
     }

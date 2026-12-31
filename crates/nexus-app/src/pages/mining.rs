@@ -568,14 +568,12 @@ pub(crate) enum MarkKind {
 
 /// None away from a body, or on a body with nothing to show.
 pub fn radar_view(gs: &GameState, prefs: &MiningPrefs) -> Option<RadarView> {
-    let st = gs.status.as_ref()?;
+    let st = gs.surface_status()?;
+    let heading = st.heading.filter(|h| (0.0..=360.0).contains(h))?;
     let me = st.lat_lon()?;
-    let radius_m = st.planet_radius.filter(|r| *r > 0.0)?;
+    let radius_m = st.planet_radius?;
     let loc = &gs.location;
     let body_id = loc.body_id?;
-    if let (Some(a), Some(b)) = (&st.body_name, &loc.body) && a != b {
-        return None;
-    }
     let on_body = |k: SiteKey| k.system_address == loc.system_address && k.body_id == body_id;
     let at_location = |n: Option<u32>| n.map(|n| format!(" (mining location {n})")).unwrap_or_default();
     let mark = |kind: MarkKind, pos: (f64, f64), tag: String, label: String, location: Option<u32>| Mark {
@@ -605,7 +603,7 @@ pub fn radar_view(gs: &GameState, prefs: &MiningPrefs) -> Option<RadarView> {
             marks.push(mark(MarkKind::Landing, p, "Landed".into(), format!("Where your ship landed last time{}", at_location(site.key.location)), site.key.location));
         }
     }
-    (!marks.is_empty()).then(|| RadarView { heading: st.heading.unwrap_or(0.0), marks })
+    (!marks.is_empty()).then(|| RadarView { heading, marks })
 }
 
 /// How far the surface radar reaches and where a mark sits on it, for the Mining page and the overlay's dial alike.
@@ -1210,6 +1208,29 @@ mod tests {
 
     /// The radar is scaled for what's near you; a deposit far away waits at the edge instead of squeezing the rest
     /// together.
+    #[test]
+    fn mining_radar_needs_confirmed_surface_and_heading() {
+        let mut gs = GameState::default();
+        let mut prefs = MiningPrefs::default();
+        prefs.deposits.push(Deposit { system_address: 42, body_id: 7, ..Default::default() });
+        gs.location.system_address = 42;
+        gs.location.body_id = Some(7);
+        gs.location.body = Some("A 7".into());
+        gs.location.last_arrival = Timestamp(10);
+        gs.journal_arrival_in_session = true;
+        for (ts, body, heading, lon, valid) in [
+            (11, Some("A 7"), Some(0.), 1., true),
+            (9, Some("A 7"), Some(0.), 1., false),
+            (11, None, Some(0.), 1., false),
+            (11, Some("A 7"), None, 1., false),
+            (11, Some("A 7"), Some(90.), 181., false),
+        ] {
+            gs.status = Some(nexus_journal::companion::Status { timestamp: Timestamp(ts), body_name: body.map(String::from),
+                latitude: Some(0.), longitude: Some(lon), planet_radius: Some(100000.), heading, ..Default::default() }.into());
+            assert_eq!(radar_view(&gs, &prefs).is_some(), valid);
+        }
+    }
+
     #[test]
     fn the_radar_is_scaled_for_what_is_near_you() {
         let reach = |dists: &[f64]| RadarScale::fit(dists).reach_m.round();

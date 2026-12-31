@@ -1341,7 +1341,7 @@ impl GameState {
                 // The Rhino's refinery: the tonne goes to the mining location this landing named. Where it came out is
                 // only known live (Status.json); a replayed journal has no positions.
                 if self.location.in_srv && let Some(body_id) = self.location.body_id {
-                    let fix = if ctx.live { self.surface_fix() } else { None };
+                    let fix = if ctx.live { self.surface_fix(ts) } else { None };
                     let place = crate::mining::Place { system: &sys, system_address: self.location.system_address, body: body.as_deref().unwrap_or_default(), body_id };
                     self.mining.on_surface_refined(r, ts, place, fix);
                 }
@@ -2364,14 +2364,25 @@ impl GameState {
 
     /// Where the commander is on the body right now (Status.json), with its radius; None away from a body, or when
     /// Status.json is about another body than the journal's.
-    fn surface_fix(&self) -> Option<crate::mining::Fix> {
-        let st = self.status.as_ref()?;
+    pub fn surface_status(&self) -> Option<&Status> {
+        let loc = &self.location;
+        let st = self.status.as_deref()?;
+        let body = st.body_name.as_deref()?;
         let (lat, lon) = st.lat_lon()?;
-        let radius_m = st.planet_radius.filter(|r| *r > 0.0)?;
-        if let (Some(a), Some(b)) = (&st.body_name, &self.location.body) && a != b {
-            return None;
-        }
-        Some(crate::mining::Fix { lat, lon, radius_m })
+        if !self.journal_arrival_in_session || loc.hyperspace || loc.last_arrival < self.session.start
+            || loc.system_address == 0 || loc.body_id.is_none() || body.trim().is_empty()
+            || !loc.body.as_deref()?.eq_ignore_ascii_case(body)
+            || st.timestamp.is_zero() || st.timestamp < loc.last_arrival
+            || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon)
+            || !st.planet_radius.is_some_and(|r| r.is_finite() && r > 0.0)
+        { return None; }
+        Some(st)
+    }
+
+    fn surface_fix(&self, at: Timestamp) -> Option<crate::mining::Fix> {
+        let st = self.surface_status().filter(|s| s.timestamp <= at)?;
+        let (lat, lon) = st.lat_lon()?;
+        Some(crate::mining::Fix { lat, lon, radius_m: st.planet_radius? })
     }
 
     /// Distance from the current position to `pos` (ly), if we know where we are.
