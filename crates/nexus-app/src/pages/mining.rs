@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MiningPrefs {
+    /// Optional local prospect filter. Empty disables the space overlay.
+    pub prospect_target: String,
+    pub minimum_yield: u8,
     /// Deposits the Rhino refined at. The journal records no positions, so they're taken live and kept here.
     pub deposits: Vec<Deposit>,
     /// The commander's notes on mining locations.
@@ -274,7 +277,9 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     let mut changed = false;
     let mut action = None;
     match &gs.mining.session {
-        Some(s) => session(ui, gs, s, true),
+        Some(s) => {
+            session(ui, gs, s, true);
+        }
         None => empty(
             ui,
             icon::DIAMONDS_FOUR,
@@ -282,6 +287,7 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
             "Fire a prospector limpet, or refine with the Rhino on a planet, and a live session starts: tonnes/hour, prospect quality, motherlodes.",
         ),
     }
+    changed |= prospect_panel(ui, gs, prefs);
     if let Some(v) = radar_view(gs, prefs) {
         ui.add_space(10.0);
         changed |= card_tinted(ui, icon::CROSSHAIR, "Surface radar", pal::accent(), |ui| surface_radar(ui, &v, prefs));
@@ -303,6 +309,10 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     }
     (changed, action)
 }
+
+mod prospect;
+use prospect::prospect_panel;
+pub(crate) use prospect::prospect_advice;
 
 fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
     let title = format!("{}{}", if live { "Live session — " } else { "" }, s.body.clone().unwrap_or_else(|| s.system.clone()));
@@ -374,24 +384,11 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                     }
                 });
             }
-            let mut best: Vec<_> = s.best_proportion.iter().collect();
-            best.sort_by(|a, b| b.1.total_cmp(a.1));
-            for (m, p) in best.iter().take(6) {
-                let mut eligible=0;
-                let mut hits=0;
-                let mut total=0.;
-                for rock in s.prospects.iter().filter(|r| r.remaining>0. && r.remaining.is_finite()) {
-                    eligible+=1;
-                    if let Some((_,v))=rock.materials.iter().find(|(name,v)|name==*m && (0.0..=100.0).contains(v)) {
-                        total+=v;
-                        hits+=1;
-                    }
+            for m in s.best_proportion.keys() {
+                let stats = prospect::distribution(s, m, 0);
+                if let Some(summary) = stats.summary(m) {
+                    ui.label(RichText::new(summary).color(pal::dim()));
                 }
-                let mut summary = format!("Best {m} {p:.1}% · {hits}/{eligible} non-depleted hits");
-                if hits > 0 {
-                    summary.push_str(&format!(" · all {:.1}% · hits {:.1}%", total / eligible as f64, total / hits as f64));
-                }
-                ui.label(RichText::new(summary).color(pal::dim()));
             }
         });
     });

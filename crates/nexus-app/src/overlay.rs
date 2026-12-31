@@ -261,6 +261,7 @@ pub struct IslandView {
 /// What the island needs from the model: small, owned and comparable, so it's rebuilt only when it changes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Inputs {
+    pub(crate) prospect: Option<(String, String, String)>,
     pub(crate) target_scan: Option<crate::pages::combat::TargetScan>,
     pub objective: Option<(String, String)>,
     pub context: Context,
@@ -452,6 +453,7 @@ impl Inputs {
         let context = Context::of(gs);
         let here = position(gs);
         Inputs {
+            prospect: crate::pages::mining::prospect_advice(gs, src.mining, Timestamp(src.now)),
             target_scan: crate::pages::combat::target_scan(gs, Timestamp(src.now)),
             objective: src.objective.cloned(),
             jump: read_jump(gs, src),
@@ -1065,7 +1067,8 @@ fn main_card(i: &Inputs) -> Option<Card> {
         (Activity::NearBody | Activity::Glide, _) => docking().or_else(approach),
         (Activity::Landed | Activity::Srv(_) | Activity::OnFootPlanet, _) => surface(),
         (Activity::Supercruise, _) => trade().or_else(worth).or_else(jump),
-        (Activity::Space, GuiFocus::None) => docking().or_else(|| i.target_scan.as_ref().map(target_card)).or_else(trade).or_else(worth),
+        (Activity::Space, GuiFocus::None) => docking().or_else(|| i.target_scan.as_ref().map(target_card))
+            .or_else(|| i.prospect.as_ref().map(prospect_card)).or_else(trade).or_else(worth),
         (Activity::Space, _) => docking().or_else(trade).or_else(worth),
         (Activity::NotInGame, _) => None,
     };
@@ -1125,6 +1128,17 @@ fn star_word(class: &str) -> (&'static str, Tint) {
     } else {
         ("Not scoopable", Tint::Yellow)
     }
+}
+
+fn prospect_card((name, advice, scope): &(String, String, String)) -> Card {
+    let compact = Compact {
+        lead: vec![text(name.clone(), Style::Label, Tint::White)],
+        trail: vec![text(advice.clone(), Style::Caption, Tint::White)],
+    };
+    let rows = [name, advice, scope].into_iter().map(|line| {
+        Row::Spread(vec![vec![text(line.clone(), Style::Label, Tint::White)]])
+    }).collect();
+    Card { moment: Moment::Mining, compact, expanded: Some(Expanded { rows }) }
 }
 
 fn target_card(target: &crate::pages::combat::TargetScan) -> Card {
