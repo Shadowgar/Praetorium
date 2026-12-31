@@ -93,6 +93,23 @@ impl PlanUi {
     }
 
     fn check_reference(&mut self, gs: &GameState) {
+        for (selection, text) in [
+            (&mut self.compare, &mut self.compare_text),
+            (&mut self.target_with, &mut self.target),
+        ] {
+            let Some(chosen) = selection.as_ref() else { continue };
+            let Some(Pick::Ship(id)) = &chosen.pick else { continue };
+            let valid = gs.fleet.ships.get(id).is_some_and(|ship| {
+                ship.ship_type.eq_ignore_ascii_case(&chosen.plan.hull)
+                    && chosen.ship_reference.as_ref().is_some_and(|(json, name)| {
+                        ship.loadout_json.as_ref() == Some(json) && ship.display_name() == *name
+                    })
+            });
+            if !valid {
+                *selection = None;
+                text.clear();
+            }
+        }
         if let Some(id) = self.ship
             && !gs.fleet.ships.get(&id).is_some_and(|s| {
                 self.reference_loadout.is_some() && s.loadout_json == self.reference_loadout
@@ -233,7 +250,7 @@ impl PlanUi {
             return c.clone();
         }
         match &self.base {
-            Some(b) => CompareWith { label: format!("{} as it is", capitalise(&self.source)), short: "As it is".into(), plan: b.clone(), pick: Some(Pick::AsItIs) },
+            Some(b) => CompareWith { label: format!("{} as it is", capitalise(&self.source)), short: "As it is".into(), plan: b.clone(), ship_reference: None, pick: Some(Pick::AsItIs) },
             None => new_hull(hull, false),
         }
     }
@@ -243,7 +260,7 @@ impl PlanUi {
 /// shipyard sells it").
 fn new_hull(h: &Hull, target: bool) -> CompareWith {
     let (label, short) = if target { (format!("{}, as a shipyard sells it", h.name), h.name.clone()) } else { (format!("A new {}", h.name), "New hull".to_string()) };
-    CompareWith { label, short, plan: Plan::stock(h), pick: Some(Pick::NewHull(h.symbol.clone())) }
+    CompareWith { label, short, plan: Plan::stock(h), ship_reference: None, pick: Some(Pick::NewHull(h.symbol.clone())) }
 }
 
 fn capitalise(s: &str) -> String {
@@ -266,6 +283,9 @@ fn plan_of(s: &Ship) -> Result<Plan, String> {
     let json = s.loadout_json.as_deref().ok_or_else(|| format!("No recorded build for your {} yet: the game writes a ship's modules to its journal only while you fly it. Fly it once and it can be planned.", s.display_name()))?;
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| "This ship's recorded build can't be read.".to_string())?;
     let plan = Plan::from_loadout(&value).ok_or("This ship's recorded build can't be read.")?;
+    if !s.ship_type.eq_ignore_ascii_case(&plan.hull) {
+        return Err("The recorded build belongs to a different hull. Refresh Loadout before comparing.".into());
+    }
     if fitting::hull(&plan.hull).is_none() {
         return Err(format!("This version of Praetorium has no figures for the {} yet.", s.type_name));
     }
@@ -735,7 +755,13 @@ fn resolve(gs: &GameState, st: &PlanUi, pick: &Pick, label: Option<&str>, target
             (plan_of(s).ok()?, label.map_or_else(|| format!("Your {}", s.display_name()), str::to_string), if name.is_empty() { s.type_name.clone() } else { name.to_string() })
         }
     };
-    Some(CompareWith { label, short, plan, pick: Some(pick.clone()) })
+    let ship_reference = if let Pick::Ship(id) = pick {
+        let ship = gs.fleet.ships.get(id)?;
+        Some((ship.loadout_json.clone()?, ship.display_name()))
+    } else {
+        None
+    };
+    Some(CompareWith { label, short, plan, ship_reference, pick: Some(pick.clone()) })
 }
 
 /// The choice `label` picks out of `choices`.
@@ -1548,6 +1574,35 @@ mod phase01dd_plan_tests {
         };
         assert!(render("") >= 340.0);
         assert!(render("no matching module") < 120.0);
+    }
+
+    #[test]
+    fn secondary_ship_references_expire_independently_of_the_draft() {
+        let mut gs = GameState::default();
+        let mut st = PlanUi::default();
+        st.start_new("python");
+        let draft = st.plan.clone();
+        let loadout = draft.as_ref().unwrap().to_loadout().to_string();
+        for id in [7, 8] {
+            let mut ship = Ship::new(id, "python");
+            ship.loadout_json = Some(loadout.clone());
+            gs.fleet.ships.insert(id, ship);
+        }
+        st.compare = resolve(&gs, &st, &Pick::Ship(7), None, false);
+        st.target_with = resolve(&gs, &st, &Pick::Ship(8), None, true);
+        st.compare_text = "Your Python #7".into();
+        st.target = "Your Python #8".into();
+        st.check_reference(&gs);
+        assert!(st.compare.is_some() && st.target_with.is_some());
+        gs.fleet.ships.get_mut(&7).unwrap().loadout_json = None;
+        st.check_reference(&gs);
+        assert!(st.compare.is_none() && st.compare_text.is_empty());
+        assert!(st.target_with.is_some() && !st.target.is_empty());
+        gs.fleet.ships.get_mut(&8).unwrap().ship_type = "cutter".into();
+        st.check_reference(&gs);
+        assert!(st.target_with.is_none() && st.target.is_empty());
+        assert!(resolve(&gs, &st, &Pick::Ship(8), None, true).is_none());
+        assert_eq!(st.plan, draft);
     }
 
     #[test]
