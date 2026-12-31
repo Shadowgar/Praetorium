@@ -1265,8 +1265,11 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
             for r in &b.rings {
                 let class = r.class.trim_start_matches("eRingClass_");
                 ui.label(format!("{} — {}", r.name.strip_prefix(&sys.name).unwrap_or(&r.name).trim(), class));
+                if !r.signals.is_empty() {
+                    ui.small(format!("{} · overlap unverified", super::mining::signal_source(r)));
+                }
                 for (k, n) in &r.signals {
-                    ui.label(RichText::new(format!("   {n} × {k} hotspot")).color(pal::gold()));
+                    ui.label(RichText::new(format!("   {n} × {k}")).color(pal::gold()));
                 }
             }
         }

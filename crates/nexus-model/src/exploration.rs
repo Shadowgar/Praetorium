@@ -19,6 +19,8 @@ pub enum BodyKind {
 
 #[derive(Debug, Clone, Default)]
 pub struct RingInfo {
+    /// Journal time and whether the observation came from SAASignalsFound.
+    pub observation: Option<(Timestamp, bool)>,
     pub name: String,
     pub class: String,
     pub mass_mt: f64,
@@ -122,6 +124,7 @@ pub struct Body {
     /// The same signals' journal symbols (`$SAA_SignalType_Guardian;`), in the same order: the same in every language,
     /// so the model tells signals apart by these.
     pub signal_symbols: Vec<String>,
+    pub ring_observation: Option<(Timestamp, bool)>,
     pub bio_signals: u32,
     pub geo_signals: u32,
     /// Planetary mining locations (Rhino surface mining), from the FSS or DSS.
@@ -191,6 +194,7 @@ impl Body {
             efficiency_target: None,
             signals: Vec::new(),
             signal_symbols: Vec::new(),
+            ring_observation: None,
             bio_signals: 0,
             geo_signals: 0,
             mining_locations: 0,
@@ -323,6 +327,7 @@ impl Body {
             .rings
             .iter()
             .map(|r| RingInfo {
+                observation: old_rings.iter().find(|o| o.name == r.name).and_then(|o| o.observation),
                 name: r.name.clone(),
                 class: r.ring_class.clone(),
                 mass_mt: r.mass_mt,
@@ -801,6 +806,23 @@ impl Exploration {
             sys.sold = false;
             sys.skipped_in_sale = false;
         }
+        // A DSS report can precede the scan that first describes the parent.
+        if !s.rings.is_empty() {
+            for r in &s.rings {
+                let mut reports = sys.bodies.values().filter(|b| b.kind == BodyKind::Ring
+                    && b.name == r.name && b.ring_observation.is_some());
+                if let Some(report) = reports.next() && reports.next().is_none() {
+                    let (observation, signals) = (report.ring_observation, report.signals.clone());
+                    if let Some(ring) = sys.bodies.get_mut(&s.body_id)
+                        .and_then(|body| body.rings.iter_mut().find(|ring| ring.name == r.name))
+                        && observation >= ring.observation
+                    {
+                        ring.observation = observation;
+                        ring.signals = signals;
+                    }
+                }
+            }
+        }
         let is_star = s.is_star();
         let has_bio = sys.bodies.get(&s.body_id).is_some_and(|b| b.bio_signals > 0);
         if is_star {
@@ -833,17 +855,25 @@ impl Exploration {
         let sys = self.system_mut(b.system_address, "", ts);
         // Ring hotspots are reported against the ring's own name/ID.
         if b.body_name.ends_with(" Ring") {
+            let observation = Some((ts, from_dss));
+            if sys.bodies.get(&b.body_id).is_some_and(|record| {
+                (!record.name.is_empty() && record.name != b.body_name)
+                    || record.ring_observation > observation
+            }) { return; }
             let ring_name = b.body_name.clone();
             let sigs: Vec<(String, u32)> =
                 b.signals.iter().map(|s| (s.kind_localised.clone().unwrap_or_else(|| s.kind.clone()), s.count)).collect();
             for body in sys.bodies.values_mut() {
                 if let Some(r) = body.rings.iter_mut().find(|r| r.name == ring_name) {
+                    if r.observation > observation { continue; }
+                    r.observation = observation;
                     r.signals = sigs.clone();
                 }
             }
             // Keep a ring record too so we know about rings whose parent we haven't scanned.
             let ring = sys.body_mut(b.body_id, &b.body_name);
             ring.kind = BodyKind::Ring;
+            ring.ring_observation = observation;
             ring.signals = sigs;
             ring.signal_symbols = b.signals.iter().map(|s| s.kind.clone()).collect();
             return;
@@ -1204,6 +1234,27 @@ mod tests {
         let tags = interesting_with(&sys.bodies[&2], sys, &limits);
         assert!(tags.contains(&Interest::FastOrbit) && tags.contains(&Interest::ShepherdMoon));
         assert_eq!(tags, interesting_with(&sys.bodies[&2], sys, &limits));
+    }
+
+    #[test]
+    fn ring_signals_before_parent_keep_source_and_reject_older_reports() {
+        let mut ex = Exploration::default();
+        let mut report = ev::BodySignals { body_id: 3, system_address: 42, body_name: "A 1 A Ring".into(),
+            signals: vec![ev::BodySignal { kind: "Gold".into(), count: 2, ..Default::default() }], ..Default::default() };
+        ex.on_body_signals(&report, true, Timestamp(10));
+        let scan = ev::Scan { body_id: 1, body_name: "A 1".into(), star_system: "A".into(), system_address: 42,
+            rings: vec![ev::Ring { name: report.body_name.clone(), ..Default::default() }], ..Default::default() };
+        ex.on_scan(&scan, Timestamp(11));
+        report.signals.clear();
+        ex.on_body_signals(&report, false, Timestamp(9));
+        ex.on_scan(&scan, Timestamp(12));
+        let ring = &ex.systems[&42].bodies[&1].rings[0];
+        assert_eq!(ring.observation, Some((Timestamp(10), true)));
+        assert_eq!(ring.signals, vec![("Gold".into(), 2)]);
+        ex.on_body_signals(&report, false, Timestamp(13));
+        let ring = &ex.systems[&42].bodies[&1].rings[0];
+        assert!(ring.signals.is_empty());
+        assert_eq!(ring.observation, Some((Timestamp(13), false)));
     }
 
     #[test]

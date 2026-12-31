@@ -290,6 +290,7 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
         ),
     }
     changed |= prospect_panel(ui, gs, prefs);
+    local_rings(ui, gs, &prefs.prospect_target);
     if let Some(v) = radar_view(gs, prefs) {
         ui.add_space(10.0);
         changed |= card_tinted(ui, icon::CROSSHAIR, "Surface radar", pal::accent(), |ui| surface_radar(ui, &v, prefs));
@@ -313,6 +314,74 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
         }
     }
     (changed, action)
+}
+
+pub(super) fn signal_source(r: &nexus_model::exploration::RingInfo) -> &'static str {
+    match r.observation {
+        Some((_, true)) => "DSS signals",
+        Some((_, false)) => "FSS signals",
+        None => "Signals · source unknown",
+    }
+}
+
+fn local_rings(ui: &mut Ui, gs: &GameState, target: &str) {
+    let Some(origin) = crate::station::departure(gs) else { return };
+    let loc = &gs.location;
+    let Some(sys) = gs.exploration.systems.get(&loc.system_address).filter(|s| {
+        s.address != 0 && s.address == loc.system_address && s.name.eq_ignore_ascii_case(origin)
+    }) else { return };
+    let mut rows: Vec<_> = sys.bodies.values().filter(|b| b.has_scan)
+        .flat_map(|b| b.rings.iter().filter(|r| r.name.ends_with(" Ring")).map(move |r| (b, r))).collect();
+    if rows.is_empty() { return; }
+    let matches = |r: &nexus_model::exploration::RingInfo| !target.is_empty() && r.signals.iter()
+        .any(|(label,n)| *n > 0 && label.eq_ignore_ascii_case(target));
+    rows.sort_by_key(|(_,r)| (!matches(r), std::cmp::Reverse(r.observation), &r.name));
+    ui.collapsing(format!("Recorded rings in {origin} · {}", rows.len()), |ui| {
+        ui.small("Matching signal names appear first. Counts cannot confirm overlap, a resource extraction site or a mining method.");
+        for (body, ring) in rows {
+            ui.separator();
+            ui.strong(&ring.name);
+            let class = ring.class.trim_start_matches("eRingClass_");
+            ui.label(format!("{} · {} · scan {}", if class.is_empty() { "Class unknown" } else { class },
+                body.reserve_level.as_deref().unwrap_or("Reserves unknown").trim_end_matches("Resources"),
+                body.scanned.to_local_string("%d %b %Y")));
+            if let Some((at,_)) = ring.observation {
+                let scope = if at < loc.last_arrival { "earlier visit" } else { "this visit" };
+                ui.label(format!("{} · {scope} · {}", signal_source(ring), at.to_local_string("%d %b %Y %H:%M")));
+            }
+            let mut any = false;
+            for (label, n) in ring.signals.iter().filter(|(label,n)| *n > 0 && !label.trim().is_empty()) {
+                any = true;
+                let text = format!("{label} × {n}");
+                if label.eq_ignore_ascii_case(target) { ui.colored_label(pal::gold(), text); } else { ui.label(text); }
+            }
+            if !any { ui.small("Ring recorded · no confirmed mineral signals"); }
+        }
+    });
+}
+
+#[test]
+fn local_ring_panel_separates_historical_signals_and_current_visit() {
+    use nexus_model::exploration::RingInfo;
+    let mut gs = GameState::default();
+    gs.location.system_address = 42;
+    gs.location.system = "Alpha".into();
+    gs.location.last_arrival = Timestamp(30);
+    gs.journal_arrival_in_session = true;
+    let body = gs.exploration.system_mut(42, "Alpha", Timestamp(1)).body_mut(1, "Alpha 1");
+    body.has_scan = true;
+    body.rings.push(RingInfo { name: "Alpha 1 A Ring".into(), observation: Some((Timestamp(12), true)),
+        signals: vec![("Gold".into(), 2)], ..Default::default() });
+    let mut screen = crate::interaction::Screen::new(490., 540.);
+    let mut draw = |ui: &mut Ui| local_rings(ui, &gs, "Gold");
+    screen.settle(&mut draw);
+    screen.click("Recorded rings in Alpha", &mut draw);
+    screen.settle(&mut draw);
+    screen.rect("DSS signals · earlier visit");
+    screen.rect("Gold × 2");
+    gs.location.hyperspace = true;
+    screen.settle(|ui| local_rings(ui, &gs, "Gold"));
+    assert!(screen.find("Recorded rings in Alpha").is_none());
 }
 
 mod rigs;

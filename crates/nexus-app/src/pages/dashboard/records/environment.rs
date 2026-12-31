@@ -735,6 +735,7 @@ impl<'a> View<'a> {
                     .join(" · ")
             })
             .unwrap_or_default();
+        let source = ring.map(|(_, r)| crate::pages::mining::signal_source(r)).unwrap_or("Signals");
         let signals = ring
             .map(|(_, r)| {
                 r.signals
@@ -751,7 +752,7 @@ impl<'a> View<'a> {
             if signals.is_empty() {
                 check("Hotspot")
             } else {
-                field("Hotspot", "Mapped signals", Blue)
+                field("Ring signals", source, Blue)
             },
             if contents.is_empty() {
                 check("Resource evidence")
@@ -775,7 +776,10 @@ impl<'a> View<'a> {
             self.rows.push(field("Ring scan", stamp(b.scanned), Muted));
         }
         if !signals.is_empty() {
-            self.rows.push(field("Mapped signals", signals, Normal));
+            self.rows.push(field(source, signals, Normal));
+            if let Some((at, _)) = ring.and_then(|(_, r)| r.observation) {
+                self.rows.push(field("Signal report", stamp(at), Muted));
+            }
         }
         if let Some(p) = prospect {
             self.observed = p.ts;
