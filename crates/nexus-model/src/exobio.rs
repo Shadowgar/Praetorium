@@ -32,16 +32,39 @@ pub struct SampleInProgress {
     pub value: Option<i64>,
 }
 
+fn valid_point((lat, lon): (f64, f64)) -> bool {
+    lat.abs() <= 90.0 && lon.abs() <= 180.0
+}
+
 impl SampleInProgress {
+    /// Only use surface telemetry from the body and session containing this chain.
+    pub fn status<'a>(&self, gs: &'a crate::GameState) -> Option<&'a nexus_journal::companion::Status> {
+        let loc = &gs.location;
+        let st = gs.status.as_deref()?;
+        let body = st.body_name.as_deref()?;
+        if !gs.journal_arrival_in_session || loc.hyperspace || loc.last_arrival < gs.session.start
+            || self.system_address == 0 || loc.system_address != self.system_address || loc.body_id != Some(self.body_id)
+            || body.is_empty() || !loc.body.as_deref()?.eq_ignore_ascii_case(body)
+            || (!self.body_name.is_empty() && !self.body_name.eq_ignore_ascii_case(body))
+            || st.timestamp.is_zero() || st.timestamp < loc.last_arrival || st.timestamp < self.observed_at
+            || !valid_point(st.lat_lon()?) || !st.planet_radius.is_some_and(|r| r.is_finite() && r > 0.0)
+        { return None; }
+        Some(st)
+    }
+
     /// Distance to the nearest previous sample from `pos` on a body of `radius_m`.
     pub fn nearest_sample_m(&self, pos: (f64, f64), radius_m: f64) -> Option<f64> {
-        self.points.iter().map(|p| surface_distance((p.lat, p.lon), pos, radius_m)).reduce(f64::min)
+        if !radius_m.is_finite() || radius_m <= 0.0 || !valid_point(pos)
+            || self.points.iter().any(|p| !valid_point((p.lat, p.lon))) { return None; }
+        self.points.iter().map(|p| surface_distance((p.lat, p.lon), pos, radius_m))
+            .reduce(f64::min).filter(|d| d.is_finite())
     }
 
     /// True when `pos` is far enough from every previous sample for the next one to count.
     pub fn far_enough(&self, pos: (f64, f64), radius_m: f64) -> Option<bool> {
-        let range = f64::from(self.colony_range_m?);
-        Some(self.nearest_sample_m(pos, radius_m).is_none_or(|d| d >= range))
+        let range = f64::from(self.colony_range_m.filter(|r| *r > 0)?);
+        if !(1..=2).contains(&self.stage) || self.points.len() != usize::from(self.stage) { return None; }
+        Some(self.nearest_sample_m(pos, radius_m)? >= range)
     }
 }
 
@@ -119,7 +142,7 @@ impl ExoBio {
     ) -> ScanOutcome {
         let genus = o.genus_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&o.genus));
         let species = o.species_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&o.species));
-        let point = position.map(|(lat, lon)| SamplePoint { lat, lon, ts });
+        let point = position.filter(|p| valid_point(*p)).map(|(lat, lon)| SamplePoint { lat, lon, ts });
         let same = self
             .current
             .as_ref()
@@ -130,6 +153,10 @@ impl ExoBio {
             "Analyse" => 3,
             _ => return ScanOutcome::Ignored,
         };
+        if self.current.as_ref().is_some_and(|c| ts < c.observed_at
+            || (same && stage <= c.stage && (ts == c.observed_at || stage != 1))) {
+            return ScanOutcome::Ignored;
+        }
         // An overlapping journal segment can repeat the whole chain. Reject its
         // partial stages too, before they replace a newer sample in progress.
         let key = (o.system_address, o.body, o.species.clone(), o.variant.clone());
@@ -398,6 +425,36 @@ mod tests {
             assert!(bio.receipts.is_empty());
             assert_eq!(bio.doubtful_sales().count(), 1);
         }
+    }
+
+    #[test]
+    fn sampling_distance_needs_a_complete_chain_and_confirmed_body() {
+        let mut gs = crate::GameState::default();
+        let mut event = ev::ScanOrganic { system_address: 42, body: 7, species: "Test".into(), scan_type: "Log".into(), ..Default::default() };
+        let here = (0.0, 0.0);
+        let far = (0.0, 1.0);
+        gs.exobio.on_scan_organic(&event, Timestamp(10), Some(here), "A", "A 7", false);
+        let sample = gs.exobio.current.as_mut().unwrap();
+        assert_eq!(sample.far_enough(far, 100000.0), None);
+        sample.colony_range_m = Some(100);
+        assert_eq!(sample.far_enough(far, 100000.0), Some(true));
+        assert_eq!(sample.far_enough(here, 100000.0), Some(false));
+        assert_eq!(sample.far_enough(far, f64::NAN), None);
+        event.scan_type = "Sample".into();
+        gs.exobio.on_scan_organic(&event, Timestamp(12), None, "A", "A 7", false);
+        assert!(matches!(gs.exobio.on_scan_organic(&event, Timestamp(12), Some(here), "A", "A 7", false), ScanOutcome::Ignored));
+        let sample = gs.exobio.current.as_ref().unwrap();
+        assert_eq!(sample.far_enough(far, 100000.0), None);
+        gs.location.system_address = 42;
+        gs.location.body_id = Some(7);
+        gs.location.body = Some("A 7".into());
+        gs.status = Some(nexus_journal::companion::Status { timestamp: Timestamp(13), body_name: gs.location.body.clone(),
+            latitude: Some(0.0), longitude: Some(1.0), planet_radius: Some(100000.0), ..Default::default() }.into());
+        assert!(sample.status(&gs).is_none());
+        gs.journal_arrival_in_session = true;
+        assert!(sample.status(&gs).is_some());
+        gs.location.body_id = Some(8);
+        assert!(sample.status(&gs).is_none());
     }
 
     #[test]

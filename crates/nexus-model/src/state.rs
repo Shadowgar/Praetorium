@@ -1935,7 +1935,9 @@ impl GameState {
         let here = self.location.system_address == o.system_address;
         let at_body = here && self.location.body_id == Some(o.body);
         let pos = self.status.as_ref().filter(|s| {
-            at_body && (0..=5).contains(&ts.secs_since(s.timestamp))
+            at_body && self.journal_arrival_in_session && !self.location.hyperspace
+                && self.location.last_arrival >= self.session.start && s.timestamp >= self.location.last_arrival
+                && !s.timestamp.is_zero() && (0..=5).contains(&ts.secs_since(s.timestamp))
                 && s.body_name.as_ref().is_some_and(|name| self.location.body.as_ref() == Some(name))
         }).and_then(|s| s.lat_lon());
         let populated = here && self.location.info.population > 0;

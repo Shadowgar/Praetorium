@@ -648,15 +648,18 @@ fn landing_target(gs: &GameState, prefs: &MiningPrefs, body_id: Option<u32>, h: 
 
 fn read_sampling(gs: &GameState, here: Option<Here>) -> Option<Sampling> {
     let cur = gs.exobio.current.as_ref()?;
-    let range = cur.colony_range_m;
-    let near = here.filter(|_| !cur.points.is_empty()).and_then(|h| cur.nearest_sample_m(h.pos, h.radius_m).map(|d| (h, d)));
-    let dial = near.map(|(h, _)| {
-        let r = f64::from(range.unwrap_or(100));
+    let range = cur.colony_range_m.filter(|r| *r > 0);
+    let fix = cur.status(gs);
+    let near = here.filter(|_| fix.is_some()).and_then(|h| {
+        Some((h, cur.nearest_sample_m(h.pos, h.radius_m)?, cur.far_enough(h.pos, h.radius_m)?))
+    });
+    let dial = near.zip(range).filter(|_| fix.and_then(|s| s.heading).is_some_and(f64::is_finite)).map(|((h, _, _), range)| {
+        let r = f64::from(range);
         // Earlier samples in metres on the local tangent plane (x east, y north).
         let pts: Vec<(f64, f64)> = cur
             .points
             .iter()
-            .map(|p| ((p.lon - h.pos.1).to_radians() * h.radius_m * h.pos.0.to_radians().cos(), (p.lat - h.pos.0).to_radians() * h.radius_m))
+            .map(|p| (((p.lon - h.pos.1 + 180.0).rem_euclid(360.0) - 180.0).to_radians() * h.radius_m * h.pos.0.to_radians().cos(), (p.lat - h.pos.0).to_radians() * h.radius_m))
             .collect();
         let max_d = pts.iter().map(|(x, y)| x.hypot(*y) + r).fold(r * 1.5, f64::max);
         let (sin, cos) = h.heading.to_radians().sin_cos();
@@ -675,8 +678,8 @@ fn read_sampling(gs: &GameState, here: Option<Here>) -> Option<Sampling> {
         value: cur.value,
         stage: cur.stage,
         range_m: range,
-        nearest_m: near.map(|(_, d)| d.round() as u32),
-        far_enough: near.and_then(|(_, d)| range.map(|r| d >= f64::from(r))),
+        nearest_m: near.map(|(_, d, _)| d.floor() as u32),
+        far_enough: near.map(|(_, _, ok)| ok),
         dial,
     })
 }
@@ -1246,7 +1249,7 @@ fn sampling_card(s: &Sampling) -> Card {
     let compact = Compact { lead: vec![Piece::Glyph(icon(glyph::LEAF, Tint::Mint, 20)), text(count.clone(), Style::Label, Tint::Dim)], trail };
     let mut top = vec![vec![Piece::Glyph(icon(glyph::LEAF, Tint::Mint, 16)), text(s.species.clone(), Style::Value, Tint::White)]];
     if let Some(v) = s.value {
-        top.push(vec![text(compact_credits(v), Style::Value, Tint::Gold)]);
+        top.push(vec![text(format!("{} base", compact_credits(v)), Style::Value, Tint::Gold)]);
     }
     let mut rows = vec![Row::Spread(top)];
     match (&s.dial, s.nearest_m) {
@@ -1256,9 +1259,9 @@ fn sampling_card(s: &Sampling) -> Card {
             ring: Some((s.stage.min(3), 3)),
         }),
         _ => {
-            let range = s.range_m.map(|r| format!("Colony range {r} m")).unwrap_or_default();
+            let range = s.range_m.map_or_else(|| "Colony range unknown".into(), |r| format!("Colony range {r} m"));
             rows.push(Row::Header { lead: None, top: span(range, Style::Caption, Tint::Dim), bottom: span(count, Style::Title, Tint::White), right: Vec::new() });
-            rows.push(Row::Spread(vec![vec![text("Positions are recorded while Praetorium runs", Style::Caption, Tint::Dim)]]));
+            rows.push(Row::Spread(vec![vec![text(if status.is_empty() { "Spacing unconfirmed".into() } else { status }, Style::Caption, tint)]]));
         }
     }
     Card { moment: Moment::Sampling, compact, expanded: Some(Expanded { rows }) }
@@ -1682,6 +1685,32 @@ mod tests {
         }
         let v = r.view(&i, false, 3.0);
         assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Mapping".into(), "1 genus".into())), "mapping the body: compact, its genera");
+    }
+
+    #[test]
+    fn live_sampler_withholds_unconfirmed_spacing_and_direction() {
+        let mut gs = GameState::default();
+        let event = nexus_journal::events::ScanOrganic { system_address: 42, body: 7, species: "Test".into(), scan_type: "Log".into(), ..Default::default() };
+        gs.exobio.on_scan_organic(&event, Timestamp(10), Some((0.0, 179.99)), "A", "A 7", false);
+        gs.journal_arrival_in_session = true;
+        gs.location.system_address = 42;
+        gs.location.body_id = Some(7);
+        gs.location.body = Some("A 7".into());
+        let mut st = nexus_journal::companion::Status { timestamp: Timestamp(13), body_name: gs.location.body.clone(),
+            latitude: Some(0.0), longitude: Some(-179.99), planet_radius: Some(100000.0), ..Default::default() };
+        gs.status = Some(st.clone().into());
+        let read = |gs: &GameState| read_sampling(gs, position(gs)).unwrap();
+        assert_eq!(read(&gs).far_enough, None);
+        gs.exobio.current.as_mut().unwrap().colony_range_m = Some(100);
+        let s = read(&gs);
+        assert!(s.dial.is_none() && s.far_enough == Some(false));
+        st.heading = Some(0.0);
+        gs.status = Some(st.into());
+        let s = read(&gs);
+        assert!(s.dial.unwrap().marks[0].x < 0);
+        gs.location.body_id = Some(8);
+        let s = read(&gs);
+        assert!(s.dial.is_none() && s.nearest_m.is_none() && s.far_enough.is_none());
     }
 
     #[test]

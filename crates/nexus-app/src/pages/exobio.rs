@@ -670,9 +670,10 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
 
 /// Sampling and unsold data. Returns the time to clear the unsold list up to, once Clear list is confirmed.
 fn show_page(ui: &mut Ui, gs: &GameState, confirm_clear: &mut bool) -> Option<Timestamp> {
-    let pos = gs.status.as_ref().and_then(|s| s.lat_lon());
-    let radius = gs.status.as_ref().and_then(|s| s.planet_radius);
-    let heading = gs.status.as_ref().and_then(|s| s.heading);
+    let fix = gs.exobio.current.as_ref().and_then(|c| c.status(gs));
+    let pos = fix.and_then(|s| s.lat_lon());
+    let radius = fix.and_then(|s| s.planet_radius);
+    let heading = fix.and_then(|s| s.heading).filter(|h| h.is_finite());
     let mut clear = None;
 
     widgets::split_min(ui, 0.35, 312.0, 550.0, |ui| {
@@ -865,25 +866,30 @@ pub fn sampling(ui: &mut Ui, cur: &SampleInProgress, pos: Option<(f64, f64)>, ra
         ui.add(egui::Label::new(RichText::new(format!("Colony range {r:.0} m: samples must be at least this far apart.")).color(pal::dim())).wrap());
     }
     let (Some(p), Some(rad)) = (pos, radius) else {
-        ui.add(egui::Label::new(RichText::new("Position appears once you're on the surface.").size(size::FOOTNOTE).color(pal::dim())).wrap());
+        ui.add(egui::Label::new(RichText::new("Waiting for a confirmed position on the sampled body.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         return;
     };
     if cur.points.is_empty() {
         ui.add(egui::Label::new(RichText::new("Sample positions are only recorded while Praetorium is running.").size(size::FOOTNOTE).color(pal::dim())).wrap());
         return;
     }
-    let nearest = cur.nearest_sample_m(p, rad).unwrap_or(0.0);
-    let ok = range.is_none_or(|r| nearest >= r);
+    let (Some(nearest), Some(ok), Some(range)) = (cur.nearest_sample_m(p, rad), cur.far_enough(p, rad), range) else {
+        ui.label("Spacing unknown. A colony range and positions for all previous samples are needed.");
+        return;
+    };
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let (txt, col) = if ok { (format!("{} {:.0} m · OK to sample", icon::CHECK_CIRCLE, nearest), pal::good()) } else { (format!("{} {:.0} m · too close", icon::WARNING, nearest), pal::bad()) };
         ui.label(RichText::new(txt).font(display(size::TITLE)).color(col));
     });
-    if let Some(r) = range
-        && !ok {
-            ui.label(RichText::new(format!("Move another {:.0} m away from the nearest sample", (r - nearest).max(0.0))).color(pal::warn()));
-        }
-    radar(ui, cur, p, rad, heading.unwrap_or(0.0), range.unwrap_or(100.0));
+    if !ok {
+        ui.label(RichText::new(format!("Move at least {:.0} m farther from the nearest sample", (range - nearest).ceil())).color(pal::warn()));
+    }
+    if let Some(h) = heading {
+        radar(ui, cur, p, rad, h, range);
+    } else {
+        ui.label("Heading unavailable for sample radar.");
+    }
 }
 
 /// Top-down radar centred on the commander, "up" = current heading.
@@ -902,7 +908,7 @@ fn radar(ui: &mut Ui, cur: &SampleInProgress, me: (f64, f64), radius_m: f64, hea
         .iter()
         .map(|s| {
             let dlat = (s.lat - me.0).to_radians();
-            let dlon = (s.lon - me.1).to_radians();
+            let dlon = ((s.lon - me.1 + 180.0).rem_euclid(360.0) - 180.0).to_radians();
             let x = dlon * radius_m * me.0.to_radians().cos();
             let y = dlat * radius_m;
             (x, y)
