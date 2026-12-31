@@ -373,6 +373,10 @@ pub struct FssSignal {
 
 #[derive(Debug, Clone)]
 pub struct CodexRecord {
+    pub entry_id: u64,
+    pub system_address: u64,
+    pub category_symbol: String,
+    pub coordinates: Option<(f64, f64)>,
     pub ts: Timestamp,
     pub name: String,
     pub category: String,
@@ -599,7 +603,7 @@ impl Interest {
             Interest::HighEccentricity => "Highly eccentric orbit",
             Interest::TinyBody => "Tiny body",
             Interest::LargeLandable => "Large landable",
-            Interest::ShepherdMoon => "Shepherd moon (orbits inside rings)",
+            Interest::ShepherdMoon => "Shepherd moon candidate",
             Interest::NestedMoon => "Moon of a moon",
             Interest::Jumponium => "FSD boost materials (jumponium)",
             Interest::HotLandable => "Very hot landable",
@@ -928,6 +932,10 @@ impl Exploration {
     pub fn on_codex(&mut self, c: &ev::CodexEntry, ts: Timestamp) {
         let known_region = self.region_of(&c.system).is_some();
         self.codex.push(CodexRecord {
+            entry_id: c.entry_id,
+            system_address: c.system_address,
+            category_symbol: c.category.clone(),
+            coordinates: c.latitude.zip(c.longitude).filter(|(a, b)| a.abs() <= 90.0 && b.abs() <= 180.0),
             ts,
             name: c.name_localised.clone().unwrap_or_else(|| c.name.clone()),
             category: c.category_localised.clone().unwrap_or_else(|| c.category.clone()),

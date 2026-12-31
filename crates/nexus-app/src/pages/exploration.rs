@@ -8,7 +8,7 @@ use crate::widgets::{self, GAP, Steps, badge, bar, card, card_tinted, cards, emp
 use egui::{Grid, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
-use nexus_model::exploration::{interesting, Body, BodyKind, DataStatus, FssSignal, Interest, SystemScan};
+use nexus_model::exploration::{interesting_with, ScienceLimits, Body, BodyKind, DataStatus, FssSignal, Interest, SystemScan};
 use nexus_model::GameState;
 use nexus_spansh::RichesRouteRequest;
 use std::collections::BTreeMap;
@@ -99,6 +99,8 @@ pub struct ExplorationUi {
     terraformable: bool,
     filter_system: Option<u64>,
     priorities: priorities::Options,
+    science: ScienceLimits,
+    research: research::Research,
 }
 
 impl ExplorationUi {
@@ -178,7 +180,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
         }
         Tab::Unsold => systems_list(ui, gs.exploration.unsold().collect(), st, "No unsold cartographic data."),
         Tab::History => history(ui, gs, st),
-        Tab::Codex => codex(ui, gs),
+        Tab::Codex => codex(ui, gs, st),
     }
     follow
 }
@@ -644,6 +646,7 @@ fn system_view(ui: &mut Ui, gs: &GameState, sys: &SystemScan, st: &mut Explorati
         }
     });
     priorities::show(ui, sys, st, high_value);
+    science_controls(ui, &mut st.science, high_value);
     let query = st.query.trim().to_lowercase();
     let mut bodies: Vec<&Body> = sys.bodies.values().filter(|b| b.kind != BodyKind::BeltCluster).collect();
     let count = bodies.len();
@@ -976,6 +979,35 @@ fn type_label(b: &Body) -> String {
     }
 }
 
+fn science_controls(ui: &mut Ui, s: &mut ScienceLimits, high_value: i64) {
+    s.high_value = high_value;
+    ui.collapsing("Scientific interests", |ui| {
+        footnote(ui, "These session filters change Exploration badges only. Scans update the results automatically.");
+        let standard = ScienceLimits { high_value, ..Default::default() };
+        let orbits = ScienceLimits { orbit_hours: 24.0, rotation_hours: 6.0, eccentricity: 0.75, ..standard };
+        let surfaces = ScienceLimits { tiny_km: 500.0, hot_kelvin: 1200.0, ..standard };
+        ui.horizontal_wrapped(|ui| {
+            for (label, default) in [("Standard", standard), ("Orbital survey", orbits), ("Surface survey", surfaces)] {
+                if ui.selectable_label(*s == default, label).clicked() { *s = default; }
+            }
+            if ![standard, orbits, surfaces].contains(s) { ui.label("Custom"); }
+        });
+        for (label, value, step, min, max, unit) in [
+            ("Orbit below", &mut s.orbit_hours, 0.25, 0.25, 720.0, " h"),
+            ("Unlocked rotation below", &mut s.rotation_hours, 0.25, 0.25, 720.0, " h"),
+            ("Eccentricity above", &mut s.eccentricity, 0.01, 0.0, 0.99, ""),
+            ("Radius below", &mut s.tiny_km, 5.0, 1.0, 5000.0, " km"),
+            ("Landable above", &mut s.hot_kelvin, 10.0, 1.0, 10000.0, " K"),
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label);
+                ui.add(egui::DragValue::new(value).speed(step).range(min..=max).suffix(unit));
+            });
+        }
+        footnote(ui, "Close rings start within 10% of the surface radius. Wide rings span over five radii. A moon’s mean orbital distance must fall in a scanned parent ring band to qualify as a candidate.");
+    });
+}
+
 fn interest_color(i: Interest) -> egui::Color32 {
     match i {
         Interest::EarthLike | Interest::WaterWorld | Interest::AmmoniaWorld | Interest::HighValue => pal::gold(),
@@ -1040,7 +1072,7 @@ fn body_table(ui: &mut Ui, sys: &SystemScan, bodies: &[&Body], st: &mut Explorat
                     }
                     6 => { ui.label(b.temperature_k.map_or_else(|| "Unknown".into(), |t| format!("{t:.0} K"))); }
                     _ => {
-                        let tags = interesting(b, sys);
+                        let tags = interesting_with(b, sys, &st.science);
                         ui.horizontal_wrapped(|ui| {
                             if b.mapped { badge(ui, "Mapped", pal::good()); }
                             if b.landable {
@@ -1078,10 +1110,15 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
         if !b.scanned.is_zero() { footnote(ui, &b.scanned.to_local_string("Scanned %d %b %Y %H:%M")); }
         ui.label(RichText::new(type_label(b)).color(pal::accent_soft()));
         ui.horizontal_wrapped(|ui| {
-            for t in interesting(b, sys) {
+            for t in interesting_with(b, sys, &st.science) {
                 badge(ui, t.label(), interest_color(t));
             }
         });
+        if let Some((kind, id)) = b.parents.first()
+            && kind == "Planet" && !sys.bodies.get(id).is_some_and(|p| p.has_scan && p.kind == BodyKind::Planet)
+        {
+            footnote(ui, "Parent planet scan unavailable. Moon and ring relationships are pending.");
+        }
         ui.add_space(4.0);
         Grid::new("bodydetail").max_col_width(ui.available_width()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
             kv(ui, "Value now", RichText::new(short_credits(b.value.current)).color(pal::gold()));
@@ -1207,10 +1244,18 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
     });
 }
 
-fn codex(ui: &mut Ui, gs: &GameState) {
+mod research;
+
+fn codex(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
+    st.research.bind(&gs.cmdr.fid);
     let list = &gs.exploration.codex;
     if list.is_empty() {
         empty(ui, icon::BOOK_BOOKMARK, "No codex entries yet", "Scan anything new and it shows up here.");
+        return;
+    }
+    let list = st.research.controls(ui, gs);
+    if list.is_empty() {
+        footnote(ui, "No records match these filters.");
         return;
     }
     field::table_view(ui, "codex-columns", 975.0, |ui| {
@@ -1230,18 +1275,28 @@ fn codex(ui: &mut Ui, gs: &GameState) {
             })
             .body(|body| {
                 body.rows(30.0, list.len(), |mut row| {
-                    let c = &list[list.len() - 1 - row.index()];
+                    let c = list[list.len() - 1 - row.index()];
                     row.col(|ui| {
                         ui.label(RichText::new(c.ts.to_local_string("%d %b %H:%M")).color(pal::dim()));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(&c.name).color(if c.new_entry { pal::purple() } else { pal::text() }));
+                        if ui.selectable_label(false, RichText::new(&c.name).color(if c.new_entry { pal::purple() } else { pal::text() }))
+                            .on_hover_text("View coordinates and research notes").clicked()
+                        {
+                            st.research.select(c);
+                        }
                     });
                     row.col(|ui| {
                         ui.label(&c.sub_category);
                     });
                     row.col(|ui| {
-                        ui.label(&c.system);
+                        if let Some(id) = research::body(gs, c) {
+                            if ui.link(&c.system).on_hover_text("Inspect the recorded body").clicked() {
+                                st.inspect_body(c.system_address, id);
+                            }
+                        } else {
+                            ui.label(&c.system);
+                        }
                     });
                     row.col(|ui| {
                         ui.label(RichText::new(&c.region).color(pal::dim()));
