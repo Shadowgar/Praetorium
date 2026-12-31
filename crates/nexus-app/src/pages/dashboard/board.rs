@@ -2317,6 +2317,70 @@ mod tests {
     }
 
     #[test]
+    fn six_records_and_one_draft_are_reachable_across_both_context_dialogs() {
+        use crate::pages::ask::{self, AskAction, AskUi};
+        use crate::assistant::{AssistantService, Snapshot};
+        for (width, height) in [(1220., 705.), (820., 600.)] {
+            let mut screen = Screen::new(width, height);
+            let media = Catalogue::load(&screen.ctx);
+            let gs = GameState::default();
+            let mut board = Board::default();
+            let mut prefs = Preferences::default();
+            let mut service = AssistantService::default();
+            let mut st = AskUi::default();
+            st.input = "Unsent question about my next stop".into();
+            let mut ai = Default::default();
+            let names = ["Current system", "Active objective", "Navigation", "Active ship",
+                "Activity intelligence", "Operational Watch"];
+            for (i, name) in names.into_iter().enumerate().rev() {
+                service.selections.push(Snapshot {
+                    name, value: format!("Record {i} {}", "long selected observation ".repeat(4)),
+                    observed: 0, objective: None,
+                });
+            }
+            let copies = |s: &AssistantService| s.selections.iter().map(Snapshot::line).collect::<Vec<_>>();
+            let original = copies(&service);
+            let full = std::cell::Cell::new(false);
+            let mut draw = |ui: &mut Ui| {
+                if full.get() {
+                    assert!(matches!(ask::show(ui, &mut service, &mut st, &mut ai, &media, &gs, None, None), AskAction::None));
+                } else {
+                    let action = render(ui, DashboardData { gs: &gs, hidden_depots: &[], memory: None,
+                        live: true, media: &media, planned: None }, &mut st.input,
+                        Context { access: Access::Loading, guidance: None, source: Source::Offline },
+                        &mut board, &mut prefs, &mut service, None, Connections::default());
+                    if matches!(action, Some(Action::Open(Page::Ask))) { full.set(true); }
+                    assert!(!matches!(action, Some(Action::Ask(_))));
+                }
+            };
+            screen.settle(&mut draw);
+            for general in [false, true] {
+                assert_eq!(full.get(), general);
+                screen.click(icon::PLUS, &mut draw);
+                let back = screen.rect("Return to composer");
+                let mut seen = [false; 6];
+                for _ in 0..16 {
+                    for (i, found) in seen.iter_mut().enumerate() {
+                        *found |= screen.find(&format!("Record {i} ")).is_some();
+                    }
+                    if seen.iter().all(|found| *found) { break; }
+                    screen.scroll(width / 2., height - 120., -115., &mut draw);
+                }
+                assert_eq!(seen, [true; 6], "full={general} width={width}");
+                assert_eq!(back, screen.rect("Return to composer"));
+                if general {
+                    screen.click("Return to composer", &mut draw);
+                } else {
+                    screen.click("Open workspace", &mut draw);
+                }
+            }
+            assert_eq!(st.input, "Unsent question about my next stop");
+            assert_eq!(copies(&service), original);
+            assert!(service.exchanges.is_empty());
+        }
+    }
+
+    #[test]
     fn ask10_shared_interactions() {
         use crate::pages::ask::{self, AskAction, AskUi};
         let mut screen = Screen::new(1220., 705.);
