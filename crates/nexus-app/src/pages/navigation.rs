@@ -1509,6 +1509,20 @@ async fn find_admin(spansh: Spansh, reference: String, db: Option<GalaxyDb>, pla
     Ok(AdminList { stations, total: None, offline: Some(why) })
 }
 
+fn carrier_leg_count(route: &[Waypoint]) -> Option<u32> {
+    route.iter().try_fold(0u32, |sum, w| {
+        if w.jumps == 0 { None } else { sum.checked_add(w.jumps) }
+    }).filter(|n| *n > 0)
+}
+
+#[test]
+fn carrier_eta_requires_every_jump_count() {
+    let leg = |jumps| Waypoint { system: "Sol".into(), pos: None, star_class: None, jumps,
+        neutron: false, refuel: false, scoopable: None, value: None, note: String::new() };
+    assert_eq!(carrier_leg_count(&[leg(1), leg(0)]), None);
+    assert_eq!(carrier_leg_count(&[leg(1), leg(2)]), Some(3));
+}
+
 /// The carrier's jump countdown or cooldown next to the fleet carrier planner; with a route for
 /// that carrier active, also the next leg and a rough time to the destination.
 fn carrier_timer(ui: &mut Ui, gs: &GameState, kind: CarrierKind, st: &NavUi) {
@@ -1522,14 +1536,21 @@ fn carrier_timer(ui: &mut Ui, gs: &GameState, kind: CarrierKind, st: &NavUi) {
         let Some(route) = route else { return };
         col.add(|ui| {
             card_tinted(ui, icon::PATH, "Carrier route", pal::blue(), |ui| {
-                let jumps: u32 = route.iter().map(|w| w.jumps.max(1)).sum();
                 let next = &route[0];
-                let eta = c.route_estimate(Timestamp::now(), &next.system, jumps);
-                let eta_label = if eta == 0 { "Awaiting arrival confirmation".into() } else { format!("ETA ≈ {}", widgets::duration(eta)) };
-                ui.label(RichText::new(eta_label).font(display(size::TITLE)).color(pal::text())).on_hover_text(
-                    "An estimate, and a minimum: the countdown or cooldown running now, then a 15-minute countdown for each jump and a 5-minute cooldown between jumps (Frontier's figures). Busy servers set later departures and each jump takes a little time, so the trip usually takes longer.",
-                );
-                ui.add(egui::Label::new(RichText::new(format!("to {} · {jumps} {} left", route.last().map(|w| w.system.as_str()).unwrap_or("?"), if jumps == 1 { "jump" } else { "jumps" })).size(size::FOOTNOTE).color(pal::dim())).wrap());
+                let mismatch = c.pending_jump.as_ref().is_some_and(|p| !p.system.eq_ignore_ascii_case(&next.system));
+                if mismatch {
+                    ui.label("ETA unavailable while the scheduled jump differs from this route.");
+                } else if let Some(jumps) = carrier_leg_count(route) {
+                    let eta = c.route_estimate(Timestamp::now(), &next.system, jumps);
+                    let eta_label = if eta == 0 { "Awaiting arrival confirmation".into() } else { format!("ETA ≈ {}", widgets::duration(eta)) };
+                    ui.label(RichText::new(eta_label).font(display(size::TITLE)).color(pal::text())).on_hover_text(
+                        "An estimate, and a minimum: the countdown or cooldown running now, then a 15-minute countdown for each jump and a 5-minute cooldown between jumps (Frontier's figures). Busy servers set later departures and each jump takes a little time, so the trip usually takes longer.",
+                    );
+                    ui.add(egui::Label::new(RichText::new(format!("to {} · {jumps} {} left", route.last().map(|w| w.system.as_str()).unwrap_or("?"), if jumps == 1 { "jump" } else { "jumps" })).size(size::FOOTNOTE).color(pal::dim())).wrap());
+                } else {
+                    ui.label("ETA unavailable · incomplete jump counts");
+                    ui.label(format!("Destination · {}", route.last().unwrap().system));
+                }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Next leg").color(pal::dim()));

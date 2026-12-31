@@ -1163,7 +1163,7 @@ pub(crate) fn render(
                 &[("Fleet", Page::Fleet)],
             ),
             _ => (
-                if shown == Travel && gs.approaching().is_none() { "LOCAL FLIGHT" } else { instruments::title(shown, rect.width()) },
+                if shown == Travel && gs.approaching().is_none() && crate::station::departure(gs).is_some() { "LOCAL FLIGHT" } else { instruments::title(shown, rect.width()) },
                 instruments::glyph(shown),
                 &[(shown.page().label(), shown.page())],
             ),

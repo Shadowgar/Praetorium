@@ -232,8 +232,10 @@ pub(super) fn intelligence(
                     .into(),
                 );
                 rows.push("Station services unverified before arrival".into());
+            } else if let Some(system) = crate::station::departure(gs) {
+                rows.push(format!("Local flight · {system}"));
             } else {
-                rows.push(format!("Local flight · {}", gs.location.system));
+                rows.push(if gs.location.hyperspace { "In transit · destination unknown" } else { "Location unconfirmed" }.into());
             }
             if !gs.session.start.is_zero() {
                 rows.push(format!(

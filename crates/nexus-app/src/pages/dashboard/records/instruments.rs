@@ -409,7 +409,7 @@ impl Instrument {
         snapshot.source = format!("Retained · {stamp}");
         snapshot.scope = format!(
             "Retained · {} · journal {stamp} · {}",
-            gs.location.system, self.scope
+            crate::station::departure(gs).unwrap_or("Location unconfirmed"), self.scope
         );
         snapshot
     }
@@ -547,11 +547,17 @@ impl Instrument {
             Travel => {
                 self.summary = at(0);
                 if gs.approaching().is_none() {
+                    let Some(system) = crate::station::departure(gs) else {
+                        self.source = "Journal".into();
+                        self.aside = "Awaiting arrival".into();
+                        self.note = "Waiting for the journal to confirm your system.".into();
+                        return;
+                    };
                     self.summary = "Local flight".into();
                     self.source = "Journal".into();
                     self.aside = "No active destination".into();
                     self.note = "Choose a destination in Navigation to see arrival checks.".into();
-                    self.items.push(Item::new("Current system", &gs.location.system, "", "Journal"));
+                    self.items.push(Item::new("Current system", system, "", "Journal"));
                     if let Some(station) = &gs.departure {
                         self.items.push(Item::new("Departed from", station, "", "Undocked"));
                     }
@@ -1983,6 +1989,21 @@ mod targeted_review {
         std::sync::Arc::make_mut(gs.market.as_mut().unwrap()).items[0].demand = None;
         assert_eq!(view(&gs, Trade).items[0].state, "Demand unverified");
         assert_eq!(view(&gs, Degraded).items[2].value, "Recorded");
+    }
+
+    #[test]
+    fn travel_distinguishes_retained_local_and_unknown_transit() {
+        let mut gs = GameState::default();
+        gs.location.system = "Retained Sol".into();
+        gs.departure = Some("Old dock".into());
+        let unconfirmed = view(&gs, Travel);
+        assert_eq!(unconfirmed.summary, "Location unconfirmed");
+        assert!(!unconfirmed.retained(&gs).scope.contains("Retained Sol"));
+        assert!(!unconfirmed.records.join(" ").contains("Old dock"));
+        gs.journal_arrival_in_session = true;
+        assert_eq!(view(&gs, Travel).summary, "Local flight");
+        gs.location.hyperspace = true;
+        assert_eq!(view(&gs, Travel).summary, "In transit · destination unknown");
     }
 
     #[test]
