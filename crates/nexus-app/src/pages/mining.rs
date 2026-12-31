@@ -261,8 +261,10 @@ pub fn show(
             } else {
                 st.resource = None;
             }
+            let now = gs.session.end.unwrap_or_else(Timestamp::now);
+            let contract = contracts::panel(ui, gs, st, now);
             let (changed, action) = sessions_and_sites(ui, gs, prefs);
-            (changed, action, None)
+            (changed, contract.or(action), None)
         }
         Tab::Where => match where_to_mine::show(ui, gs, &mut st.find, spansh, rt, route_end) {
             Some(where_to_mine::Action::PlotTo(s)) => (false, Some(MapAction::PlotTo(s)), None),
@@ -310,6 +312,7 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     (changed, action)
 }
 
+mod contracts;
 mod prospect;
 use prospect::prospect_panel;
 pub(crate) use prospect::prospect_advice;

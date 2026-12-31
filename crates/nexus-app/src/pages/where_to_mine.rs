@@ -93,6 +93,23 @@ impl Default for WhereUi {
 }
 
 impl WhereUi {
+    pub(super) fn supports_material(name: &str) -> bool {
+        ground_odds::materials().into_iter().any(|m| m.eq_ignore_ascii_case(name))
+    }
+
+    pub(super) fn prepare_contract(&mut self, name: &str, destination: Option<&str>) {
+        let Some(material) = ground_odds::materials().into_iter().find(|m| m.eq_ignore_ascii_case(name)) else { return };
+        self.material = Some(material);
+        self.autorun = false;
+        self.mode = if destination.is_some() { Mode::Route } else { Mode::Near };
+        if let Some(system) = destination { self.to = system.to_owned(); }
+        self.near = Slot::default();
+        self.route = Slot::default();
+        self.near_query = None;
+        self.route_query = None;
+        self.shown = ROWS;
+    }
+
     /// `where` searches near you on the first frame when `autorun`, `where:Monazite` looking for that material,
     /// `where-route` towards Colonia (screenshot runs).
     pub fn new(tab: Option<&str>, autorun: bool) -> Self {

@@ -426,7 +426,7 @@ fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources, now: T
                 }
             }
         });
-        crate::widgets::footnote(ui, "What your missions ask you to source, mine or donate. A delivery's cargo is handed to you with the mission, so it isn't here.");
+        crate::widgets::footnote(ui, "What your missions ask you to source, mine or donate. Check acquisition rules before buying. Mining shows outstanding mining contracts and unassigned cargo. Delivery cargo is excluded.");
     });
     goto
 }
