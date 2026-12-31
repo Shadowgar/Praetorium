@@ -16,12 +16,14 @@ use saved::{Builds, SavedBuild};
 
 mod compare;
 mod hulls;
+mod expedition;
 mod panels;
 mod saved;
 
 /// The planner's state.
 #[derive(Default)]
 pub struct PlanUi {
+    expedition: expedition::Aim,
     plan: Option<Plan>,
     /// What the plan started from: Undo changes goes back to it, and a module picked back comes back as it was there.
     start: Option<Plan>,
@@ -344,6 +346,8 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
             if let Some(error) = &st.error { ui.colored_label(pal::warn(), error); }
         }
         out = header(ui, gs, st, hull, &plan, &figures);
+        if st.plan.is_none() { return; }
+        expedition::show(ui, &plan, &figures, &mut st.expedition);
         // A build saved over: what Compare and the weapons' target show of it is read again.
         if let Some(name) = st.just_saved.take() {
             let again = |c: &Option<CompareWith>| c.as_ref().and_then(|c| c.pick.clone()).filter(|p| matches!(p, Pick::Saved(n) if n.eq_ignore_ascii_case(&name)));
