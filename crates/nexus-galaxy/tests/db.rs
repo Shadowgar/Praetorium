@@ -1875,6 +1875,23 @@ fn spansh_galaxy_records_import() {
 }
 
 #[test]
+fn spansh_busy_checkpoint_preserves_cancelled_commits_and_retry() {
+    let t = TempDb::new("spansh-busy");
+    let db = t.db();
+    db.flush().unwrap();
+    let reader = rusqlite::Connection::open(db.path()).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM market;").unwrap();
+    let data = dump_framing(&[sample("dump_sol.response.trimmed.json")]);
+    let s = db.import_spansh_dump(&data[..], |_| false).unwrap();
+    assert!(s.cancelled && s.stream_error.is_none());
+    assert_eq!(s.progress.committed_chunks, 1);
+    assert!(s.checkpoint_error.as_deref().is_some_and(|e| e.contains("busy=1")));
+    reader.execute_batch("ROLLBACK").unwrap();
+    db.checkpoint_wal().unwrap();
+    assert!(db.system_by_name("Sol").unwrap().is_some());
+}
+
+#[test]
 fn spansh_import_plain_cancel_and_truncation() {
     let t = TempDb::new("spansh2");
     let db = t.db();

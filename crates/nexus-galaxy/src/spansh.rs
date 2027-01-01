@@ -10,7 +10,7 @@
 //! * faction records (`factions.json.gz`): faction presence and controlling faction.
 //!
 //! Lines are read in chunks of at most [`CHUNK_BYTES`], parsed in parallel and handed to the writer
-//! thread with at most [`PIPELINE_DEPTH`] chunks in flight, so memory stays bounded however large
+//! thread one commit at a time, so disk pressure can stop the next chunk however large
 //! the dump is.
 
 use crate::commodities::normalize_symbol;
@@ -29,21 +29,23 @@ use rustc_hash::FxHashSet;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const CHUNK_BYTES: usize = 24 << 20;
+const CHUNK_BYTES: usize = 4 << 20;
 const CHUNK_LINES: usize = 50_000;
-const PIPELINE_DEPTH: usize = 2;
+// Soft limit, checked between commits. A transaction can cross this threshold.
+const WAL_PRESSURE: u64 = 256 << 20;
 
 /// Progress of [`crate::GalaxyDb::import_spansh_dump`], reported after every chunk.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ImportProgress {
     /// Bytes consumed from the reader (compressed bytes for `.gz`): compare with the file size.
     pub bytes_read: u64,
+    pub committed_chunks: u64,
     pub records: u64,
     pub systems: u64,
     pub stations: u64,
@@ -68,6 +70,10 @@ pub struct ImportSummary {
     /// The stream ended with a read/decompression error (truncated download); everything read
     /// before it was imported.
     pub stream_error: Option<String>,
+    /// WAL maintenance is independent of the acknowledged transactions.
+    pub checkpoint_error: Option<String>,
+    /// Stopped before EOF to protect storage or after a failed write.
+    pub stopped: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -688,6 +694,7 @@ fn add_counts(total: &mut ImportProgress, c: &ImportProgress) {
 pub(crate) fn import<R: Read>(
     tx: &Sender<WriterMsg>,
     shared: &Shared,
+    path: &std::path::Path,
     reader: R,
     mut progress: impl FnMut(&ImportProgress) -> bool,
 ) -> Result<ImportSummary> {
@@ -717,7 +724,13 @@ pub(crate) fn import<R: Read>(
         .map(|(_, m)| m.symbol.clone())
         .collect();
     let mut summary = ImportSummary::default();
-    let mut inflight: VecDeque<Receiver<ImportAck>> = VecDeque::new();
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let checkpoint = || -> Result<()> {
+        let (cp_tx, cp_rx) = crossbeam_channel::bounded(1);
+        tx.send(WriterMsg::Checkpoint(cp_tx)).map_err(|_| GalaxyError::WriterGone)?;
+        cp_rx.recv().map_err(|_| GalaxyError::WriterGone)?
+    };
     let mut line = Vec::with_capacity(1 << 16);
     let mut eof = false;
 
@@ -730,10 +743,25 @@ pub(crate) fn import<R: Read>(
                 "import chunk could not be committed".into(),
             ));
         }
+        summary.progress.committed_chunks += 1;
         Ok(())
     };
 
     while !eof {
+        match std::fs::metadata(&wal) {
+            Ok(file) if file.len() >= WAL_PRESSURE => {
+                if let Err(error) = checkpoint() {
+                    summary.checkpoint_error = Some(error.to_string());
+                    summary.stopped = Some(format!("Import halted at the WAL safety threshold ({} MiB on disk).", file.len() >> 20));
+                    break;
+                }
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                summary.stopped = Some(format!("Cannot check WAL storage: {e}"));
+                break;
+            }
+            _ => {}
+        }
         let mut chunk: Vec<Vec<u8>> = Vec::new();
         let mut bytes = 0usize;
         while bytes < CHUNK_BYTES && chunk.len() < CHUNK_LINES {
@@ -793,11 +821,13 @@ pub(crate) fn import<R: Read>(
                 done: done_tx,
             }))
             .map_err(|_| GalaxyError::WriterGone)?;
-            inflight.push_back(done_rx);
-            while inflight.len() > PIPELINE_DEPTH {
-                if let Some(rx) = inflight.pop_front() {
-                    wait(rx, &mut summary)?;
-                }
+            if let Err(e) = wait(done_rx, &mut summary) {
+                summary.stopped = Some(e.to_string());
+                break;
+            }
+            if summary.write_errors > 0 {
+                summary.stopped = Some("Writer reported errors. Check disk space and the log before retrying.".into());
+                break;
             }
         }
         summary.progress.bytes_read = count.get();
@@ -807,12 +837,9 @@ pub(crate) fn import<R: Read>(
             break;
         }
     }
-    while let Some(rx) = inflight.pop_front() {
-        wait(rx, &mut summary)?;
+    if summary.checkpoint_error.is_none() {
+        summary.checkpoint_error = checkpoint().err().map(|e| e.to_string());
     }
-    let (cp_tx, cp_rx) = crossbeam_channel::bounded(1);
-    tx.send(WriterMsg::Checkpoint(cp_tx)).map_err(|_| GalaxyError::WriterGone)?;
-    cp_rx.recv().map_err(|_| GalaxyError::WriterGone)??;
     summary.progress.bytes_read = count.get();
     summary.progress.elapsed = started.elapsed();
     tracing::info!(

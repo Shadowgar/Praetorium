@@ -539,6 +539,7 @@ pub struct MarketUi {
     hotspot_prices: Slot<Res<CommodityHit>>,
     /// Path typed into "import a downloaded dump".
     import_path: String,
+    checkpoint: Slot<Result<crate::market::ImportStorage, String>>,
     sell: Slot<Result<SellPlan, String>>,
     /// (cargo snapshot time, tonnes, system, how far, how old a price may be): re-plan when any of them changes.
     sell_key: Option<(i64, Vec<finder::Line>, [f64; 3], Option<char>, f64, f64)>,
@@ -624,6 +625,7 @@ impl MarketUi {
             hotspots: Slot::default(),
             hotspot_prices: Slot::default(),
             import_path: String::new(),
+            checkpoint: Slot::default(),
             sell: Slot::default(),
             sell_key: None,
             new_watch: PriceWatch::default(),
@@ -4943,15 +4945,30 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
             );
             ui.label(
                 RichText::new(
-                    "About 4.5 GB is streamed straight into the database (nothing else is saved; the database grows to roughly 1 GB). \
-                     Takes from a few minutes to half an hour depending on your connection. The live feed keeps running meanwhile, \
-                     and newer EDDN prices are never overwritten.",
+                    "Database and temporary WAL growth vary with the dump and live feed. Import checks free space before starting and between commits, reserving 2 GiB plus current WAL size. A retry reads the source again and keeps newer market data.",
                 )
                 .small().color(pal::dim()),
             );
             ui.add_space(6.0);
             let running = svc.import().is_some_and(|j| j.running());
-            ui.add_enabled_ui(!running, |ui| {
+            st.checkpoint.tick_result();
+            if running { st.checkpoint.last = None; }
+            if let Some(db) = svc.db.clone() {
+                if ui.add_enabled(!running && !st.checkpoint.busy(), egui::Button::new("Retry WAL checkpoint")).clicked() {
+                    st.checkpoint.last = None;
+                    st.checkpoint.run(ui.ctx(), move || {
+                        db.checkpoint_wal().map_err(|e| e.to_string())?;
+                        crate::market::ImportStorage::read(db.path())
+                    });
+                }
+                if st.checkpoint.busy() { ui.spinner(); }
+                match &st.checkpoint.last {
+                    Some(Ok(s)) => { ui.label(format!("Checkpoint completed · WAL {} · free {}. Import progress is unchanged.", mb(s.wal), mb(s.free))); }
+                    Some(Err(e)) => { ui.colored_label(pal::warn(), format!("Checkpoint retry failed · {e}")); }
+                    None => {}
+                }
+            }
+            ui.add_enabled_ui(!running && !st.checkpoint.busy(), |ui| {
                 if crate::widgets::primary_button(ui, &format!("{} Download and import all stations", icon::DOWNLOAD_SIMPLE)).clicked() {
                     let ctx = ui.ctx().clone();
                     svc.start_import(ImportSource::Url(SPANSH_STATIONS_URL.into()), &ctx, rt);
@@ -5008,7 +5025,15 @@ fn import_progress(ui: &mut Ui, job: &ImportJob) {
         (Some(f), None) => format!("{:.1}% · {}", f * 100.0, mb(p.bytes_read)),
         _ => mb(p.bytes_read),
     };
-    bar(ui, frac.unwrap_or(0.0), if s.finished.is_some() { pal::good() } else { pal::accent() }, 12.0, Some(&text));
+    let clean = s.finished.as_ref().is_some_and(|result| result.as_ref().is_ok_and(|sum|
+        !sum.cancelled && sum.stream_error.is_none() && sum.checkpoint_error.is_none()
+        && sum.stopped.is_none() && sum.write_errors == 0 && sum.progress.parse_errors == 0));
+    let color = if s.finished.is_none() { pal::accent() } else if clean { pal::good() } else { pal::warn() };
+    bar(ui, frac.unwrap_or(0.0), color, 12.0, Some(&text));
+    if let Some(space) = s.storage {
+        ui.small(format!("Import snapshot · database {} · WAL {} · SHM {} · free {}", mb(space.main), mb(space.wal), mb(space.shm), mb(space.free)));
+    }
+    ui.label(format!("{} committed chunks · parsed totals below", digits(p.committed_chunks)));
     ui.label(
         RichText::new(format!(
             "{} systems · {} stations · {} markets · {} prices · {} hotspots",
@@ -5031,13 +5056,25 @@ fn import_progress(ui: &mut Ui, job: &ImportJob) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         Some(Ok(sum)) => {
-            let what = if sum.cancelled { "Cancelled" } else if sum.stream_error.is_some() { "Stopped early" } else { "Done" };
-            ui.label(RichText::new(format!("{} {what} after {}", icon::CHECK_CIRCLE, duration(sum.progress.elapsed.as_secs() as i64))).color(pal::good()));
+            let what = if sum.cancelled { "Cancelled" }
+                else if sum.stream_error.is_some() || sum.stopped.is_some() { "Stopped early" }
+                else if sum.write_errors > 0 || sum.progress.parse_errors > 0 { "Finished with errors" }
+                else if sum.checkpoint_error.is_some() { "Stream finished · checkpoint pending at finish" }
+                else { "Done" };
+            ui.label(RichText::new(format!("{} {what} after {}", if clean { icon::CHECK_CIRCLE } else { icon::WARNING }, duration(sum.progress.elapsed.as_secs() as i64))).color(color));
+            if let Some(reason) = &sum.stopped { ui.colored_label(pal::warn(), reason); }
+            if sum.progress.parse_errors > 0 || sum.write_errors > 0 {
+                ui.label(format!("{} parse errors · {} write errors", sum.progress.parse_errors, sum.write_errors));
+            }
+            if let Some(e) = &sum.checkpoint_error {
+                ui.colored_label(pal::warn(), format!("At import end · {e}"));
+                ui.label("Committed chunks remain stored. Let database readers finish, then retry the checkpoint. Do not delete database files.");
+            }
             if sum.stale_markets > 0 {
                 ui.label(RichText::new(format!("{} markets kept from newer live data", digits(sum.stale_markets))).small().color(pal::dim()));
             }
             if let Some(e) = &sum.stream_error {
-                ui.label(RichText::new(format!("Download interrupted ({e}). Everything before it was imported; run it again to finish.")).small().color(pal::warn()));
+                ui.label(RichText::new(format!("Input interrupted ({e}). Committed chunks are retained. Retry the source to finish.")).small().color(pal::warn()));
             }
         }
         Some(Err(e)) => {
