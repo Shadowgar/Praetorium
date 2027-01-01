@@ -55,6 +55,8 @@ pub struct CarrierMovement {
     pub symbol: String,
     /// Positive into carrier storage, negative back into the ship.
     pub tonnes: i64,
+    /// Allocated purchase receipt, never proceeds or a second expense.
+    pub purchase_cost: Option<i64>,
 }
 
 /// Session receipt totals per commodity. Sale basis comes from the sold lot,
@@ -70,6 +72,7 @@ pub struct CommodityFlow {
     pub margin: i64,
     pub unpriced: i64,
     pub mined: i64,
+    pub matched_purchase: i64,
 }
 
 #[derive(Debug, Default, Clone)]

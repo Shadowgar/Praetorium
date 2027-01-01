@@ -67,6 +67,7 @@ pub(super) fn panel(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier,
             let direction = if row.tonnes > 0 { "To carrier" } else { "To ship" };
             let name = nexus_data::commodities::display_name(&row.symbol);
             ui.label(format!("{} · {direction} · {} t {name}", row.at.to_local_string("%H:%M:%S"), row.tonnes.abs()));
+            ui.small(row.purchase_cost.map_or_else(|| "Basis unknown".into(), |cost| format!("Purchase basis {} · no new expense", crate::widgets::credits(cost))));
         }
         if !any { ui.label("No confirmed transfers at this carrier."); }
         if let Some(jump) = &c.pending_jump { ui.label(format!("Scheduled · {} · arrival unconfirmed", jump.system)); }

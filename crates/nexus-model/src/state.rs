@@ -168,6 +168,8 @@ pub struct GameState {
     pub legal_state: Option<String>,
     // Retain provenance only for commodities whose observed hold consists entirely of refined cargo.
     refined_cargo: BTreeMap<String, i64>,
+    // Homogeneous purchase lots only (quantity, unit price). Never infer ownership from carrier balances.
+    purchased_cargo: BTreeMap<String, (i64, i64)>,
     // Rebuild from journal replay and scope to this commander, system and body.
     scan_alert_reasons: HashSet<(u64, u32, Interest)>,
     journal_docking_in_scope: bool,
@@ -267,7 +269,18 @@ impl GameState {
         self.refined_cargo.get(symbol).copied().filter(|qty| *qty>0 && self.inventory.cargo.count(symbol)==*qty)
     }
 
+    fn clean_manifest(&self, symbol: &str, ts: Timestamp) -> bool {
+        let cargo = &self.inventory.cargo;
+        self.aboard().is_some() && !self.location.in_srv && !self.session.start.is_zero()
+            && cargo.accepts(ts) && !cargo.transfer_pending() && cargo.updated >= self.session.start.max(self.fleet.measurements.since)
+            && cargo.items.iter().filter(|i| i.symbol == symbol)
+                .all(|i| i.mission_id.is_none() && i.stolen == 0 && i.count > 0)
+    }
+
     fn check_refined_cargo(&mut self) {
+        self.purchased_cargo.retain(|symbol, (qty, _)| *qty > 0 && !self.inventory.cargo.transfer_pending()
+            && self.inventory.cargo.count(symbol) == *qty && self.inventory.cargo.items.iter()
+                .filter(|i| i.symbol == *symbol).all(|i| i.mission_id.is_none() && i.stolen == 0));
         self.refined_cargo.retain(|symbol, tonnes| self.inventory.cargo.count(symbol) == *tonnes);
     }
 
@@ -490,6 +503,7 @@ impl GameState {
                 self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
+                self.purchased_cargo.clear();
                 self.mining.end_session();
                 self.journal_docking_in_scope = false;
                 self.cmdr.on_load_game(l, ts);
@@ -1260,6 +1274,13 @@ impl GameState {
             // ---------------------------------------------------------------- trade & cargo
             Event::MarketBuy(b) => {
                 let symbol = nexus_journal::companion::commodity_symbol(&b.kind);
+                let before = self.inventory.cargo.count(&symbol);
+                if !symbol.is_empty() && b.count > 0 && b.buy_price > 0 && b.buy_price.checked_mul(b.count) == Some(b.total_cost)
+                    && self.clean_manifest(&symbol, ts)
+                    && (before == 0 || self.purchased_cargo.get(&symbol) == Some(&(before, b.buy_price)))
+                    && let Some(total) = before.checked_add(b.count) {
+                    self.purchased_cargo.insert(symbol.clone(), (total, b.buy_price));
+                }
                 if !symbol.is_empty() && b.count > 0 && b.total_cost >= 0
                     && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
                     let line = self.financial.commodities.entry(symbol).or_default();
@@ -1272,6 +1293,14 @@ impl GameState {
             }
             Event::MarketSell(s) => {
                 let symbol = nexus_journal::companion::commodity_symbol(&s.kind);
+                let matched = self.purchased_cargo.get(&symbol).copied().filter(|(qty,price)| {
+                    self.clean_manifest(&symbol, ts) && s.count > 0 && s.count <= *qty && s.total_sale > 0
+                        && s.stolen_goods != Some(true) && s.illegal_goods != Some(true) && s.black_market != Some(true)
+                        && s.avg_price_paid.is_none_or(|p| p == *price)
+                });
+                if let Some((qty,price)) = matched {
+                    self.purchased_cargo.insert(symbol.clone(), (qty - s.count, price));
+                }
                 let mined = self.inventory.cargo.accepts(ts) && s.count > 0 && s.avg_price_paid == Some(0)
                     && s.stolen_goods != Some(true)
                     && self.aboard().is_some()
@@ -1288,7 +1317,7 @@ impl GameState {
                     self.bgs.on_market_sell(s, ts, &here);
                 }
                 let name = s.kind_localised.clone().unwrap_or_else(|| s.kind.clone());
-                let basis = s.avg_price_paid.filter(|price| s.count > 0 && s.total_sale > 0 && (*price > 0 || mined))
+                let basis = s.avg_price_paid.or_else(|| matched.map(|(_,price)| price)).filter(|price| s.count > 0 && s.total_sale > 0 && (*price > 0 || mined))
                     .and_then(|price| price.checked_mul(s.count));
                 if !symbol.is_empty() && s.count > 0 && s.total_sale >= 0
                     && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
@@ -1296,6 +1325,7 @@ impl GameState {
                     line.sold = line.sold.saturating_add(s.count);
                     line.gross = line.gross.saturating_add(s.total_sale);
                     if let Some(cost) = basis {
+                        if s.avg_price_paid.is_none() { line.matched_purchase = line.matched_purchase.saturating_add(s.count); }
                         line.costed = line.costed.saturating_add(s.count);
                         line.basis = line.basis.saturating_add(cost);
                         line.margin = line.margin.saturating_add(s.total_sale.saturating_sub(cost));
@@ -1325,6 +1355,8 @@ impl GameState {
                             || (d.ts <= ts && d.market_id == s.market_id))
                         && (self.carrier.id == Some(s.market_id) || self.squadron_carrier.id == Some(s.market_id))
                 }).map(|s| s.market_id);
+                let mut lots = std::mem::take(&mut self.purchased_cargo);
+                let eligible = !loc.in_srv && self.aboard().is_some() && self.inventory.cargo.accepts(ts);
                 for item in &event.transfers {
                     let symbol = nexus_journal::companion::commodity_symbol(&item.kind);
                     if symbol.is_empty() || item.count <= 0 { continue; }
@@ -1338,8 +1370,11 @@ impl GameState {
                     let tonnes = if item.direction.eq_ignore_ascii_case("ToCarrier") { item.count }
                         else if item.direction.eq_ignore_ascii_case("ToShip") && !loc.in_srv { -item.count }
                         else { continue };
+                    let purchase_cost = lots.remove(&symbol).filter(|(qty,_)| eligible && tonnes > 0 && tonnes <= *qty
+                        && event.transfers.iter().filter(|i| nexus_journal::companion::commodity_symbol(&i.kind) == symbol).count() == 1)
+                        .and_then(|(_,price)| price.checked_mul(tonnes));
                     self.financial.carrier_movements.push(crate::finance::CarrierMovement {
-                        at: ts, market_id, symbol, tonnes,
+                        at: ts, market_id, symbol, tonnes, purchase_cost,
                     });
                 }
             }
@@ -1814,8 +1849,9 @@ impl GameState {
         }
         if self.fleet.current_ship_id != old_ship {
             self.refined_cargo.clear();
+            self.purchased_cargo.clear();
             self.mining.end_session();
-        } else if !self.refined_cargo.is_empty() {
+        } else if !self.refined_cargo.is_empty() || !self.purchased_cargo.is_empty() {
             self.check_refined_cargo();
         }
         if matches!(event, Event::Embark(_) | Event::Disembark(_) | Event::JoinACrew(_) | Event::QuitACrew(_)
@@ -2661,6 +2697,7 @@ impl Model {
                 gs.fleet.select_ship(None, ctx.ts);
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
+                gs.purchased_cargo.clear();
                 gs.journal_docking_in_scope = false;
                 if gs.route_record.is_some() || gs.route_pending_at.is_some()
                     || gs.route_clear_at.is_some() || !gs.nav_route.is_empty()
@@ -2851,6 +2888,27 @@ mod dashboard_fuel_tests {
         assert_eq!(alerts.items.len(), 2);
         assert_eq!(alerts.items[1].title, "Under attack");
         assert!(alerts.items.iter().all(|a| a.priority == Priority::Critical && a.speech.is_some()));
+    }
+
+    #[test]
+    fn purchase_lot_settles_partial_sale_and_transfer_without_double_spending() {
+        let mut m = Model::default();
+        journal(&mut m,10,"LoadGame",r#"{"Commander":"A","FID":"F1","ShipID":1,"Ship":"adder"}"#);
+        journal(&mut m,11,"Location",r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m,12,"Cargo",r#"{"Vessel":"Ship","Inventory":[{"Name":"silver","Count":1}]}"#);
+        for good in ["gold","silver"] {
+            journal(&mut m,13,"MarketBuy",&format!(r#"{{"Type":"{good}","Count":10,"TotalCost":1000,"BuyPrice":100}}"#));
+        }
+        journal(&mut m,14,"MarketSell",r#"{"Type":"gold","Count":4,"TotalSale":600}"#);
+        journal(&mut m,15,"CarrierStats",r#"{"CarrierID":55,"CarrierType":"FleetCarrier","Callsign":"AAA-123"}"#);
+        journal(&mut m,16,"Docked",r#"{"StationName":"AAA-123","StationType":"FleetCarrier","MarketID":55,"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m,17,"CargoTransfer",r#"{"Transfers":[{"Type":"Gold","Direction":"ToCarrier","Count":6},{"Type":"Silver","Direction":"ToCarrier","Count":2}]}"#);
+        let g=m.active().unwrap();
+        let line=&g.financial.commodities["gold"];
+        assert_eq!((line.matched_purchase,line.margin,line.basis),(4,200,400));
+        let moves=&g.financial.carrier_movements;
+        assert_eq!((moves[0].purchase_cost,moves[1].purchase_cost),(Some(600),None));
+        assert_eq!(g.cash_flow().movement,-1400);
     }
 
     #[test]

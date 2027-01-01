@@ -70,6 +70,7 @@ pub(super) fn reconciliation(ui: &mut Ui, l: LayoutSpec, gs: &GameState, f: &Cas
                 }
                 if row.costed > 0 {
                     ui.label(format!("{} t with basis {} · margin {}", row.costed, credits(row.basis), credits(row.margin)));
+                    if row.matched_purchase > 0 { ui.small(format!("{} t matched to uniform purchase receipts where sale cost was absent.", row.matched_purchase)); }
                     if row.mined > 0 { ui.small(format!("Includes {} t with recorded mining provenance.", row.mined)); }
                 }
                 if row.sold > row.costed {
@@ -83,6 +84,7 @@ pub(super) fn reconciliation(ui: &mut Ui, l: LayoutSpec, gs: &GameState, f: &Cas
                     let direction = if m.tonnes > 0 { "to" } else { "from" };
                     ui.label(format!("{} · {} t {} {direction} carrier #{}", m.at.to_local_string("%H:%M:%S"),
                         m.tonnes.unsigned_abs(), nexus_data::commodities::display_name(&m.symbol), m.market_id));
+                    ui.small(m.purchase_cost.map_or_else(|| "Transfer basis unknown".into(), |cost| format!("Purchase basis {} · already paid", credits(cost))));
                 }
             });
         }

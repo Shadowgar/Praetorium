@@ -440,14 +440,14 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
     let available=ship.map(|s|(i64::from(s.cargo_capacity)-cargo.total()).max(0));
     let hold=available.unwrap_or(1).max(1);
     let assigned: std::collections::BTreeMap<_, _> = d.resources.iter().map(|r| {
-        (r.symbol.as_str(), st.staging.available(d.market_id, &r.symbol, ship.map_or(0, |_| deliverable(cargo, &r.symbol))))
+        (r.symbol.as_str(), st.staging.available(d.market_id, &r.symbol, ship.map_or(0, |_| deliverable(cargo, &r.symbol))) + st.staging.staged(d.market_id, &r.symbol))
     }).collect();
     let aboard = |item: &str| assigned.get(item).copied().unwrap_or(0);
     let needs = purchases(d, aboard);
     if needs.is_empty() {
         if selected { st.cancel_search(); }
         if d.remaining_tons() > 0 {
-            footnote(ui, "Recorded cargo covers the remaining depot quantities after excluding mission and stolen goods.");
+            footnote(ui, "Ship reservations and any manually verified carrier stock cover the remaining quantities. Delivery is still required.");
         }
         return;
     }
