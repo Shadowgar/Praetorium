@@ -46,7 +46,7 @@ pub struct PlannedRoute {
     /// The route on Spansh's website; empty for tours planned here.
     pub web_url: String,
     pub waypoints: Vec<Waypoint>,
-    /// Optional canonical addresses in original stop order for reviewed CSV tours.
+    /// Optional canonical addresses in original stop order for reviewed tours.
     addresses: Vec<Option<u64>>,
     /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
@@ -69,6 +69,20 @@ impl PlannedRoute {
     /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
     pub fn advance(&mut self, here: &str) {
         self.arrive(here, 0);
+    }
+
+    pub(super) fn identify_bonus_stops(&mut self, lookup: impl Fn(&str) -> Option<u64>) {
+        if self.kind != "Bonus hunt" { return; }
+        self.addresses = self.waypoints.iter().map(|w| {
+            let id = lookup(&w.system)?;
+            (id != 0 && nexus_uplink::geo::star_pos_matches_address(id, w.pos?)).then_some(id)
+        }).collect();
+    }
+
+    pub(super) fn same_tour(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.summary == other.summary && self.addresses == other.addresses
+            && self.waypoints.iter().map(|w| (&w.system, &w.note, w.pos, w.value, w.jumps))
+                .eq(other.waypoints.iter().map(|w| (&w.system, &w.note, w.pos, w.value, w.jumps)))
     }
 
     fn arrive(&mut self, here: &str, address: u64) {

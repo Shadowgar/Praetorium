@@ -248,7 +248,7 @@ impl Saved {
         let kind = KINDS.iter().copied().find(|k| *k == self.kind).ok_or(INVALID)?;
         if self.stops.is_empty()
             || self.stops.iter().any(|s| s.system.trim().is_empty())
-            || (!self.addresses.is_empty() && (kind != "Tour" || self.addresses.len() != self.stops.len() || self.addresses.contains(&Some(0))))
+            || (!self.addresses.is_empty() && ( !matches!(kind, "Tour" | "Bonus hunt") || self.addresses.len() != self.stops.len() || self.addresses.contains(&Some(0))))
             || self.visited.windows(2).any(|w| w[0] >= w[1])
             || self.visited.last().is_some_and(|i| *i >= self.stops.len())
             || matches!(kind, "Exact" | "Neutron") != self.flight.is_some()
@@ -386,6 +386,27 @@ mod tests {
         assert!(!restored.visited(1));
         restored.arrive("B", 8);
         assert!(restored.visited(1));
+    }
+
+    #[test]
+    fn bonus_hunt_restart_checks_addresses_after_grouping() {
+        let gs = game();
+        let mut nav = NavUi::default();
+        let mut p = route("Bonus hunt");
+        let sol = 10_477_373_803;
+        p.waypoints[1].pos = Some([0.; 3]);
+        p.identify_bonus_stops(|name| if name == "B" { Some(sol) } else { None });
+        assert_eq!(p.addresses[1], Some(sol));
+        let saved = Saved::capture("scope", &p, &nav, &gs).unwrap();
+        saved.restore(&gs, &mut nav).unwrap();
+        let restored = nav.planned.as_mut().unwrap();
+        assert!(p.same_tour(restored));
+        restored.arrive("B", 42);
+        assert!(!restored.visited(1));
+        restored.arrive("B", sol);
+        assert!(restored.visited(1));
+        p.identify_bonus_stops(|_| None);
+        assert!(!p.same_tour(restored));
     }
 
     #[test]

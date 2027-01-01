@@ -90,7 +90,7 @@ pub struct ExobioUi {
     radius: u32,
     filters: Filters,
     trip_limit: u64,
-    timed: Option<(Request, Timestamp, Filters, u64, Option<(PlannedRoute, String)>)>,
+    timed: Option<(Request, Timestamp, Filters, u64, [Option<(PlannedRoute, String)>; 2])>,
     off_plane: bool,
     boxel_sweep: bool,
     /// Rows of the bonus hunt shown.
@@ -377,7 +377,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Trip budget");
                     widgets::segmented(ui, &mut st.trip_limit, &[(60, "1 h"), (120, "2 h"), (180, "3 h"), (240, "4 h")]);
-                    if ui.checkbox(&mut st.boxel_sweep, "Timed tour in one boxel, skip visited systems").changed() {
+                    if ui.checkbox(&mut st.boxel_sweep, "Compare a single-boxel sweep that skips visited systems").changed() {
                         st.timed = None;
                     }
                     ui.checkbox(&mut st.off_plane, "List and best tour · farther from the plane first")
@@ -417,23 +417,31 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                     if st.timed.as_ref().is_none_or(|(last, at, filters, limit, _)|
                         last != request || *at != gs.last_event || *filters != st.filters || *limit != st.trip_limit)
                     {
-                        let plan = evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, st.boxel_sweep);
-                        st.timed = Some((request.clone(), gs.last_event, st.filters, st.trip_limit, plan));
+                        let plans = [false, true].map(|sweep| {
+                            if sweep && !st.boxel_sweep { return None; }
+                            evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, sweep)
+                        });
+                        st.timed = Some((request.clone(), gs.last_event, st.filters, st.trip_limit, plans));
                     }
-                    if let Some((route, description)) = st.timed.as_ref().and_then(|cache| cache.4.as_ref()) {
+                    for (i, title) in ["Bonus Hunt", "Unvisited boxel sweep"].iter().enumerate() {
+                        if i == 1 && !st.boxel_sweep { break; }
+                        ui.strong(format!("{title} · {} min budget", st.trip_limit));
+                        let Some((route, description)) = st.timed.as_ref().and_then(|cache| cache.4[i].as_ref()) else {
+                            footnote(ui, "No tour fits verified positions, current ship range, remaining species and budget.");
+                            continue;
+                        };
                         footnote(ui, description);
-                        if widgets::button(ui, "Follow timed tour in Navigation").clicked() {
-                            if let Some((current, _)) = evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, st.boxel_sweep)
-                                && current.summary == route.summary && current.waypoints.iter().map(|p| (&p.system, &p.note))
-                                    .eq(route.waypoints.iter().map(|p| (&p.system, &p.note)))
+                        footnote(ui, &route.summary);
+                        if widgets::button(ui, &format!("Review {title} in Navigation")).clicked() {
+                            if let Some((current, _)) = evidence::budget_tour(gs, request, name, radius, st.filters, list, st.trip_limit, i == 1)
+                                && current.same_tour(route)
                             {
                                 action = Some(ExoAction::Follow(current));
                             } else {
                                 st.timed = None;
                             }
+                            break;
                         }
-                    } else {
-                        footnote(ui, "No timed tour fits verified positions, current ship range, remaining species and budget.");
                     }
                 }
                 candidates_table(ui, &shown[..shown.len().min(st.shown)], &mut action);
@@ -593,7 +601,13 @@ fn candidate_route(gs: &GameState, species: &str, list: &[&Candidate], preserve_
         })
         .collect();
     let summary = format!("{} planets · {species} · {} base if collected, {} if first logged", list.len(), short_credits(base), short_credits(total));
-    tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::local_range(gs), stops, preserve_order)
+    let mut route = tours::build_tour("Bonus hunt", summary, crate::station::departure_pos(gs), tours::local_range(gs), stops, preserve_order);
+    route.identify_bonus_stops(|name| {
+        let mut ids = list.iter().filter(|c| c.system.eq_ignore_ascii_case(name)).filter_map(|c| c.address);
+        let first = ids.next()?;
+        ids.all(|id| id == first).then_some(first)
+    });
+    route
 }
 
 /// Recorded species from Spansh's exobiology planner, planets with species already on record.
