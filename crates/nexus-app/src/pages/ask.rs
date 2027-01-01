@@ -19,6 +19,7 @@ pub struct AskUi {
     key_error: Option<String>,
     show_setup: bool,
     voice_info: bool,
+    pub(crate) spoken_alerts: bool,
     context_open: bool,
     focus_dialog: bool,
     show_other: bool,
@@ -50,6 +51,7 @@ pub enum AskAction {
     Ask { question: String, allow_expanded: bool },
     Presentation(Action),
     SettingsChanged,
+    VoiceSettings,
     SetupDone,
     Dashboard,
 }
@@ -506,6 +508,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
     if back { return AskAction::Dashboard; }
     ui.painter().hline(top.x_range(), ui.cursor().top() - 4., egui::Stroke::new(1., colors.border));
     if st.voice_info {
+        let mut open_settings = false;
         let voice = egui::Modal::new(egui::Id::new("ask-voice")).show(ui.ctx(), |ui| {
             let available = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
             ui.set_width(available.x.clamp(1., 640.));
@@ -515,6 +518,10 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                 if std::mem::take(&mut st.focus_dialog) { close.request_focus(); }
                 if close.clicked() { st.voice_info = false; }
                 ui.label(RichText::new("Voice & speech options").font(crate::theme::bold(19.)));
+            });
+            ui.horizontal_wrapped(|ui| {
+                open_settings = ui.button("Open Voice & alerts").clicked();
+                ui.label(if st.spoken_alerts { "Speech enabled" } else { "Speech disabled" });
             });
             ui.separator();
             ScrollArea::vertical().id_salt("ask-voice-options").min_scrolled_height(0.)
@@ -537,6 +544,11 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                     });
                 });
         });
+        if open_settings {
+            st.voice_info = false;
+            st.focus_composer = true;
+            return AskAction::VoiceSettings;
+        }
         if voice.should_close() || !st.voice_info {
             st.voice_info = false;
             st.focus_composer = true;
@@ -1215,6 +1227,32 @@ fn six_dashboard_copies_survive_short_ask_and_keep_the_draft() {
     screen.click("Return to composer", &mut draw);
     assert_eq!(copies(&svc), before);
     assert_eq!(st.input, "Keep this draft");
+    assert!(svc.exchanges.is_empty());
+}
+
+#[test]
+fn ask_voice_settings_keeps_unsubmitted_input() {
+    use crate::interaction::Screen;
+    let mut screen = Screen::new(380., 410.);
+    let media = crate::game_media::Catalogue::load(&screen.ctx);
+    let mut svc = AssistantService::default();
+    let mut st = AskUi { input: "Unsaved".into(), spoken_alerts: true, ..Default::default() };
+    let mut ai = AiSettings::default();
+    let gs = nexus_model::GameState::default();
+    let mut opened = false;
+    let mut draw = |ui: &mut Ui| {
+        match show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None, None) {
+            AskAction::VoiceSettings => opened = true,
+            AskAction::None => {},
+            _ => panic!("unexpected action"),
+        }
+    };
+    screen.settle(&mut draw);
+    screen.click(icon::MICROPHONE, &mut draw);
+    screen.whole("Speech enabled");
+    screen.click("Open Voice & alerts", &mut draw);
+    assert!(opened && !st.voice_info);
+    assert_eq!(st.input, "Unsaved");
     assert!(svc.exchanges.is_empty());
 }
 

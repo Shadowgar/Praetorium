@@ -174,6 +174,10 @@ impl SettingsUi {
         self.select(ctx, APPEARANCE);
     }
 
+    pub(crate) fn show_voice(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "Voice & alerts");
+    }
+
     pub(crate) fn show_about(&mut self, ctx: &egui::Context) {
         self.select(ctx, "About & support");
     }

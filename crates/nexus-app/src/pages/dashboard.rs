@@ -457,6 +457,7 @@ pub enum Action {
     Preview(crate::objectives::Id, crate::objectives::mission::Choice),
     Context,
     Voice,
+    VoiceSettings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -671,10 +671,21 @@ fn guide_search(ui: &mut Ui, b: &mut Board) -> bool {
     } else {
         shortcuts(ui);
     }
-    let search = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(ui.available_width()));
+    let mut cleared = false;
+    let search = ui.horizontal(|ui| {
+        ui.label(icon::MAGNIFYING_GLASS);
+        let width = (ui.available_width() - 70.).max(1.);
+        let response = ui.add(egui::TextEdit::singleline(&mut b.query).hint_text("Search terms").desired_width(width));
+        if ui.add_enabled(!b.query.is_empty(), egui::Button::new("Clear")).clicked() {
+            b.query.clear();
+            cleared = true;
+            response.request_focus();
+        }
+        response
+    }).inner;
     if std::mem::take(&mut b.focus_search) { search.request_focus(); }
     search.ctx.accesskit_node_builder(search.id, |node| node.set_label("Search Dashboard terminology"));
-    search.changed() || search.gained_focus()
+    cleared || search.changed() || search.gained_focus()
 }
 
 #[cfg(test)]
@@ -719,6 +730,11 @@ fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
         ("Activity pin", "Keeps one activity in view. Current opens the active one. Watch, route and ship readings still update.", Page::Dashboard),
         ("Shields", "A shield switch reports whether shields are active. Remaining strength may be unknown.", Page::Fleet),
         ("Refined cargo", "Refined tonnage counts production. Cargo shows what is still aboard.", Page::Mining),
+        ("Carrier staging", "Compare selling refined cargo here with moving it through a carrier. The comparison uses matching tonnage and excludes time already spent mining.", Page::Carrier),
+        ("Depot reservations", "Select projects in delivery order. Each clean tonne aboard reduces one shopping list. Mission cargo and stolen goods stay out.", Page::Colonisation),
+        ("Boxel sweep", "A boxel groups systems by galactic coordinates and mass code. A timed sweep skips known visits and scans. An unvisited system may already be discovered.", Page::Exobiology),
+        ("What-if load", "Route estimates normally use free cargo space. A manual payload can model another ship. Check pad size and funds before buying.", Page::Market),
+        ("Survey earnings", "Recorded payouts can include data gathered before login. Session rates include other activities. Unsold data remains at risk.", Page::Exploration),
         ("Redemption", "A sale records proceeds. Transfers can also change your balance.", Page::Logbook),
         ("Mission history", "A completed mission belongs to its recorded destination. An ongoing objective can remain active between missions.", Page::Objectives),
         ("Watch · acknowledged / resolved", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Logbook),
@@ -1647,7 +1663,9 @@ pub(crate) fn render(
                                 cols[usize::from(wide)].label("Manage spoken alerts in Settings. No speech is played from this panel.");
                             });
                             ui.add_space(10.);
-                            shortcuts(ui, &[Page::Settings], &mut destination);
+                            if ui.button("Open Voice & alerts").clicked() {
+                                destination = Some(Action::VoiceSettings);
+                            }
                         }
                     }
                 };
@@ -1800,7 +1818,8 @@ mod tests {
     #[test]
     fn guide_opens_domain_workspaces_by_search_term(){
         for (term,page) in [("workshop",Page::Engineering),("tritium",Page::Carrier),
-            ("construction depot",Page::Colonisation),("combat bonds",Page::Combat),("purchase review",Page::Fleet)]{
+            ("construction depot",Page::Colonisation),("combat bonds",Page::Combat),
+            ("boxel sweep",Page::Exobiology),("what-if load",Page::Market),("carrier staging",Page::Carrier),("purchase review",Page::Fleet)]{
             let mut screen=Screen::new(660.,540.);
             let mut board=Board{query:term.into(),..Default::default()};
             let mut action=None;

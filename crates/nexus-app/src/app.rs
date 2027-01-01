@@ -1269,6 +1269,10 @@ impl NexusApp {
                                 });
                             ask_submission = Some((question, false, target));
                         }
+                        pages::dashboard::Action::VoiceSettings => {
+                            self.settings_ui.show_voice(ui.ctx());
+                            self.page = Page::Settings;
+                        }
                         pages::dashboard::Action::Voice | pages::dashboard::Action::Context => {}
                         pages::dashboard::Action::Preview(id, choice) => {
                             if self.objective_ui.has_draft() {
@@ -1511,6 +1515,7 @@ impl NexusApp {
                 let objective = self.objectives.memory(&model)
                     .and_then(|m| m.active.and_then(|id| m.objective(id)))
                     .map(|o| (o.id, o.draft.title.as_str()));
+                self.ask_ui.spoken_alerts = self.settings.tts_enabled;
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
                     &self.game_media, gs, objective, self.nav.planned.as_ref()) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
@@ -1538,6 +1543,10 @@ impl NexusApp {
                             self.board = Default::default();
                         }
                         settings_changed = true;
+                    }
+                    pages::ask::AskAction::VoiceSettings => {
+                        self.settings_ui.show_voice(ui.ctx());
+                        self.page = Page::Settings;
                     }
                     pages::ask::AskAction::Dashboard => self.page = Page::Dashboard,
                     pages::ask::AskAction::SetupDone => self.save_settings(),
