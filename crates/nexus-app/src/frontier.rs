@@ -59,6 +59,8 @@ enum Error {
     Provider,
     Random,
     RefreshRequired,
+    RenewalUnauthorized,
+    GatewayTimeout,
     TooLarge,
     Unavailable,
     Unsupported,
@@ -86,6 +88,8 @@ impl Error {
             Self::Network => "Could not reach Frontier or the request timed out",
             Self::NoData => "No data for this account or location",
             Self::Permissions => "Insufficient Frontier permissions",
+            Self::RenewalUnauthorized => "Frontier renewal HTTP 401 · grant status unknown. Credentials retained for delayed retry",
+            Self::GatewayTimeout => "Frontier gateway timeout (HTTP 504). Retry after cooldown",
             Self::Provider => "Frontier returned a service error",
             Self::Random => "Could not start a secure sign-in",
             Self::RefreshRequired => "Frontier authorization needs refreshing",
@@ -265,7 +269,7 @@ impl Cache {
         let local = &model.active()?.location;
         let reading = self.snapshots.get(&Endpoint::Profile)?;
         match reading.issue {
-            Some(Error::Network | Error::Backoff(_) | Error::Provider | Error::Incomplete) => {
+            Some(Error::Network | Error::Backoff(_) | Error::GatewayTimeout | Error::Provider | Error::Incomplete) => {
                 let obs = reading.observation.as_ref()?;
                 return Some(format!("Frontier profile unavailable (last retrieval {}, unverified)", obs.received.to_iso()));
             }
@@ -686,7 +690,7 @@ impl Frontier {
         self.auth_issue = Some(issue);
         let delay = (5 * 2u64.pow(self.auth_failures.min(6))).min(300);
         let delay = match issue {
-            Error::Provider | Error::Malformed | Error::RefreshRequired => delay.max(60),
+            Error::RenewalUnauthorized | Error::Provider | Error::Malformed | Error::RefreshRequired => delay.max(60),
             _ => delay,
         };
         self.auth_failures = self.auth_failures.saturating_add(1);

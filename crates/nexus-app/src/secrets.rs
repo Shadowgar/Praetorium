@@ -49,7 +49,7 @@ impl CredentialStatus {
     pub fn detail(self) -> String {
         match self {
             Self::Missing => "No key stored.".into(),
-            Self::Readable(storage) => format!("Stored and readable locally ({storage}). Service validity is unverified."),
+            Self::Readable(storage) => format!("Stored and readable locally ({storage}). No separate service key check recorded."),
             Self::Unreadable => "A key is stored but could not be read on this system. Replace or remove it.".into(),
         }
     }

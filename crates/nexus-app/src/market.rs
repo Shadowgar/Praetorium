@@ -229,9 +229,9 @@ impl MarketService {
             nexus_data::names::group_digits(s.stored as i64)
         );
         if s.connected && s.messages_per_minute == 0 {
-            line.push_str(" ? waiting for community messages");
+            line.push_str(" · waiting for community messages");
         } else if s.connected {
-            line.push_str(" ? receiving community data");
+            line.push_str(" · receiving community data");
         }
         if !s.connected
             && let Some(e) = &s.last_error

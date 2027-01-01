@@ -145,6 +145,14 @@ fn directory_market_shipyard_and_carrier_only_decode_known_fields() {
         panic!("wrong response type")
     };
     assert_eq!((yard.ship_count(), yard.module_count()), (Some(1), Some(1)));
+    for (raw,counts) in [
+        (r#"{"id":55,"ships":{"shipyard_list":[{"name":"Cobra"}]},"modules":[null]}"#, (Some(1),None)),
+        (r#"{"id":55,"ships":false,"modules":[{"name":"Module"}]}"#, (None,Some(1))),
+        (r#"{"id":55,"modules":[]}"#, (None,Some(0))),
+    ] {
+        let Payload::Shipyard(yard) = Payload::parse(Endpoint::Shipyard,raw.as_bytes(),&scope).unwrap() else {panic!()};
+        assert_eq!((yard.ship_count(),yard.module_count()),counts);
+    }
     let carrier = Payload::parse(Endpoint::Carrier,
         br#"{"name":{"callsign":"ABC-123","vanityName":"discarded"},"currentStarSystem":"Sol","fuel":423,"balance":null}"#, &scope).unwrap();
     let Payload::Carrier(carrier) = carrier else {
@@ -452,6 +460,7 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
         reply("GET /fleetcarrier ", "Bearer fixture-b", 200, "null"),
         reply("GET /fleetcarrier ", "Bearer fixture-b", 200, "<html>"),
         reply("GET /fleetcarrier ", "Bearer fixture-b", 401, ""),
+        reply("GET /shipyard ", "Bearer fixture-b", 504, "timeout"),
         reply("GET /shipyard ", "Bearer fixture-b", 404, ""),
         reply("GET /market ", "Bearer fixture-b", 403, ""),
         MockResponse { headers: "Retry-After: 125\r\n", ..reply("GET / ", "Bearer fixture-b", 429, "ignore this") },
@@ -482,6 +491,7 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
         (Endpoint::Carrier, Error::Incomplete),
         (Endpoint::Carrier, Error::Malformed),
         (Endpoint::Carrier, Error::RefreshRequired),
+        (Endpoint::Shipyard, Error::GatewayTimeout),
         (Endpoint::Shipyard, Error::Unavailable),
         (Endpoint::Market, Error::Permissions),
         (Endpoint::Directory, Error::Backoff(125)),
@@ -947,7 +957,7 @@ async fn upgrade_close_drains_rotation_and_client_refusal_does_not_revoke() {
     drive(&mut next,&model,path,&ctx).await;
     next.refresh(None,&ctx,&rt);
     drive(&mut next,&model,path,&ctx).await;
-    assert_eq!(next.auth_issue,Some(Error::Provider));
+    assert_eq!(next.auth_issue,Some(Error::RenewalUnauthorized));
     assert!(next.limits.auth.unwrap().saturating_duration_since(Instant::now()).as_secs() >= 55);
     next.limits.auth = None;
     next.refresh(None,&ctx,&rt);

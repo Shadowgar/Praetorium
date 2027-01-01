@@ -461,9 +461,9 @@ pub async fn recover(
         summary(
             &base,
             format!(
-                "History · {} jumps, {known} already present, {ack} acknowledged, {rejected} rejected, {pending} pending, {} unresolved (including {} without event-level history), {skipped} skipped. Checked {}.",
+                "Jump history · {} checked · {known} present · {ack} acknowledged · {rejected} rejected · {pending} pending · {} unresolved jumps. Other records · {} without event-level history · {skipped} skipped. Checked {}.",
                 scan.jumps.len(),
-                unresolved + other,
+                (unresolved - scan.other) + other,
                 scan.other,
                 Timestamp::now().to_iso()
             ),

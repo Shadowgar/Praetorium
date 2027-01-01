@@ -217,8 +217,12 @@ impl<T: Serialize + DeserializeOwned + Evidence> Service<T> {
             s.last_error=Some("Local queue or receipt storage unavailable. Check disk space and permissions.".into());
             s.recovered=false;
         }else if q.uncertain>0{
-            s.last_error=Some(format!("{} quarantined records (unknown delivery or unreadable)",q.uncertain));
-            s.recovered=false;
+            let noun = if q.uncertain == 1 { "record" } else { "records" };
+            let detail = s.last_error.take().map(|e| format!(" · {e}")).unwrap_or_default();
+            s.last_error=Some(format!("{} quarantined {noun} (individual delivery unknown or unreadable){detail}",q.uncertain));
+            // Only a subsequent acknowledgement in this run demonstrates restored transport.
+            // Retained receipts alone say nothing about the current connection.
+            if s.last_error_at.is_none() { s.recovered = s.sent > 0; }
         }
         s
     }
@@ -1885,23 +1889,28 @@ async fn run_edastro(shared: Arc<Shared>) {
                 continue;
             }
         }
+        let status=res.as_ref().ok().map(|r| r.status);
         let success=res.as_ref().is_ok_and(|r|r.is_success());
         let res = res.map_err(|e| e.0).and_then(|r| edastro::classify_response(&r));
         match res {
             Ok(edastro::EdastroOutcome::Accepted) => {
                 let hold=batch.len()>1;
                 let state=if hold {"batch accepted / individual unknown"} else {"accepted"};
-                if !svc.batch(&ids,state,Some(200),hold){continue;}
+                if !svc.batch(&ids,state,status,hold){continue;}
                 // A successful acknowledgment confirms at least one event in the batch.
                 svc.counters.sent(1);
                 gate.success();
             }
             Ok(edastro::EdastroOutcome::NoValidEvents) => {
-                if !svc.batch(&ids,"rejected batch",Some(401),false){continue;}
+                if !svc.batch(&ids,"rejected batch",status,false){continue;}
                 svc.counters.failed(ids.len() as u64, "EDAstro accepted no events from the batch. Review the supported journal events.");
                 gate.success();
             }
-            Err(_) if success => svc.unknown(&ids),
+            Err(_) if success => {
+                if svc.batch(&ids,"unrecognized acknowledgement",status,true) {
+                    svc.counters.failed(ids.len() as u64,"EDAstro response unreadable. Delivery unknown.");
+                }
+            },
             Err(_) => {
                 let exhausted=svc.queue.lock().exhausted(&ids,EDASTRO_MAX_ATTEMPTS);
                 if !exhausted.is_empty() {

@@ -215,7 +215,7 @@ impl Api {
                     Ok("invalid_scope") => ("scope_refused", Error::Permissions),
                     Ok("server_error" | "temporarily_unavailable") => ("service", Error::Provider),
                     _ => (if failure.is_ok() { "other_oauth" } else { "non_oauth" },
-                        if renewal { Error::Provider } else { Error::AuthorizationRejected }),
+                        if renewal && status == 401 { Error::RenewalUnauthorized } else if renewal { Error::Provider } else { Error::AuthorizationRejected }),
                 };
                 tracing::warn!(status, renewal, class, "Frontier token refusal");
                 return Err(issue);
@@ -357,6 +357,7 @@ fn response_error(response: &Response) -> Error {
         206 => Error::Incomplete,
         401 => Error::RefreshRequired,
         403 => Error::Permissions,
+        504 => Error::GatewayTimeout,
         404 | 410 => Error::Unavailable,
         405 | 501 => Error::Unsupported,
         418 | 429 | 503 => {

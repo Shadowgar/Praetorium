@@ -1650,6 +1650,12 @@ impl NexusApp {
                 settings_changed |= pages::hud::show(ui, &mut self.hud, &mut s.hud_themes, &mut s.game_dir, !gs.game_stopped(), (&gs.cmdr.game_version, &gs.cmdr.game_build), self.rt.handle());
             }
             Page::Market => {
+                if self.market_ui.tab == pages::market::Tab::Database {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link("EDDN outbound · Accounts & Sync").clicked() { self.page = Page::Accounts; }
+                        ui.small("Review consent, queue, failures and gateway receipts separately.");
+                    });
+                }
                 settings_changed |= pages::market::show(ui, gs, &mut self.market, &mut self.market_ui, self.rt.handle(), &mut self.settings.price_watches);
                 // A planned trade run becomes the active route.
                 if let Some(r) = self.market_ui.follow.take() {

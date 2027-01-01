@@ -4888,7 +4888,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
             }
         }
         ui.add_space(8.0);
-        card(ui, "Live feed (EDDN)", |ui| match svc.feed_snapshot() {
+        card(ui, "Inbound live feed (EDDN)", |ui| match svc.feed_snapshot() {
             Some(f) => {
                 ui.horizontal_wrapped(|ui| {
                     badge(ui, if f.connected { "Connected" } else { "Connecting" }, if f.connected { pal::good() } else { pal::warn() });
@@ -4896,7 +4896,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
                 });
                 ui.label(
                     RichText::new(format!(
-                        "{} received · {} stored · {} duplicates · {} test messages skipped",
+                        "{} messages received · {} updates stored · {} duplicates · {} test messages skipped",
                         digits(f.total_messages),
                         digits(f.stored),
                         digits(f.duplicates),
@@ -4905,6 +4905,7 @@ fn database_tab(ui: &mut Ui, svc: &mut MarketService, st: &mut MarketUi, rt: &to
                     .small()
                     .color(pal::dim()),
                 );
+                ui.small("One message may yield multiple updates or none after filtering. The difference is not a loss count.");
                 if f.decode_errors > 0 || f.dropped_backlog > 0 {
                     ui.label(RichText::new(format!("{} undecodable, {} dropped (backlog)", f.decode_errors, f.dropped_backlog)).small().color(pal::warn()));
                 }

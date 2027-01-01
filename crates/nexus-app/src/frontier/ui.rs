@@ -176,6 +176,8 @@ fn show_records(group: &mut widgets::Group<'_>, model: &Model, cache: &super::Ca
 fn record_status(reading: Option<&super::Reading>, endpoint: Endpoint, local: &GameState, now: Timestamp) -> &'static str {
     let Some(reading) = reading else { return "Waiting for first sync" };
     match reading.issue {
+        Some(Error::GatewayTimeout) => "Gateway timeout · HTTP 504",
+        Some(Error::Malformed) if endpoint == Endpoint::Shipyard => "Cannot decode shipyard and outfitting response",
         Some(Error::Malformed) if endpoint == Endpoint::Carrier => "Unexpected carrier response",
         Some(Error::Unavailable) => "Unavailable",
         Some(Error::Unsupported) => "Unsupported",
@@ -311,6 +313,8 @@ fn show_snapshot(ui: &mut Ui, obs: &Observation, endpoint: Endpoint, local: &Gam
         }
         Payload::Shipyard(yard) => {
             copyable_name(ui, "Station", yard.name.as_deref());
+            if yard.ships_invalid { widgets::footnote(ui, "Ship inventory could not be decoded."); }
+            if yard.modules_invalid { widgets::footnote(ui, "Outfitting inventory could not be decoded."); }
             listings(ui, "Ships for sale", yard.ship_count(), yard.ships_for_sale());
             listings(ui, "Modules for sale", yard.module_count(), yard.modules_for_sale());
         }

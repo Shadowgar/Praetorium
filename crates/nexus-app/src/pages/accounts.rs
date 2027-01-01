@@ -89,13 +89,25 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
         if let Some(at) = transport.rules_checked {
             let age = nexus_journal::Timestamp::now().0.saturating_sub(at.0);
             let state = if (0..21600).contains(&age) { "current" } else { "refresh required before sending" };
-            footnote(ui, &format!("Provider event list checked {} ? {state}", at.to_iso()));
+            footnote(ui, &format!("Provider event list checked {} · {state}", at.to_iso()));
+        }
+        if matches!(service, UploadService::Edsm) {
+            if transport.sent > 0 {
+                footnote(ui, "EDSM acknowledged events this run. Acknowledgements are separate from an explicit API key check.");
+            }
+            if transport.history.is_some() {
+                footnote(ui, "History is separate from live delivery. In combined totals, subtract records without event-level history from unresolved to get unresolved jumps. Skipped records are separate.");
+            }
         }
         if let Some(summary) = &transport.history {
             footnote(ui, summary);
         }
         if transport.unresolved > 0 {
-            footnote(ui, &format!("{} unresolved. Automatic resend blocked.", transport.unresolved));
+            badge(ui,&format!("{} held · automatic resend blocked",transport.unresolved),pal::warn());
+            footnote(ui,"Held and failed counts can overlap. Review Quarantined reports for event, attempt and response details. An acknowledgement for another event does not resolve these records.");
+            if matches!(service, UploadService::Edastro) {
+                footnote(ui,"A batch receipt may confirm only some events. Individual outcomes remain unknown.");
+            }
         }
         if transport.enabled && !transport.transmitting && transport.queued == 0
             && transport.paused.is_none() && (transport.last_error.is_none() || transport.recovered) {
@@ -139,7 +151,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             let sent = service.acknowledgement(s.sent);
-            badge(ui, &format!("This run ? {sent}"), if s.sent > 0 { pal::good() } else { pal::dim() });
+            badge(ui, &format!("This run · {sent}"), if s.sent > 0 { pal::good() } else { pal::dim() });
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::cyan());
             }
@@ -156,7 +168,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
         if let Some(e) = &s.last_error {
             // An error the service has recovered from since is history: shown dimmed, with its age.
             let when = s.last_error_at.map(|t| format!(" ({})", ago(t))).unwrap_or_default();
-            let (text, col) = if s.recovered { (format!("Earlier{when}, since recovered: {e}"), pal::dim()) } else { (format!("{e}{when}"), pal::bad()) };
+            let (text, col) = if s.recovered { (format!("Later activity acknowledged · earlier issue{when} · {e}"), pal::dim()) } else { (format!("{e}{when}"), pal::bad()) };
             ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(col)).wrap());
         }
     });
