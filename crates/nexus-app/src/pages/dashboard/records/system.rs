@@ -47,6 +47,28 @@ enum Scope {
     Unknown,
 }
 impl Scope {
+    fn read(gs: &GameState, live: bool, replay: bool) -> Self {
+        let loc = &gs.location;
+        let id = loc.system_address;
+        if loc.system.is_empty() || id == 0 {
+            Scope::Unknown
+        } else if loc.hyperspace {
+            Scope::Transit
+        } else if replay {
+            Scope::Replay
+        } else if live
+            && gs.journal_arrival_in_session
+            && !gs.game_closed
+            && gs.session.active()
+            && !gs.session.start.is_zero()
+            && loc.last_arrival >= gs.session.start
+        {
+            Scope::Current
+        } else {
+            Scope::Retained
+        }
+    }
+
     fn short(self) -> &'static str {
         match self {
             Self::Replay => "Replay",
@@ -64,6 +86,10 @@ impl Scope {
             Self::Unknown => "Location unverified",
         }
     }
+}
+
+pub(in crate::pages::dashboard) fn location_label(gs: &GameState, live: bool) -> &'static str {
+    Scope::read(gs, live, crate::launch::isolated()).label()
 }
 
 pub(in crate::pages::dashboard) struct View<'a> {
@@ -147,23 +173,7 @@ impl<'a> View<'a> {
     ) -> Self {
         let loc = &gs.location;
         let id = loc.system_address;
-        let scope = if loc.system.is_empty() || id == 0 {
-            Scope::Unknown
-        } else if loc.hyperspace {
-            Scope::Transit
-        } else if replay {
-            Scope::Replay
-        } else if live
-            && gs.journal_arrival_in_session
-            && !gs.game_closed
-            && gs.session.active()
-            && !gs.session.start.is_zero()
-            && loc.last_arrival >= gs.session.start
-        {
-            Scope::Current
-        } else {
-            Scope::Retained
-        };
+        let scope = Scope::read(gs, live, replay);
         let matches = |address, name: &str| {
             id != 0 && address == id && (name.is_empty() || loc.system.eq_ignore_ascii_case(name))
         };

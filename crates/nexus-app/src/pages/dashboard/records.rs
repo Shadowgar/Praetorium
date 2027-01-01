@@ -765,7 +765,9 @@ impl Records<'_> {
     fn commander(&self, ui: &mut Ui, l: LayoutSpec, gs: &GameState, next: &mut Section) {
         let c = &gs.cmdr;
         let loc = &gs.location;
-        let context = format!("{} · {}", ship(gs), known(&loc.system));
+        let location = commander_location(gs, self.live);
+        let ship_label = if self.live && gs.in_own_main_ship() { "Ship" } else { "Last recorded ship" };
+        let context = format!("{ship_label} · {} / {location} · {}", ship(gs), known(&loc.system));
         let (basis, amount, delta) = self.cash(gs);
         let legal = gs.legal_state.as_deref().unwrap_or(UNKNOWN);
         let verified = self.services.verified;
@@ -803,21 +805,23 @@ impl Records<'_> {
                 l.facts(
                     ui,
                     &[
-                        ("Ship", ship(gs).into()),
-                        ("System", known(&loc.system).into()),
+                        (ship_label, ship(gs).into()),
+                        (location, known(&loc.system).into()),
                         (
                             "Station / body",
                             loc.station
                                 .as_ref()
                                 .filter(|s| crate::station::station_time(gs, s).is_some())
                                 .map(|s| s.display_name())
-                                .or(loc.body.as_deref())
+                                .or(loc.body.as_deref().filter(|_| !loc.hyperspace && gs.journal_arrival_in_session))
                                 .unwrap_or(UNKNOWN)
                                 .into(),
                         ),
                         (
                             "Situation",
-                            if loc.system.is_empty() {
+                            if loc.hyperspace {
+                                "In hyperspace".into()
+                            } else if loc.system.is_empty() || !gs.journal_arrival_in_session {
                                 UNKNOWN.into()
                             } else {
                                 if loc.docked {
@@ -1064,7 +1068,7 @@ impl Records<'_> {
                 l.facts(
                     ui,
                     &[
-                        ("Current ship", ship(gs).into()),
+                        (if self.live && gs.in_own_main_ship() { "Current ship" } else { "Last recorded ship" }, ship(gs).into()),
                         (
                             "Ships on record",
                             if gs.fleet.ships.is_empty() {

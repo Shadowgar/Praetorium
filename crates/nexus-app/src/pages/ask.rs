@@ -35,6 +35,24 @@ pub struct AskUi {
 }
 
 impl AskUi {
+    pub(crate) fn retire_draft(&mut self, ctx: &egui::Context) {
+        self.input.clear();
+        self.context_open = false;
+        self.dashboard_records = None;
+        self.voice_info = false;
+        self.focus_dialog = false;
+        self.focus_composer = false;
+        self.composing = false;
+        // TextEdit retains an undo history independently of the bound String.
+        for id in [egui::Id::new("dashboard-composer"), egui::Id::new("assistant-composer")] {
+            ctx.data_mut(|data| data.remove::<bool>(id));
+            if TextEdit::load_state(ctx, id).is_some() {
+                TextEdit::store_state(ctx, id, Default::default());
+            }
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn preview_context(&mut self) {
         self.context_open = true;
@@ -758,7 +776,7 @@ fn conversation(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ready: 
         egui::Frame::new().fill(pal::field()).corner_radius(16)
             .stroke(egui::Stroke::new(1.0, pal::boundary())).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let id = ui.id().with("assistant-composer");
+            let id = egui::Id::new("assistant-composer");
             if std::mem::take(&mut st.focus_composer) {
                 ui.memory_mut(|memory| memory.request_focus(id));
             }
@@ -1263,6 +1281,20 @@ fn ask_voice_settings_keeps_unsubmitted_input() {
     assert!(opened && !st.voice_info);
     assert_eq!(st.input, "Unsaved");
     assert!(svc.exchanges.is_empty());
+}
+
+#[test]
+fn commander_change_retires_shared_draft_focus_and_composition() {
+    let ctx = egui::Context::default();
+    let mut st = AskUi { input: "Prior commander".into(), composing: true, context_open: true,
+        dashboard_records: Some(["Travel".into(), "Low fuel".into()]), ..Default::default() };
+    let id = egui::Id::new("dashboard-composer");
+    ctx.data_mut(|d| d.insert_temp(id, true));
+    ctx.memory_mut(|m| m.request_focus(id));
+    st.retire_draft(&ctx);
+    assert!(st.input.is_empty() && !st.composing && !st.context_open && st.dashboard_records.is_none());
+    assert!(!ctx.memory(|m| m.has_focus(id)));
+    assert!(ctx.data(|d| d.get_temp::<bool>(id)).is_none());
 }
 
 #[test]

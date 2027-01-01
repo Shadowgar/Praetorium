@@ -16,6 +16,15 @@ mod facts;
 pub(crate) use board::{Board, Connections, Preferences, render, toolbar};
 pub(crate) use monitor::Source;
 
+pub(crate) fn commander_location(gs: &GameState, live: bool) -> &'static str {
+    records::system::location_label(gs, live)
+}
+
+pub(crate) fn recorded_fuel(gs: &GameState) -> Option<(f32, String)> {
+    let tank = monitor::tank(gs, &Source::Offline, false);
+    Some((tank.ratio()?, format!("{:.1} / {:.0} t fuel · recorded {}", tank.main?, tank.capacity?, facts::stamp(tank.at))))
+}
+
 pub(crate) fn navigation_heat(source: &Source) -> Option<bool> {
     monitor::observed_status(source).map(|s| s.has(nexus_journal::companion::flags::OVER_HEATING))
 }
@@ -1164,6 +1173,21 @@ fn session_balance(ui: &mut Ui, gs: &GameState) {
 mod tests {
     use super::*;
     use crate::interaction::Screen;
+
+    #[test]
+    fn commander_menu_rejects_missing_or_inconsistent_fuel_and_marks_transit() {
+        let mut gs = GameState::default();
+        gs.location.system_address = 7;
+        gs.location.system = "Sol".into();
+        gs.location.hyperspace = true;
+        assert_eq!(commander_location(&gs, true), "In hyperspace · last system");
+        gs.fleet.measurements.fuel_capacity = Some(10.);
+        assert!(recorded_fuel(&gs).is_none());
+        gs.fleet.measurements.fuel = Some(11.);
+        assert!(recorded_fuel(&gs).is_none());
+        gs.fleet.measurements.fuel = Some(0.);
+        assert_eq!(recorded_fuel(&gs).unwrap().0, 0.);
+    }
 
     #[test]
     fn attached_context_uses_its_own_observation_and_requires_current_gameplay() {

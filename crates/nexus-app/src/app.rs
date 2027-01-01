@@ -599,9 +599,11 @@ impl NexusApp {
 
     fn commander_menu(&mut self, ui: &Ui, trigger: &egui::Response) {
         let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
+        let status = self.core.status.read().clone();
         let model = self.core.model.clone();
         let model = model.read();
-        let gs = model.active();
+        let gs = model.active().filter(|_| matches!(status.phase, Phase::Live));
+        let live = self.live_run() && game_live(true, status.last_live, gs);
         workspace_popup(ui, trigger, |ui| {
             if nav_row(ui, icon::NOTE_PENCIL, "New conversation", false).clicked() {
                 self.assistant.clear();
@@ -612,16 +614,21 @@ impl NexusApp {
                 ui.strong(format!("CMDR {}", gs.cmdr.name));
                 if let Some(ship) = gs.fleet.current() {
                     let name = if ship.name.trim().is_empty() { ship.type_name.clone() } else { format!("{} · {}", ship.name, ship.type_name) };
-                    widgets::footnote(ui, &name);
-                    if ship.fuel_main_capacity > 0.0 {
-                        let fraction = (gs.fleet.fuel_main / ship.fuel_main_capacity) as f32;
+                    let kind = if live && gs.in_own_main_ship() { "Current ship" } else { "Last recorded ship" };
+                    widgets::footnote(ui, &format!("{kind} · {name}"));
+                    if let Some((fraction, reading)) = pages::dashboard::recorded_fuel(gs) {
                         let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
                         widgets::bar(ui, fraction, color, 3.0, None);
-                        widgets::footnote(ui, &format!("{:.1} / {:.0} t fuel", gs.fleet.fuel_main, ship.fuel_main_capacity));
+                        widgets::footnote(ui, &reading);
                     }
                 }
-                widgets::footnote(ui, &format!("{} · {}", gs.location.system, gs.location.situation()));
+                let location = pages::dashboard::commander_location(gs, live);
+                widgets::footnote(ui, &format!("{location} · {}", gs.location.system));
+                if model.verified_fid().is_none() {
+                    widgets::footnote(ui, "Commander identity unverified");
+                }
             }
+            widgets::footnote(ui, "To switch commanders, sign in to the other commander in Elite. Praetorium follows the active journal.");
             widgets::footnote(ui, about);
             if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false).clicked() {
                 pages::dashboard::request_profile(ui.ctx());
@@ -917,7 +924,15 @@ impl NexusApp {
             }
             Phase::Live => {}
         }
-        let model = self.core.model.read();
+        let model = self.core.model.clone();
+        let model = model.read();
+        // A journal switch after logic() needs a fresh objective, itinerary and Ask binding.
+        // Never render or checkpoint the previous commander's controls under the new identity.
+        if self.navigation_scope.is_some_and(|scope| scope != (model.source_generation(), model.active_generation())) {
+            ui.ctx().request_repaint();
+            ui.spinner();
+            return;
+        }
         let Some(gs) = model.active() else {
             let session_started = !model.journal_session_start().is_zero();
             drop(model);
@@ -952,13 +967,9 @@ impl NexusApp {
         if self.page == Page::Objectives && self.objective_review.is_some() {
             subtitle = "Isolated objective review · read-only".into();
         }
-        drop(model);
         self.workspace_heading(ui, &title, &subtitle);
-        let model = self.core.model.clone();
-        let model = model.read();
         self.sync_navigation_scope(&model);
-        let live = self.live_run() && game_live(true, status.last_live, model.active());
-        let Some(gs) = model.active() else { return };
+        let live = self.live_run() && game_live(true, status.last_live, Some(gs));
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
         let mut clear_exobio = None;
@@ -1567,7 +1578,7 @@ impl NexusApp {
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
-                            self.ask_ui.input.clear();
+                            self.ask_ui.retire_draft(ui.ctx());
                             self.board = Default::default();
                         }
                         settings_changed = true;
@@ -1955,7 +1966,7 @@ impl NexusApp {
         }
         if ai_changed {
             if self.assistant.sync_scope(&self.settings.ai, &self.core.model.read()) {
-                self.ask_ui.input.clear();
+                self.ask_ui.retire_draft(ui.ctx());
                 self.board = Default::default();
             }
             // Keep the same local save path as changes made from Ask.
@@ -1999,7 +2010,7 @@ impl NexusApp {
             self.retire_navigation_results();
             self.assistant.replace_source();
             self.frontier.retire_source();
-            self.ask_ui.input.clear();
+            self.ask_ui.retire_draft(ctx);
             self.board = Default::default();
             #[cfg(debug_assertions)]
             { self.objective_review = None; }
@@ -2399,7 +2410,7 @@ impl eframe::App for NexusApp {
                 self.nav.sync_carrier_selection(gs, self.settings.carrier, nexus_journal::Timestamp::now());
             }
             if self.assistant.sync_scope(&self.settings.ai, &model) {
-                self.ask_ui.input.clear();
+                self.ask_ui.retire_draft(ctx);
                 self.board = Default::default();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
