@@ -147,6 +147,16 @@ pub struct Body {
     pub map_sold: bool,
     /// Likely species (bodies with biological signals), best first.
     pub predictions: Vec<nexus_data::bio_predict::Prediction>,
+    pub(crate) prediction_at: Timestamp,
+    /// Reconstructed with the current rules during replay, frozen before the first organic sample.
+    pub before_sampling: Option<Box<PredictionSnapshot>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PredictionSnapshot {
+    pub at: Timestamp,
+    pub dss: bool,
+    pub ranked: Vec<(String, f32)>,
 }
 
 impl Body {
@@ -211,6 +221,8 @@ impl Body {
             unsold: false,
             map_sold: false,
             predictions: Vec::new(),
+            prediction_at: Timestamp::ZERO,
+            before_sampling: None,
         }
     }
 
@@ -832,9 +844,9 @@ impl Exploration {
         let has_bio = sys.bodies.get(&s.body_id).is_some_and(|b| b.bio_signals > 0);
         if is_star {
             // Parent-star facts changed for every bio body of the system.
-            self.update_predictions(s.system_address, None);
+            self.update_predictions(s.system_address, None, ts);
         } else if has_bio {
-            self.update_predictions(s.system_address, Some(s.body_id));
+            self.update_predictions(s.system_address, Some(s.body_id), ts);
         }
         // Rings of this body may already carry signals from SAASignalsFound on the ring itself.
         (s.system_address, s.body_id)
@@ -927,7 +939,7 @@ impl Exploration {
                 }
             }
         }
-        if changed { self.update_predictions(addr, Some(id)); }
+        if changed { self.update_predictions(addr, Some(id), ts); }
         biological
     }
 
@@ -997,7 +1009,7 @@ impl Exploration {
             voucher: c.voucher_amount,
         });
         if !known_region && c.body_id.is_some() {
-            self.update_predictions(c.system_address, None);
+            self.update_predictions(c.system_address, None, ts);
         }
     }
 
@@ -1159,7 +1171,7 @@ impl Exploration {
     }
 
     /// (Re)computes species predictions for bio bodies of a system (all of them, or one).
-    pub fn update_predictions(&mut self, address: u64, only: Option<u32>) {
+    fn update_predictions(&mut self, address: u64, only: Option<u32>, ts: Timestamp) {
         let Some(sys) = self.systems.get(&address) else { return };
         let region = self.region_of(&sys.name);
         let mut results: Vec<(u32, Vec<bp::Prediction>)> = Vec::new();
@@ -1174,6 +1186,7 @@ impl Exploration {
         if let Some(sys) = self.systems.get_mut(&address) {
             for (id, preds) in results {
                 if let Some(b) = sys.bodies.get_mut(&id) {
+                    b.prediction_at = ts;
                     b.predictions = preds;
                 }
             }

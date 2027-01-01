@@ -54,6 +54,37 @@ impl Sweep {
 }
 
 impl PlannedRoute {
+    pub(crate) fn attach_recorded(&mut self, start: Timestamp, route: &nexus_spansh::ScanRoute) {
+        let mut sweep = Sweep {
+            started: Some(start),
+            ..Default::default()
+        };
+        for system in &route.systems {
+            for body in &system.bodies {
+                let address = system.id64.filter(|a| *a > 0);
+                let id = body
+                    .id64
+                    .filter(|id| Some(id & ((1u64 << 55) - 1)) == address)
+                    .map(|id| (id >> 55) as u32);
+                for entry in body.species() {
+                    let species = entry.species.trim();
+                    if species.is_empty() {
+                        continue;
+                    }
+                    let symbol = nexus_data::exobio::species(species).map_or("", |s| s.codex);
+                    sweep.targets.push(Target {
+                        name: body.name.clone(),
+                        address,
+                        body: id,
+                        species: species.into(),
+                        symbol: symbol.into(),
+                    });
+                }
+            }
+        }
+        self.expedition.sweep = sweep;
+    }
+
     pub(crate) fn attach_sweep(
         &mut self,
         start: Timestamp,
@@ -112,7 +143,7 @@ pub(super) fn panel(ui: &mut Ui, gs: &GameState, p: &mut PlannedRoute) {
         ui.small("Pick a body for overlay guidance. Skipping leaves the flight plan unchanged. Only a matching journal analysis after planning confirms a target.");
         for (i,t) in sweep.targets.iter().enumerate(){
             ui.push_id(i,|ui|ui.horizontal_wrapped(|ui|{
-                ui.label(&t.name);
+                ui.label(format!("{} · {}", t.name, t.species));
                 if sweep.analysed(gs,t){ui.label("Analysed");return;}
                 if t.address.is_none() || t.body.is_none() || t.symbol.is_empty(){ui.label("Identity unverified");}
                 if !crate::launch::local_only() && ui.button("Copy body").clicked(){ui.ctx().copy_text(t.name.clone());}
@@ -129,6 +160,29 @@ pub(super) fn panel(ui: &mut Ui, gs: &GameState, p: &mut PlannedRoute) {
         sweep.choose(i, skip);
         p.expedition.revision = p.expedition.revision.wrapping_add(1);
     }
+}
+
+#[test]
+fn recorded_sweep_separates_species_and_rejects_mismatched_id() {
+    let route: nexus_spansh::ScanRoute = serde_json::from_value(serde_json::json!([
+        {"name":"Test", "id64":42, "bodies":[
+            {"name":"Test 1","id64":(42u64 + (1u64<<55)), "landmarks":[
+                {"subtype":"Stratum Tectonicas"},{"subtype":"Stratum Tectonicas"},{"subtype":"Bacterium Aurasus"}]},
+            {"name":"Test 2","id64":43, "landmarks":[{"subtype":"Stratum Tectonicas"}]}
+        ]}
+    ])).unwrap();
+    let mut p = PlannedRoute::new("Exobiology", String::new(), String::new(), vec![]);
+    p.attach_recorded(Timestamp(9), &route);
+    let s = &p.expedition.sweep;
+    assert_eq!(s.targets.len(), 3);
+    assert_eq!(s.targets[2].body, None);
+    let mut gs = GameState::default();
+    let symbol = s.targets[0].symbol.clone();
+    assert!(!symbol.is_empty());
+    gs.exobio
+        .latest_analysis
+        .insert((42, 1, symbol, None), Timestamp(10));
+    assert_eq!(s.active(&gs), Some(1));
 }
 
 #[test]

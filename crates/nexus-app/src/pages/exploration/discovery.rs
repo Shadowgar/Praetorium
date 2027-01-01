@@ -10,6 +10,8 @@ pub(super) struct Search {
     class: String,
     rows: Vec<Lead>,
     revision: Option<u64>,
+    // First exposure per system survives repeat searches within this commander view.
+    offered: HashMap<u64, (String, bool)>,
 }
 
 struct Lead {
@@ -147,12 +149,41 @@ fn search(gs: &GameState) -> Vec<Lead> {
 }
 
 impl Search {
+    fn record(&mut self) {
+        for row in &self.rows {
+            self.offered
+                .entry(row.address)
+                .or_insert_with(|| (row.class.clone(), row.reports == 0));
+        }
+    }
+
+    fn outcomes(&self, gs: &GameState, sparse: bool) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for (address, (class, gap)) in &self.offered {
+            if sparse != *gap
+                || (!self.class.trim().is_empty() && !class.eq_ignore_ascii_case(self.class.trim()))
+            {
+                continue;
+            }
+            counts.0 += 1;
+            if let Some(system) = gs.exploration.systems.get(address) {
+                let (hits, known) = observations(system);
+                if known > 0 {
+                    counts.1 += 1;
+                    counts.2 += usize::from(hits > 0);
+                }
+            }
+        }
+        counts
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, gs: &GameState) {
         ui.collapsing("Discovery opportunities on the in-game plot", |ui| {
             ui.label("Search up to 128 upcoming hops. Fewest personal surveys within 50 ly first, then fewer complete surveys and greater distance from legs flown twice or more. Local gaps do not imply undiscovered systems.");
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Search plot").clicked(){
                     self.rows = search(gs);
+                    self.record();
                     self.revision = Some(gs.nav_route_revision);
                 }
                 ui.label("Star class");
@@ -160,6 +191,13 @@ impl Search {
             });
             let Some(revision) = self.revision else {return};
             if revision != gs.nav_route_revision { ui.label("Plot changed. Search again for current targets. Previous results below."); }
+            for sparse in [true,false] {
+                let (all,known,hits) = self.outcomes(gs,sparse);
+                if all > 0 {
+                    ui.small(format!("First search per system this session · {} · {hits}/{known} checked systems with a previously undiscovered body · {} awaiting evidence",
+                        if sparse {"No nearby surveys"} else {"Nearby surveys"},all-known));
+                }
+            }
             let mut shown = 0;
             let mut checked = 0;
             let mut found = 0;
@@ -215,10 +253,21 @@ fn search_ranks_sparse_plot_and_checks_later_discovery_flags() {
         (rows[0].address, rows[0].reports, rows[0].prior),
         (3, 0, (0, 1))
     );
+    let mut view = Search {
+        rows,
+        ..Default::default()
+    };
+    view.record();
+    view.record();
+    assert_eq!(view.outcomes(&gs, true), (1, 0, 0));
     gs.exploration.enter_system(3, "S3", None, Timestamp(2));
     let s = gs.exploration.systems.get_mut(&3).unwrap();
     s.body_mut(0, "S3").has_scan = true;
     assert_eq!(observations(s), (0, 0));
     s.body_mut(0, "S3").was_discovered = Some(false);
     assert_eq!(observations(s), (1, 1));
+    view.rows = search(&gs);
+    view.record();
+    assert_eq!(view.outcomes(&gs, true), (1, 1, 1));
+    assert_eq!(view.outcomes(&gs, false), (1, 0, 0));
 }

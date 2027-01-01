@@ -2072,6 +2072,14 @@ impl GameState {
         let species = o.species_localised.clone().unwrap_or_else(|| o.species.clone());
         // mark on the body
         if let Some(body) = self.exploration.systems.get_mut(&o.system_address).and_then(|s| s.bodies.get_mut(&o.body)) {
+            if body.organics.is_empty() && !body.prediction_at.is_zero() && body.prediction_at < ts
+                && !body.predictions.is_empty() {
+                let mut ranked: Vec<_> = body.predictions.iter().map(|p| (p.species.clone(), p.likelihood)).collect();
+                ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
+                body.before_sampling = Some(Box::new(crate::exploration::PredictionSnapshot {
+                    at: body.prediction_at, dss: !body.genus_symbols.is_empty(), ranked,
+                }));
+            }
             let genus = o.genus_localised.clone().unwrap_or_default();
             let entry = match body.organics.iter().position(|x| x.species_symbol == o.species) {
                 Some(i) => &mut body.organics[i],

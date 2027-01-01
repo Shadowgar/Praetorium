@@ -390,6 +390,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
             clear.map(ExoAction::ClearUnsold)
         }
         Tab::Collection => {
+            calibration::show(ui, gs);
             if let Some(target) = collection::show(ui, gs, &mut st.collection) {
                 st.target = target;
                 st.strategy = Strategy::Bonus;
@@ -814,7 +815,9 @@ fn known_species(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_
                             .color(pal::gold()),
                     );
                     if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW)).on_hover_text("Opens the route in Navigation. Copying the next system follows your clipboard preference.").clicked() {
-                        action = Some(ExoAction::Follow(t.planned("Exobiology")));
+                        let mut route = t.planned("Exobiology");
+                        route.attach_recorded(gs.last_event, &t.route);
+                        action = Some(ExoAction::Follow(route));
                     }
                     ui.hyperlink_to(format!("{} Open on Spansh", icon::ARROW_SQUARE_OUT), &t.web_url);
                 });
@@ -919,6 +922,7 @@ pub(super) fn receipt_summary(receipt: &nexus_model::exobio::VistaReceipt) -> St
 }
 
 mod collection;
+mod calibration;
 
 fn vista_details(ui: &mut Ui, receipt: &nexus_model::exobio::VistaReceipt) {
     let when = if receipt.at.is_zero() { "Time unknown".into() } else { receipt.at.to_local_string("%d %b %Y %H:%M:%S") };
