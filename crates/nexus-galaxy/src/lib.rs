@@ -150,6 +150,11 @@ impl GalaxyDb {
     }
 
     pub fn open_with(path: impl AsRef<Path>, opts: GalaxyOptions) -> Result<GalaxyDb> {
+        Self::open_reporting(path, opts, |_| {})
+    }
+
+    /// Reports actual initialization stages without estimating recovery time or changing the store.
+    pub fn open_reporting(path: impl AsRef<Path>, opts: GalaxyOptions, mut progress: impl FnMut(&'static str)) -> Result<GalaxyDb> {
         let path = path.as_ref().to_path_buf();
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
@@ -157,7 +162,18 @@ impl GalaxyDb {
             std::fs::create_dir_all(dir)?;
         }
         let shared = Arc::new(Shared::default());
-        let conn = schema::open_writer(&path, &shared)?;
+        let conn = match schema::open_writer(&path, &shared, &mut progress) {
+            Err(GalaxyError::Sqlite(e)) if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => {
+                // SQLite has already applied its busy timeout. Retry once after the failed
+                // transaction and connection have dropped, before starting the writer.
+                progress("Galaxy database busy · waiting to retry once");
+                tracing::warn!("galaxy open busy, retrying once");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                schema::open_writer(&path, &shared, &mut progress)?
+            }
+            other => other?,
+        };
+        progress("Starting galaxy writer");
         let (tx, rx) = crossbeam_channel::unbounded();
         let w = writer::Writer::new(conn, rx, shared.clone(), opts.clone());
         let handle = std::thread::Builder::new()

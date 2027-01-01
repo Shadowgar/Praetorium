@@ -3,6 +3,7 @@ use crate::market::MarketService;
 use std::thread::JoinHandle;
 
 pub struct Startup {
+    stage: std::sync::Arc<parking_lot::Mutex<&'static str>>,
     launched: Instant,
     status: Option<std::fs::File>,
     worker: Option<JoinHandle<MarketService>>,
@@ -33,13 +34,23 @@ impl Startup {
         crate::gpu::watch(cc.wgpu_render_state.as_ref());
         let dir = data_dir.clone();
         let wake = ctx.clone();
+        let stage = std::sync::Arc::new(parking_lot::Mutex::new("Starting local services"));
+        let report = stage.clone();
         let worker = std::thread::spawn(move || {
             let start = Instant::now();
             tracing::info!(
                 launch_ms = launched.elapsed().as_millis(),
                 "opening galaxy database"
             );
-            let market = MarketService::open(&dir, &wake);
+            let market = MarketService::open_reporting(&dir, &wake, |phase| {
+                *report.lock() = phase;
+                tracing::info!(
+                    phase,
+                    elapsed_ms = start.elapsed().as_millis(),
+                    "galaxy startup"
+                );
+                wake.request_repaint();
+            });
             tracing::info!(
                 open_ms = start.elapsed().as_millis(),
                 available = market.db.is_some(),
@@ -60,6 +71,7 @@ impl Startup {
             )
         };
         Self {
+            stage,
             launched,
             status,
             worker: Some(worker),
@@ -90,6 +102,7 @@ impl eframe::App for Startup {
                     "workspace initialized"
                 );
             } else {
+                self.mark(3);
                 tracing::error!("database startup worker stopped");
             }
         }
@@ -126,7 +139,7 @@ impl eframe::App for Startup {
                     ui.label("Database initialization stopped. Close Praetorium and check the log.");
                 } else {
                     ui.spinner();
-                    ui.label(format!("Opening the local galaxy database · {} s", self.launched.elapsed().as_secs()));
+                    ui.label(format!("{} · {} s", *self.stage.lock(), self.launched.elapsed().as_secs()));
                     ui.label("SQLite checks and station indexing can take time. Leave database files in place.");
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                 }
@@ -152,4 +165,39 @@ impl eframe::App for Startup {
             let _ = worker.join();
         }
     }
+}
+
+#[test]
+fn startup_paints_progress_before_join_and_keeps_lock() {
+    use eframe::App;
+    let dir = std::env::temp_dir().join(format!(
+        "startup-view-{}-{}",
+        std::process::id(),
+        nexus_journal::Timestamp::now().0
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut screen = crate::interaction::Screen::new(900., 540.);
+    let cc = eframe::CreationContext::_new_kittest(screen.ctx.clone());
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut boot = Startup::new(
+        &cc,
+        dir.clone(),
+        None,
+        None,
+        Overrides::default(),
+        false,
+        Instant::now(),
+        crate::single_instance(&dir, false),
+    );
+    boot.logic(&screen.ctx, &mut frame);
+    assert!(!boot.ready && boot.worker.is_some());
+    screen.frame(vec![], |ui| boot.ui(ui, &mut frame));
+    assert!(screen.find("SQLite checks").is_some());
+    assert!(crate::single_instance(&dir, false).is_none());
+    let market = boot.worker.take().unwrap().join().unwrap();
+    assert!(market.db.is_some());
+    assert_eq!(*boot.stage.lock(), "Starting galaxy writer");
+    drop(market);
+    boot.on_exit();
+    assert_eq!(boot.status.as_ref().unwrap().metadata().unwrap().len(), 2);
 }

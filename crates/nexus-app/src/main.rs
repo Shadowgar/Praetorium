@@ -102,6 +102,7 @@ fn already_running_message(data_dir: &std::path::Path) {
     let message = match std::fs::File::open(data_dir.join("instance.lock")).and_then(|f| f.metadata()) {
         Ok(m) if m.len() == 0 => "Praetorium may still be starting. Check its startup window before trying again.",
         Ok(m) if m.len() == 1 => "Praetorium has opened its workspace. Check the existing window.",
+        Ok(m) if m.len() == 3 => "Praetorium startup stopped. Close its window and check the log.",
         Ok(m) if m.len() == 2 => "Praetorium is closing. Wait for shutdown to finish.",
         _ => "Cannot acquire the Praetorium profile lock. Check for another copy and verify folder access.",
     };

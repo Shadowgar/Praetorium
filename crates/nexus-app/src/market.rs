@@ -93,10 +93,15 @@ pub struct MarketService {
 }
 
 impl MarketService {
+    #[cfg(test)]
     pub fn open(data_dir: &Path, ctx: &egui::Context) -> MarketService {
+        Self::open_reporting(data_dir, ctx, |_| {})
+    }
+
+    pub fn open_reporting(data_dir: &Path, ctx: &egui::Context, progress: impl FnMut(&'static str)) -> MarketService {
         let (watch_requests, requests) = crossbeam_channel::unbounded();
         let (results, watch_results) = crossbeam_channel::unbounded();
-        let (db, db_error) = match GalaxyDb::open(data_dir.join("galaxy.db")) {
+        let (db, db_error) = match GalaxyDb::open_reporting(data_dir.join("galaxy.db"), Default::default(), progress) {
             Ok(db) => (Some(db), None),
             Err(e) => {
                 tracing::error!("galaxy database: {e}");
