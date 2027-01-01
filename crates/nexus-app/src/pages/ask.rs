@@ -116,15 +116,8 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     for row in super::dashboard::context_records(gs, objective.map(|o| o.1), planned).chunks(columns) {
                         ui.columns(columns, |cols| {
                             for (col, &(name, value, observed)) in cols.iter_mut().zip(row) {
-                                egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
-                                    .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.set_min_height(54.);
-                                        ui.label(RichText::new(name).font(crate::theme::bold(13.)));
-                                        ui.add(egui::Label::new(RichText::new(value).size(12.).color(colors.muted)).wrap());
-                                        inspecting |= super::dashboard::inspect_record(ui, name);
-                                        super::dashboard::attach(ui, svc, name, value, observed, objective.map(|o| o.0));
-                                    });
+                                inspecting |= super::dashboard::inspect_record(col, name, value, colors);
+                                super::dashboard::attach(col, svc, name, value, observed, objective.map(|o| o.0));
                             }
                         });
                     }
@@ -136,22 +129,17 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                         ui.columns(columns, |cols| {
                             for (col, &name) in cols.iter_mut().zip(row) {
                                 let copy = svc.selections.iter().find(|s| s.name == name);
-                                egui::Frame::new().fill(colors.secondary).corner_radius(6).inner_margin(12)
-                                    .stroke(egui::Stroke::new(1., colors.control)).show(col, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.set_min_height(54.);
-                                        ui.label(RichText::new(name).font(crate::theme::bold(13.)));
-                                        inspecting |= super::dashboard::inspect_record(ui, name);
-                                        let Some(copy) = copy else {
-                                            ui.small("Select a copy in Dashboard context.");
-                                            return;
-                                        };
-                                        ui.add(egui::Label::new(RichText::new(&copy.value).size(12.).color(colors.muted)).wrap());
-                                        super::dashboard::selected_time(ui, copy.observed);
-                                        if ui.add(egui::Button::new(format!("Remove {name}")).small().wrap()).clicked() {
-                                            remove = Some(name);
-                                        }
-                                    });
+                                let value = copy.map_or_else(
+                                    || "Select a copy in Dashboard context.".to_string(),
+                                    |s| format!("Saved copy · {}", s.value),
+                                );
+                                inspecting |= super::dashboard::inspect_record(col, name, &value, colors);
+                                if let Some(copy) = copy {
+                                    super::dashboard::selected_time(col, copy.observed);
+                                    if col.add(egui::Button::new(format!("Remove {name}")).small().wrap()).clicked() {
+                                        remove = Some(name);
+                                    }
+                                }
                             }
                         });
                     }

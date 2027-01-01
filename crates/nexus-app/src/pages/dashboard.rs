@@ -703,7 +703,10 @@ fn name_control(response: &egui::Response, name: &'static str) {
 }
 
 /// Full Ask opens the same inspectors as the Dashboard without changing the draft.
-pub(super) fn inspect_record(ui: &mut Ui, name: &str) -> bool {
+/// Both context dialogs share the inspection target, hit area and wrapping behavior.
+/// A snapshot is display-only. The inspector always opens the current record.
+fn context_card(ui: &mut Ui, name: &str, value: &str,
+    colors: crate::app::shell::foundation::Colors) -> Option<Section> {
     let (section, label) = match name {
         "Current system" => (Section::Location, "Inspect system"),
         "Active objective" => (Section::Objective, "Inspect objective"),
@@ -711,13 +714,28 @@ pub(super) fn inspect_record(ui: &mut Ui, name: &str) -> bool {
         "Active ship" => (Section::Ship, "Inspect ship"),
         "Activity intelligence" => (Section::Current, "Inspect current activity"),
         "Operational Watch" => (Section::Watch, "Inspect Watch"),
-        _ => return false,
+        _ => return None,
     };
-    if ui.link(label).on_hover_text("Open the current Dashboard record. Your draft and selected copies stay unchanged.").clicked() {
-        ui.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), section));
-        return true;
-    }
-    false
+    let mut card = egui::text::LayoutJob::default();
+    card.append(name, 0., egui::TextFormat { font_id: crate::theme::bold(13.), color: colors.text, ..Default::default() });
+    card.append(&format!("   {label} ↗"), 0., egui::TextFormat {
+        font_id: crate::theme::bold(11.), color: colors.accent, ..Default::default()
+    });
+    card.append(&format!("\n{value}"), 0., egui::TextFormat {
+        font_id: crate::theme::display(12.), color: colors.muted, ..Default::default()
+    });
+    let button = egui::Button::new(card).fill(colors.secondary)
+        .stroke(egui::Stroke::new(1., colors.control)).wrap()
+        .min_size(egui::vec2(ui.available_width(), 78.));
+    ui.add(button).on_hover_text("Open the current Dashboard record. Your draft and selected copies stay unchanged.")
+        .clicked().then_some(section)
+}
+
+pub(super) fn inspect_record(ui: &mut Ui, name: &str, value: &str,
+    colors: crate::app::shell::foundation::Colors) -> bool {
+    let Some(section) = context_card(ui, name, value, colors) else { return false };
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("dashboard-details"), section));
+    true
 }
 
 pub(super) fn context_records<'a>(gs: &'a GameState, objective: Option<&'a str>,

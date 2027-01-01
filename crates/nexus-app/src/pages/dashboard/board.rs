@@ -1588,25 +1588,16 @@ pub(crate) fn render(
                             });
                             let [system, goal, route, ship] = context_records(gs, objective.map(|o| o.draft.title.as_str()), planned);
                             let records = [
-                                (system.0, system.1, system.2, Section::Location),
-                                (goal.0, goal.1, goal.2, Section::Objective),
-                                (route.0, route.1, route.2, Section::Route),
-                                (ship.0, ship.1, ship.2, Section::Ship),
-                                ("Activity intelligence", mode.label(), gs.last_event, Section::Current),
-                                ("Operational Watch", label.as_str(), gs.last_event, Section::Watch),
+                                system, goal, route, ship,
+                                ("Activity intelligence", mode.label(), gs.last_event),
+                                ("Operational Watch", label.as_str(), gs.last_event),
                             ];
                             context_spacing(ui);
                             let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                             for row in records.chunks(columns) {
                                 ui.columns(columns, |cols| {
-                                    for (col, &(name, value, observed, target)) in cols.iter_mut().zip(row) {
-                                        let mut card = egui::text::LayoutJob::default();
-                                        card.append(name, 0., egui::TextFormat { font_id: bold(13.), color: colors.text, ..Default::default() });
-                                        card.append("   Inspect ↗", 0., egui::TextFormat { font_id: bold(11.), color: colors.accent, ..Default::default() });
-                                        card.append(&format!("\n{value}"), 0., egui::TextFormat { font_id: display(12.), color: colors.muted, ..Default::default() });
-                                        let button = egui::Button::new(card).fill(colors.secondary)
-                                            .stroke(Stroke::new(1., colors.control)).wrap();
-                                        if col.add(button.min_size(egui::vec2(col.available_width(), 78.))).on_hover_text(value).clicked() {
+                                    for (col, &(name, value, observed)) in cols.iter_mut().zip(row) {
+                                        if let Some(target) = context_card(col, name, value, colors) {
                                             if target == Section::Current {
                                                 b.activity_row = 0;
                                                 b.inspection = Some(if shown == mode { instrument.clone() } else { build_active() });
