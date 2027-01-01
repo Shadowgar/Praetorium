@@ -450,6 +450,7 @@ pub enum Action {
     Resource(String),
     InspectStop,
     LegalRecords,
+    InspectNavigation(super::navigation::Reveal),
     Create,
     Open(super::Page),
     Ask(String),

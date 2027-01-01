@@ -208,7 +208,7 @@ pub(super) fn prepare(nav: &mut NavUi, from: &str, target: &str, reserve: f64) {
     nav.exact.reserve = reserve;
 }
 
-pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&GalaxyDb>) {
+pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&GalaxyDb>, reveal: bool) {
     if nav
         .planned
         .as_ref()
@@ -229,7 +229,10 @@ pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&Gal
         });
     }
     let mut request = None;
-    ui.collapsing("Compare route and refill detours", |ui| {
+    if reveal {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
+    egui::CollapsingHeader::new("Compare route and refill detours").open(reveal.then_some(true)).show(ui, |ui| {
         let retired = nav.refill.retired.as_ref().filter(|_| nav.planned.is_none());
         let journal = journal_waypoints(gs.route_remaining());
         let plan = retired.or(nav.planned.as_ref().filter(|p| !p.complete()));

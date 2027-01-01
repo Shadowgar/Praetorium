@@ -1246,6 +1246,14 @@ impl NexusApp {
                             self.market_ui.inspect_good(market, good);
                             self.page = Page::Market;
                         }
+                        pages::dashboard::Action::InspectNavigation(target) => {
+                            self.nav.reveal = Some(target);
+                            self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::Open(Page::Navigation) => {
+                            self.nav.reveal = Some(pages::navigation::Reveal::Itinerary);
+                            self.page = Page::Navigation;
+                        }
                         pages::dashboard::Action::LegalRecords => {
                             self.log.inspect_legal();
                             self.page = Page::Logbook;

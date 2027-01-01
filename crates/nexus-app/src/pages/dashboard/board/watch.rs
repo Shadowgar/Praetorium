@@ -416,7 +416,8 @@ fn attention(
     dest: &mut Option<Action>,
 ) {
     let tall = ui.ctx().content_rect().height() >= 660.;
-    let mut key = b.watch_key;
+    let key = std::cell::Cell::new(b.watch_key);
+    let reveal = std::cell::Cell::new(false);
     let mut ack = None;
     columns(
         ui,
@@ -427,7 +428,7 @@ fn attention(
                     ui.label("No observations reported. Coverage may be incomplete.");
                 }
                 for a in items {
-                    let selected = key == Some(a.text);
+                    let selected = key.get() == Some(a.text);
                     let card = Frame::new()
                         .fill(if selected {
                             c.selected
@@ -460,14 +461,18 @@ fn attention(
                         &format!("Select {} · {}", a.text, a.severity),
                         c,
                     ) {
-                        key = Some(a.text);
+                        key.set(Some(a.text));
+                        reveal.set(true);
                     }
                 }
             })
         },
         |ui| {
+            if reveal.get() {
+                ui.scroll_to_cursor(Some(Align::TOP));
+            }
             panel(ui, c, "Selected observation", |ui| {
-                let Some(a) = items.iter().find(|a| Some(a.text) == b.watch_key) else {
+                let Some(a) = items.iter().find(|a| Some(a.text) == key.get()) else {
                     ui.label(if b.watch_key.is_some(){"Observation no longer reported. Resolution unverified. Select another observation."}else{"No selected observation."});
                     return;
                 };
@@ -517,6 +522,14 @@ fn attention(
                     if ui.add(button).clicked() {
                         *dest = Some(match a.page {
                             Page::Logbook => Action::LegalRecords,
+                            Page::Navigation => {
+                                use crate::pages::navigation::Reveal;
+                                Action::InspectNavigation(match a.text {
+                                    "Low fuel" => Reveal::Fuel,
+                                    "Route request failed" => Reveal::Failure,
+                                    _ => Reveal::Itinerary,
+                                })
+                            }
                             _ => Action::Open(a.page),
                         });
                     }
@@ -528,7 +541,7 @@ fn attention(
             })
         },
     );
-    b.watch_key = key;
+    b.watch_key = key.get();
     if let Some(name) = ack {
         b.acknowledged.push(name);
     }
@@ -714,8 +727,11 @@ pub(super) fn detail(
         &mut b.watch_tab,
     );
     ui.add_space(8.);
-    egui::ScrollArea::vertical()
-        .id_salt(("watch-body", b.watch_tab))
+    let mut area = egui::ScrollArea::vertical().id_salt(("watch-body", b.watch_tab));
+    if opened {
+        area = area.vertical_scroll_offset(0.);
+    }
+    area
         .auto_shrink([false, true])
         .max_height((ui.available_height() - if tall { 52. } else { 6. }).max(1.))
         .show(ui, |ui| match b.watch_tab {

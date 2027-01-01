@@ -302,7 +302,16 @@ impl FlightProfile {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reveal {
+    Itinerary,
+    Fuel,
+    Failure,
+    Destination,
+}
+
 pub struct NavUi {
+    pub(crate) reveal: Option<Reveal>,
     exchange: exchange::Exchange,
     pub(crate) refill: refill::Comparison,
     recovery_write_failed: bool,
@@ -559,6 +568,7 @@ impl NavUi {
         self.retire_pending_plot();
         self.ship_to_carrier = false;
         self.pick(Planner::Exact);
+        self.reveal = Some(Reveal::Destination);
         self.to = system.to_string();
         self.from.clone_from(&self.auto_from);
         self.route_revision = self.route_revision.wrapping_add(1);
@@ -624,6 +634,7 @@ impl NavUi {
 impl Default for NavUi {
     fn default() -> Self {
         NavUi {
+            reveal: None,
             exchange: Default::default(),
             observed_ship: None,
             refill: Default::default(),
@@ -974,6 +985,9 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     }
     let picked = crate::pages::carrier::pick(gs, *carrier, now);
     if st.planner != Planner::InGame {
+        if st.reveal == Some(Reveal::Destination) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         planner_form(ui, gs, st, picked, spansh, rt);
         ui.add_space(GAP);
     }
@@ -996,12 +1010,16 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
         }
     });
     ui.add_space(GAP);
-    refill::show(ui, gs, st, db);
+    let reveal = st.reveal.take();
+    refill::show(ui, gs, st, db, reveal == Some(Reveal::Fuel));
     if let Some(route) = st.planned.as_mut() {
         sweep::panel(ui, gs, route);
         expedition::panel(ui, gs, route);
     }
     goals::panel(ui, gs, st);
+    if reveal == Some(Reveal::Itinerary) {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
     route_view(ui, gs, st);
     changed
 }
@@ -1236,7 +1254,10 @@ fn planner_form(ui: &mut Ui, gs: &GameState, st: &mut NavUi, carrier: Option<Car
             && let Some(Err(e)) = &st.job.last
         {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            let error = ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            if st.reveal == Some(Reveal::Failure) {
+                error.scroll_to_me(Some(egui::Align::Center));
+            }
         }
         ui.add_space(6.0);
         ui.label(RichText::new("Route data © Spansh (spansh.co.uk)").size(size::CAPTION).color(pal::faint()));
@@ -1961,6 +1982,18 @@ mod tests {
         nav.route_ship_to_carrier("Sol");
         nav.sync_ship(None);
         assert!(nav.autoplot.is_none() && !nav.ship_to_carrier);
+    }
+
+    #[test]
+    fn watch_review_keeps_failed_plot_and_destination_preparation_replaces_focus() {
+        let mut nav = NavUi::default();
+        nav.job.last = Some(Err("failed".into()));
+        nav.reveal = Some(Reveal::Failure);
+        assert!(nav.failed_request().is_some());
+        nav.prepare_destination("Sol");
+        assert_eq!(nav.reveal, Some(Reveal::Destination));
+        assert!(nav.failed_request().is_none() && nav.autoplot.is_none());
+        assert_eq!(nav.to, "Sol");
     }
 
     #[test]
