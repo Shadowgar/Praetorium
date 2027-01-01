@@ -735,8 +735,7 @@ pub(super) fn budget_tour(
         for (candidate, pos) in &pending {
             let Some(address) = candidate.address else { continue };
             if !nexus_uplink::geo::star_pos_matches_address(address, *pos) { continue; }
-            let visited = game.history.visited.contains_key(&address) || address == game.location.system_address;
-            let scanned = game.exploration.systems.get(&address).is_some_and(|s| s.bodies.values().any(|b| b.has_scan));
+            let SurveyProgress { visited, scanned, .. } = survey_progress(game, address);
             let entry = groups.entry(boxel(address)).or_insert_with(std::collections::BTreeMap::new);
             entry.insert(address, (visited, scanned, *pos));
         }
@@ -815,9 +814,84 @@ fn separation(p: [f64; 3]) -> f64 {
     if gap == 0.0 || height == 0.0 { 0.0 } else { 2.0 / (gap.recip() + height.recip()) }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SurveyProgress {
+    visited: bool,
+    scanned: bool,
+    biological: usize,
+    analysed: usize,
+    resolved: bool,
+}
+
+fn survey_progress(game: &GameState, address: u64) -> SurveyProgress {
+    let system = game.exploration.systems.get(&address);
+    let mut status = SurveyProgress {
+        visited: game.history.visited.contains_key(&address) || address == game.location.system_address,
+        scanned: false, biological: 0, analysed: 0, resolved: false,
+    };
+    if let Some(sys) = system {
+        status.resolved = sys.all_bodies_found && sys.fss_body_count.is_some_and(|n| n > 0
+            && sys.bodies.values().filter(|b| b.has_scan).count() >= n as usize);
+        for body in sys.bodies.values() {
+            status.scanned |= body.has_scan || body.mapped || !body.organics.is_empty()
+                || !body.genuses.is_empty() || body.bio_signals > 0;
+            if body.bio_signals > 0 || !body.organics.is_empty() || !body.genuses.is_empty() {
+                status.biological += 1;
+            }
+            status.analysed += body.organics.iter().filter(|o| o.analysed).count();
+        }
+    }
+    status
+}
+
+pub(super) fn boxel_history(ui: &mut egui::Ui, game: &GameState, list: &[&Candidate]) {
+    ui.collapsing("Boxel progress · personal records", |ui| {
+        ui.small("Only returned systems with matching address and coordinates. Visits and scans come from journal history. No recorded biology does not establish a barren system.");
+        let mut groups = std::collections::BTreeMap::new();
+        for c in list {
+            let (Some(id), Some(pos)) = (c.address, c.system_pos) else { continue };
+            if !nexus_uplink::geo::star_pos_matches_address(id, pos) { continue; }
+            groups.entry(boxel(id)).or_insert_with(std::collections::BTreeMap::new)
+                .entry(id).or_insert_with(|| (&c.system, survey_progress(game,id)));
+        }
+        if groups.is_empty() { ui.label("No validated boxel positions."); }
+        for (key, systems) in groups {
+            let pending = systems.values().filter(|(_, s)| !s.visited && !s.scanned).count();
+            let mass = char::from(b'a' + (key & 7) as u8);
+            ui.collapsing(format!("{key:x} · mass {mass} · {pending} of {} without visits or scans", systems.len()), |ui| {
+                for (_, (name, s)) in systems {
+                    let visit = if s.visited { "Visited" } else { "No visit recorded" };
+                    let scan = if s.resolved { "Full scan recorded" } else if s.scanned { "Partial scan" } else { "Scan unknown" };
+                    let bio = if s.biological > 0 {
+                        format!("{} bodies with biology · {} analyses",s.biological,s.analysed)
+                    } else if s.resolved { "No biology recorded".into() } else { "Biology unknown".into() };
+                    ui.label(format!("{name} · {visit} · {scan} · {bio}"));
+                }
+            });
+        }
+    });
+}
+
 fn boxel(address: u64) -> u64 {
     let mass_code = address & 7;
     address & ((1_u64 << (44 - 3 * mass_code)) - 1)
+}
+
+#[test]
+fn boxel_progress_distinguishes_unvisited_scan_and_resolved_without_biology() {
+    let mut game = GameState::default();
+    assert!(!survey_progress(&game, 42).visited);
+    let sys = game.exploration.system_mut(42, "Example", Timestamp(10));
+    sys.fss_body_count = Some(1);
+    sys.all_bodies_found = true;
+    sys.body_mut(1, "Example 1").has_scan = true;
+    let status = survey_progress(&game, 42);
+    assert!(!status.visited && status.scanned && status.resolved && status.biological == 0);
+    let b = game.exploration.systems.get_mut(&42).unwrap().body_mut(1, "Example 1");
+    b.has_scan = false;
+    b.bio_signals = 2;
+    let status = survey_progress(&game, 42);
+    assert!(status.scanned && !status.resolved && status.biological == 1);
 }
 
 #[test]

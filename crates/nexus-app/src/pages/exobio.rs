@@ -501,6 +501,7 @@ fn bonus_hunt(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spa
                         }
                     }
                 }
+                if st.boxel_sweep { evidence::boxel_history(ui, gs, &shown); }
                 candidates_table(ui, &shown[..shown.len().min(st.shown)], &mut action);
                 if shown.len() > st.shown {
                     ui.add_space(6.0);

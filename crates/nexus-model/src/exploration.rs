@@ -124,6 +124,9 @@ pub struct Body {
     /// The same signals' journal symbols (`$SAA_SignalType_Guardian;`), in the same order: the same in every language,
     /// so the model tells signals apart by these.
     pub signal_symbols: Vec<String>,
+    /// Parallel to signal_symbols. A DSS observation wins a same-second tie.
+    pub signal_observations: Vec<(Timestamp, bool)>,
+    pub genus_observed: Option<Timestamp>,
     pub ring_observation: Option<(Timestamp, bool)>,
     pub bio_signals: u32,
     pub geo_signals: u32,
@@ -194,6 +197,8 @@ impl Body {
             efficiency_target: None,
             signals: Vec::new(),
             signal_symbols: Vec::new(),
+            signal_observations: Vec::new(),
+            genus_observed: None,
             ring_observation: None,
             bio_signals: 0,
             geo_signals: 0,
@@ -851,7 +856,8 @@ impl Exploration {
         }
     }
 
-    pub fn on_body_signals(&mut self, b: &ev::BodySignals, from_dss: bool, ts: Timestamp) {
+    /// Return only a newly accepted biological count for announcement.
+    pub fn on_body_signals(&mut self, b: &ev::BodySignals, from_dss: bool, ts: Timestamp) -> Option<u32> {
         let sys = self.system_mut(b.system_address, "", ts);
         // Ring hotspots are reported against the ring's own name/ID.
         if b.body_name.ends_with(" Ring") {
@@ -859,7 +865,7 @@ impl Exploration {
             if sys.bodies.get(&b.body_id).is_some_and(|record| {
                 (!record.name.is_empty() && record.name != b.body_name)
                     || record.ring_observation > observation
-            }) { return; }
+            }) { return None; }
             let ring_name = b.body_name.clone();
             let sigs: Vec<(String, u32)> =
                 b.signals.iter().map(|s| (s.kind_localised.clone().unwrap_or_else(|| s.kind.clone()), s.count)).collect();
@@ -874,15 +880,24 @@ impl Exploration {
             let ring = sys.body_mut(b.body_id, &b.body_name);
             ring.kind = BodyKind::Ring;
             ring.ring_observation = observation;
+            ring.signal_observations = vec![(ts, from_dss); sigs.len()];
             ring.signals = sigs;
             ring.signal_symbols = b.signals.iter().map(|s| s.kind.clone()).collect();
-            return;
+            return None;
         }
         let body = sys.body_mut(b.body_id, &b.body_name);
+        let observation = (ts, from_dss);
+        let mut biological = None;
+        let mut changed = false;
         for s in &b.signals {
             let label = s.kind_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&s.kind));
             // The same signal found again (FSS, then DSS): by its symbol, else by its name.
             let known = body.signal_symbols.iter().zip(&body.signals).position(|(k, (l, _))| if s.kind.is_empty() { *l == label } else { *k == s.kind });
+            let index = known.unwrap_or(body.signals.len());
+            if body.signal_observations.get(index).is_some_and(|prior| *prior >= observation) { continue; }
+            body.signal_observations.resize(body.signals.len().max(index + 1), (Timestamp::ZERO, false));
+            body.signal_observations[index] = observation;
+            changed = true;
             match known {
                 Some(i) => body.signals[i] = (label, s.count),
                 None => {
@@ -893,6 +908,7 @@ impl Exploration {
             let k = s.kind.to_ascii_lowercase();
             if k.contains("biological") {
                 body.bio_signals = s.count;
+                biological = Some(s.count);
             } else if k.contains("geological") {
                 body.geo_signals = s.count;
             } else if k.contains("planetarymininglocation") {
@@ -900,7 +916,9 @@ impl Exploration {
             }
         }
         let (addr, id) = (b.system_address, b.body_id);
-        if from_dss {
+        if from_dss && !b.genuses.is_empty() && body.genus_observed.is_none_or(|at| ts > at) {
+            body.genus_observed = Some(ts);
+            changed = true;
             for g in &b.genuses {
                 let name = g.genus_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&g.genus));
                 if !body.genuses.contains(&name) {
@@ -909,7 +927,8 @@ impl Exploration {
                 }
             }
         }
-        self.update_predictions(addr, Some(id));
+        if changed { self.update_predictions(addr, Some(id)); }
+        biological
     }
 
     pub fn on_saa_complete(&mut self, s: &ev::SAAScanComplete, ts: Timestamp) -> bool {
@@ -1234,6 +1253,24 @@ mod tests {
         let tags = interesting_with(&sys.bodies[&2], sys, &limits);
         assert!(tags.contains(&Interest::FastOrbit) && tags.contains(&Interest::ShepherdMoon));
         assert_eq!(tags, interesting_with(&sys.bodies[&2], sys, &limits));
+    }
+
+    #[test]
+    fn body_signal_replay_preserves_newer_counts_and_accepts_other_categories() {
+        let mut ex = Exploration::default();
+        let row = |kind: &str, count| ev::BodySignal { kind: kind.into(), count, ..Default::default() };
+        let mut report = ev::BodySignals { body_id: 2, system_address: 42, body_name: "A 1".into(),
+            signals: vec![row("Biological", 2)], ..Default::default() };
+        assert_eq!(ex.on_body_signals(&report, false, Timestamp(10)), Some(2));
+        report.signals[0].count = 3;
+        assert_eq!(ex.on_body_signals(&report, true, Timestamp(10)), Some(3));
+        assert_eq!(ex.on_body_signals(&report, true, Timestamp(10)), None);
+        report.signals = vec![row("Biological", 1), row("Geological", 4), row("PlanetaryMiningLocation", 5)];
+        assert_eq!(ex.on_body_signals(&report, false, Timestamp(9)), None);
+        let body = &ex.systems[&42].bodies[&2];
+        assert_eq!((body.bio_signals, body.geo_signals, body.mining_locations), (3, 4, 5));
+        assert_eq!(body.signals[0].1, 3);
+        assert_eq!(body.signal_observations[0], (Timestamp(10), true));
     }
 
     #[test]

@@ -1221,8 +1221,11 @@ fn body_detail(ui: &mut Ui, sys: &SystemScan, b: &Body, st: &mut ExplorationUi) 
         if !b.signals.is_empty() {
             ui.add_space(4.0);
             ui.label(RichText::new("Signals").font(display(size::FOOTNOTE)).color(pal::dim()));
-            for (k, n) in &b.signals {
-                ui.label(format!("{n} × {k}"));
+            for (index, (k, n)) in b.signals.iter().enumerate() {
+                let source = b.signal_observations.get(index).filter(|(at, _)| !at.is_zero())
+                    .map(|(at, dss)| format!(" · {} · {}", if *dss { "DSS" } else { "FSS" }, at.to_local_string("%d %b %Y %H:%M")))
+                    .unwrap_or_default();
+                ui.label(format!("{n} × {k}{source}"));
             }
         }
         if !b.genuses.is_empty() || !b.organics.is_empty() {

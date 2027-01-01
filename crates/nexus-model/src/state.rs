@@ -2003,8 +2003,7 @@ impl GameState {
     }
 
     fn on_body_signals(&mut self, b: &ev::BodySignals, dss: bool, ts: Timestamp, alerts: &mut Alerts) {
-        self.exploration.on_body_signals(b, dss, ts);
-        let bio = b.signals.iter().find(|s| s.kind.to_ascii_lowercase().contains("biological")).map(|s| s.count).unwrap_or(0);
+        let Some(bio) = self.exploration.on_body_signals(b, dss, ts) else { return };
         if bio == 0 {
             return;
         }
