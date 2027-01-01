@@ -38,6 +38,26 @@ impl Score {
 pub(super) fn show(ui: &mut Ui, gs: &GameState) {
     ui.collapsing("Species prediction history", |ui| {
         ui.small("Current rules replayed before the first sample. Only bodies with every biological signal analysed and identifiable species count. Results describe sampled bodies only. Bonuses and sales are separate.");
+        let mut outcomes = [[0usize; 2]; 2];
+        let mut sold = 0;
+        let mut proceeds = 0i64;
+        let end = gs.session.end.unwrap_or(gs.last_event);
+        for receipt in &gs.exobio.receipts {
+            for (totals,row) in outcomes.iter_mut().zip(receipt.bonus_outcomes) {
+                for (total,n) in totals.iter_mut().zip(row) { *total += n; }
+            }
+            sold += receipt.samples.len();
+            if receipt.at >= gs.session.start && receipt.at <= end { proceeds += receipt.total; }
+        }
+        let [[ordinary,surprise],[miss,hit]] = outcomes;
+        if sold > 0 {
+            ui.strong("First-logged bonuses · itemized sales");
+            ui.label(format!("Expected · {hit} paid, {miss} unpaid. Not expected · {surprise} paid, {ordinary} unpaid. {} rows excluded without unique evidence.",sold-ordinary-surprise-miss-hit));
+        }
+        let seconds = end.secs_since(gs.session.start);
+        if !gs.session.start.is_zero() && seconds > 0 && proceeds > 0 {
+            ui.label(format!("Vista cash received · {:.0} Cr/h over {:.1} journal hours this session. Includes earlier samples sold now.",proceeds as f64*3600./seconds as f64,seconds as f64/3600.));
+        }
         let mut cases = Vec::new();
         for system in gs.exploration.systems.values() {
             for body in system.bodies.values() {

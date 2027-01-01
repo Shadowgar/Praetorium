@@ -91,6 +91,8 @@ impl BioRecord {
 /// Validated itemized journal proceeds. The sale does not identify the source body.
 #[derive(Debug, Clone)]
 pub struct VistaReceipt {
+    /// [predicted bonus absent/present][paid absent/present]. Only independently unique matches.
+    pub bonus_outcomes: [[usize; 2]; 2],
     /// Sale amounts are authoritative even when no unique source body is known.
     pub ambiguous_rows: usize,
     pub unmatched_rows: usize,
@@ -248,6 +250,21 @@ impl ExoBio {
             if !self.before_clear(ts) { self.unlisted_sales.push(ts); }
             return 0;
         };
+        // Evaluate before removing any samples. The ordinary sale matcher uses the paid
+        // bonus to break ties, so its choice cannot establish prediction accuracy.
+        let mut bonus_outcomes = [[0; 2]; 2];
+        for sold in &s.bio_data {
+            if sold.species.is_empty() || sold.value == 0 { continue; }
+            let mut candidates = self.unsold.iter().chain(&self.cleared_unsold)
+                .filter(|r| match_rank(r, sold, ts).is_some());
+            let Some(r) = candidates.next() else { continue };
+            if candidates.next().is_some() || r.ts.is_zero() || r.ts >= ts
+                || self.unlisted_sales.iter().any(|at| *at >= r.ts)
+                || self.receipts.iter().any(|prior| prior.at >= r.ts && prior.ambiguous_rows > 0
+                    && prior.samples.iter().any(|row| match_rank(r,row,prior.at).is_some()))
+                || s.bio_data.iter().filter(|row| match_rank(r,row,ts).is_some()).count() != 1 { continue; }
+            bonus_outcomes[usize::from(r.bonus_expected)][usize::from(sold.bonus > 0)] += 1;
+        }
         let mut rows = s.bio_data.iter().collect::<Vec<_>>();
         rows.sort_by_key(|row| row.variant.as_deref().is_none_or(str::is_empty));
         let (mut ambiguous_rows, mut unmatched_rows) = (0, 0);
@@ -266,7 +283,7 @@ impl ExoBio {
         self.sold_total = cumulative;
         self.sales.push((ts, total));
         self.receipts.push(VistaReceipt {
-            ambiguous_rows, unmatched_rows,
+            bonus_outcomes, ambiguous_rows, unmatched_rows,
             at: ts, market_id: s.market_id, total, samples: s.bio_data.as_slice().into(),
         });
         total
@@ -387,6 +404,17 @@ mod tests {
 
     /// A sale of some of a species' samples takes off the one its bonus agrees with. The first on the list expected no
     /// bonus; taking it for a sale that paid one left the other listed at five times what it will fetch.
+    #[test]
+    fn bonus_calibration_never_uses_payout_to_break_a_tie() {
+        let mut bio = ExoBio { unsold: vec![tectonicas(2,10,false),tectonicas(3,20,true)], ..Default::default() };
+        bio.on_sell(&sale(true,true),Timestamp(30));
+        bio.on_sell(&sale(false,true),Timestamp(40));
+        assert!(bio.receipts.iter().all(|r|r.bonus_outcomes==[[0;2];2]));
+        bio.unsold.push(tectonicas(4,50,true));
+        bio.on_sell(&sale(false,true),Timestamp(60));
+        assert_eq!(bio.receipts[2].bonus_outcomes,[[0,0],[1,0]]);
+    }
+
     #[test]
     fn ambiguous_receipts_and_listed_losses_are_separate_from_proceeds() {
         let mut bio = ExoBio { unsold: vec![tectonicas(2, 10, false), tectonicas(3, 20, true)], ..Default::default() };
