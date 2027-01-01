@@ -21,7 +21,7 @@ struct Stop {
     local: bool,
 }
 
-fn valid_name(s: &str) -> bool {
+pub(super) fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s == s.trim()
         && !s.starts_with(['=', '+', '-', '@'])
         && s.chars().all(|c| c.is_alphanumeric() || " .-'()+_/".contains(c))

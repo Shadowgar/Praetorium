@@ -30,6 +30,8 @@ struct Saved {
     addresses: Vec<Option<u64>>,
     #[serde(default)]
     expedition: super::expedition::Plan,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    support_csv: String,
     visited: Vec<usize>,
     at: String,
     carrier: Option<(u64, Timestamp)>,
@@ -204,6 +206,7 @@ impl Saved {
             stops: p.waypoints.clone(),
             addresses: p.addresses.clone(),
             expedition: p.expedition.clone(),
+            support_csv: p.support_csv.clone(),
             visited: p.visited.clone(),
             at: p.at.clone(),
             carrier: p.carrier_progress,
@@ -262,6 +265,7 @@ impl Saved {
         p.addresses = self.addresses;
         if p.expedition_kind() {
             p.expedition = self.expedition;
+            p.support_csv = self.support_csv;
             p.expedition.stops.retain(|i, _| *i < p.waypoints.len());
         }
         p.at = self.at;
@@ -530,6 +534,7 @@ mod tests {
         let mut p = route("Tour");
         p.advance_for(&gs);
         p.expedition.home = "Home port".into();
+        p.support_csv = "saved list".into();
         let m = p.expedition.stops.entry(1).or_default();
         m.optional = true;
         m.checked = true;
@@ -545,6 +550,7 @@ mod tests {
         serde_json::from_slice::<Saved>(&bytes).unwrap().restore(&gs,&mut nav).unwrap();
         let restored = nav.planned.as_mut().unwrap();
         assert_eq!(restored.expedition, p.expedition);
+        assert_eq!(restored.support_csv, p.support_csv);
         assert_eq!(restored.remaining()[0].system,"A");
         restored.expedition.stops.get_mut(&1).unwrap().optional=false;
         restored.reconcile();

@@ -8,6 +8,7 @@ use super::fieldwork;
 use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
 mod expedition;
+mod support;
 mod exchange;
 pub(crate) mod refill;
 use crate::jobs::Slot;
@@ -50,6 +51,7 @@ pub struct PlannedRoute {
     /// Optional canonical addresses in original stop order for reviewed tours.
     addresses: Vec<Option<u64>>,
     expedition: expedition::Plan,
+    support_csv: String,
     /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
     visited: Vec<usize>,
@@ -65,7 +67,7 @@ pub struct PlannedRoute {
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, addresses: Vec::new(), expedition: Default::default(), done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, addresses: Vec::new(), expedition: Default::default(), support_csv: String::new(), done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
     }
 
     /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
@@ -947,6 +949,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     ui.add_space(6.0);
     if st.planner == Planner::InGame {
         exchange::show(ui, gs, st);
+        support::panel(ui, gs, st);
     }
     // Scan tours live with the activity they serve; their routes come back here.
     ui.horizontal_wrapped(|ui| {

@@ -194,7 +194,7 @@ fn stations(db: GalaxyDb, origin: Pos, pad: char, radius: f64) -> Result<Vec<Sto
         })
 }
 
-fn prepare(nav: &mut NavUi, from: &str, target: &str, reserve: f64) {
+pub(super) fn prepare(nav: &mut NavUi, from: &str, target: &str, reserve: f64) {
     nav.prepare_destination(target);
     nav.refill.preparing = nav
         .planned
