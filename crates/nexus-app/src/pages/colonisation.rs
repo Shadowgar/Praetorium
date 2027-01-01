@@ -11,6 +11,8 @@ use nexus_model::GameState;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
+mod staging;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +61,7 @@ mod tests {
 
 #[derive(Default)]
 pub struct ColonisationUi {
+    staging: staging::Plan,
     suppliers: Slot<Result<Vec<Supplier>, String>>,
     request: Option<SupplierRequest>,
 }
@@ -126,6 +129,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
         st.cancel_search();
     }
 
+    st.staging.panel(ui, gs, &yours, now);
     section(ui, "Your constructions");
     if yours.is_empty() {
         let hidden_count = hidden.iter().filter(|(_, inv)| inv.is_yours()).count();
@@ -390,9 +394,9 @@ fn deliverable(cargo: &nexus_model::inventory::CargoHold, symbol: &str) -> i64 {
         .map(|i| i.count.saturating_sub(i.stolen).max(0)).fold(0, i64::saturating_add)
 }
 
-fn purchases(d: &Depot, cargo: Option<&nexus_model::inventory::CargoHold>) -> Vec<finder::Line> {
+fn purchases(d: &Depot, aboard: impl Fn(&str) -> i64) -> Vec<finder::Line> {
     d.resources.iter().filter_map(|r| {
-        let missing = r.remaining().saturating_sub(cargo.map_or(0, |c| deliverable(c, &r.symbol)));
+        let missing = r.remaining().saturating_sub(aboard(&r.symbol));
         (missing > 0).then(|| (r.symbol.clone(), r.name.clone(), missing))
     }).collect()
 }
@@ -406,10 +410,10 @@ fn depot_search_excludes_covered_lines_and_only_counts_unassigned_clean_tonnes()
     cargo.items = vec![entry(8, 3, None), entry(6, 0, Some(7))];
     let mut depot = Depot::default();
     depot.resources.push(DepotResource { symbol: "steel".into(), name: "Steel".into(), required: 9, provided: 3, payment: 10 });
-    assert_eq!(purchases(&depot, None)[0].2, 6);
-    assert_eq!(purchases(&depot, Some(cargo))[0].2, 1);
+    assert_eq!(purchases(&depot, |_| 0)[0].2, 6);
+    assert_eq!(purchases(&depot, |s| deliverable(cargo, s))[0].2, 1);
     cargo.items.push(entry(1, 0, None));
-    assert!(purchases(&depot, Some(cargo)).is_empty());
+    assert!(purchases(&depot, |s| deliverable(cargo, s)).is_empty());
     assert_eq!(cargo.total(), 15);
 }
 
@@ -432,14 +436,14 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
     let Some(db) = market.db.clone() else { return };
     let cargo=&gs.inventory.cargo;
     let now=Timestamp::now();
-    let ship=gs.fleet.current().filter(|s|!gs.awaiting_loadout && !s.loadout_ts.is_zero()
-        && s.loadout_ts>=gs.cmdr.last_login && s.loadout_ts<=gs.last_event
-        && !cargo.updated.is_zero() && cargo.updated>=gs.cmdr.last_login && cargo.updated<=gs.last_event
-        && s.loadout_ts <= now && cargo.updated <= now);
+    let ship=gs.fleet.current().filter(|_| staging::manifest(gs, now));
     let available=ship.map(|s|(i64::from(s.cargo_capacity)-cargo.total()).max(0));
     let hold=available.unwrap_or(1).max(1);
-    let aboard = |item: &str| deliverable(cargo, item);
-    let needs = purchases(d, ship.map(|_| cargo));
+    let assigned: std::collections::BTreeMap<_, _> = d.resources.iter().map(|r| {
+        (r.symbol.as_str(), st.staging.available(d.market_id, &r.symbol, ship.map_or(0, |_| deliverable(cargo, &r.symbol))))
+    }).collect();
+    let aboard = |item: &str| assigned.get(item).copied().unwrap_or(0);
+    let needs = purchases(d, aboard);
     if needs.is_empty() {
         if selected { st.cancel_search(); }
         if d.remaining_tons() > 0 {
