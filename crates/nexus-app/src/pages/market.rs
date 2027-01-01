@@ -10,6 +10,7 @@ use crate::finder::{self, carriers_here, presence, Presence, SellPlan};
 use crate::jobs::Slot;
 use crate::market::{ImportJob, ImportSource, MarketService, SPANSH_STATIONS_URL};
 use crate::runplan::{self, Order, PlanInput, RunPlan};
+mod timing;
 use crate::settings::PriceWatch;
 use crate::theme::{display, pal, size};
 use crate::widgets::{ListRow, Steps, Suggestion, TableSort, badge, bar, card, cmp_opt, cmp_text, duration, empty, short_credits};
@@ -556,6 +557,7 @@ pub struct MarketUi {
     /// What the shown answer was asked for, and when: it's asked again every minute (the import or the live feed may
     /// have added stations).
     here_at: Option<std::time::Instant>,
+    timing: timing::Timing,
     plan_key: Option<String>,
     plan_watch: Vec<(u64, String)>,
     plan_quotes: Option<Vec<RunQuote>>,
@@ -633,6 +635,7 @@ impl MarketUi {
             here: Slot::default(),
             here_key: None,
             here_at: None,
+            timing: timing::Timing::default(),
             plan_key: None,
             plan_watch: Vec::new(),
             plan_quotes: None,
@@ -1424,6 +1427,9 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
             if st.routes.last.is_none() && !st.routes.busy() {
                 let what = if from.is_some() { "how far to sell" } else { "the area" };
                 crate::widgets::footnote(ui, &format!("Set {what} and press Find routes. Every market in the area is loaded, so wide areas take a few seconds: this search waits for you."));
+            }
+            if let (Some(Ok(routes)), Some(origin)) = (&st.routes.last, origin) {
+                st.timing.compare(ui, routes, origin, &mut st.prefs);
             }
             nav = results_routes(ui, &st.routes, st.routes_from.as_deref(), &mut st.prefs).or(nav);
         }
@@ -3081,6 +3087,7 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
         crate::widgets::stat(ui, "Straight-line distance", plan.distance_label(), pal::text())
             .on_hover_text("Sum of the straight lines between the stops; the jumps you fly add a little.");
     });
+    if stats { st.timing.run(ui, plan, origin, gs); }
     for n in &plan.notes {
         ui.add(egui::Label::new(RichText::new(format!("{} {n}", icon::WARNING)).size(size::FOOTNOTE).color(pal::warn())).wrap());
     }
