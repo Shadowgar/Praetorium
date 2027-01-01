@@ -32,6 +32,7 @@ const LOAD_CHUNK: usize = 192;
 
 #[derive(Clone, Copy)]
 struct Offer {
+    updated: i64,
     station: u32,
     price: i64,
     qty: i64,
@@ -44,6 +45,8 @@ struct Book {
 }
 
 struct Candidate {
+    bought_at: i64,
+    sold_at: i64,
     from: u32,
     to: u32,
     cid: i64,
@@ -64,6 +67,7 @@ pub(crate) fn trade_routes(
     let radius = q.radius_ly.clamp(0.0, MAX_RADIUS);
     let hop2 = q.max_hop_ly.max(0.0).powi(2);
     let cutoff = age_cutoff(q.max_age_hours).max(1);
+    let now = crate::util::now_unix();
     let filter = StationFilter {
         min_pad: match q.min_pad.and_then(Pad::from_char) {
             Some(Pad::Medium) => 2,
@@ -83,7 +87,7 @@ pub(crate) fn trade_routes(
         idx.iter()
             .filter_map(|(id, s)| {
                 if s.n_commodities == 0
-                    || s.market_updated < cutoff
+                    || !(cutoff..=now).contains(&s.market_updated)
                     || (Some(id) != from_id && !filter.passes(s))
                 {
                     return None;
@@ -121,13 +125,14 @@ pub(crate) fn trade_routes(
         .map(|chunk| {
             let conn = pool.get()?;
             let mut stmt = conn.prepare_cached(
-                "SELECT commodity_id, buy, sell, stock, demand FROM market WHERE market_id = ?1",
+                "SELECT commodity_id, buy, sell, stock, demand, updated FROM market WHERE market_id = ?1 AND updated BETWEEN ?2 AND ?3",
             )?;
             let mut out = Vec::with_capacity(chunk.len() * 64);
             for &(idx, mid) in chunk {
-                let mut rows = stmt.query([mid])?;
+                let mut rows = stmt.query([mid, cutoff, now])?;
                 while let Some(r) = rows.next()? {
                     let cid: i64 = r.get(0)?;
+                    let updated = r.get(5)?;
                     let (buy, sell, stock, demand): (i64, i64, i64, i64) =
                         (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
                     if buy > 0 && stock > 0 {
@@ -137,6 +142,7 @@ pub(crate) fn trade_routes(
                                 station: idx,
                                 price: buy,
                                 qty: stock,
+                                updated,
                             },
                             true,
                         ));
@@ -148,6 +154,7 @@ pub(crate) fn trade_routes(
                                 station: idx,
                                 price: sell,
                                 qty: demand,
+                                updated,
                             },
                             false,
                         ));
@@ -213,6 +220,8 @@ pub(crate) fn trade_routes(
                         continue;
                     }
                     found.push(Candidate {
+                        bought_at: s.updated,
+                        sold_at: b.updated,
                         from: s.station,
                         to: b.station,
                         cid,
@@ -282,8 +291,9 @@ pub(crate) fn trade_routes(
             None => (format!("#{}", c.cid), format!("#{}", c.cid)),
         };
         out.push(TradeRoute {
-            from: from.clone(),
-            to: to.clone(),
+            // Route ages describe these two commodity quotes, even on mixed-age markets.
+            from: TradeStation { market_updated_unix: c.bought_at, ..from.clone() },
+            to: TradeStation { market_updated_unix: c.sold_at, ..to.clone() },
             commodity: sym,
             commodity_name: name,
             buy_price: c.buy,

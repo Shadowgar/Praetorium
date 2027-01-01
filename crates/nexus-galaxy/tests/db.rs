@@ -1146,6 +1146,20 @@ fn trade_routes_find_the_best_hop() {
     assert_eq!(r.profit_per_ton, 3000);
     assert_eq!(r.units, 100);
     assert_eq!(r.total_profit, 300_000);
+    // A recent station report must not refresh an individual stale or future quote.
+    {
+        let sql = rusqlite::Connection::open(db.path()).unwrap();
+        let update = |at| sql.execute("UPDATE market SET updated=?1 WHERE market_id=2 AND sell=12000", [at]).unwrap();
+        let bounded = TradeQuery { max_age_hours: Some(1.0), ..q.clone() };
+        assert_eq!(update(ts-60), 1);
+        let pair = &db.trade_routes(&bounded).unwrap()[0];
+        assert_eq!((pair.from.market_updated_unix, pair.to.market_updated_unix), (ts,ts-60));
+        for invalid in [0, ts-7200, ts+7200] {
+            update(invalid);
+            assert_eq!(db.trade_routes(&bounded).unwrap()[0].commodity, "silver");
+        }
+        update(ts);
+    }
     assert_eq!(r.hop_ly, 10.0);
     for (capital, expected_units) in [(0, None), (9_000, Some(1)), (450_000, Some(50)), (1_000_000, Some(100))] {
         let constrained = TradeQuery {
