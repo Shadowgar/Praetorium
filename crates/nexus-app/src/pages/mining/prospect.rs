@@ -59,6 +59,12 @@ impl Distribution {
 }
 
 fn suggestion(r: &ProspectResult, target: &str, minimum: u8) -> String {
+    if r.remaining == 0. {
+        return "Skip · depleted".into();
+    }
+    if r.materials.is_empty() && r.motherlode.is_none() {
+        return "Await composition".into();
+    }
     let Some(v) = proportion(r, target) else {
         return "Depleted or incomplete · recheck".into();
     };
@@ -74,7 +80,7 @@ fn suggestion(r: &ProspectResult, target: &str, minimum: u8) -> String {
     if v < f64::from(minimum) {
         return format!("Skip · {v:.1}% below {minimum}%");
     }
-    format!("Laser candidate · {v:.1}%")
+    format!("Laser mine · {v:.1}% meets {minimum}%")
 }
 
 pub(crate) fn prospect_advice(
@@ -83,39 +89,16 @@ pub(crate) fn prospect_advice(
     now: Timestamp,
 ) -> Option<(String, String, String)> {
     let target = prefs.prospect_target.trim();
-    let s = gs.mining.session.as_ref()?;
+    let s = current_ring(gs)?;
     let r = s.prospects.last()?;
-    let loc = &gs.location;
     if target.is_empty()
-        || s.surface
-        || gs.game_closed
-        || gs.session.end.is_some()
-        || !gs.journal_arrival_in_session
-        || loc.hyperspace
-        || loc.system_address == 0
-        || s.system.is_empty()
-        || !s.system.eq_ignore_ascii_case(&loc.system)
-        || s.body != loc.body
-        || s.ship_id.is_none()
-        || s.ship_id != gs.aboard()
         || r.ts.is_zero()
-        || r.ts < loc.last_arrival.max(gs.session.start)
+        || r.ts < gs.location.last_arrival.max(gs.session.start)
         || !(0..=crate::core::cockpit::RECENT_SECONDS).contains(&now.secs_since(r.ts))
     {
         return None;
     }
-    let cargo = &gs.inventory.cargo;
-    let ship = &gs.fleet.measurements;
-    let free = ship
-        .cargo_capacity
-        .filter(|cap| {
-            *cap > 0
-                && !cargo.updated.is_zero()
-                && cargo.updated >= ship.since.max(gs.session.start)
-                && cargo.updated <= now
-        })
-        .map(|cap| i64::from(cap) - cargo.total())
-        .filter(|n| *n >= 0);
+    let free = remaining(gs, now);
     let decision = match free {
         Some(0) => "Hold · recorded cargo full".into(),
         _ => suggestion(r, target, prefs.minimum_yield),
@@ -124,7 +107,11 @@ pub(crate) fn prospect_advice(
     Some((
         target.to_string(),
         decision,
-        format!("{} · {space}", r.ts.to_local_string("%H:%M:%S")),
+        format!(
+            "{} s ago · {:.0}% remaining · {space}",
+            now.secs_since(r.ts),
+            r.remaining
+        ),
     ))
 }
 
@@ -177,13 +164,26 @@ pub(super) fn prospect_panel(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPref
             ui.small("Choose a recorded mineral to compare sessions and show recent prospects in the overlay.");
             return;
         }
-        if let Some((name, advice, scope)) = prospect_advice(gs, prefs, Timestamp::now()) {
+        let now = Timestamp::now();
+        if let Some((name, advice, scope)) = prospect_advice(gs, prefs, now) {
             ui.strong(format!("{name} · {advice}"));
             ui.label(scope);
+            if let Some(r) = current_ring(gs).and_then(|s| s.prospects.last()) {
+                ui.label(
+                    r.materials
+                        .iter()
+                        .map(|(n, v)| format!("{n} {v:.1}%"))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+                if let Some(core) = &r.motherlode {
+                    ui.label(format!("Core · {core}"));
+                }
+            }
         } else {
             ui.label("Waiting for a recent prospect on the current ship.");
         }
-        ui.small("Check equipment and cargo before mining. The threshold applies to laser readings only.");
+        operations(ui, gs, &prefs.prospect_target, now);
         ui.collapsing("Compare recorded runs", |ui| {
             for s in sessions() {
                 let d = distribution(s, &prefs.prospect_target, prefs.minimum_yield);
@@ -297,4 +297,153 @@ fn prospect_selection_excludes_depletion_and_separates_core_from_laser() {
         (3, 2, 1, 20., 23.)
     );
     assert_eq!(d.bins, [1, 0, 1, 0]);
+}
+
+pub(crate) fn current_ring(gs: &GameState) -> Option<&MiningSession> {
+    let s = gs.mining.session.as_ref()?;
+
+    let loc = &gs.location;
+    if s.surface
+        || gs.game_closed
+        || gs.session.end.is_some()
+        || !gs.journal_arrival_in_session
+        || loc.hyperspace
+        || loc.system_address == 0
+        || s.system.is_empty()
+        || !s.system.eq_ignore_ascii_case(&loc.system)
+        || s.body != loc.body
+        || s.ship_id.is_none()
+        || s.ship_id != gs.aboard()
+    {
+        return None;
+    }
+    Some(s)
+}
+
+fn remaining(gs: &GameState, now: Timestamp) -> Option<i64> {
+    let cargo = &gs.inventory.cargo;
+    let ship = &gs.fleet.measurements;
+    ship.cargo_capacity
+        .filter(|cap| {
+            *cap > 0
+                && !cargo.transfer_pending()
+                && !cargo.updated.is_zero()
+                && cargo.items.iter().all(|i| i.count >= 0)
+                && cargo.updated >= ship.since.max(gs.session.start)
+                && cargo.updated <= now
+        })
+        .map(|cap| i64::from(cap) - cargo.total())
+        .filter(|n| *n >= 0)
+}
+
+fn pace(s: &MiningSession, target: &str) -> Option<(u32, f64)> {
+    if s.last_activity <= s.start || s.start.is_zero() {
+        return None;
+    }
+    let tonnes = s
+        .refined
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(target))
+        .map(|(_, t)| *t)
+        .sum::<u32>();
+    Some((tonnes, f64::from(tonnes) * 3600. / s.duration_secs() as f64))
+}
+
+fn operations(ui: &mut Ui, gs: &GameState, target: &str, now: Timestamp) {
+    let Some(s) = current_ring(gs) else { return };
+    let rate = pace(s, target);
+    if let Some((tonnes, r)) = rate {
+        ui.strong(format!("{target} · {tonnes} t refined · {r:.1} t/h"));
+        if r > 0. {
+            ui.label(format!(
+                "~{:.0} min per 100 t at this session pace",
+                6000. / r
+            ));
+        }
+    } else {
+        ui.label("Target rate awaiting timed refinery activity.");
+    }
+    let Some(free) = remaining(gs, now) else {
+        ui.label("Hold and limpets unverified · check the current ship manifest.");
+        return;
+    };
+    let cargo = &gs.inventory.cargo;
+    let drones = cargo.count("drones");
+    ui.label(format!(
+        "{free} t free · {drones} limpets · manifest {}",
+        cargo.updated.to_local_string("%H:%M:%S")
+    ));
+    if free == 0 {
+        ui.strong("Hold full · return to unload before refining more.");
+    } else if drones == 0 {
+        ui.strong("No limpets recorded · check resupply before prospecting.");
+    } else if s.last_activity > s.start && s.total_refined() > 0 && !s.start.is_zero() {
+        ui.label(format!(
+            "~{:.0} min to fill at all-mineral pace if cargo and limpet use stay unchanged",
+            60. * free as f64 / s.tons_per_hour()
+        ));
+    }
+    if target.eq_ignore_ascii_case("Tritium") {
+        let stock: i64 = cargo
+            .items
+            .iter()
+            .filter(|i| i.symbol == "tritium" && i.mission_id.is_none() && i.stolen == 0)
+            .map(|i| i.count)
+            .sum();
+        let c = &gs.carrier;
+        ui.label(format!("{stock} t clean non-mission Tritium aboard"));
+        if c.active(now)
+            && !c.fuel_updated.is_zero()
+            && c.fuel_updated >= gs.session.start
+            && c.fuel_updated <= now
+            && (0..=1000).contains(&c.fuel)
+        {
+            let room = 1000 - c.fuel;
+            ui.label(format!(
+                "Personal tank · {} t recorded at {} · {room} t to full",
+                c.fuel,
+                c.fuel_updated.to_local_string("%H:%M:%S")
+            ));
+            if room == 0 {
+                ui.label("Tank recorded full. Check storage before returning.");
+            } else if stock >= room {
+                ui.strong("Enough aboard to top up · check return route and docking access.");
+            } else if room - stock > free {
+                ui.label(
+                    "A full top-up needs more than this hold can take. Plan staged deliveries.",
+                );
+            } else if let Some((_, r)) = rate.filter(|(_, r)| *r > 0.) {
+                ui.label(format!(
+                    "~{:.0} min for the top-up at target pace if space remains",
+                    60. * (room - stock) as f64 / r
+                ));
+            }
+        } else {
+            ui.label("Refresh Carrier Management for a current personal tank reading.");
+        }
+    }
+}
+
+#[test]
+fn target_pace_and_manifest_are_independent() {
+    let s = MiningSession {
+        start: Timestamp(1),
+        last_activity: Timestamp(3131),
+        refined: [("Tritium".into(), 145), ("Other".into(), 17)].into(),
+        ..Default::default()
+    };
+    let (t, r) = pace(&s, "Tritium").unwrap();
+    assert_eq!(
+        (t, format!("{r:.1}"), format!("{:.0}", 6000. / r)),
+        (145, "166.8".into(), "36".into())
+    );
+    assert!(s.tons_per_hour() > r);
+    let mut gs = GameState::default();
+    gs.fleet.measurements.cargo_capacity = Some(200);
+    assert_eq!(remaining(&gs, Timestamp(5)), None);
+    gs.inventory.cargo.updated = Timestamp(4);
+    gs.inventory
+        .cargo
+        .adjust_at(Timestamp(4), "drones", None, 20, None);
+    assert_eq!(remaining(&gs, Timestamp(5)), Some(180));
 }

@@ -318,6 +318,7 @@ pub fn show(
 fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (bool, Option<MapAction>) {
     let mut changed = false;
     let mut action = None;
+    changed |= prospect_panel(ui, gs, prefs);
     match &gs.mining.session {
         Some(s) => {
             session(ui, gs, s, true);
@@ -329,7 +330,7 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
             "Fire a prospector limpet, or refine with the Rhino on a planet, and a live session starts: tonnes/hour, prospect quality, motherlodes.",
         ),
     }
-    changed |= prospect_panel(ui, gs, prefs);
+
     local_rings(ui, gs, &prefs.prospect_target);
     if let Some(v) = radar_view(gs, prefs) {
         ui.add_space(10.0);
@@ -428,7 +429,7 @@ mod rigs;
 mod contracts;
 mod prospect;
 use prospect::prospect_panel;
-pub(crate) use prospect::prospect_advice;
+pub(crate) use prospect::{current_ring, prospect_advice};
 
 fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
     let title = format!("{}{}", if live { "Live session — " } else { "" }, s.body.clone().unwrap_or_else(|| s.system.clone()));
@@ -442,7 +443,7 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
         }
         let hull = s
             .ship_id
-            .map_or_else(|| "Ship unverified".into(), |id| format!("Ship #{id}"));
+            .map_or_else(|| "Ship unverified".into(), |id| gs.fleet.ships.get(&id).map_or_else(|| format!("Ship #{id}"), |ship| ship.display_name()));
         ui.label(format!(
             "{hull} · {}",
             if s.surface {
@@ -450,7 +451,7 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
             } else if s.cracked > 0 {
                 "Cracking observed"
             } else {
-                "No cracking recorded"
+                "Ring mining"
             }
         ));
         let (h, m, l) = s.content_counts();

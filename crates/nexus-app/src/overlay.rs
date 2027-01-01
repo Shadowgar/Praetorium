@@ -453,7 +453,12 @@ impl Inputs {
         let context = Context::of(gs);
         let here = position(gs);
         Inputs {
-            prospect: crate::pages::mining::prospect_advice(gs, src.mining, Timestamp(src.now)),
+            prospect: crate::pages::mining::prospect_advice(gs, src.mining, Timestamp(src.now)).or_else(|| {
+                let target = src.mining.prospect_target.trim();
+                let session = crate::pages::mining::current_ring(gs)?;
+                if target.is_empty() || !(0..=180).contains(&Timestamp(src.now).secs_since(session.last_activity)) {return None;}
+                Some((target.into(),"Await prospect".into(),"Fire a prospector for a fresh reading".into()))
+            }),
             target_scan: crate::pages::combat::target_scan(gs, Timestamp(src.now)),
             objective: src.objective.cloned(),
             jump: read_jump(gs, src),
@@ -935,7 +940,7 @@ impl Rhythm {
         }
         let card = main_card(i);
         if c.in_panel() {
-            let size = if card.is_some() || keep_minimal { Size::Minimal } else { Size::Gone };
+            let size = if (card.is_some() && i.prospect.is_none()) || keep_minimal { Size::Minimal } else { Size::Gone };
             return IslandView { size, next_change: next, ..IslandView::default() };
         }
         if let Some((a, _)) = &self.showing {
@@ -1065,11 +1070,13 @@ fn main_card(i: &Inputs) -> Option<Card> {
         (_, GuiFocus::Fss | GuiFocus::SystemMap | GuiFocus::Orrery) => arrival(),
         (Activity::Docked, _) => i.docked.as_ref().filter(|d| d.has_news()).map(docked_card),
         // A pad to find comes first; a surface port is approached near its body.
+        (Activity::NearBody, GuiFocus::None) if i.prospect.is_some() => docking().or_else(|| i.prospect.as_ref().map(prospect_card)),
         (Activity::NearBody | Activity::Glide, _) => docking().or_else(approach),
         (Activity::Landed | Activity::Srv(_) | Activity::OnFootPlanet, _) => surface(),
         (Activity::Supercruise, _) => trade().or_else(worth).or_else(jump),
         (Activity::Space, GuiFocus::None) => docking().or_else(|| i.target_scan.as_ref().map(target_card))
             .or_else(|| i.prospect.as_ref().map(prospect_card)).or_else(trade).or_else(worth),
+        (Activity::Space, _) if i.prospect.is_some() => docking(),
         (Activity::Space, _) => docking().or_else(trade).or_else(worth),
         (Activity::NotInGame, _) => None,
     };
@@ -1927,6 +1934,16 @@ mod tests {
         i.context.activity = Activity::Space;
         assert_eq!(r.view(&i, false, 10.0).size, Size::Expanded, "dropped out near it");
         assert_eq!(r.view(&i, false, 15.0).size, Size::Compact);
+    }
+
+    #[test]
+    fn ring_prospect_replaces_arrival_and_hides_empty_panel() {
+        let mut r = Rhythm::default();
+        let mut i = Inputs { context: ctx(Activity::Space), prospect:Some(("Tritium".into(),"Await prospect".into(),"Check".into())), ..Default::default() };
+        assert_eq!(r.view(&i,false,0.).moment,Some(Moment::Mining));
+        i.context.focus = GuiFocus::InternalPanel;
+        assert_eq!(r.view(&i,false,1.).size,Size::Gone);
+        assert_eq!(r.view(&i,true,2.).size,Size::Minimal);
     }
 
     #[test]
