@@ -257,6 +257,15 @@ impl MiningUi {
         action
     }
 
+    fn prospect_name<'a>(&self, gs: &'a GameState) -> Option<&'a str> {
+        let symbol = self.resource.as_deref()?;
+        let cargo = &gs.inventory.cargo;
+        if cargo.transfer_pending() { return None; }
+        let item = cargo.items.iter().find(|i| i.symbol == symbol && i.count > 0)?;
+        let name = item.name.trim();
+        (!name.is_empty() && !cargo.items.iter().any(|i| i.symbol != symbol && i.name.trim().eq_ignore_ascii_case(name))).then_some(name)
+    }
+
     fn resource_summary(&self, gs: &GameState) -> Option<String> {
         let symbol = self.resource.as_deref()?;
         if gs.inventory.cargo.transfer_pending() { return None; }
@@ -291,9 +300,15 @@ pub fn show(
     ui.add_space(GAP);
     match st.tab {
         Tab::Sites => {
+            let mut targeted = false;
             if let Some(summary) = st.resource_summary(gs) {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(summary);
+                    if let Some(name) = st.prospect_name(gs)
+                        && ui.button("Use as prospect target").clicked() {
+                        prefs.prospect_target = name.into();
+                        targeted = true;
+                    }
                     if ui.button("Clear selection").clicked() { st.resource = None; }
                 });
                 ui.small("Refining totals do not establish the origin of held cargo.");
@@ -304,7 +319,7 @@ pub fn show(
             let ring = st.ring_review(ui, gs);
             let contract = contracts::panel(ui, gs, st, now);
             let (changed, action) = sessions_and_sites(ui, gs, prefs);
-            (changed, ring.or(contract).or(action), None)
+            (changed || targeted, ring.or(contract).or(action), None)
         }
         Tab::Where => match where_to_mine::show(ui, gs, &mut st.find, spansh, rt, route_end) {
             Some(where_to_mine::Action::PlotTo(s)) => (false, Some(MapAction::PlotTo(s)), None),
@@ -1226,6 +1241,9 @@ mod tests {
         }
         ui.inspect_resource("silver".into());
         assert!(ui.resource_summary(&gs).unwrap().contains("4 t in recorded cargo"));
+        assert_eq!(ui.prospect_name(&gs),None);
+        gs.inventory.cargo.items[0].name = "Gold".into();
+        assert_eq!(ui.prospect_name(&gs), Some("Same"));
         gs.inventory.cargo.items.truncate(1);
         assert!(ui.resource_summary(&gs).is_none());
     }

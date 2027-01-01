@@ -296,6 +296,20 @@ impl Records<'_> {
                     &rows,
                     false,
                 );
+                ui.horizontal_wrapped(|ui| {
+                    let mut shown = std::collections::BTreeSet::new();
+                    for item in &cargo.items {
+                        let symbol = item.symbol.as_str();
+                        if item.count <= 0 || symbol.is_empty() || !shown.insert(symbol) { continue; }
+                        if g.refined_holding(symbol).is_some() && action(ui,l.0,&format!("Mining · {symbol}")) {
+                            *dest = Some(Action::Resource(symbol.into()));
+                        }
+                        if let Some(file) = market.filter(|file| file.market_id != 0 && crate::station::offer(file,symbol).is_some())
+                            && !item.name.trim().is_empty() && action(ui,l.0,&format!("Market · {symbol}")) {
+                            *dest = Some(Action::MarketGood(file.market_id,item.name.clone()));
+                        }
+                    }
+                });
             });
         }
     }

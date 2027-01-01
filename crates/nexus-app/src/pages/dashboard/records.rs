@@ -77,7 +77,7 @@ pub(crate) fn toolbar_open(ui: &Ui) -> bool {
 
 pub(crate) fn toolbar_record(ui: &Ui, services: &Connections, status: &str,
     gs: Option<&GameState>, hidden_depots: &[u64], memory: Option<&crate::objectives::Memory>, live: bool, source: &Source,
-) -> Option<Page> {
+) -> Option<Action> {
     let id = Id::new("dashboard-details");
     let Some(mut section) = ui
         .data(|d| d.get_temp::<Section>(id))
@@ -115,11 +115,7 @@ pub(crate) fn toolbar_record(ui: &Ui, services: &Connections, status: &str,
             ui.memory_mut(|m| m.request_focus(target));
         }
     }
-    if let Some(Action::Open(page)) = action {
-        Some(page)
-    } else {
-        None
-    }
+    action
 }
 
 // Custom painted rows retain their full readings in the native accessibility tree.

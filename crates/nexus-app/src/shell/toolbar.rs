@@ -452,7 +452,18 @@ impl NexusApp {
             let target = pages::dashboard::toolbar_record(ui, &records, state,
                 model.active().filter(|_| !unavailable), &self.settings.colonisation.hidden, memory, live, &source);
             drop(model);
-            if let Some(page) = target { self.open_workspace(page); }
+            match target {
+                Some(pages::dashboard::Action::Open(page)) => self.open_workspace(page),
+                Some(pages::dashboard::Action::Resource(symbol)) => {
+                    self.mining_ui.inspect_resource(symbol);
+                    self.open_workspace(Page::Mining);
+                }
+                Some(pages::dashboard::Action::MarketGood(market, name)) => {
+                    self.market_ui.inspect_good(market, name);
+                    self.open_workspace(Page::Market);
+                }
+                _ => {}
+            }
         }
     }
 
