@@ -203,6 +203,7 @@ pub struct MiningUi {
     pub tab: Tab,
     pub find: WhereUi,
     resource: Option<String>,
+    ring: Option<(egui::Id, u64, String, String, String)>,
 }
 
 impl MiningUi {
@@ -211,12 +212,49 @@ impl MiningUi {
     pub fn new(tab: Option<&str>, autorun: bool) -> Self {
         let find = WhereUi::new(tab, autorun);
         let tab = if tab.is_some_and(|t| matches!(t, "where" | "where-route") || t.starts_with("where:")) { Tab::Where } else { Tab::Sites };
-        MiningUi { tab, find, resource: None }
+        MiningUi { tab, find, resource: None, ring: None }
     }
 
     pub(crate) fn inspect_resource(&mut self, symbol: String) {
         self.tab = Tab::Sites;
+        self.ring = None;
         self.resource = Some(symbol);
+    }
+
+    fn scope(gs: &GameState) -> egui::Id {
+        egui::Id::new((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0))
+    }
+
+    pub(crate) fn inspect_ring(&mut self, gs: &GameState, address: u64, system: String, ring: String, commodity: String) {
+        self.tab = Tab::Sites;
+        self.resource = None;
+        self.ring = Some((Self::scope(gs), address, system, ring, commodity));
+    }
+
+    fn ring_review(&mut self, ui: &mut Ui, gs: &GameState) -> Option<MapAction> {
+        let (scope, address, system, name, commodity) = self.ring.as_ref()?;
+        if *scope != Self::scope(gs) {
+            self.ring = None;
+            return None;
+        }
+        let mut action = None;
+        let mut clear = false;
+        card(ui, "Selected mining candidate", |ui| {
+            ui.strong(format!("{system} · {name} · {commodity}"));
+            let ring = gs.exploration.systems.get(address).filter(|s| s.name.eq_ignore_ascii_case(system))
+                .and_then(|s| s.bodies.values().flat_map(|b| &b.rings).find(|r| r.name.eq_ignore_ascii_case(name)));
+            if let Some(r) = ring {
+                ui.label(format!("{} · {}", r.class.trim_start_matches("eRingClass_"), signal_source(r)));
+                for (label, n) in &r.signals { ui.label(format!("{label} × {n}")); }
+            }
+            ui.small("Review the recorded lead. Signal counts do not confirm current yield or sale demand.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Review destination").clicked() { action = Some(MapAction::PlotTo(system.clone())); }
+                clear = ui.button("Clear candidate").clicked();
+            });
+        });
+        if clear { self.ring = None; }
+        action
     }
 
     fn resource_summary(&self, gs: &GameState) -> Option<String> {
@@ -263,9 +301,10 @@ pub fn show(
                 st.resource = None;
             }
             let now = gs.session.end.unwrap_or_else(Timestamp::now);
+            let ring = st.ring_review(ui, gs);
             let contract = contracts::panel(ui, gs, st, now);
             let (changed, action) = sessions_and_sites(ui, gs, prefs);
-            (changed, contract.or(action), None)
+            (changed, ring.or(contract).or(action), None)
         }
         Tab::Where => match where_to_mine::show(ui, gs, &mut st.find, spansh, rt, route_end) {
             Some(where_to_mine::Action::PlotTo(s)) => (false, Some(MapAction::PlotTo(s)), None),

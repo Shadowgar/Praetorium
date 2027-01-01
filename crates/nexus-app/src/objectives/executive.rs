@@ -156,6 +156,7 @@ impl DecisionContext {
             .iter()
             .enumerate()
             .map(|(index, choice)| Opportunity {
+                target: None,
                 activity: super::opportunities::Activity::Replace,
                 id: format!("replacement/{}/{}/{index}", id, recovery.plan),
                 destination: choice.destination(),

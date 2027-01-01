@@ -221,6 +221,7 @@ impl SurveyLead {
             Kind::Predicted => "Prediction, zero if absent",
         };
         crate::objectives::opportunities::Opportunity {
+            target: Some(crate::objectives::opportunities::ReviewTarget::System(lead.system.clone())),
             activity: crate::objectives::opportunities::Activity::Travel,
             id: crate::objectives::opportunities::survey_id(&lead.system, &lead.body, self.kind != Kind::Cartography),
             destination: self.destination(),

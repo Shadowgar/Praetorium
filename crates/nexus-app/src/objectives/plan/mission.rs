@@ -985,6 +985,14 @@ impl Mission {
         let bio = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exobiology));
         let carto = restrictions.conditions && matches!(domain, Some(Domain::Both | Domain::Exploration));
         let mut offers: Vec<_> = self.trades.iter().map(|(route, summary)| Opportunity {
+            target: Some(if route.mining {
+                crate::objectives::opportunities::ReviewTarget::Ring {
+                    address: route.pickup.address, system: route.pickup.system.clone(),
+                    ring: route.pickup.station.clone(), commodity: route.commodity.clone(),
+                }
+            } else {
+                crate::objectives::opportunities::ReviewTarget::Good(route.delivery.id, route.commodity.clone())
+            }),
             activity: if route.mining { OpportunityActivity::Mining } else { OpportunityActivity::Trade },
             id: route.key(),
             destination: format!("{} · {}", route.delivery.system, route.delivery.station),
@@ -1025,6 +1033,11 @@ impl Mission {
                 CandidateId::Sample { .. } => OpportunityActivity::Sample,
             };
             let offer = Opportunity {
+                target: match c.id {
+                    CandidateId::Vista { .. } => None,
+                    CandidateId::Map { system, body } | CandidateId::Sample { system, body, .. } =>
+                        Some(crate::objectives::opportunities::ReviewTarget::Body(system, body)),
+                },
                 activity,
                 id: c.key(),
                 destination: c.name.clone(),
@@ -1151,6 +1164,7 @@ impl Mission {
             })
         {
             offers.push(Opportunity {
+                    target: Some(crate::objectives::opportunities::ReviewTarget::System(hop.star_system.clone())),
                     activity: OpportunityActivity::Travel,
                     id: format!("route/{}", hop.system_address), destination: hop.star_system.clone(),
                     action: "Start the next expedition along your plotted route and resolve bodies on arrival".into(),
@@ -1161,6 +1175,7 @@ impl Mission {
         }
         if offers.is_empty() && domain.is_some() && restrictions.conditions && sale.is_some() && restrictions.area {
             offers.push(Opportunity {
+                    target: None,
                     activity: OpportunityActivity::Prepare,
                     id: format!("expedition/{}", loc.system_address), destination: loc.system.clone(),
                     action: "Prepare the next expedition".into(), evidence: "Journal redemption recorded".into(),

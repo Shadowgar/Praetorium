@@ -1365,6 +1365,7 @@ mod tests {
         let context = fixture_input(&memory, 1, &model, true)
             .generate(1).unwrap().mission.unwrap().decision_context.unwrap();
         let candidate = |id: &str, activity| Opportunity {
+            target: None,
             id: id.into(), activity, destination: "Fixture".into(), action: "Verify in game".into(),
             evidence: String::new(), outcome: String::new(), requires: String::new(),
         };

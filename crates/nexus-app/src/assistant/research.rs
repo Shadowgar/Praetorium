@@ -139,6 +139,7 @@ impl<'a> DecisionEvidence<'a> {
     fn publish(&self, check: &str, activity: Activity, rows: Vec<(String, String)>) -> Value {
         let start = self.candidates.borrow().len();
         self.register(rows.into_iter().take(6).enumerate().map(|(index, (destination, detail))| Opportunity {
+            target: None,
             activity, id: format!("{check}/{}", start + index), destination,
             action: detail, evidence: String::new(), outcome: String::new(), requires: String::new(),
         }).collect())
@@ -301,6 +302,7 @@ impl<'a> DecisionEvidence<'a> {
                 Some(format!("{fast}-{slow} min and {rate}. {} {costs}",scenario.assumptions()))
             }).unwrap_or_else(|| "Full duration and hourly return are unverified.".into());
             Opportunity {
+                target: Some(crate::objectives::opportunities::ReviewTarget::System(lead.system.clone())),
                 activity: Activity::Travel,
                 id: crate::objectives::opportunities::survey_id(&lead.system, &lead.body, !cartography),
                 destination: format!("{} · {}", lead.system, lead.body),

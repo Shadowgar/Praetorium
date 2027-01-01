@@ -22,8 +22,19 @@ pub(crate) enum Activity {
     Service,
 }
 
+/// Native review destination. Never derive identifiers from localized presentation text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewTarget {
+    Body(u64, u32),
+    System(String),
+    Good(u64, String),
+    Ring { address: u64, system: String, ring: String, commodity: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Opportunity {
+    #[serde(skip)]
+    pub target: Option<ReviewTarget>,
     pub activity: Activity,
     pub id: String,
     pub destination: String,
@@ -211,6 +222,7 @@ pub(super) fn biology(game: &GameState) -> Option<Opportunity> {
         .min_by_key(|(b, p)| (Reverse(p.map(|p| p.value)), Reverse(b.bio_signals), b.id))?;
     let (body, prediction) = body;
     Some(Opportunity {
+        target: Some(ReviewTarget::Body(system.address, body.id)),
         activity: Activity::Survey,
         id: format!("survey/{}/{}", system.address, body.id),
         destination: body.name.clone(),
@@ -569,6 +581,7 @@ fn ranked_outlets(
                     docked,
                     refuel,
                     offer: Opportunity {
+                    target: None,
                     activity: if count == 0 {
                         Activity::Service
                     } else {

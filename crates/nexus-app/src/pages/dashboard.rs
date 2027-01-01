@@ -443,6 +443,8 @@ pub enum Action {
     SurveyBody(u64, u32),
     SampleBody(u64, u32),
     MarketGood(u64, String),
+    ReviewDestination(String),
+    ReviewRing(u64, String, String, String),
     Resource(String),
     InspectStop,
     Create,

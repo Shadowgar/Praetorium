@@ -1186,6 +1186,14 @@ impl NexusApp {
                             self.mining_ui.inspect_resource(symbol);
                             self.page = Page::Mining;
                         }
+                        pages::dashboard::Action::ReviewDestination(system) => {
+                            self.nav.prepare_destination(&system);
+                            self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::ReviewRing(address, system, ring, commodity) => {
+                            self.mining_ui.inspect_ring(gs, address, system, ring, commodity);
+                            self.page = Page::Mining;
+                        }
                         pages::dashboard::Action::MarketGood(market, good) => {
                             self.market_ui.inspect_good(market, good);
                             self.page = Page::Market;

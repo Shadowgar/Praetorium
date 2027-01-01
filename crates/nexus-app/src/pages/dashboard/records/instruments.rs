@@ -241,6 +241,7 @@ struct Item {
     graphic: Graphic,
     key: Option<String>,
     workspace: Option<Page>,
+    review: Option<crate::objectives::opportunities::ReviewTarget>,
     origin: Option<Id>,
     buyer: Option<Id>,
     body: Option<(u64, u32)>,
@@ -339,7 +340,7 @@ impl Instrument {
                 if let Some(key) = &item.key {
                     let mut matches = evaluations.iter().filter(|record| &record.0 == key);
                     let evaluation = matches.next();
-                    item.ambiguous = matches.next().is_some();
+                    item.ambiguous |= matches.next().is_some();
                     item.origin = Some(Id::new((item.origin, evaluation)));
                 }
                 if let Some(title) = item.key.as_deref().and_then(|id| mission.cargo_title(id)) {
@@ -501,6 +502,11 @@ impl Instrument {
                         Kind::Service | Kind::Prepare => Page::Fleet,
                         Kind::Replace => Page::Objectives,
                     });
+                    item.review = o.target.clone();
+                    if let Some(crate::objectives::opportunities::ReviewTarget::Body(address, id)) = &item.review {
+                        item.ambiguous = crate::station::departure(gs).is_none()
+                            || matching_scan(gs).is_none_or(|sys| sys.address != *address || !sys.bodies.contains_key(id));
+                    }
                     item.key = Some(o.id.clone());
                     self.items.push(item);
                 }
@@ -544,6 +550,19 @@ impl Instrument {
                         Some("sample" | "redeem") => Some(Page::Exobiology),
                         _ => None,
                     };
+                    if key.starts_with("map/") || key.starts_with("sample/") {
+                        item.body = system.and_then(|sys| {
+                            if let Some(sample) = gs.exobio.current.as_ref()
+                                && sample.system_address == sys.address && sys.bodies.contains_key(&sample.body_id)
+                                && format!("sample/{}/{}/{}", sys.address, sample.body_id, sample.started.0) == *key
+                            {
+                                return Some((sys.address, sample.body_id));
+                            }
+                            sys.bodies.values().find(|b| b.has_scan && format!("map/{}/{}", sys.address, b.id) == *key)
+                                .map(|b| (sys.address, b.id))
+                        });
+                        item.ambiguous = item.body.is_none() || crate::station::departure(gs).is_none();
+                    }
                     item.key = Some(key.clone());
                     if let Some(n) = gain {
                         item.graphic = Graphic::Bar(n as f32 / max as f32, None);
@@ -1521,7 +1540,7 @@ impl Instrument {
         }
         live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
-                && r.workspace == item.workspace && r.name == item.name
+                && r.workspace == item.workspace && r.review == item.review && r.name == item.name
                 && r.bond == item.bond && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
                 && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
                 && r.value == item.value && r.state == item.state && r.evidence == item.evidence
@@ -1549,6 +1568,21 @@ impl Instrument {
     pub(in crate::pages::dashboard) fn handoff(&self, index: usize, live: &Self) -> Option<Action> {
         let current = self.current(self.items.get(index)?, live)?;
         let page = current.workspace.unwrap_or_else(|| self.mode.page());
+        use crate::objectives::opportunities::ReviewTarget;
+        if let Some(target) = &current.review {
+            return match (page, target) {
+                (Page::Navigation, ReviewTarget::System(name)) if !name.trim().is_empty() =>
+                    Some(Action::ReviewDestination(name.clone())),
+                (Page::Market, ReviewTarget::Good(id, good)) if *id != 0 && !good.trim().is_empty() =>
+                    Some(Action::MarketGood(*id, good.clone())),
+                (Page::Mining, ReviewTarget::Ring { address, system, ring, commodity })
+                    if *address != 0 && [system, ring, commodity].iter().all(|s| !s.trim().is_empty()) =>
+                    Some(Action::ReviewRing(*address, system.clone(), ring.clone(), commodity.clone())),
+                (Page::Exploration, ReviewTarget::Body(a, b)) => Some(Action::SurveyBody(*a, *b)),
+                (Page::Exobiology, ReviewTarget::Body(a, b)) => Some(Action::SampleBody(*a, *b)),
+                _ => None,
+            };
+        }
         if self.mode == Combat { return Some(Action::CombatClaims(current.bond)); }
         if let Some((at, amount)) = current.sale {
             return Some(Action::Receipt(page, at, amount));
@@ -1801,10 +1835,31 @@ mod targeted_review {
     }
 
     #[test]
+    fn docked_body_review_needs_current_system_and_keeps_exact_id() {
+        use crate::objectives::opportunities::{Activity as Kind, ReviewTarget};
+        let mut gs = GameState::default();
+        gs.location.system_address = 42;
+        gs.location.system = "Sol".into();
+        gs.journal_arrival_in_session = true;
+        gs.exploration.enter_system(42, "Sol", None, nexus_journal::Timestamp(1));
+        gs.exploration.systems.get_mut(&42).unwrap().body_mut(7, "Sol A").has_scan = true;
+        let offer = Opportunity { target: Some(ReviewTarget::Body(42,7)), activity: Kind::Map,
+            id: "map/42/7".into(), destination: "Sol A".into(), action: "Review".into(),
+            outcome: "Unknown".into(), requires: "Verify".into(), evidence: "Journal".into() };
+        let build = |gs: &GameState| Instrument::new(Docked, Id::new("review"), String::new(), &[], Some(gs),
+            &[&offer], &[], &[]);
+        let shown = build(&gs);
+        assert!(matches!(shown.handoff(0, &shown), Some(Action::SurveyBody(42,7))));
+        gs.location.hyperspace = true;
+        assert!(shown.handoff(0, &build(&gs)).is_none());
+    }
+
+    #[test]
     fn specialist_handoffs_follow_unique_unchanged_records() {
         use crate::objectives::opportunities::Activity as Kind;
         let gs = GameState::default();
         let offer = |activity, id: &str| Opportunity {
+            target: None,
             activity, id: id.into(), destination: id.into(), action: "Review".into(),
             outcome: "Unknown".into(), requires: "Verify".into(), evidence: format!("Evidence for {id}"),
         };
@@ -1813,6 +1868,17 @@ mod targeted_review {
         let build = |offers: &[&Opportunity]| Instrument::new(
             Docked, Id::new("review"), String::new(), &[], Some(&gs), offers, &[], &[],
         );
+        use crate::objectives::opportunities::ReviewTarget;
+        let mut trade = offer(Kind::Trade, "same display");
+        trade.target = Some(ReviewTarget::Good(32, "Gold".into()));
+        let shown = build(&[&trade]);
+        assert!(matches!(shown.handoff(0, &shown), Some(Action::MarketGood(32, good)) if good == "Gold"));
+        trade.target = Some(ReviewTarget::Good(33, "Gold".into()));
+        assert!(shown.handoff(0, &build(&[&trade])).is_none());
+        let mut travel = offer(Kind::Travel, "remote");
+        travel.target = Some(ReviewTarget::System("Alpha".into()));
+        let review = build(&[&travel]);
+        assert!(matches!(review.handoff(0, &review), Some(Action::ReviewDestination(s)) if s == "Alpha"));
         let snapshot = build(&[&map, &sample]);
         let current = build(&[&sample, &map]);
         let choice = Some((sample.id.as_str(), true));
