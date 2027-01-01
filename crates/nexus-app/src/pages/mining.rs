@@ -516,11 +516,15 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                     }
                 });
             }
-            for m in s.best_proportion.keys() {
-                let stats = prospect::distribution(s, m, 0);
-                if let Some(summary) = stats.summary(m) {
-                    ui.label(RichText::new(summary).color(pal::dim()));
-                }
+            if !s.best_proportion.is_empty() {
+                ui.collapsing("Session mineral statistics", |ui| {
+                    for m in s.best_proportion.keys() {
+                        let stats = prospect::distribution(s, m, 0);
+                        if let Some(summary) = stats.summary(m) {
+                            ui.label(RichText::new(summary).color(pal::dim()));
+                        }
+                    }
+                });
             }
         });
     });

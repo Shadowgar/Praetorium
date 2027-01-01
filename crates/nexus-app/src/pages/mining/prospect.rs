@@ -4,7 +4,12 @@ use nexus_model::mining::ProspectResult;
 use std::collections::BTreeSet;
 
 fn proportion(r: &ProspectResult, target: &str) -> Option<f64> {
-    if !(0.0 < r.remaining && r.remaining <= 100.0) {
+    if !(0.0 < r.remaining && r.remaining <= 100.0)
+        || r.materials.is_empty()
+        || r.materials
+            .iter()
+            .any(|(name, v)| name.trim().is_empty() || !(0.0..=100.0).contains(v))
+    {
         return None;
     }
     let mut rows = r
@@ -65,15 +70,18 @@ fn suggestion(r: &ProspectResult, target: &str, minimum: u8) -> String {
     if r.materials.is_empty() && r.motherlode.is_none() {
         return "Await composition".into();
     }
-    let Some(v) = proportion(r, target) else {
-        return "Depleted or incomplete · recheck".into();
-    };
+    if !(0.0 < r.remaining && r.remaining <= 100.) {
+        return "Await valid reading".into();
+    }
     if r.motherlode
         .as_deref()
         .is_some_and(|name| name.eq_ignore_ascii_case(target))
     {
         return "Core match · check charges".into();
     }
+    let Some(v) = proportion(r, target) else {
+        return "Await complete composition".into();
+    };
     if v == 0.0 {
         return "Skip · target absent from report".into();
     }
@@ -184,6 +192,26 @@ pub(super) fn prospect_panel(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPref
             ui.label("Waiting for a recent prospect on the current ship.");
         }
         operations(ui, gs, &prefs.prospect_target, now);
+        if let Some(s) = current_ring(gs) {
+            let recent: Vec<_> = s
+                .prospects
+                .iter()
+                .rev()
+                .filter_map(|r| proportion(r, &prefs.prospect_target))
+                .take(10)
+                .collect();
+            if recent.len() >= 5 {
+                let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+                let mut line = format!(
+                    "Last 5 usable prospects · {:.1}% mean including misses",
+                    mean(&recent[..5])
+                );
+                if recent.len() == 10 {
+                    line.push_str(&format!(" · previous 5 {:.1}%", mean(&recent[5..])));
+                }
+                ui.small(line);
+            }
+        }
         ui.collapsing("Compare recorded runs", |ui| {
             for s in sessions() {
                 let d = distribution(s, &prefs.prospect_target, prefs.minimum_yield);
@@ -276,6 +304,10 @@ fn prospect_selection_excludes_depletion_and_separates_core_from_laser() {
         materials: vec![("Gold".into(), value)],
         ..Default::default()
     };
+    assert!(suggestion(&rock(0., 25.), "Gold", 0).starts_with("Skip"));
+    assert!(suggestion(&rock(100., 0.), "Gold", 0).starts_with("Skip"));
+    assert!(suggestion(&rock(100., 25.), "Silver", 0).starts_with("Skip"));
+    assert!(suggestion(&rock(100., 110.), "Gold", 0).starts_with("Await"));
     let mut core = rock(100., 3.);
     core.motherlode = Some("Gold".into());
     assert!(suggestion(&core, "Gold", 20).starts_with("Core"));
@@ -308,6 +340,9 @@ pub(crate) fn current_ring(gs: &GameState) -> Option<&MiningSession> {
         || gs.session.end.is_some()
         || !gs.journal_arrival_in_session
         || loc.hyperspace
+        || loc.docked
+        || loc.in_srv
+        || loc.on_foot
         || loc.system_address == 0
         || s.system.is_empty()
         || !s.system.eq_ignore_ascii_case(&loc.system)
