@@ -1646,6 +1646,8 @@ impl View<'_> {
             for (i, w) in p.waypoints.iter().take(p.processed()).enumerate() {
                 let status = if p.visited(i) {
                     "Visited"
+                } else if p.optional(i) {
+                    "Passed · optional"
                 } else if p.required_stops() {
                     "Skipped · still required"
                 } else { "Skipped" };

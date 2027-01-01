@@ -7,6 +7,7 @@
 use super::fieldwork;
 use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
+mod expedition;
 mod exchange;
 pub(crate) mod refill;
 use crate::jobs::Slot;
@@ -48,6 +49,7 @@ pub struct PlannedRoute {
     pub waypoints: Vec<Waypoint>,
     /// Optional canonical addresses in original stop order for reviewed tours.
     addresses: Vec<Option<u64>>,
+    expedition: expedition::Plan,
     /// Processed occurrences. A later arrival can pass an earlier stop without visiting it.
     done: usize,
     visited: Vec<usize>,
@@ -63,7 +65,7 @@ pub struct PlannedRoute {
 impl PlannedRoute {
     pub fn new(kind: &'static str, summary: String, web_url: String, waypoints: Vec<Waypoint>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, addresses: Vec::new(), done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
+        PlannedRoute { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, summary, web_url, waypoints, addresses: Vec::new(), expedition: Default::default(), done: 0, visited: Vec::new(), outstanding: None, history_cursor: None, at: String::new(), carrier_progress: None }
     }
 
     /// Only the matched occurrence was visited. Keep skipped stops separate from mission progress.
@@ -110,7 +112,7 @@ impl PlannedRoute {
 
     fn reconcile(&mut self) {
         self.outstanding = (self.required_stops() && self.skipped() > 0).then(|| {
-            self.waypoints.iter().enumerate().filter(|(i, _)| !self.visited(*i))
+            self.waypoints.iter().enumerate().filter(|(i, _)| !self.visited(*i) && !(*i < self.done && self.optional(*i)))
                 .map(|(i, w)| (i, w.clone())).unzip()
         });
     }
@@ -136,7 +138,8 @@ impl PlannedRoute {
     }
 
     pub(crate) fn end_label(&self) -> &'static str {
-        if self.required_stops() { "All stops visited · check objective evidence" } else if self.skipped() == 0 { "Route complete" } else { "Route ended · stops skipped" }
+        if self.required_stops() && self.skipped() > 0 { "Required stops visited · optional stops passed · check objective evidence" }
+        else if self.required_stops() { "All stops visited · check objective evidence" } else if self.skipped() == 0 { "Route complete" } else { "Route ended · stops skipped" }
     }
 
     /// The itinerary is exhausted and the in-game route takes over. This does
@@ -989,6 +992,9 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     });
     ui.add_space(GAP);
     refill::show(ui, gs, st, db);
+    if let Some(route) = st.planned.as_mut() {
+        expedition::panel(ui, gs, route);
+    }
     route_view(ui, gs, st);
     changed
 }
@@ -1728,10 +1734,11 @@ fn route_view(ui: &mut Ui, gs: &GameState, st: &NavUi) {
         });
         ui.add_space(8.0);
         if p.skipped() > 0 {
-            ui.collapsing(format!("{} skipped · review required stops", p.skipped()), |ui| {
+            ui.collapsing(format!("{} passed · review stops", p.skipped()), |ui| {
                 for (index, stop) in p.waypoints.iter().take(p.done).enumerate() {
                     if !p.visited(index) {
-                        ui.label(format!("Stop {} · {}", index + 1, stop.system));
+                        let status = if p.optional(index) { "Optional" } else if p.required_stops() { "Still required" } else { "Skipped" };
+                        ui.label(format!("Stop {} · {} · {status}", index + 1, stop.system));
                     }
                 }
                 note(ui, "Check the objective separately. Passing a stop does not confirm the required activity.");

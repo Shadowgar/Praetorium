@@ -28,6 +28,8 @@ struct Saved {
     stops: Vec<Waypoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     addresses: Vec<Option<u64>>,
+    #[serde(default)]
+    expedition: super::expedition::Plan,
     visited: Vec<usize>,
     at: String,
     carrier: Option<(u64, Timestamp)>,
@@ -39,12 +41,12 @@ struct Saved {
     resume: Option<Box<Saved>>,
 }
 
-type Mark = (u64, usize, Option<usize>, Option<(u64, Timestamp)>);
+type Mark = (u64, u64, usize, Option<usize>, Option<(u64, Timestamp)>);
 
 fn mark(nav: &NavUi) -> Option<Mark> {
     nav.planned
         .as_ref()
-        .map(|p| (p.id, p.visited.len(), p.history_cursor, p.carrier_progress))
+        .map(|p| (p.id, p.expedition.revision, p.visited.len(), p.history_cursor, p.carrier_progress))
 }
 
 #[derive(Default)]
@@ -201,6 +203,7 @@ impl Saved {
             summary: p.summary.clone(),
             stops: p.waypoints.clone(),
             addresses: p.addresses.clone(),
+            expedition: p.expedition.clone(),
             visited: p.visited.clone(),
             at: p.at.clone(),
             carrier: p.carrier_progress,
@@ -257,6 +260,10 @@ impl Saved {
         }
         let mut p = PlannedRoute::new(kind, self.summary, String::new(), self.stops);
         p.addresses = self.addresses;
+        if p.expedition_kind() {
+            p.expedition = self.expedition;
+            p.expedition.stops.retain(|i, _| *i < p.waypoints.len());
+        }
         p.at = self.at;
         p.done = self.visited.last().map_or(0, |i| i + 1);
         p.visited = self.visited;
@@ -518,11 +525,40 @@ mod tests {
     }
 
     #[test]
+    fn expedition_optional_pass_survives_restart_without_faking_visits() {
+        let mut gs = game();
+        let mut p = route("Tour");
+        p.advance_for(&gs);
+        p.expedition.home = "Home port".into();
+        let m = p.expedition.stops.entry(1).or_default();
+        m.optional = true;
+        m.checked = true;
+        m.due = "2027-01-02 15:10".into();
+        m.note = "Visit ridge".into();
+        jump(&mut gs, 15, "C");
+        p.advance_for(&gs);
+        assert!(p.visited(2) && !p.visited(1));
+        assert_eq!(p.remaining()[0].system,"A");
+        let mut nav = NavUi::default();
+        let saved = Saved::capture("scope", &p, &nav, &gs).unwrap();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        serde_json::from_slice::<Saved>(&bytes).unwrap().restore(&gs,&mut nav).unwrap();
+        let restored = nav.planned.as_mut().unwrap();
+        assert_eq!(restored.expedition, p.expedition);
+        assert_eq!(restored.remaining()[0].system,"A");
+        restored.expedition.stops.get_mut(&1).unwrap().optional=false;
+        restored.reconcile();
+        assert_eq!(restored.remaining()[0].system,"B");
+        assert!(!restored.visited(1));
+    }
+
+    #[test]
     fn restart_during_refill_rejoins_mandatory_stops_after_detour() {
         let mut gs = game();
         gs.fleet.current_ship_id = Some(1);
         let mut nav = NavUi::default();
         let mut plan = route("Exobiology");
+        plan.expedition.home = "Return to A".into();
         plan.advance_for(&gs);
         nav.set_planned(Some(plan));
         nav.refill.preparing = Some((nav.planned.as_ref().unwrap().id, "Refill".into()));
@@ -541,6 +577,7 @@ mod tests {
         reopened.advance_routes(&gs);
         let plan = reopened.planned.unwrap();
         assert_eq!(plan.kind, "Exobiology");
+        assert_eq!(plan.expedition.home,"Return to A");
         assert_eq!(plan.remaining()[0].system, "B");
         assert!(plan.visited(2) && !plan.visited(1));
         assert!(reopened.refill.resume.is_none());
