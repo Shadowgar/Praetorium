@@ -5,6 +5,9 @@ use crate::theme::{display, pal, size};
 use crate::widgets;
 use egui::{Color32, RichText, Ui};
 
+mod earnings;
+pub(super) use earnings::survey_receipts;
+
 pub(super) fn heading(ui: &mut Ui, title: &str, evidence: Evidence) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(title).font(display(size::TITLE3)).color(pal::text()));

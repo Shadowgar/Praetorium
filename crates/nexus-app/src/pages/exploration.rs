@@ -186,7 +186,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
         Tab::Find => {
             egui::ScrollArea::vertical().id_salt("find-bodies").auto_shrink([false, false]).show(ui, |ui| follow = find_bodies(ui, gs, &mut st.find, spansh, rt));
         }
-        Tab::Unsold => systems_list(ui, gs.exploration.unsold().collect(), st, "No unsold cartographic data."),
+        Tab::Unsold => {
+            field::survey_receipts(ui, gs);
+            systems_list(ui, gs.exploration.unsold().collect(), st, "No unsold cartographic data.")
+        }
         Tab::History => history(ui, gs, st),
         Tab::Codex => codex(ui, gs, st),
     }
@@ -265,6 +268,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi) {
             if ui.button("Dismiss").clicked() { st.receipt = None; }
         });
     }
+    field::survey_receipts(ui, gs);
     if !ex.sales.is_empty() {
         ui.collapsing("Cartography receipts", |ui| {
             egui::ScrollArea::vertical().id_salt("map-sales").max_height(180.0).show_rows(ui, 22.0, ex.sales.len(), |ui, rows| {

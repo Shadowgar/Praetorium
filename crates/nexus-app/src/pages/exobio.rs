@@ -261,6 +261,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
                     } else { ui.label("The selected sale cannot be identified uniquely."); }
                 });
             }
+            super::fieldwork::survey_receipts(ui, gs);
             let clear = show_page(ui, gs, &mut st.confirm_clear);
             if st.confirm_clear { st.clear_changed = false; }
             ui.add_space(GAP);
