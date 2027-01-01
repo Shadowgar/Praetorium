@@ -8,6 +8,7 @@ use super::fieldwork;
 use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
 mod expedition;
+mod goals;
 mod support;
 mod exchange;
 pub(crate) mod refill;
@@ -998,6 +999,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     if let Some(route) = st.planned.as_mut() {
         expedition::panel(ui, gs, route);
     }
+    goals::panel(ui, gs, st);
     route_view(ui, gs, st);
     changed
 }
