@@ -84,12 +84,119 @@ impl Job {
 }
 
 #[derive(Clone, Default)]
+struct Campaign {
+    name: String,
+    role: String,
+    good: String,
+    fallback: String,
+    delay: i64,
+    duration: i64,
+    target: i64,
+    delivered: i64,
+    starts: Option<Timestamp>,
+    paused: bool,
+    closed: Option<Timestamp>,
+    reviewed: Option<Timestamp>,
+}
+
+impl Campaign {
+    fn status(&self, now: Timestamp) -> &'static str {
+        let Some(start) = self.starts else {
+            return "Draft";
+        };
+        if self.closed.is_some() {
+            return "Closed";
+        }
+        if self.delivered >= self.target {
+            return "Target reached";
+        }
+        if self.paused {
+            return "On hold";
+        }
+        if now < start {
+            return "Planned";
+        }
+        if now.0 >= start.0 + 60 * self.duration {
+            return "Window elapsed";
+        }
+        "Inside planned window"
+    }
+
+    fn panel(&mut self, ui: &mut Ui, now: Timestamp) {
+        use super::bulk::number;
+        ui.collapsing("Community campaign · personal milestones", |ui| {
+            ui.small("Session only. This tracks your own plan. Confirm event status with the organizer. No registration or shared progress.");
+            if self.starts.is_none() {
+                entry(ui, "Event", &mut self.name);
+                entry(ui, "Your role", &mut self.role);
+                entry(ui, "Commodity", &mut self.good);
+                entry(ui, "Fallback if delayed or closed", &mut self.fallback);
+                number(ui, "Start in minutes", &mut self.delay, 43200);
+                number(ui, "Window in minutes", &mut self.duration, 43200);
+                number(ui, "Personal goal in tonnes", &mut self.target, 1_000_000);
+                let ready = self.target > 0 && self.duration > 0
+                    && [&self.name,&self.role,&self.good,&self.fallback].iter().all(|s| !s.trim().is_empty());
+                if ui.add_enabled(ready,egui::Button::new("Start local plan")).clicked() {
+                    self.starts = Some(Timestamp(now.0 + 60 * self.delay));
+                }
+                return;
+            }
+            let start = self.starts.unwrap();
+            let end = Timestamp(start.0 + 60 * self.duration);
+            ui.strong(format!("{} · {} · {}", self.name,self.role,self.status(now)));
+            ui.label(format!("{} to {}",start.to_iso(),end.to_iso()));
+            ui.label(format!("Fallback · {}",self.fallback));
+            if let Some(t) = self.reviewed {
+                ui.label(format!("Organizer status last checked manually {}",t.to_iso()));
+            } else { ui.label("Organizer status unchecked"); }
+            if let Some(t) = self.closed {
+                ui.label(format!("Closed locally {}",t.to_iso()));
+                if ui.button("Clear closed plan").clicked() { *self = Self::default(); return; }
+            } else {
+                number(ui, "Delivered tonnes so far", &mut self.delivered, self.target);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("I checked event status").clicked() { self.reviewed = Some(now); }
+                    if ui.button(if self.paused { "Resume plan" } else { "Put on hold" }).clicked() {
+                        self.paused = !self.paused;
+                    }
+                    if ui.button("Close plan").clicked() { self.closed = Some(now); }
+                });
+            }
+            ui.label(format!("{} · {} of {} t reported · {} t left",self.good,self.delivered,self.target,self.target-self.delivered));
+        });
+    }
+}
+
+#[test]
+fn manual_campaign_retains_progress_through_pause_expiry_and_closure() {
+    let mut c = Campaign {
+        starts: Some(Timestamp(100)),
+        duration: 10,
+        delivered: 4,
+        target: 5,
+        ..Default::default()
+    };
+    assert_eq!(c.status(Timestamp(99)), "Planned");
+    assert_eq!(c.status(Timestamp(100)), "Inside planned window");
+    c.paused = true;
+    assert_eq!(c.status(Timestamp(200)), "On hold");
+    c.paused = false;
+    assert_eq!(c.status(Timestamp(700)), "Window elapsed");
+    c.delivered = 5;
+    assert_eq!(c.status(Timestamp(710)), "Target reached");
+    c.closed = Some(Timestamp(715));
+    assert_eq!(c.status(Timestamp(720)), "Closed");
+    assert_eq!(c.delivered, 5);
+}
+
+#[derive(Clone, Default)]
 struct Board {
     draft: Job,
     age: i64,
     offers: Vec<Job>,
     editing: Option<usize>,
     saved: Option<(Job, i64)>,
+    campaign: Campaign,
 }
 
 fn entry(ui: &mut Ui, label: &str, value: &mut String) {
@@ -115,6 +222,7 @@ pub(super) fn panel(ui: &mut Ui, gs: &GameState, now: Timestamp) -> Option<Carri
     ui.push_id(id, |ui| ui.collapsing("Hauler jobs · manual comparison", |ui| {
         ui.hyperlink_to("Pilots Trade Network", "https://pilotstradenetwork.com");
         ui.small("Temporary session notes. Check the original post for changes. No live feed or order confirmation.");
+        board.campaign.panel(ui, now);
         ui.collapsing(if board.editing.is_some() { "Update job" } else { "Add job" }, |ui| {
             let d = &mut board.draft;
             ui.horizontal_wrapped(|ui| {
