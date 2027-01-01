@@ -1536,6 +1536,13 @@ impl NexusApp {
                 let objective = self.objectives.memory(&model)
                     .and_then(|m| m.active.and_then(|id| m.objective(id)))
                     .map(|o| (o.id, o.draft.title.as_str()));
+                if self.ask_ui.context_open {
+                    let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                    let links = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
+                    self.ask_ui.dashboard_records = Some(self.board.ask_records(
+                        gs, &source, live, &links, self.objectives.memory(&model),
+                    ));
+                }
                 self.ask_ui.spoken_alerts = self.settings.tts_enabled;
                 match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
                     &self.game_media, gs, objective, self.nav.planned.as_ref()) {

@@ -800,6 +800,56 @@ fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
     }
 }
 
+fn watch_summary(alerts: &[Notice], primary: Option<&Notice>) -> (String, String) {
+    let urgent_names = alerts.iter().filter(|a| a.severity == "Immediate")
+        .map(|a| a.text).collect::<Vec<_>>().join(" · ");
+    let headline = match primary {
+        Some(a) if a.severity == "Immediate" => urgent_names.as_str(),
+        Some(a) => a.text,
+        None => "Review observations · No verified all-clear",
+    };
+    let label = primary.map_or_else(|| headline.to_owned(), |a| format!("{} · {headline}", a.severity));
+    (headline.to_owned(), label)
+}
+
+impl Board {
+    fn observations(&mut self, gs: &GameState, source: &Source, live: bool, connections: &Connections,
+        current: Option<&MissionView>, objective: Option<crate::objectives::Id>) -> Vec<Notice> {
+        let blocked = current.filter(|m| m.blocked).map(|m| egui::Id::new((
+            objective, &m.destination, &m.status, &m.action, m.confirmed,
+        )));
+        reconcile_watch(self, gs, blocked, connections.failed_request);
+        let legal = monitor::observed_status(source).and_then(|s| s.legal_state.as_ref())
+            .map(|state| egui::Id::new((gs.location.system_address, state)));
+        if self.legal_identity != legal {
+            self.acknowledged.retain(|name| *name != "Check legal status");
+            self.legal_identity = legal;
+        }
+        let alerts = queue(gs, source, live, connections, current);
+        let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
+            &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
+        )));
+        if self.jump_identity != jump {
+            self.acknowledged.retain(|s| !matches!(*s, "Neutron star ahead" | "Recorded neutron transit"));
+            self.jump_identity = jump;
+        }
+        alerts
+    }
+
+    pub(crate) fn ask_records(&mut self, gs: &GameState, source: &Source, live: bool,
+        links: &Connections, memory: Option<&crate::objectives::Memory>) -> [String; 2] {
+        let objective = memory.and_then(|m| m.active);
+        let current = objective.and_then(|id| memory?.current_mission(id));
+        let alerts = watch::ordered(self.observations(gs, source, live, links, current.as_ref(), objective));
+        self.acknowledged.retain(|name| alerts.iter().any(|a| a.text == *name));
+        let visible = watch::visible(&alerts, &self.acknowledged);
+        let (_, label) = watch_summary(&alerts, visible.first().copied());
+        let replay = crate::launch::isolated() && !gs.game_closed && !gs.last_event.is_zero();
+        let mode = facts::activity(gs, live || replay, &monitor::watch(source).0);
+        [mode.label().to_owned(), label]
+    }
+}
+
 pub(crate) fn render(
     ui: &mut Ui,
     data: DashboardData<'_>,
@@ -893,24 +943,7 @@ pub(crate) fn render(
             ui.memory_mut(|m| m.request_focus(main));
         }
     }
-    let blocked = current.filter(|m| m.blocked).map(|m| egui::Id::new((
-        objective.map(|o| o.id), &m.destination, &m.status, &m.action, m.confirmed,
-    )));
-    reconcile_watch(b, gs, blocked, connections.failed_request);
-    let legal = monitor::observed_status(source).and_then(|s| s.legal_state.as_ref())
-        .map(|state| egui::Id::new((gs.location.system_address, state)));
-    if b.legal_identity != legal {
-        b.acknowledged.retain(|name| *name != "Check legal status");
-        b.legal_identity = legal;
-    }
-    let alerts = queue(gs, source, live, &connections, current);
-    let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
-        &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
-    )));
-    if b.jump_identity != jump {
-        b.acknowledged.retain(|s| !matches!(*s, "Neutron star ahead" | "Recorded neutron transit"));
-        b.jump_identity = jump;
-    }
+    let alerts = b.observations(gs, source, live, &connections, current, objective.map(|o| o.id));
     #[cfg(debug_assertions)]
     let alerts = watch::preview(gs, alerts, b, &mut selected);
     let alerts = watch::ordered(alerts);
@@ -954,14 +987,7 @@ pub(crate) fn render(
     ui.advance_cursor_after_rect(bounds);
     let visible = watch::visible(&alerts, &b.acknowledged);
     let primary = visible.first().copied();
-    let urgent_names = alerts.iter().filter(|a| a.severity == "Immediate")
-        .map(|a| a.text).collect::<Vec<_>>().join(" · ");
-    let headline = match primary {
-        Some(a) if a.severity == "Immediate" => urgent_names.as_str(),
-        Some(a) => a.text,
-        None => "Review observations · No verified all-clear",
-    };
-    let label = primary.map_or_else(|| headline.to_owned(), |a| format!("{} · {headline}", a.severity));
+    let (headline, label) = watch_summary(&alerts, primary);
     let tint = primary.map_or(colors.muted, |a| watch::tone(a, colors));
     let mut band = watch_rect;
     let roomy = band.height() > 60.;

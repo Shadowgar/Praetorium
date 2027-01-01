@@ -20,7 +20,8 @@ pub struct AskUi {
     show_setup: bool,
     voice_info: bool,
     pub(crate) spoken_alerts: bool,
-    context_open: bool,
+    pub(crate) context_open: bool,
+    pub(crate) dashboard_records: Option<[String; 2]>,
     focus_dialog: bool,
     show_other: bool,
     show_budgets: bool,
@@ -73,6 +74,8 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
     media: &crate::game_media::Catalogue, gs: &nexus_model::GameState, objective: Option<(crate::objectives::Id, &str)>,
     planned: Option<&super::navigation::PlannedRoute>,
 ) -> AskAction {
+    // Consume only the readings supplied by this frame's commander/model guard.
+    let dashboard_records = st.dashboard_records.take();
     if st.show_setup {
         return setup(ui, st, ai, svc);
     }
@@ -123,13 +126,18 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                             }
                         });
                     }
-                    // Preserve Dashboard ordering regardless of attachment order. These
-                    // two readings are saved copies, never current Watch or activity data.
+                    // Inspect current readings without replacing previously selected copies.
                     let copies = ["Activity intelligence", "Operational Watch"];
                     let mut remove = None;
-                    for row in copies.chunks(columns) {
+                    for (r, row) in copies.chunks(columns).enumerate() {
                         ui.columns(columns, |cols| {
-                            for (col, &name) in cols.iter_mut().zip(row) {
+                            for (i, (col, &name)) in cols.iter_mut().zip(row).enumerate() {
+                                if let Some(records) = &dashboard_records {
+                                    let value = &records[r * columns + i];
+                                    inspecting |= super::dashboard::inspect_record(col, name, value, colors);
+                                    super::dashboard::attach(col, svc, name, value, gs.last_event, objective.map(|o| o.0));
+                                    continue;
+                                }
                                 let copy = svc.selections.iter().find(|s| s.name == name);
                                 let value = copy.map_or_else(
                                     || "Select a copy in Dashboard context.".to_string(),
@@ -1217,6 +1225,7 @@ fn six_dashboard_copies_survive_short_ask_and_keep_the_draft() {
     assert_eq!(before.len(), 6);
     assert!(before.iter().all(|line| line.ends_with("journal time unknown")));
     let mut draw = |ui: &mut Ui| {
+        st.dashboard_records = Some(["Docked".into(), "Before action · Journal not live".into()]);
         assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, Some((7,"Changed")), None), AskAction::None));
     };
     screen.settle(&mut draw);
@@ -1253,6 +1262,29 @@ fn ask_voice_settings_keeps_unsubmitted_input() {
     screen.click("Open Voice & alerts", &mut draw);
     assert!(opened && !st.voice_info);
     assert_eq!(st.input, "Unsaved");
+    assert!(svc.exchanges.is_empty());
+}
+
+#[test]
+fn full_ask_attaches_watch_and_activity_without_sending_or_replacing_copies() {
+    use crate::interaction::Screen;
+    let mut screen = Screen::new(1220., 850.);
+    let media = crate::game_media::Catalogue::load(&screen.ctx);
+    let mut svc = AssistantService::default();
+    let mut st = AskUi { input: "Unsaved".into(), context_open: true, ..Default::default() };
+    let mut ai = AiSettings::default();
+    let gs = nexus_model::GameState::default();
+    let mut draw = |ui: &mut Ui| {
+        st.dashboard_records = Some(["Travel".into(), "Immediate · Low fuel".into()]);
+        assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None, None), AskAction::None));
+    };
+    screen.settle(&mut draw);
+    screen.click("Attach Operational Watch", &mut draw);
+    screen.click("Attach Activity intelligence", &mut draw);
+    screen.click("Return to composer", &mut draw);
+    assert_eq!(st.input, "Unsaved");
+    assert_eq!(svc.selections.len(), 2);
+    assert_eq!(svc.selections[0].value, "Immediate · Low fuel");
     assert!(svc.exchanges.is_empty());
 }
 
