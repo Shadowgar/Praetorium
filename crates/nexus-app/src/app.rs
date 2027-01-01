@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 #[path = "shell/mod.rs"]
 pub(crate) mod shell;
 use shell::shell_capacity;
+mod startup;
+pub use startup::Startup;
 
 struct Toast {
     alert: Alert,
@@ -180,11 +182,8 @@ pub struct NexusApp {
 }
 
 impl NexusApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool) -> Self {
-        crate::theme::install(&cc.egui_ctx);
-        let appearance = ov.shot_appearance.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
-        crate::theme::apply(&cc.egui_ctx, appearance);
-        crate::gpu::watch(cc.wgpu_render_state.as_ref());
+    fn finish_startup(ctx: egui::Context, storage: Option<&dyn eframe::Storage>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool, mut market: crate::market::MarketService) -> Self {
+        let appearance = ov.shot_appearance.or_else(|| storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
         let (mut settings, settings_problem) = Settings::load(&data_dir);
         if crate::launch::tracing_cockpit() {
             settings.accounts.eddn_listen = false;
@@ -193,7 +192,7 @@ impl NexusApp {
             settings.tts_enabled = false;
             settings.welcomed = true;
         }
-        let wake = cc.egui_ctx.clone();
+        let wake = ctx.clone();
         let mut objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
         let settings_read_only = settings_problem.as_ref().is_some_and(|p| !p.can_save);
         let mut notices = Vec::new();
@@ -212,12 +211,11 @@ impl NexusApp {
             notices.extend(crate::notices::legacy_windows_profile(&data_dir));
         }
         if !crate::launch::isolated() && !crate::launch::tracing_cockpit() { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
-        let page = start_page.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
+        let page = start_page.or_else(|| storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("nexus-net").enable_all().build().expect("tokio runtime");
-        let mut market = crate::market::MarketService::open(&data_dir, &cc.egui_ctx);
         market.set_watches(&settings.price_watches);
         let own_journals = ov.journal_dir.is_none() && settings.journal_dir.is_none();
-        let core = start_core(&cc.egui_ctx, ov.journal_dir.as_ref().or(settings.journal_dir.as_ref()), market.history_sink(), &settings);
+        let core = start_core(&ctx, ov.journal_dir.as_ref().or(settings.journal_dir.as_ref()), market.history_sink(), &settings);
         objectives.set_journal(core.index.clone());
         market.attach(&core);
         market.set_listen(!isolated && settings.accounts.eddn_listen, rt.handle());
@@ -229,7 +227,7 @@ impl NexusApp {
             crate::archive::start(&data_dir);
         }
         let sync = if live_run { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
-        let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &cc.egui_ctx) } else { crate::screenshots::ScreenshotService::disabled() };
+        let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &ctx) } else { crate::screenshots::ScreenshotService::disabled() };
         let mut market_ui = pages::market::MarketUi::new(settings.market.clone());
         if let Some(t) = ov.tab.as_deref().and_then(pages::market::Tab::from_name) {
             market_ui.tab = t;
@@ -239,7 +237,7 @@ impl NexusApp {
             market_ui.browse = shot.is_some() && ov.tab.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("browse"));
         }
         let map = pages::galaxy_map::MapUi::new(ov.tab.as_deref() == Some("galaxy"));
-        pages::stats::open_tab(&cc.egui_ctx, ov.tab.as_deref());
+        pages::stats::open_tab(&ctx, ov.tab.as_deref());
         let speaker = Speaker::start();
         speaker.set_rate(settings.tts_rate);
         speaker.set_volume(settings.tts_volume);
@@ -274,7 +272,7 @@ impl NexusApp {
         // Test runs never check for updates; `--tab update` and its siblings show the update's states.
         let update = crate::update::Updater::new(live_run, &mut settings.updates, ov.updated_from.clone(), &data_dir, rt.handle().clone(), shot_tab.as_deref());
         let restarted = ov.updated_from.is_some();
-        let brand_icon = cc.egui_ctx.load_texture(
+        let brand_icon = ctx.load_texture(
             "praetorium-emblem",
             egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::rgba(64)),
             egui::TextureOptions::LINEAR,
@@ -282,25 +280,25 @@ impl NexusApp {
         let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
         let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
         let mut settings_ui = pages::settings::SettingsUi::default();
-        if let Some(storage) = cc.storage {
-            settings_ui.restore_section(&cc.egui_ctx, storage);
+        if let Some(storage) = storage {
+            settings_ui.restore_section(&ctx, storage);
         }
         let mut log = pages::logbook::LogbookUi::default();
-        log.tab = cc.storage.and_then(|s| eframe::get_value(s, "logbook-tab")).unwrap_or_default();
+        log.tab = storage.and_then(|s| eframe::get_value(s, "logbook-tab")).unwrap_or_default();
         log.retire_scope();
         let mut objective_ui = pages::objectives::ObjectiveUi::default();
         objective_ui.narrow_conversation = shot_tab.as_deref() == Some("conversation");
-        objective_ui.conversation_hidden = cc.storage
+        objective_ui.conversation_hidden = storage
             .and_then(|s| eframe::get_value(s, "hide-objective-conversation")).unwrap_or(false);
         NexusApp {
             brand_icon,
-            game_media: crate::game_media::Catalogue::load(&cc.egui_ctx),
+            game_media: crate::game_media::Catalogue::load(&ctx),
             core,
             appearance,
             workspace_search: String::new(),
             workspace_match: 0,
             highlight_match: false,
-            closed_nav_groups: cc.storage.and_then(|s| eframe::get_value(s, "closed-nav-groups")).unwrap_or_default(),
+            closed_nav_groups: storage.and_then(|s| eframe::get_value(s, "closed-nav-groups")).unwrap_or_default(),
             drawer_open: false,
             directory_open: false,
             directory_maximized: false,
@@ -383,7 +381,7 @@ impl NexusApp {
             clipboard: None,
             overlay,
             xsoverlay: Default::default(),
-            dimmer_check: (!isolated).then(|| crate::jobs::Job::spawn(&cc.egui_ctx, crate::notices::old_dimmer_installed)),
+            dimmer_check: (!isolated).then(|| crate::jobs::Job::spawn(&ctx, crate::notices::old_dimmer_installed)),
             frame_started: None,
             // The first frames load fonts and textures: nothing is logged in the first 10 seconds.
             slow_frame_logged: Some(Instant::now()),

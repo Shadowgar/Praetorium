@@ -236,9 +236,17 @@ fn common_pragmas(conn: &Connection) -> Result<()> {
 
 /// Opens the writer connection, enables WAL and creates/migrates the schema.
 pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared) -> Result<Connection> {
+    let started = std::time::Instant::now();
+    let size = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::fs::metadata(name).ok().map(|m| m.len())
+    };
+    tracing::info!(db_bytes = ?size(""), wal_bytes = ?size("-wal"), shm_bytes = ?size("-shm"), "before SQLite open");
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(10))?;
     ensure_supported_schema(&conn)?;
+    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "first SQLite schema read complete (includes any automatic recovery)");
     common_pragmas(&conn)?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
@@ -265,9 +273,12 @@ pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared
     seed_commodities(&tx)?;
     // Build the read projections before advancing the version. They are private until open succeeds.
     shared.load_commodities(&tx)?;
+    let indexing = std::time::Instant::now();
+    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "loading station index");
     *shared.stations.write() = crate::index::StationIndex::load(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    tracing::info!(index_and_commit_ms = indexing.elapsed().as_millis(), wal_bytes = ?size("-wal"), "galaxy writer ready");
     Ok(conn)
 }
 

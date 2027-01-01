@@ -45,6 +45,28 @@ impl eframe::Storage for Store {
 }
 
 #[test]
+fn recovery_startup_lock() {
+    let dir = std::env::temp_dir().join(format!("startup-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = crate::single_instance(&dir, false).unwrap();
+    for phase in [0, 1, 2] {
+        file.set_len(phase).unwrap();
+        assert!(crate::single_instance(&dir, false).is_none());
+        assert_eq!(std::fs::File::open(dir.join("instance.lock")).unwrap().metadata().unwrap().len(), phase);
+    }
+    drop(file);
+    assert_eq!(crate::single_instance(&dir, false).unwrap().metadata().unwrap().len(), 0);
+}
+
+impl NexusApp {
+    fn new(cc: &eframe::CreationContext<'_>, dir: PathBuf, page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns: bool) -> Self {
+        crate::theme::install(&cc.egui_ctx);
+        let market = crate::market::MarketService::open(&dir, &cc.egui_ctx);
+        Self::finish_startup(cc.egui_ctx.clone(), cc.storage, dir, page, shot, ov, owns, market)
+    }
+}
+
+#[test]
 fn design07_navigation() {
     // Launch isolation and the data directory are process-wide OnceLocks.
     // Exercise the real shell without changing either for unrelated tests.

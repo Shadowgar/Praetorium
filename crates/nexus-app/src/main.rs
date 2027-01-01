@@ -70,6 +70,7 @@ fn single_instance(data_dir: &std::path::Path, wait: bool) -> Option<std::fs::Fi
     let until = std::time::Instant::now() + std::time::Duration::from_secs(if wait { 15 } else { 0 });
     loop {
         if let Some(lock) = lock_instance(data_dir) {
+            lock.set_len(0).ok()?;
             return Some(lock);
         }
         if std::time::Instant::now() >= until {
@@ -86,7 +87,7 @@ fn lock_instance(data_dir: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path).ok()
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(1).open(path).ok()
     }
     #[cfg(not(windows))]
     {
@@ -97,11 +98,17 @@ fn lock_instance(data_dir: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
-fn already_running_message() {
+fn already_running_message(data_dir: &std::path::Path) {
+    let message = match std::fs::File::open(data_dir.join("instance.lock")).and_then(|f| f.metadata()) {
+        Ok(m) if m.len() == 0 => "Praetorium may still be starting. Check its startup window before trying again.",
+        Ok(m) if m.len() == 1 => "Praetorium has opened its workspace. Check the existing window.",
+        Ok(m) if m.len() == 2 => "Praetorium is closing. Wait for shutdown to finish.",
+        _ => "Cannot acquire the Praetorium profile lock. Check for another copy and verify folder access.",
+    };
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-        let text: Vec<u16> = "Praetorium is already running.\0".encode_utf16().collect();
+        let text: Vec<u16> = format!("{message}\0").encode_utf16().collect();
         let title: Vec<u16> = "Praetorium\0".encode_utf16().collect();
         // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the call.
         unsafe {
@@ -109,7 +116,7 @@ fn already_running_message() {
         }
     }
     #[cfg(not(windows))]
-    eprintln!("Praetorium is already running.");
+    eprintln!("{message}");
 }
 
 /// Linux: `--install-desktop` / `--uninstall-desktop` put Praetorium in the app menu, or take it out, from a
@@ -142,6 +149,7 @@ fn desktop_entry_cli() -> Option<i32> {
 }
 
 fn main() -> eframe::Result {
+    let launched = std::time::Instant::now();
     let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
     if frontier::callback_launch(&launch_args) {
         return Ok(());
@@ -185,7 +193,7 @@ fn main() -> eframe::Result {
         Some(lock) => Some(lock),
         None if screenshot_run => None,
         None => {
-            already_running_message();
+            already_running_message(&data_dir);
             return Ok(());
         }
     };
@@ -378,10 +386,11 @@ fn main() -> eframe::Result {
         tracing::info!("see-through overlay: no compositor runs on this X11 desktop");
     }
     let data_dir_at_exit = data_dir.clone();
+    let status = _instance.as_ref().and_then(|f| f.try_clone().ok());
     let result = eframe::run_native(
         identity::NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::NexusApp::new(cc, data_dir, start_page, shot, overrides, owns_profile)))),
+        Box::new(move |cc| Ok(Box::new(app::Startup::new(cc, data_dir, start_page, shot, overrides, owns_profile, launched, status)))),
     );
     // A new version downloaded and waiting (the update banner): now that the window has closed and everything is
     // saved, it takes this one's place, and starts if the commander chose Restart now. The lock goes first, so the
