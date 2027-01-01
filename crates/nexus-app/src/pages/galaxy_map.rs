@@ -252,6 +252,7 @@ mod phase02_tests {
 
 pub struct MapUi {
     pub show_route: bool,
+    density: bool,
     pub show_labels: bool,
     pub show_landmarks: bool,
     pub show_assets: bool,
@@ -283,6 +284,7 @@ impl Default for MapUi {
     fn default() -> Self {
         MapUi {
             show_route: true,
+            density: false,
             show_labels: true,
             show_landmarks: true,
             show_assets: true,
@@ -317,6 +319,36 @@ impl Camera {
         let c = self.rect.center();
         [self.center[0] + f64::from(s.x - c.x) / self.scale, self.center[1] - f64::from(s.y - c.y) / self.scale]
     }
+}
+
+fn cell([x, _, z]: [f64; 3], width: f64) -> (i32, i32) {
+    ((x / width).floor() as i32, (z / width).floor() as i32)
+}
+
+fn plot_status(hops: &[nexus_journal::companion::RouteHop], name: &str, address: u64) -> &'static str {
+    if name.is_empty() || address == 0 || hops.is_empty() {
+        return "Plot position unknown";
+    }
+    if hops.iter().any(|h| h.system_address == address && h.star_system.eq_ignore_ascii_case(name)) {
+        "On in-game plot"
+    } else if hops.iter().any(|h| h.system_address == 0 || h.system_address == address || h.star_system.eq_ignore_ascii_case(name)) {
+        "Plot position unknown"
+    } else {
+        "Off-route · in-game plot"
+    }
+}
+
+#[test]
+fn map_density_and_plot_use_world_cells_and_confirmed_systems() {
+    assert_eq!(cell([-0.1, 900.0, 100.0], 100.0), (-1, 1));
+    assert_eq!(cell([-99.0, -1.0, 150.0], 100.0), (-1, 1));
+    let hops = [nexus_journal::companion::RouteHop {
+        star_system: "Sol".into(), system_address: 1, star_pos: [0.; 3], star_class: "G".into(),
+    }];
+    assert_eq!(plot_status(&hops, "sol", 1), "On in-game plot");
+    assert_eq!(plot_status(&hops, "Other", 2), "Off-route · in-game plot");
+    assert_eq!(plot_status(&hops, "Other", 0), "Plot position unknown");
+    assert_eq!(plot_status(&hops, "Sol", 2), "Plot position unknown");
 }
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> Option<MapAction> {
@@ -512,9 +544,14 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
     }
     let mut nearest_visit = None;
     let mut nearest_distance = HIT_RADIUS;
+    let width = 2f64.powf((28.0 / cam.scale).log2().ceil());
+    let mut counts = std::collections::HashMap::<_, u32>::new();
     for v in gs.history.visits_for_display() {
         if let Some(pp) = v.pos {
             let s = cam.to_screen([pp[0], pp[2]]);
+            if st.density && visible.expand(56.0).contains(s) && pp.iter().all(|n| n.is_finite()) {
+                *counts.entry(cell(pp, width)).or_default() += 1;
+            }
             if visible.expand(dot).contains(s) {
                 p.circle_filled(s, dot, Color32::from_rgb(120, 200, 255).gamma_multiply(0.85));
                 if let Some(at) = pointer {
@@ -524,6 +561,17 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                         nearest_visit = Some((v, pp, s));
                     }
                 }
+            }
+        }
+    }
+    if st.density {
+        for ((x, z), count) in counts {
+            let corner = cam.to_screen([f64::from(x) * width, f64::from(z + 1) * width]);
+            let tile = Rect::from_min_size(corner, Vec2::splat((width * cam.scale) as f32)).shrink(1.0);
+            let alpha = 32 + 22 * count.ilog2().min(7) as u8;
+            p.rect_filled(tile, 2.0, Color32::from_rgba_unmultiplied(0, 210, 180, alpha));
+            if count > 1 {
+                p.text(tile.center(), egui::Align2::CENTER_CENTER, count, FontId::proportional(11.0), Color32::WHITE);
             }
         }
     }
@@ -657,6 +705,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 egui::ScrollArea::vertical().id_salt("map-layers").max_height(height).show(ui, |ui| {
                     ui.label(egui::RichText::new("Show on the map").font(display(size::FOOTNOTE)).color(pal::dim()));
                     crate::widgets::toggle(ui, &mut st.show_route, "Travels and route");
+                    crate::widgets::toggle(ui, &mut st.density, "Visit density");
+                    if st.density {
+                        ui.small(format!("Distinct journal systems per {width} ly square, all heights. Brighter cells have more visits to different systems. Empty areas are unknown."));
+                    }
                     crate::widgets::toggle(ui, &mut st.show_assets, "Carrier and ships");
                     crate::widgets::toggle(ui, &mut st.show_landmarks, "Landmarks");
                     crate::widgets::toggle(ui, &mut st.show_labels, "Names");
@@ -724,6 +776,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MapUi, route: &[Waypoint]) -> 
                 let distance = here_xyz.zip(next.pos).map(|(a,b)| nexus_model::location::distance(a,b));
                 fieldwork::leg(ui, crate::station::departure(gs).unwrap_or("Unknown"), &next.system, distance);
                 ui.separator();
+                if let Some(plot) = &gs.route_record && !gs.route_remaining().is_empty() {
+                    let status = plot_status(&plot.route, crate::station::departure(gs).unwrap_or_default(), gs.location.system_address);
+                    ui.colored_label(if status.starts_with("Off-route") { pal::accent() } else { pal::dim() }, status);
+                }
                 fieldwork::heading(ui, "Itinerary", crate::presentation::Evidence {
                     source: format!("{} waypoints · {}", route.len(), crate::tours::jump_label(&route)),
                     observed_at: None,
