@@ -908,7 +908,13 @@ impl NexusApp {
                 self.settings_or_journal_setup(ui, &status, Some((icon::WARNING, "Journal problem", &hint)));
                 return;
             }
-            Phase::Starting => return,
+            Phase::Starting => {
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    ui.label("Starting journal reader…");
+                });
+                return;
+            }
             Phase::Live => {}
         }
         let model = self.core.model.read();

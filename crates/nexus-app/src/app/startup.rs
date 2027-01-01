@@ -10,6 +10,7 @@ pub struct Startup {
     finish: Option<Box<dyn FnOnce(&eframe::Frame, MarketService) -> NexusApp>>,
     app: Option<Box<NexusApp>>,
     presented: bool,
+    workspace: bool,
     ready: bool,
 }
 
@@ -78,6 +79,7 @@ impl Startup {
             finish: Some(Box::new(finish)),
             app: None,
             presented: false,
+            workspace: false,
             ready: false,
         }
     }
@@ -114,12 +116,22 @@ impl eframe::App for Startup {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if let Some(app) = &mut self.app {
             app.ui(ui, frame);
-            if !self.ready {
-                self.ready = true;
-                self.mark(1);
+            let phase = app.core.status.read().phase.clone();
+            if !self.workspace {
+                self.workspace = true;
                 tracing::info!(
                     launch_ms = self.launched.elapsed().as_millis(),
                     "first workspace frame"
+                );
+            }
+            if !self.ready && matches!(phase, Phase::Live | Phase::Error(_)) {
+                self.ready = true;
+                let live = matches!(phase, Phase::Live);
+                self.mark(if live { 1 } else { 4 });
+                tracing::info!(
+                    launch_ms = self.launched.elapsed().as_millis(),
+                    live,
+                    "journal initialization finished"
                 );
             }
             return;

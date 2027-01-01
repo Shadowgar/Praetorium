@@ -37,7 +37,7 @@ pub struct AccountsUi {
 }
 
 fn has_status(s: &ServiceStatus) -> bool {
-    s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
+    s.enabled || s.last_success.is_some() || s.unresolved > 0 || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
 }
 
 pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
@@ -95,7 +95,7 @@ fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &
             if transport.sent > 0 {
                 footnote(ui, "EDSM acknowledged events this run. Acknowledgements are separate from an explicit API key check.");
             }
-            if transport.history.is_some() {
+            if transport.history.as_ref().is_some_and(|h| h.contains("including") && h.contains("without event-level history")) {
                 footnote(ui, "History is separate from live delivery. In combined totals, subtract records without event-level history from unresolved to get unresolved jumps. Skipped records are separate.");
             }
         }
