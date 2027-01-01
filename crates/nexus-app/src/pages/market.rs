@@ -557,6 +557,8 @@ pub struct MarketUi {
     /// have added stations).
     here_at: Option<std::time::Instant>,
     plan_key: Option<String>,
+    plan_watch: Vec<(u64, String)>,
+    plan_quotes: Option<Vec<RunQuote>>,
     /// A run the commander chose to follow: the app moves it to the Navigation page.
     pub follow: Option<crate::pages::navigation::PlannedRoute>,
 }
@@ -632,6 +634,8 @@ impl MarketUi {
             here_key: None,
             here_at: None,
             plan_key: None,
+            plan_watch: Vec::new(),
+            plan_quotes: None,
             follow: None,
         }
     }
@@ -1078,7 +1082,7 @@ fn pad_rank(p: Option<char>) -> u8 {
 
 /// How old a price is ("5m", "3h", "2d"), in a colour from fresh to stale.
 pub(crate) fn age(updated_unix: i64) -> (String, egui::Color32) {
-    if updated_unix <= 0 {
+    if updated_unix <= 0 || updated_unix > nexus_journal::Timestamp::now().0 {
         return ("Age unknown".into(), pal::dim());
     }
     let s = (nexus_journal::Timestamp::now().0 - updated_unix).max(0);
@@ -1088,7 +1092,7 @@ pub(crate) fn age(updated_unix: i64) -> (String, egui::Color32) {
 
 fn reported_age(updated_unix: i64) -> (String, Color32) {
     let (text, color) = age(updated_unix);
-    if updated_unix > 0 { (format!("{text} ago"), color) } else { (text, color) }
+    if updated_unix > 0 && updated_unix <= nexus_journal::Timestamp::now().0 { (format!("{text} ago"), color) } else { (text, color) }
 }
 
 /// A stretch of time in its largest whole unit: "40s", "5m", "3h", "2d".
@@ -1216,9 +1220,19 @@ pub fn show(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Marke
     st.hotspots.tick_result();
     st.hotspot_prices.tick_result();
     st.sell.tick_result();
-    st.pins_live.tick_result();
+    let refreshed = st.pins_live.tick_result();
     st.alert_ref.tick_result();
-    st.plan.tick_result();
+    if st.plan.tick_result() {
+        st.plan_watch.clear();
+        if let Some(Ok(plan)) = &st.plan.last {
+            for l in &plan.legs {
+                for (stop, _) in l.from.iter().chain(std::iter::once(&l.to)) {
+                    st.plan_watch.push((stop.market_id, l.symbol.clone()));
+                }
+            }
+        }
+    }
+    if refreshed { review_run_quotes(st); }
     st.trip.tick_result();
     st.here.tick_result();
     // The Station tab keeps the market you're docked at, and opens a market the moment you open it in the game.
@@ -2707,8 +2721,43 @@ fn abnormal_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -
 // ---------------------------------------------------------------------------------------------
 
 /// Reloads the pinned markets when the pins change, on arrival in a system, and every half minute.
+#[derive(PartialEq)]
+struct RunQuote {
+    market: u64,
+    symbol: String,
+    row: Option<(i64, i64, i64, i64, i64)>,
+    station: Option<(String, Option<[f64;3]>, Option<char>, Option<String>)>,
+}
+
+fn review_run_quotes(st: &mut MarketUi) {
+    let Some(Ok(live)) = &st.pins_live.last else { return };
+    let mut keys = st.plan_watch.clone();
+    keys.extend(st.prefs.pins.iter().filter(|p| p.in_plan).map(|p| (p.market_id, p.symbol.clone())));
+    keys.sort_unstable();
+    keys.dedup();
+    let mut quotes = Vec::new();
+    for (market,symbol) in keys {
+        let Some(m) = live.get(&market) else { continue };
+        let row = m.as_ref().and_then(|m| m.items.iter().find(|r| r.symbol == symbol))
+            .map(|r| (r.buy, r.stock, r.sell, r.demand, r.updated_unix));
+        let station = m.as_ref().map(|m| {
+            let s = &m.station;
+            (s.system.clone(), s.pos, s.max_pad, s.carrier_docking_access.clone())
+        });
+        quotes.push(RunQuote { market, symbol, row, station });
+    }
+    if st.plan_quotes.as_ref().is_some_and(|old| old.iter().any(|q| {
+        quotes.iter().any(|new| new.market == q.market && new.symbol == q.symbol && new != q)
+    })) {
+        st.plan = Slot::default();
+        st.plan_key = None;
+    }
+    st.plan_quotes = Some(quotes);
+}
+
 fn refresh_pins(ctx: &egui::Context, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) {
     let mut ids: Vec<u64> = st.prefs.pins.iter().map(|p| p.market_id).collect();
+    if !ids.is_empty() { ids.extend(st.plan_watch.iter().map(|(id,_)| *id)); }
     ids.sort_unstable();
     ids.dedup();
     if ids.is_empty() {
@@ -2961,14 +3010,14 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
                 });
             },
         );
-        bar.field("Run limits", "The run uses this hold and these credits. The automatic pad and price-age filters apply to newly found stops. Check the pads at manually pinned stops.", |ui| {
+        bar.field("Run limits", "The run uses this hold and these credits. Pad and quote age limits apply to all stops. Verify carrier docking access.", |ui| {
             let pad = pad.map_or_else(|| "Any pad".into(), |p| format!("{p} pad search"));
             let text = format!("{pad} · {} t, {} t free · {}", capacity, (capacity - cargo_used).max(0), market_funds(gs));
             ui.label(RichText::new(text).font(display(size::CALLOUT)).color(pal::text()));
         });
         bar.field("", "", |ui| again = crate::widgets::button(ui, &format!("{} Plan again", icon::ARROWS_CLOCKWISE)).clicked());
     });
-    crate::widgets::footnote(ui, "Check landing-pad compatibility at manually pinned stops.");
+    crate::widgets::footnote(ui, "Prices come from the local market database. Recheck access and quantities on arrival.");
     let orders: Vec<Order> =
         p.pins.iter().filter(|x| x.in_plan).map(|x| Order { market_id: x.market_id, symbol: x.symbol.clone(), name: x.name.clone(), sell_here: x.sell_here }).collect();
     if orders.is_empty() {
@@ -2993,7 +3042,9 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
     };
     // Re-plan when anything it depends on changes (a purchase changes the hold and the credits).
     let key = format!("{:?}", (&input.orders, input.origin, input.cargo_used, input.credits, &input.hold, input.use_hold, input.min_pad, input.carriers, input.radius, input.cheapest, input.max_age_h, capacity));
-    if again || st.plan_key.as_deref() != Some(key.as_str()) {
+    let expired = st.plan.last.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|plan|
+        plan.expired(nexus_journal::Timestamp::now().0, input.max_age_h)));
+    if again || expired || st.plan_key.as_deref() != Some(key.as_str()) {
         st.plan = Slot::default();
         st.plan_key = Some(key);
         let db = db.clone();
@@ -5514,6 +5565,28 @@ mod tests {
         let updated = load_page(db, false, &bounded).unwrap().unwrap();
         assert_eq!((updated.latest[0].buy, updated.latest[0].updated_unix), (400, now - 60));
         assert_ne!(reported_age(updated.latest[0].updated_unix).0, "Age unknown");
+    }
+
+    #[test]
+    fn watched_quotes_retire_a_plan_only_when_relevant_evidence_changes() {
+        let t = crate::testutil::TempDb::new("watched-run");
+        let db = t.db();
+        crate::testutil::station(db, ("Sol", 91, 1.), "Station", 42,
+            serde_json::json!([crate::testutil::good("gold", 100, 20, 0, 0)]));
+        db.flush().unwrap();
+        let mut st = MarketUi::default();
+        st.plan_watch.push((42, "gold".into()));
+        let mut markets = FxHashMap::default();
+        markets.insert(42, db.station_market(42).unwrap());
+        st.pins_live.last = Some(Ok(markets));
+        st.plan.last = Some(Ok(RunPlan::default()));
+        review_run_quotes(&mut st);
+        review_run_quotes(&mut st);
+        assert!(st.plan.last.is_some());
+        st.pins_live.last.as_mut().unwrap().as_mut().unwrap().get_mut(&42)
+            .unwrap().as_mut().unwrap().items[0].stock = 1;
+        review_run_quotes(&mut st);
+        assert!(st.plan.last.is_none());
     }
 
     #[test]

@@ -93,7 +93,25 @@ pub struct RunPlan {
     pub notes: Vec<String>,
 }
 
+fn fresh(at: i64, now: i64, hours: f64) -> bool {
+    at > 0 && at <= now && ((now-at) as f64) < hours * 3600.
+}
+
+fn pad_ok(actual: Option<char>, required: Option<char>) -> bool {
+    match required {
+        Some('L') => actual == Some('L'),
+        Some('M') => matches!(actual, Some('M' | 'L')),
+        Some('S') => matches!(actual, Some('S' | 'M' | 'L')),
+        _ => true,
+    }
+}
+
 impl RunPlan {
+    pub fn expired(&self, now: i64, hours: f64) -> bool {
+        self.legs.iter().any(|l| l.from.iter().chain(std::iter::once(&l.to))
+            .any(|(place, _)| !fresh(place.updated_unix, now, hours)))
+    }
+
     pub fn held_proceeds(&self) -> i64 {
         self.legs.iter().filter(|l| l.from.is_none()).map(|l| l.tonnes * l.to.1).sum()
     }
@@ -196,6 +214,7 @@ fn mixed_load(rows: &[Candidate], space: i64, cash: i64) -> (Vec<i64>, bool) {
 
 pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
     let mut notes = Vec::new();
+    let now = nexus_journal::Timestamp::now().0;
     // 1. Today's prices of the pinned orders.
     let mut markets: FxHashMap<u64, Option<StationMarket>> = FxHashMap::default();
     let mut live: Vec<Live> = Vec::new();
@@ -220,7 +239,20 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
             notes.push(format!("{} {what} {} (as of its latest market).", m.station.name, o.name));
             continue;
         }
-        live.push(Live { order: o.clone(), place: place_of(m), price, qty });
+        let mut place = place_of(m);
+        place.updated_unix = row.map_or(0, |r| r.updated_unix);
+        if !fresh(place.updated_unix, now, input.max_age_h) {
+            notes.push(format!("{} · {} quote is outside the selected age limit or has no valid timestamp.", place.station, o.name));
+            continue;
+        }
+        if !pad_ok(place.max_pad, input.min_pad) {
+            notes.push(format!("{} · suitable landing pad unconfirmed.", place.station));
+            continue;
+        }
+        if place.is_carrier && nexus_galaxy::CarrierAccess::classify(place.carrier_access.as_deref()) != nexus_galaxy::CarrierAccess::Open {
+            notes.push(format!("{} · restricted or unknown carrier access. Verify your docking permission.", place.station));
+        }
+        live.push(Live { order: o.clone(), place, price, qty });
     }
 
     let mut hold_left: FxHashMap<String, i64> = if input.use_hold { input.hold.iter().map(|(s, _, t)| (s.clone(), *t)).collect() } else { FxHashMap::default() };
@@ -281,7 +313,8 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
         let hits = db.search_commodity(&query(&t.order.symbol, TradeMode::BuyFromStation, around)).map_err(|e| e.to_string())?;
         // Sellers that leave a profit, best first; one with enough stock for a hold if there is
         // one, otherwise up to three that together come closest.
-        let mut usable: Vec<&CommodityHit> = hits.iter().filter(|h| h.price < t.price && h.market_id != t.place.market_id).collect();
+        let mut usable: Vec<&CommodityHit> = hits.iter().filter(|h| h.price > 0 && h.price < t.price && h.market_id != t.place.market_id
+            && fresh(h.updated_unix, now, input.max_age_h) && pad_ok(h.max_pad, input.min_pad)).collect();
         let stock = |h: &CommodityHit| shared_stock.get(&(h.market_id, t.order.symbol.clone())).copied().unwrap_or(h.quantity);
         usable.retain(|h| stock(h) > 0);
         if input.cheapest {
@@ -326,6 +359,7 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
         let best = hits
             .iter()
             .filter(|h| h.price > s.price && h.market_id != s.place.market_id
+                && fresh(h.updated_unix, now, input.max_age_h) && pad_ok(h.max_pad, input.min_pad)
                 && shared_demand.get(&(h.market_id, s.order.symbol.clone())).copied().unwrap_or(h.quantity) > 0)
             .max_by(|a, b| a.price.cmp(&b.price).then(dist(s.place.pos, b.pos).unwrap_or(f64::INFINITY).total_cmp(&dist(s.place.pos, a.pos).unwrap_or(f64::INFINITY))));
         match best {
@@ -386,7 +420,10 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
 pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, Option<f64>, bool) {
     let mut places: Vec<Place> = Vec::new();
     let idx = |p: &Place, places: &mut Vec<Place>| match places.iter().position(|q| q.market_id == p.market_id) {
-        Some(i) => i,
+        Some(i) => {
+            places[i].updated_unix = places[i].updated_unix.min(p.updated_unix);
+            i
+        }
         None => {
             places.push(p.clone());
             places.len() - 1
@@ -596,6 +633,17 @@ mod tests {
         // Every stop on the trip; the gold seller comes before the gold buyer.
         let at = |name: &str| p.stops.iter().position(|s| s.place.station == name).unwrap();
         assert!(at("Mid Mart") < at("Buyer Port"));
+    }
+
+    #[test]
+    fn run_quote_windows_exclude_future_missing_and_expired_prices() {
+        assert!(fresh(100, 3699, 1.));
+        assert!(!fresh(100, 3700, 1.));
+        assert!(!fresh(0, 10, 1.));
+        assert!(!fresh(11, 10, 1.));
+        assert!(!pad_ok(None, Some('M')));
+        assert!(!pad_ok(Some('S'), Some('L')));
+        assert!(pad_ok(Some('L'), Some('M')));
     }
 
     #[test]
