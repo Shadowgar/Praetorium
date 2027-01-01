@@ -8,6 +8,7 @@ use super::fieldwork;
 use crate::station::{departure, departure_pos};
 pub(crate) mod recovery;
 mod expedition;
+mod sweep;
 mod goals;
 mod support;
 mod exchange;
@@ -85,7 +86,7 @@ impl PlannedRoute {
     }
 
     pub(super) fn same_tour(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.summary == other.summary && self.addresses == other.addresses
+        self.kind == other.kind && self.summary == other.summary && self.addresses == other.addresses && self.expedition.sweep.targets == other.expedition.sweep.targets
             && self.waypoints.iter().map(|w| (&w.system, &w.note, w.pos, w.value, w.jumps))
                 .eq(other.waypoints.iter().map(|w| (&w.system, &w.note, w.pos, w.value, w.jumps)))
     }
@@ -997,6 +998,7 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     ui.add_space(GAP);
     refill::show(ui, gs, st, db);
     if let Some(route) = st.planned.as_mut() {
+        sweep::panel(ui, gs, route);
         expedition::panel(ui, gs, route);
     }
     goals::panel(ui, gs, st);

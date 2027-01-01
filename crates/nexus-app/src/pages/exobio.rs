@@ -730,6 +730,7 @@ fn candidate_route(gs: &GameState, species: &str, list: &[&Candidate], preserve_
         let first = ids.next()?;
         ids.all(|id| id == first).then_some(first)
     });
+    route.attach_sweep(gs.last_event, species, list);
     route
 }
 

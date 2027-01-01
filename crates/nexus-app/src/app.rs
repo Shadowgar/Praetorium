@@ -2526,11 +2526,12 @@ impl NexusApp {
                 let capacity = g.fleet.measurements.fuel_capacity?;
                 Some((100.0 * main / capacity).round().clamp(0., 100.) as u8)
             });
+            let sweep = gs.and_then(|g| self.nav.planned.as_ref()?.sweep_cue(g));
             let src = crate::overlay::Sources {
                 fuel_percent,
                 // A finished tour hands over to the in-game route, as on Navigation and for the clipboard.
                 route: self.nav.planned.as_ref().filter(|p| !p.complete()),
-                objective: self.assistant.executive.overlay_for(&model, live),
+                objective: self.assistant.executive.overlay_for(&model, live).or(sweep.as_ref()),
                 pins: &self.settings.market.pins,
                 mining: &self.settings.mining,
                 auto_copy: !crate::launch::local_only() && self.settings.auto_copy_next_system,

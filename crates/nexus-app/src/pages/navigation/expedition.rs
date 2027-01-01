@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Plan {
+    pub(super) sweep: super::sweep::Sweep,
     pub(super) stops: BTreeMap<usize, Milestone>,
     pub(super) home: String,
     preparation: String,
@@ -34,6 +35,7 @@ impl PlannedRoute {
         self.expedition_kind() && self.expedition.stops.get(&i).is_some_and(|m| m.optional)
     }
     fn apply_plan(&mut self, mut plan: Plan) {
+        plan.sweep = self.expedition.sweep.clone();
         plan.stops.retain(|_, m| *m != Milestone::default());
         plan.revision = self.expedition.revision.wrapping_add(1);
         self.expedition = plan;

@@ -71,6 +71,7 @@ fn example_tour() -> Tour {
 
 fn bonus_candidate() -> Candidate {
     Candidate {
+        body_id: None,
         address: None,
         system: "Fixture Bonus System".into(),
         system_pos: Some([10.0, 0.0, 0.0]),
